@@ -2069,6 +2069,7 @@ pub(crate) async fn handle_chat_completions(
         // 正文碎片（实测 `**`），续写等于把 N 个碎片拼成 `****`，还把
         // `completion_tokens` 花成 N × max_tokens（32 → 128）。宁可按
         // 「预算用尽」如实收尾，也不拼碎片冒充答案。
+        let winner_receipt = cont_bridge.as_ref().and_then(|b| b.native_winner_receipt());
         let budget_allows_visible =
             crate::bridge::output_budget_allows_visible_text(chat_req.declared_output_budget());
         let stream = match (
@@ -2526,7 +2527,11 @@ pub(crate) async fn handle_chat_completions(
                     "below-visible-minimum".parse().unwrap(),
                 );
             }
-            resp
+            crate::bridge::logical_accounts::hold_response(
+                resp,
+                winner_receipt,
+                crate::bridge::logical_accounts::CHAT_SCOPE,
+            )
         }
     } else {
         // 响应缓存：非流式请求尝试缓存命中。
@@ -3436,6 +3441,7 @@ pub(crate) async fn handle_chat_completions(
         // `max_tokens` 低于可见正文下限时不做续写，否则每一轮都只能再拿一个
         // 正文碎片，拼成 `****` 这种残渣，并把 completion_tokens 花成
         // N × max_tokens。
+        let winner_receipt = cont_bridge.as_ref().and_then(|b| b.native_winner_receipt());
         let budget_allows_visible =
             crate::bridge::output_budget_allows_visible_text(chat_req.declared_output_budget());
         let response = match (
@@ -3687,7 +3693,11 @@ pub(crate) async fn handle_chat_completions(
                     );
                 }
             }
-            resp
+            crate::bridge::logical_accounts::hold_response(
+                resp,
+                winner_receipt,
+                crate::bridge::logical_accounts::CHAT_SCOPE,
+            )
         }
     }
 }

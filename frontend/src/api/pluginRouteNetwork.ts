@@ -64,7 +64,7 @@ type NetworkAccount = {
 };
 export type NetworkChannel = {
   channel_id: string; name: string; mode: 'ordinary' | 'single_key' | 'upstream_managed';
-  revision: number; accounts: NetworkAccount[];
+  revision: number; accounts: NetworkAccount[]; use_account_order?: boolean;
 };
 type NetworkCandidate = {
   public_model: string; model_id: string; account_id: string; plugin_id: string;
@@ -75,7 +75,7 @@ type NetworkCandidate = {
   eligible: boolean; reason: string;
 };
 export type RouteNetwork = {
-  route_version: number; runner_ready: boolean; channels: NetworkChannel[];
+  route_version: number; runner_ready: boolean; channels: NetworkChannel[]; supports_account_order?: boolean;
   models: Array<{ public_model: string; candidates: NetworkCandidate[] }>;
 };
 
@@ -99,6 +99,7 @@ export function readNetwork(value: unknown): RouteNetwork {
   const row = object(value);
   const network = object(row?.network ?? value);
   if (!network || typeof network.route_version !== 'number' || typeof network.runner_ready !== 'boolean' ||
+      (network.supports_account_order !== undefined && typeof network.supports_account_order !== 'boolean') ||
       !Array.isArray(network.channels) || !Array.isArray(network.models)) {
     throw new Error('Invalid route network');
   }
@@ -106,8 +107,10 @@ export function readNetwork(value: unknown): RouteNetwork {
     const channel = object(item);
     if (!channel || typeof channel.channel_id !== 'string' || typeof channel.name !== 'string' ||
         typeof channel.mode !== 'string' || typeof channel.revision !== 'number' ||
+        (network.supports_account_order === true && typeof channel.use_account_order !== 'boolean') ||
         !Array.isArray(channel.accounts)) throw new Error('Invalid route channel');
     return {
+      ...(network.supports_account_order === true ? {use_account_order: channel.use_account_order as boolean} : {}),
       channel_id: channel.channel_id, name: channel.name,
       mode: channel.mode as NetworkChannel['mode'], revision: channel.revision,
       accounts: channel.accounts.map(entry => {
@@ -146,6 +149,7 @@ export function readNetwork(value: unknown): RouteNetwork {
     };
   });
   return {
+    ...(network.supports_account_order === true ? {supports_account_order:true} : {}),
     route_version: network.route_version,
     runner_ready: network.runner_ready,
     channels,
@@ -157,9 +161,9 @@ export type AccountLine = {
   account_id: string; role: 'primary' | 'backup'; priority: number; weight: number; available: boolean;
 };
 
-export type DraftRoute = { name: string; mode: NetworkChannel['mode']; accounts: AccountLine[]; expected_revision: number; expected_route_version: number };
+export type DraftRoute = { use_account_order?: boolean; name: string; mode: NetworkChannel['mode']; accounts: AccountLine[]; expected_revision: number; expected_route_version: number };
 type ImpactCandidate = Pick<NetworkCandidate,'account_id'|'model_id'|'eligible'|'role'|'reason'|'channel_name'>;
-type ModelImpact = { alias: string; before: number; after: number; lost: boolean; candidates: ImpactCandidate[] };
+type ModelImpact = { alias: string; before: number; after: number; lost: boolean; candidates: ImpactCandidate[]; beforeCandidates?: ImpactCandidate[] };
 export type RouteImpact = { token: string; changes: ModelImpact[] };
 
 // The gateway folds only ASCII case; Å and å are distinct public aliases.
@@ -172,7 +176,7 @@ function nonnegative(n: unknown): n is number {
 }
 
 // This response authorizes a *subsequent confirmation*, never a write on its own.
-type RouteVersion = { expected_revision: number; expected_route_version: number };
+type RouteVersion = { use_account_order?: boolean; expected_revision: number; expected_route_version: number };
 export type RollbackDraft = RouteVersion & {target_revision: number};
 export type RollbackImpact = RouteImpact & { forced: Array<{account_id:string; reason:string}> };
 export function readImpact(data: unknown, id: string, draft: RouteVersion): RouteImpact {
@@ -199,6 +203,7 @@ function parseImpact(data: unknown, id: string, draft: RouteVersion, kind: 'draf
   const r = object(object(data)?.impact);
   if (!r || r.kind !== kind || r.scope !== 'plugin_routes_only' || r.channel_id !== id ||
       r.base_channel_revision !== draft.expected_revision || r.base_route_version !== draft.expected_route_version ||
+      (draft.use_account_order !== undefined && r.use_account_order !== draft.use_account_order) ||
       typeof r.impact_token !== 'string' || !/^[a-f0-9]{64}$/.test(r.impact_token) || !Array.isArray(r.changed_models))
     throw new Error('Invalid route impact');
   const seen = new Set<string>();
@@ -209,7 +214,7 @@ function parseImpact(data: unknown, id: string, draft: RouteVersion, kind: 'draf
         m.lost_last_eligible_plugin_route !== (m.before_eligible_count > 0 && m.after_eligible_count === 0) ||
         !Array.isArray(m.candidates)) throw new Error('Invalid route impact model');
     seen.add(asciiLower(m.public_model));
-    const candidates: ImpactCandidate[] = m.candidates.map(raw => {
+    const decodeCandidates = (items: unknown[]): ImpactCandidate[] => items.map(raw => {
       const c = object(raw);
       if (!c || typeof c.public_model !== 'string' || asciiLower(c.public_model) !== asciiLower(String(m.public_model)) ||
           typeof c.account_id !== 'string' || typeof c.model_id !== 'string' || typeof c.eligible !== 'boolean' ||
@@ -218,8 +223,17 @@ function parseImpact(data: unknown, id: string, draft: RouteVersion, kind: 'draf
         throw new Error('Invalid route impact candidate');
       return { account_id:c.account_id, model_id:c.model_id, eligible:c.eligible, role:c.role, reason:c.reason, channel_name:c.channel_name };
     });
+    const candidates = decodeCandidates(m.candidates);
+    let beforeCandidates: ImpactCandidate[] | undefined;
+    if (draft.use_account_order !== undefined) {
+      if (!Array.isArray(m.before_candidates)) throw new Error('Missing prior account order');
+      beforeCandidates = decodeCandidates(m.before_candidates);
+      if (beforeCandidates.filter(c => c.eligible).length !== m.before_eligible_count ||
+          [...beforeCandidates, ...candidates].some(c => !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(c.account_id)))
+        throw new Error('Invalid account order evidence');
+    }
     if (candidates.filter(c => c.eligible).length !== m.after_eligible_count) throw new Error('Inconsistent route impact');
-    return {alias:m.public_model, before:m.before_eligible_count, after:m.after_eligible_count, lost:m.lost_last_eligible_plugin_route as boolean, candidates};
+    return {alias:m.public_model, before:m.before_eligible_count, after:m.after_eligible_count, lost:m.lost_last_eligible_plugin_route as boolean, candidates, ...(beforeCandidates ? {beforeCandidates} : {})};
   });
   return { token:r.impact_token, changes };
 }

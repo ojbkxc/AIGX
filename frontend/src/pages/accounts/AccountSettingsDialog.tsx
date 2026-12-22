@@ -4,6 +4,7 @@ import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import { credentialView, displayName, formatDateTime, sourceLabel } from './mappers';
 import type { Account } from './types';
+import AccountRpmPolicy from './AccountRpmPolicy';
 import AccountUsageDetail from './AccountUsageDetail';
 import './accounts.css';
 
@@ -28,6 +29,7 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
   const [group, setGroup] = useState('');
   const labels = ['概览','凭据','查询','提供商'] as const;
   const [pane, setPane] = useState(0);
+  const [rpmSaving, setRpmSaving] = useState(false);
   const tabRefs = useRef<Array<HTMLButtonElement|null>>([]);
   const id = useId();
   const [discard, setDiscard] = useState(false);
@@ -46,15 +48,15 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
       onClose={() => dirty ? setDiscard(true) : onClose()}
       title={`${t('账号设置')} · ${displayName(account)}`}
       size="md"
-      disabledClose={pending}
+      disabledClose={pending || rpmSaving}
       footer={
         <>
           {discard && dirty ? <>
             <span role="status">{t('未保存')}</span>
             <Button variant="ghost" onClick={() => setDiscard(false)}>{t('继续编辑')}</Button>
             <Button variant="outline" onClick={onClose}>{t('放弃修改')}</Button>
-          </> : <Button variant="ghost" onClick={() => dirty ? setDiscard(true) : onClose()} disabled={pending}>{t('关闭')}</Button>}
-          <Button loading={pending} disabled={!dirty || pending} onClick={() => onSaveMeta(account, label, group)}>
+          </> : <Button variant="ghost" onClick={() => dirty ? setDiscard(true) : onClose()} disabled={pending || rpmSaving}>{t('关闭')}</Button>}
+          <Button loading={pending} disabled={!dirty || pending || rpmSaving} onClick={() => onSaveMeta(account, label, group)}>
             {t('保存账号信息')}
           </Button>
         </>
@@ -62,7 +64,7 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
     >
       <div className="pa-settings">
         <div role="tablist" aria-label={t('账号设置')} className="pa-login-actions">
-          {labels.map((item,index) => <button type="button" role="tab" key={item}
+          {labels.map((item,index) => <button type="button" role="tab" key={item} disabled={rpmSaving}
             id={id+'-tab-'+index} aria-controls={id+'-panel-'+index} aria-selected={pane===index}
             ref={element=>{tabRefs.current[index]=element;}} tabIndex={pane===index?0:-1}
             className={'btn btn-sm '+(pane===index?'btn-primary':'btn-ghost')} onClick={()=>setPane(index)}
@@ -137,6 +139,12 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
             ? <a className="pa-link" href={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</a>
             : t('未关联')}</dd></div>
         </dl>
+
+        <p>{account.pre_enroll_account_id
+          ? <a className="pa-link" href={`/routing?${new URLSearchParams({tab:'plugins',account:account.pre_enroll_account_id})}`}>{t('前往插件路由配置本渠道的账号顺序')}</a>
+          : t('此账号未关联模型目录，不能用于渠道派发顺序。')}</p>
+        {pane===3 && <AccountRpmPolicy key={JSON.stringify([account.id,account.revision,account.generation,account.tenant_id])}
+          account={account} disabled={pending || dirty} onSaving={setRpmSaving} />}
 
         <div className="pa-login-actions">
           {!account.pre_enroll_account_id && account.status !== 'revoked' && account.login_session?.phase !== 'pending' && (

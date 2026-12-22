@@ -307,19 +307,43 @@ impl PluginTransport for UnavailablePluginTransport {
 /// Isolated loopback HTTP transport. The request body is the pinned binding
 /// plus normalized conversation; no account credential is ever sent here.
 pub(crate) struct HttpPluginTransport {
+    #[cfg(feature = "sqlite-kv")]
+    store: std::sync::Arc<crate::storage::FileStore>,
     base_url: String,
     client: reqwest::Client,
     timeout: Duration,
 }
 
 impl HttpPluginTransport {
-    pub(crate) fn new(base_url: impl Into<String>, client: reqwest::Client) -> Self {
+    pub(crate) fn new(
+        base_url: impl Into<String>,
+        client: reqwest::Client,
+        #[cfg(feature = "sqlite-kv")] store: std::sync::Arc<crate::storage::FileStore>,
+    ) -> Self {
         Self {
+            #[cfg(feature = "sqlite-kv")]
+            store,
             base_url: base_url.into().trim_end_matches('/').to_string(),
             client,
             timeout: super::stream_idle_deadline()
                 .max(Duration::from_secs(30))
                 .min(Duration::from_secs(300)),
+        }
+    }
+
+    #[cfg(feature = "sqlite-kv")]
+    async fn check_external_policy(&self, route: &str) -> Result<(), PluginTransportError> {
+        let store = self.store.clone();
+        let route = route.to_owned();
+        match tokio::task::spawn_blocking(move || {
+            crate::plugin_package::provider_accounts::rpm::enabled(&store, &route)
+        })
+        .await
+        {
+            Ok(Ok(false)) => Ok(()),
+            _ => Err(PluginTransportError::unavailable(
+                "external executor cannot attest provider account admission",
+            )),
         }
     }
 
@@ -393,6 +417,8 @@ impl PluginTransport for HttpPluginTransport {
     }
 
     async fn chat(&self, call: &PluginChatCall) -> Result<PluginChatResult, PluginTransportError> {
+        #[cfg(feature = "sqlite-kv")]
+        self.check_external_policy(&call.binding.account_id).await?;
         let response = self
             .post("/chat", &serde_json::to_value(call).unwrap_or(Value::Null))
             .await?;
@@ -415,6 +441,8 @@ impl PluginTransport for HttpPluginTransport {
         &self,
         call: &PluginChatCall,
     ) -> Result<PluginEventStream, PluginTransportError> {
+        #[cfg(feature = "sqlite-kv")]
+        self.check_external_policy(&call.binding.account_id).await?;
         let response = self
             .post("/chat", &serde_json::to_value(call).unwrap_or(Value::Null))
             .await?;
@@ -625,6 +653,7 @@ fn map_tool_call_delta(call: PluginToolCallDelta) -> ToolCallDelta {
 }
 
 pub(crate) struct PluginBridge {
+    receipt: super::logical_accounts::Receipt,
     transport: std::sync::Arc<dyn PluginTransport>,
     binding: PluginRouteBinding,
 }
@@ -634,7 +663,11 @@ impl PluginBridge {
         transport: std::sync::Arc<dyn PluginTransport>,
         binding: PluginRouteBinding,
     ) -> Self {
-        Self { transport, binding }
+        Self {
+            transport,
+            binding,
+            receipt: Default::default(),
+        }
     }
 
     fn call(
@@ -704,6 +737,9 @@ impl PluginBridge {
 
 #[async_trait]
 impl Bridge for PluginBridge {
+    fn native_winner_receipt(&self) -> Option<super::logical_accounts::Receipt> {
+        Some(self.receipt.clone())
+    }
     fn name(&self) -> &'static str {
         "plugin"
     }
@@ -715,8 +751,8 @@ impl Bridge for PluginBridge {
     ) -> Result<ChatResponse, BridgeError> {
         let call = self.call(req, ctx, &self.binding.model_id, false);
         let result = self
-            .transport
-            .chat(&call)
+            .receipt
+            .scope(self.transport.chat(&call))
             .await
             .map_err(PluginTransportError::into_bridge_error)?;
         Ok(self.response_from_result(result))
@@ -729,8 +765,8 @@ impl Bridge for PluginBridge {
     ) -> Result<ChatChunkStream, BridgeError> {
         let call = self.call(req, ctx, &self.binding.model_id, true);
         let events = self
-            .transport
-            .chat_stream(&call)
+            .receipt
+            .scope(self.transport.chat_stream(&call))
             .await
             .map_err(PluginTransportError::into_bridge_error)?;
         let default_id = format!("plugin-{}", self.binding.account_id);

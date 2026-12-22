@@ -565,6 +565,7 @@ fn configure_channel(
     registry.configure_channel(
         channel_id.to_string(),
         RouteChannelInput {
+            use_account_order: None,
             expected_revision,
             expected_route_version: None,
             expected_impact_token: None,
@@ -606,6 +607,93 @@ fn shared_approval(registry: &Registry<'_>, id: &str, revision: u16) -> Catalog 
         }),
     )
     .unwrap()
+}
+
+#[test]
+fn explicit_account_order_only_reorders_eligible_ties_and_requires_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let mut accounts = vec![enroll(&store), enroll(&store), enroll(&store)];
+    accounts.sort_by(|a, b| a.id.cmp(&b.id));
+    let registry = Registry::with_runtime(&store, true).unwrap();
+    for a in &accounts {
+        stage(&registry, &a.id, 0, &["shared"]);
+        shared_approval(&registry, &a.id, 1);
+    }
+    let members: Vec<_> = accounts
+        .iter()
+        .rev()
+        .map(|a| {
+            route_account(
+                &a.id,
+                if a.id == accounts[2].id {
+                    PluginRouteRole::Backup
+                } else {
+                    PluginRouteRole::Primary
+                },
+                1,
+                1,
+                true,
+            )
+        })
+        .collect();
+    configure_channel(
+        &registry,
+        "ordered",
+        0,
+        PluginRouteMode::Ordinary,
+        members.clone(),
+    )
+    .unwrap();
+    for a in &accounts {
+        validate_catalog(&registry, &a.id, 2);
+        change(&registry, &a.id, 2, "publish", json!({})).unwrap();
+    }
+    let ids = || {
+        registry
+            .published_bindings_for("shared-public")
+            .unwrap()
+            .into_iter()
+            .map(|b| b.account_id)
+            .collect::<Vec<_>>()
+    };
+    let original: Vec<_> = accounts.iter().map(|a| a.id.clone()).collect();
+    assert_eq!(ids(), original);
+    let apply = |enabled: bool, confirm: bool| {
+        let network = registry.route_network().unwrap();
+        let draft = |token| RouteChannelInput {
+            expected_revision: network.channels[0].revision,
+            expected_route_version: Some(network.route_version),
+            expected_impact_token: token,
+            name: "Route ordered".into(),
+            mode: PluginRouteMode::Ordinary,
+            accounts: members.clone(),
+            use_account_order: Some(enabled),
+        };
+        let preview = registry
+            .preview_channel("ordered".into(), draft(None))
+            .unwrap();
+        let token = confirm.then(|| preview["impact_token"].as_str().unwrap().to_owned());
+        registry.configure_channel("ordered".into(), draft(token), ACTOR.into())
+    };
+    assert!(apply(true, false).is_err());
+    apply(true, true).unwrap();
+    let mut expected = original.clone();
+    expected.swap(0, 1);
+    assert_eq!(ids(), expected);
+    assert_eq!(
+        registry
+            .route_dispatch_plan(Some("shared-public"))
+            .unwrap()
+            .candidates
+            .into_iter()
+            .map(|c| c.account_id)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert!(apply(false, false).is_err());
+    apply(false, true).unwrap();
+    assert_eq!(ids(), original);
 }
 
 #[test]

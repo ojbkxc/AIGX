@@ -110,3 +110,45 @@ describe('plugin routing candidate aliases', () => {
     expect(chips[1].textContent).toContain('不可用');
   });
 });
+
+it('exposes ordering only with backend support and only PUTs the explicitly reviewed order', async () => {
+  const { fireEvent, waitFor } = await import('@testing-library/react');
+  const b='00000000-0000-4000-8000-000000000002';
+  const ids=[accountId,b];
+  let writes=0, previews=0;
+  const row=(id:string) => ({account_id:id,role:'primary',priority:0,weight:1,available:true,account_status:'active',reason:null});
+  const net=(enabled:boolean,order:string[])=>({supports_account_order:true,route_version:3,runner_ready:true,
+    channels:[{channel_id:'channel-a',name:'Channel A',mode:'ordinary',revision:2,use_account_order:enabled,accounts:order.map(row)}],models:[]});
+  const fetch=vi.fn(async (url:unknown,init?:RequestInit) => {
+    if (url==='/api/plugins/route-network') return ok({network:net(false,ids)});
+    if (url==='/api/plugins/accounts/pre-enrollments') return ok({accounts:[]});
+    const body=JSON.parse(String(init?.body));
+    expect(body.use_account_order).toBe(true);
+    expect(body.accounts.map((entry:{account_id:string})=>entry.account_id)).toEqual([b,accountId]);
+    expect(body.expected_revision).toBe(2); expect(body.expected_route_version).toBe(3);
+    if(url==='/api/plugins/route-channels/channel-a/preview'){
+      previews++;
+      return ok({impact:{kind:'draft_impact',scope:'plugin_routes_only',channel_id:'channel-a',base_channel_revision:2,
+        base_route_version:3,use_account_order:true,impact_token:'a'.repeat(64),changed_models:[{public_model:'public-alias',
+          before_eligible_count:2,after_eligible_count:2,lost_last_eligible_plugin_route:false,
+          before_candidates:ids.map(account_id=>candidate({account_id})),candidates:[b,accountId].map(account_id=>candidate({account_id}))}]}});
+    }
+    if(url==='/api/plugins/route-channels/channel-a' && init?.method==='PUT'){
+      writes++;expect(body.expected_impact_token).toBe('a'.repeat(64));return ok({network:net(true,[b,accountId])});
+    }
+    throw Error('unexpected');
+  });
+  vi.stubGlobal('fetch',fetch);
+  render(<MemoryRouter><PluginRouting model="" onModel={()=>{}}/></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button',{name:'编辑该渠道'}));
+  const toggle=screen.getByRole('checkbox',{name:'使用本渠道的账号顺序'}) as HTMLInputElement;
+  expect(toggle.checked).toBe(false);
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getAllByRole('button',{name:'下移'})[0]);
+  fireEvent.submit(toggle.closest('form')!);
+  expect(await screen.findByText('保存后：可用候选顺序')).toBeTruthy();
+  expect(previews).toBe(1);expect(writes).toBe(0);
+  fireEvent.click(screen.getByRole('button',{name:'确认并保存草稿'}));
+  await waitFor(()=>expect(screen.getByText('路由渠道已保存。')).toBeTruthy());
+  expect(writes).toBe(1);
+});

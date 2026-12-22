@@ -5,7 +5,8 @@
  * 与既有 `pages/PluginProviderAccounts.tsx` 调用的是同一组后端接口；这里只把
  * 请求 / 错误归一（带 status 与 blockers）提取出来，供账号页各组件共用。
  */
-import { readUsageSnapshot, type SavedUsageSnapshot } from './safeUsageReadings';
+import { readLocalBodyPhases } from './localBodyPhases';
+import { readUsageSnapshot } from './safeUsageReadings';
 import { authHeaders, handleUnauthorized } from '../../api/auth-session';
 import { listPluginInstalls, listPluginSources } from '../../api/pluginCenter';
 import { isSourceEvidence, listPluginSourceLocks, sameEvidence, type PluginSourceMatch } from '../../api/pluginPreview';
@@ -53,6 +54,36 @@ async function call(signal: AbortSignal, path: string, body?: object, method?: s
   const data = object(envelope?.data);
   if (envelope?.success !== true || !data) throw new Error('Invalid provider account response');
   return data;
+}
+
+/** Administrative usage jobs use the same scoped envelope, with retries controlled by the operator. */
+export async function usageJobRequest(signal: AbortSignal, jobId: string, action: 'start' | 'read' | 'cancel',
+  accounts: readonly { id: string; revision: number; generation: number }[]) {
+  if (!UUID.test(jobId)) throw new Error('Invalid usage job ID');
+  const base = ACCOUNT_PATH + '/usage-jobs';
+  const data = action === 'start'
+    ? await call(signal, base, { idempotency_key: jobId, accounts })
+    : action === 'cancel' ? await call(signal, base + '/' + jobId + '/cancel', {})
+      : await call(signal, base + '/' + jobId);
+  return data.job;
+}
+
+/** Query or explicitly replace the native per-account conversation attempt limit. */
+export async function accountRpmPolicy(signal: AbortSignal, id: string, change?: {
+  expected_account_revision: number; expected_policy_revision: number; max_rpm: number;
+}): Promise<{ policy_revision:number; max_rpm:number; storage_supports_enable:boolean }> {
+  if (!UUID.test(id) || (change && (!Number.isSafeInteger(change.expected_account_revision) || change.expected_account_revision < 1 ||
+    !Number.isSafeInteger(change.expected_policy_revision) || change.expected_policy_revision < 0 ||
+    !Number.isInteger(change.max_rpm) || change.max_rpm < 0 || change.max_rpm > 600))) throw new Error('Invalid RPM policy request');
+  const p=await call(signal, ACCOUNT_PATH+'/'+id+'/rpm-policy', change, change?'PUT':'GET');
+  if (p.scope!=='native_plugin_conversation_attempts' || p.window_ms!==60000 ||
+    p.external_executor_when_enabled!=='blocked' || p.waiting_supported!==false ||
+    typeof p.policy_revision!=='number' || !Number.isSafeInteger(p.policy_revision) || p.policy_revision<0 ||
+    typeof p.max_rpm!=='number' || !Number.isInteger(p.max_rpm) || p.max_rpm<0 || p.max_rpm>600 ||
+    typeof p.storage_supports_enable!=='boolean' || (change && (p.max_rpm!==change.max_rpm || p.policy_revision<=change.expected_policy_revision))) {
+    throw new Error('Invalid RPM policy receipt');
+  }
+  return {policy_revision:p.policy_revision,max_rpm:p.max_rpm,storage_supports_enable:p.storage_supports_enable};
 }
 
 export async function listProviderAccounts(signal: AbortSignal): Promise<{ accounts: unknown[] }> {
@@ -232,13 +263,14 @@ export async function getProviderAccount(
 }
 
 /** Reads only AIGX's saved account record; never invokes the provider usage runner. */
-export async function getSavedAccountUsage(signal:AbortSignal, expected:Pick<Account,'id'|'provider'|'tenant_id'|'generation'>):Promise<SavedUsageSnapshot|null> {
+export async function getAccountDetailReadings(signal:AbortSignal, expected:Pick<Account,'id'|'provider'|'tenant_id'|'generation'>) {
   const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(expected.id)}`);
   if (!isAccount(data.account) || data.account.id !== expected.id || data.account.provider !== expected.provider
-      || data.account.tenant_id !== expected.tenant_id || data.account.generation !== expected.generation) return null;
-  return readUsageSnapshot(data.usage_snapshot, expected.generation);
+      || data.account.tenant_id !== expected.tenant_id || data.account.generation !== expected.generation) {
+    return { usage:null, bodyPhases:[] };
+  }
+  return { usage:readUsageSnapshot(data.usage_snapshot, expected.generation), bodyPhases:readLocalBodyPhases(data) };
 }
-
 /** 设置/清空管理员备注名与自定义分组（PATCH /:id；空串与 null 等价于清空）。 */
 export async function updateAccountMeta(
   signal: AbortSignal,

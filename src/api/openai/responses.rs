@@ -514,6 +514,7 @@ pub(crate) async fn handle_responses(
     // 仅「Responses → Chat 降级转换」链路可续写：原生 Responses 透传是字节流
     // （无 ChatFormat / ChatChunk），判据无从下手 —— 与上游 `forward_chat`
     // 的「同协议原生转发不自动拼接续写」同口径。
+    let mut winner_receipt = None;
     let mut cont_bridge: Option<Arc<dyn crate::bridge::Bridge>> = None;
     let mut cont_req: Option<Arc<ChatFormat>> = None;
     // 响应前断线的日志兜底（499，AIGX 统一口径；与 AttemptStartGuard 同码同文案）。
@@ -716,6 +717,7 @@ pub(crate) async fn handle_responses(
                             Some(api_key.id.as_str()),
                         );
                 }
+                winner_receipt = used_bridge.native_winner_receipt();
                 result_opt = Some(r);
                 used_channel_id = cid;
                 used_upstream = Some(upstream);
@@ -1015,7 +1017,11 @@ pub(crate) async fn handle_responses(
             // 对客户端回显请求的对外模型名（A2A `rewrite_response_model`
             // 同口径）：上游清单的实际大小写只在内部路由/日志使用
             json["model"] = Value::String(model.clone());
-            Json(json).into_response()
+            crate::bridge::logical_accounts::hold_response(
+                Json(json).into_response(),
+                winner_receipt,
+                "openai_responses_native_winner_body",
+            )
         }
         ResponsesAttempt::Passthrough(ResponsesPassthrough::Stream(byte_stream)) => {
             // 流式：请求已成功打到上游并在出流，请求计数就此锁定
@@ -1114,7 +1120,11 @@ pub(crate) async fn handle_responses(
                 axum::http::HeaderValue::from_static("text/event-stream"),
             );
             crate::sse::mark_unbuffered(response.headers_mut());
-            response
+            crate::bridge::logical_accounts::hold_response(
+                response,
+                winner_receipt,
+                "openai_responses_native_winner_body",
+            )
         }
         // 降级路径（Responses → Chat）：非流式。计费口径与 chat 非流式一致：
         // usage 归一口径复用 UsageStats::billing_tokens（缓存分量进 prompt）。
@@ -1248,7 +1258,11 @@ pub(crate) async fn handle_responses(
                 response.usage.completion_tokens,
             );
 
-            Json(json).into_response()
+            crate::bridge::logical_accounts::hold_response(
+                Json(json).into_response(),
+                winner_receipt,
+                "openai_responses_native_winner_body",
+            )
         }
         // 降级路径（Responses → Chat）：流式。把 Chat chunk 流翻成 Responses
         // SSE 事件，计费仍走 ResponsesStreamGuard（usage 从 chunk 的权威
@@ -1503,7 +1517,11 @@ pub(crate) async fn handle_responses(
                 axum::http::HeaderValue::from_static("text/event-stream"),
             );
             crate::sse::mark_unbuffered(response.headers_mut());
-            response
+            crate::bridge::logical_accounts::hold_response(
+                response,
+                winner_receipt,
+                "openai_responses_native_winner_body",
+            )
         }
     }
 }

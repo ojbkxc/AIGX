@@ -754,6 +754,18 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::provider_accounts::create_options),
         )
         .route(
+            "/api/plugins/provider-accounts/usage-jobs",
+            post(api::admin::plugin_catalog::provider_accounts::usage_jobs::start),
+        )
+        .route(
+            "/api/plugins/provider-accounts/usage-jobs/:id",
+            get(api::admin::plugin_catalog::provider_accounts::usage_jobs::status),
+        )
+        .route(
+            "/api/plugins/provider-accounts/usage-jobs/:id/cancel",
+            post(api::admin::plugin_catalog::provider_accounts::usage_jobs::cancel),
+        )
+        .route(
             "/api/plugins/provider-accounts/usage",
             get(api::admin::plugin_catalog::provider_accounts::usage),
         )
@@ -789,6 +801,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/provider-accounts/:id/usage",
             get(api::admin::plugin_catalog::provider_accounts::account_usage),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/rpm-policy",
+            get(api::admin::plugin_catalog::provider_accounts::rpm_policy)
+                .put(api::admin::plugin_catalog::provider_accounts::rpm_policy),
         )
         .route(
             "/api/plugins/provider-accounts/:id/renew",

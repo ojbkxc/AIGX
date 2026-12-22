@@ -26,6 +26,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Notify;
 
+/// A plugin/driver may carry a legacy null proxy marker, but its JSON cannot
+/// grant egress authority. Do not silently issue a default-route request
+/// when a caller explicitly requested a different route.
+fn has_untrusted_egress_override(params: &Value) -> bool {
+    const RESERVED: [&str; 5] = [
+        "proxy",
+        "proxy_ref",
+        "proxyRef",
+        "egress_profile",
+        "egressProfile",
+    ];
+    RESERVED
+        .iter()
+        .any(|key| params.get(*key).is_some_and(|value| !value.is_null()))
+}
+
 pub mod assembly;
 pub mod auth;
 pub mod catalog_store;

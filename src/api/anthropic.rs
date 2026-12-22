@@ -961,6 +961,7 @@ pub async fn handle_messages(
         let mut stream_opt = None;
         // auto-continue：留住成功轮的桥与请求，续写轮复用同一渠道
         // （与 chat.rs 流式路径的 cont_bridge/cont_req 同口径）。
+        let mut winner_receipt = None;
         let mut cont_bridge: Option<std::sync::Arc<dyn crate::bridge::Bridge>> = None;
         let mut cont_req: Option<std::sync::Arc<ChatFormat>> = None;
         let mut used_channel_id: Option<String> = None;
@@ -1367,6 +1368,7 @@ pub async fn handle_messages(
                         });
                     }
                     stream_opt = Some(s);
+                    winner_receipt = bridge.native_winner_receipt();
                     cont_bridge = Some(bridge.clone());
                     // 续写轮按上游真名再发：共享基座的 model 可能仍是入口名，
                     // 仅在续写开启时按需生成覆盖副本（一次，非逐候选）。
@@ -2210,13 +2212,18 @@ pub async fn handle_messages(
                     "below-visible-minimum".parse().unwrap(),
                 );
             }
-            resp
+            crate::bridge::logical_accounts::hold_response(
+                resp,
+                winner_receipt,
+                "anthropic_messages_native_winner_body",
+            )
         }
     } else {
         // B06：failover 循环——依次尝试候选渠道，仅对上游可重试错误切换
         let mut response_opt = None;
         // auto-continue：留住成功轮的桥与请求，续写轮复用同一渠道
         // （与 chat.rs 非流式路径的 cont_bridge/cont_req 同口径）。
+        let mut winner_receipt = None;
         let mut cont_bridge: Option<std::sync::Arc<dyn crate::bridge::Bridge>> = None;
         let mut cont_req: Option<std::sync::Arc<ChatFormat>> = None;
         let mut used_channel_id: Option<String> = None;
@@ -2587,6 +2594,7 @@ pub async fn handle_messages(
                         });
                     }
                     response_opt = Some(resp);
+                    winner_receipt = bridge.native_winner_receipt();
                     cont_bridge = Some(bridge.clone());
                     // 续写轮按上游真名再发：共享基座的 model 可能仍是入口名，
                     // 仅在续写开启时按需生成覆盖副本（一次，非逐候选）。
@@ -3106,7 +3114,11 @@ pub async fn handle_messages(
                     "reasoning-budget-exhausted".parse().unwrap(),
                 );
             }
-            resp
+            crate::bridge::logical_accounts::hold_response(
+                resp,
+                winner_receipt,
+                "anthropic_messages_native_winner_body",
+            )
         }
     }
 }

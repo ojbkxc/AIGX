@@ -562,6 +562,7 @@ export default function PluginAccountsPage() {
           <p>{t('上游供应商账号绑定到已安装插件，凭据只以加密引用保存在服务端，不会返回浏览器、日志或路由快照。')}</p>
         </div>
         <div className="pa-toolbar-actions">
+          <a className="pa-link" href="/routing?tab=plugins">{t('按渠道配置派发顺序')}</a>
           <a className="pa-link" href="/channels/checkins">{t('签到中心')}</a>
           <a className="pa-link" href="/scheduled-tasks">{t('定时任务与执行记录')}</a>
           <Button variant="outline" size="sm" disabled={pending || selectedUsageBusy || state.kind === 'loading' || usage.kind === 'loading'}

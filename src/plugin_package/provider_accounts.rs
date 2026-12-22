@@ -9,6 +9,7 @@
 //! or disabled account. Without an installed runner adapter the admin API
 //! reports an explicit `runner_unavailable` blocker instead of pretending to log in.
 
+pub(crate) mod rpm;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -776,6 +777,10 @@ impl AccountView {
         self.generation
     }
 
+    pub(crate) fn usage_revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(crate) fn catalog_credential_fence(&self) -> Option<CatalogCredentialFence> {
         Some(CatalogCredentialFence {
             pre_enrollment_id: self.pre_enroll_account_id.clone()?,
@@ -997,6 +1002,36 @@ fn view_for_pre_enrollment(
     let account = matches.next().ok_or(Refusal::NotFound)?;
     anyhow::ensure!(matches.next().is_none(), Refusal::Corrupt);
     Ok(AccountView::from_book(book, account, now_ms))
+}
+
+/// Fence job claims and receipt publication against the same sealed account
+/// book transaction. Pass only public AccountView projections to the caller.
+pub(crate) fn usage_job_transaction<T, R, F>(
+    store: &FileStore,
+    key: &str,
+    f: F,
+) -> anyhow::Result<R>
+where
+    T: serde::de::DeserializeOwned + Serialize + 'static,
+    R: Send + 'static,
+    F: FnOnce(Option<T>, Vec<AccountView>) -> anyhow::Result<(T, R)> + Send + 'static,
+{
+    let (send, recv) = std::sync::mpsc::sync_channel(1);
+    store.mutate_local_with_read_dependency::<T, Book, _>(key, KEY, move |previous, book| {
+        let book = book.unwrap_or_else(Book::new);
+        book.validate()?;
+        let now = runtime_now_ms();
+        let views = book
+            .accounts
+            .iter()
+            .map(|account| AccountView::from_book(&book, account, now))
+            .collect();
+        let (next, reply) = f(previous, views)?;
+        send.send(reply)
+            .map_err(|_| anyhow::anyhow!("job transaction interrupted"))?;
+        Ok((next, Vec::new()))
+    })?;
+    Ok(recv.recv()?)
 }
 
 pub(crate) struct ProviderAccounts<'a> {

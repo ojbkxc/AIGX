@@ -34,6 +34,9 @@ impl Book {
             );
         }
         Ok(RouteChannel {
+            use_account_order: input
+                .use_account_order
+                .unwrap_or_else(|| existing.is_some_and(|old| old.use_account_order)),
             channel_id: id.into(),
             name: input.name.clone(),
             mode: input.mode,
@@ -64,7 +67,10 @@ impl Book {
 
 // Customer alias lookups are case-insensitive; another spelling of the same
 // alias must count when deciding whether the last plugin route would be lost.
-fn by_alias(network: RouteNetworkView) -> BTreeMap<String, Vec<RouteNetworkCandidateView>> {
+fn by_alias(
+    book: &Book,
+    network: RouteNetworkView,
+) -> BTreeMap<String, Vec<RouteNetworkCandidateView>> {
     let mut entries: BTreeMap<String, Vec<_>> = BTreeMap::new();
     for model in network.models {
         entries
@@ -73,7 +79,7 @@ fn by_alias(network: RouteNetworkView) -> BTreeMap<String, Vec<RouteNetworkCandi
             .extend(model.candidates);
     }
     for candidates in entries.values_mut() {
-        candidates.sort_by(compare_network_candidates);
+        order_network(book, candidates);
     }
     entries
 }
@@ -100,13 +106,15 @@ impl Registry<'_> {
         rollback_from: Option<u64>,
     ) -> anyhow::Result<serde_json::Value> {
         let proposed = book.proposed_route_channel(&id, &input)?;
+        let use_account_order = proposed.use_account_order;
         let token = book.review_token(&proposed, self.runtime_ready, rollback_from)?;
-        let mut before = by_alias(route_network_from_book(book, self.runtime_ready));
+        let mut before = by_alias(book, route_network_from_book(book, self.runtime_ready));
         let mut draft = book.clone();
         draft.routes.channels.insert(id.clone(), proposed);
         // Keep the snapshot's actual global version. There is no newly saved version.
         let mut changes = Vec::new();
-        for (alias, after) in by_alias(route_network_from_book(&draft, self.runtime_ready)) {
+        for (alias, after) in by_alias(&draft, route_network_from_book(&draft, self.runtime_ready))
+        {
             let prior = before.remove(&alias).unwrap_or_default();
             if prior == after {
                 continue;
@@ -118,12 +126,14 @@ impl Registry<'_> {
                 "before_eligible_count": before_eligible,
                 "after_eligible_count": after_eligible,
                 "lost_last_eligible_plugin_route": before_eligible > 0 && after_eligible == 0,
+                "before_candidates": prior,
                 "candidates": after,
             }));
         }
         Ok(json!({
             "kind": "draft_impact",
             "scope": "plugin_routes_only",
+            "use_account_order": use_account_order,
             "channel_id": id,
             "base_channel_revision": input.expected_revision,
             "base_route_version": book.routes.version,

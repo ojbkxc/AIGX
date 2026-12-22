@@ -29,6 +29,7 @@ pub mod openai;
 /// the runtime plugin bridge is not compiled (e.g., JSON FileStore builds).
 pub(crate) const PLUGIN_ROUTE_CHANNEL_PREFIX: &str = "plugin-route:";
 
+pub mod logical_accounts;
 /// 插件路由桥：精确绑定账号/模型/插件版本/路由版本的注入式传输。
 #[cfg(feature = "sqlite-kv")]
 pub mod plugin;
@@ -1388,6 +1389,9 @@ pub enum ImageEditFormPart {
 #[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait Bridge: Send + Sync + 'static {
+    fn native_winner_receipt(&self) -> Option<logical_accounts::Receipt> {
+        None
+    }
     /// 人类可读的 Bridge 名称，用于日志和指标
     #[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
     fn name(&self) -> &'static str;

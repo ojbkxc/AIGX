@@ -4295,3 +4295,77 @@ fn plugin_bound_create_uses_installed_evidence_with_empty_source_lock_kv() {
         is_input,
     );
 }
+
+#[test]
+fn account_rpm_uses_one_shared_rolling_budget_and_fences_the_actual_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = open(dir.path());
+    let second = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = accounts(&first, dir.path());
+    let route = Uuid::new_v4().to_string();
+    let a = registry
+        .create(
+            CreateInput {
+                tenant_id: Some("tenant-a".into()),
+                channel_id: "channel-a".into(),
+                provider: "provider-a".into(),
+                source_lock: lock(),
+                pre_enroll_account_id: Some(route.clone()),
+            },
+            ACTOR.into(),
+            1_000,
+        )
+        .unwrap();
+    let session = begin(&registry, "tenant-a", &a.id, 1, 1_100);
+    let material = normalized_material(
+        &a.id,
+        "provider-a",
+        json!({"accessToken":"fixture-only"}),
+        json!({}),
+    );
+    let active = complete(
+        &registry,
+        "tenant-a",
+        &a.id,
+        &session.id,
+        &material,
+        None,
+        1_200,
+    )
+    .unwrap();
+    let context = crate::plugin_runtime::transport::RouteAccountContext {
+        tenant_id: "tenant-a".into(),
+        account_id: a.id.clone(),
+        account_generation: active.generation(),
+        package_digest: lock().archive_sha256().to_owned(),
+        source_lock: Some(source_lock_evidence(&lock())),
+    };
+    assert!(!rpm::enabled(&first, &route).unwrap());
+    assert!(registry
+        .rpm_policy(&a.id, Some((active.revision, 0, 1)), ACTOR.into())
+        .is_ok());
+    assert!(registry
+        .rpm_policy(&a.id, Some((active.revision, 0, 2)), ACTOR.into())
+        .is_err());
+    let mut wrong = context.clone();
+    wrong.account_generation += 1;
+    assert!(rpm::admit(&first, &route, &wrong).is_err());
+    let start = Barrier::new(2);
+    let reserve = |db: &FileStore| {
+        start.wait();
+        rpm::admit(db, &route, &context).is_ok()
+    };
+    let (l, r) = thread::scope(|s| {
+        let l = s.spawn(|| reserve(&first));
+        let r = reserve(&second);
+        (l.join().unwrap(), r)
+    });
+    assert_ne!(l, r);
+    drop(second);
+    let reopened = FileStore::open(dir.path().to_owned()).unwrap();
+    assert!(rpm::admit(&reopened, &route, &context).is_err());
+    registry
+        .rpm_policy(&a.id, Some((active.revision, 1, 0)), ACTOR.into())
+        .unwrap();
+    assert!(!rpm::enabled(&reopened, &route).unwrap());
+}

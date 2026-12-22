@@ -85,6 +85,7 @@ pub const PROVIDER_CHECKIN_READONLY_METHODS: &[&str] = &[METHOD_CLAIM_STATUS, ME
 
 /// Request-scoped binding for one provider auth/renewal/model-sync call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProviderAuthBinding {
     pub tenant_id: String,
     pub account_id: String,
@@ -181,6 +182,11 @@ fn validate_auth_params(method: &str, params: &Value) -> Result<(), RuntimeFailu
             failure_code::INVALID_REQUEST,
             "provider auth params must be a JSON object or null",
             false,
+        ));
+    }
+    if super::has_untrusted_egress_override(params) {
+        return Err(RuntimeFailure::forbidden(
+            "provider egress override is not supported",
         ));
     }
     if method == METHOD_ADMIN_ACTION {
@@ -939,6 +945,34 @@ mod tests {
             .unwrap();
         registry.activate("demo-provider", "0.1.0", 1).unwrap();
         registry
+    }
+
+    #[tokio::test]
+    async fn explicit_untrusted_egress_never_reaches_provider_runner() {
+        let runner = Arc::new(AuthTestRunner::new(Some(digest())));
+        let registry = registry_with(runner.clone());
+        let lease = registry.acquire("demo-provider").unwrap();
+        for key in ["proxy", "proxyRef", "egress_profile"] {
+            let mut params = json!({"method": "browser", "payload": {}});
+            params[key] = json!("fixture-private-setting");
+            let error = invoke_provider_auth(
+                &lease,
+                ProviderAuthCall::new(
+                    binding("0.1.0", Some(digest())),
+                    METHOD_LOGIN_START,
+                    params,
+                    Duration::from_secs(1),
+                ),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.code, failure_code::FORBIDDEN);
+            assert!(!error.message.contains("fixture-private-setting"));
+        }
+        assert!(runner.seen.lock().unwrap().is_empty());
+        let mut raw = serde_json::to_value(binding("0.1.0", None)).unwrap();
+        raw["egress_profile"] = json!("fixture");
+        assert!(serde_json::from_value::<ProviderAuthBinding>(raw).is_err());
     }
 
     #[tokio::test]

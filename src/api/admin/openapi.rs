@@ -259,6 +259,25 @@ fn plugin_provider_account_action_op(summary: &str) -> Value {
     endpoint
 }
 
+fn plugin_provider_account_rpm_policy_op() -> Value {
+    let mut endpoint = op_body(
+        "插件",
+        "按账号与策略双版本修改本地插件会话尝试次数上限；启用时拒绝外部执行器，不排队",
+        "0 disables; enabling requires SQLite. Accepted native attempts consume a sliding 60-second window.",
+    );
+    endpoint["parameters"] = json!([path_param("id")]);
+    endpoint["requestBody"]["content"]["application/json"]["schema"] = json!({
+        "type": "object", "additionalProperties": false,
+        "required": ["expected_account_revision","expected_policy_revision","max_rpm"],
+        "properties": {
+            "expected_account_revision": {"type":"integer","minimum":0},
+            "expected_policy_revision": {"type":"integer","minimum":0},
+            "max_rpm": {"type":"integer","minimum":0,"maximum":600}
+        }
+    });
+    endpoint
+}
+
 fn plugin_provider_account_update_op() -> Value {
     let mut endpoint = op_body(
         "插件",
@@ -1631,12 +1650,25 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/provider-accounts/create-options": {
             "get": op("插件", "列出已安装的 provider 插件（来源固定证据由安装记录派生并与本地 KV 锁去重合并、同源预登记与现有账号数），供添加账号向导选择")
         },
+        "/api/plugins/provider-accounts/usage-jobs": {
+            "post": op_body("插件", "仅对选定的同租户账号执行用量查询；最多 32 个、同幂等键不重复执行", "idempotency_key: UUID, accounts: [{id, revision, generation}]")
+        },
+        "/api/plugins/provider-accounts/usage-jobs/{id}": {
+            "get": op_params("插件", "读取管理员自己的查询进度与有界回执；不查询上游", &[path_param("id")])
+        },
+        "/api/plugins/provider-accounts/usage-jobs/{id}/cancel": {
+            "post": op_params("插件", "停止后续查询；进行中的请求不保证已取消", &[path_param("id")])
+        },
         "/api/plugins/provider-accounts/usage": {
             "get": op("插件", "查询全部上游账号的余额/用量；通过已就绪的 provider 运行时调用 `usage.query`，未支持或无运行器时明确返回 supported=false（不返回假 0）")
         },
         "/api/plugins/provider-accounts/{id}": {
             "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")]),
             "patch": plugin_provider_account_update_op()
+        },
+        "/api/plugins/provider-accounts/{id}/rpm-policy": {
+            "get": op_params("插件", "读取关联账号的 RPM 限制、策略版本和存储启用能力，不调用上游", &[path_param("id")]),
+            "put": plugin_provider_account_rpm_policy_op()
         },
         "/api/plugins/provider-accounts/reorder": {
             "post": op_body("插件", "按完整账号 id 排列整队显示顺序（queue 必须是当前全部账号 id 的排列）", "queue: [account_id, ...]")
@@ -2386,8 +2418,15 @@ mod tests {
         );
         add("/api/plugins/provider-accounts", &["get", "post"]);
         add("/api/plugins/provider-accounts/create-options", &["get"]);
+        add("/api/plugins/provider-accounts/usage-jobs", &["post"]);
+        add("/api/plugins/provider-accounts/usage-jobs/{id}", &["get"]);
+        add(
+            "/api/plugins/provider-accounts/usage-jobs/{id}/cancel",
+            &["post"],
+        );
         add("/api/plugins/provider-accounts/usage", &["get"]);
         add("/api/plugins/provider-accounts/{id}", &["get", "patch"]);
+        add("/api/plugins/provider-accounts/{id}/rpm-policy", &["get", "put"]);
         add("/api/plugins/provider-accounts/reorder", &["post"]);
         add("/api/plugins/provider-accounts/batch", &["post"]);
         add("/api/plugins/provider-accounts/{id}/login", &["post"]);

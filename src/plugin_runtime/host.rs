@@ -1968,6 +1968,15 @@ impl ProviderHost {
 impl HostBridge for ProviderHost {
     async fn call(&self, request: HostCallRequest) -> Result<Value, HostFailure> {
         self.check_method_capability(&request.method)?;
+        if super::has_untrusted_egress_override(&request.params)
+            && (request.method == "http.open"
+                || request.method == "resource.fetch_public"
+                || request.method.starts_with("codearts."))
+        {
+            return Err(HostFailure::forbidden(
+                "provider egress override is not supported",
+            ));
+        }
         let invocation = HostState::invocation_id(&request);
         match request.method.as_str() {
             "clock.now" => Ok(json!(crate::clock::now_ms())),
@@ -3613,6 +3622,25 @@ mod tests {
         let empty = |_name: &str| String::new();
         assert!(legacy_credentials_from("raccoon", &empty).is_err());
         assert!(legacy_credentials_from("loomy", &env).is_err());
+    }
+
+    #[tokio::test]
+    async fn explicit_egress_override_fails_before_url_or_network() {
+        let host = ProviderHost::new(host_policy("workbuddy", &["http.v1"], &[]));
+        // No URL: an accepted request would fail URL validation, never touch a network.
+        for (params, expected) in [
+            (json!({"proxy": "private-fixture"}), "forbidden"),
+            (json!({"egressProfile": {"id": "fixture"}}), "forbidden"),
+            (json!({"proxy": null}), "bad_params"),
+            (json!({}), "bad_params"),
+        ] {
+            let error = host
+                .call(HostCallRequest::new("http.open", params))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, expected);
+            assert!(!error.message.contains("fixture"));
+        }
     }
 
     #[tokio::test]

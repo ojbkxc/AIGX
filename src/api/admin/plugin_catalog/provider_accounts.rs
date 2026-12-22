@@ -1,6 +1,8 @@
 //! Admin-only provider account lifecycle bound to plugin supply channels or
 //! directly to installed provider plugins. Credentials and login context stay
 //! server-side; responses never include them.
+pub(crate) mod usage_jobs;
+
 use axum::{
     extract::{Path, Request, State},
     http::{HeaderMap, StatusCode},
@@ -557,7 +559,27 @@ pub(crate) async fn get(
                         && account.credential_present()
                         && receipt.generation == account.generation()
                 });
-            Ok(serde_json::json!({"account": account, "usage_snapshot": receipt}))
+            let body_count = |scope| {
+                crate::bridge::logical_accounts::count(
+                    account.tenant_id(),
+                    account.id(),
+                    account.generation(),
+                    scope,
+                )
+            };
+            let chat_scope = crate::bridge::logical_accounts::CHAT_SCOPE;
+            let responses_scope = "openai_responses_native_winner_body";
+            let messages_scope = "anthropic_messages_native_winner_body";
+            Ok(
+                serde_json::json!({"account": account, "usage_snapshot": receipt,
+                    "local_native_chat_winner_bodies": {"scope": chat_scope,
+                        "local_instance_only": true, "count": body_count(chat_scope)},
+                    "local_native_responses_winner_bodies": {"scope": responses_scope,
+                        "local_instance_only": true, "count": body_count(responses_scope)},
+                    "local_native_messages_winner_bodies": {"scope": messages_scope,
+                        "local_instance_only": true, "count": body_count(messages_scope)}
+                }),
+            )
         })
         .await
     }
@@ -1107,6 +1129,43 @@ pub(crate) async fn step(
     #[cfg(not(feature = "sqlite-kv"))]
     {
         let _ = (actor, id, session_id);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn rpm_policy(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Input {
+            expected_account_revision: u64,
+            expected_policy_revision: u64,
+            max_rpm: u16,
+        }
+        let update = if request.method() == axum::http::Method::PUT {
+            let i: Input = read_json(request, 2048).await?;
+            Some((
+                i.expected_account_revision,
+                i.expected_policy_revision,
+                i.max_rpm,
+            ))
+        } else {
+            None
+        };
+        run(state, move |accounts| {
+            accounts.rpm_policy(&id, update, actor)
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id);
         Err(unavailable())
     }
 }

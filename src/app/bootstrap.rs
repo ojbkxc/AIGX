@@ -699,6 +699,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                         std::sync::Arc::new(crate::bridge::plugin::HttpPluginTransport::new(
                             url,
                             http_client.as_ref().clone(),
+                            store.clone(),
                         ))
                     }
                     _ => {

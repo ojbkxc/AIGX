@@ -20,3 +20,22 @@ describe('route impact confirmation receipt', () => {
       expect(() => readImpact({impact:{...receipt,changed_models}},'test',draft)).toThrow();
   });
 });
+
+it('requires exact order acknowledgement and both ordered, eligible pre-enrollment lists', () => {
+  const a = '00000000-0000-4000-8000-000000000001';
+  const b = '00000000-0000-4000-8000-000000000002';
+  const candidate = (id:string) => ({public_model:'Alias', model_id:'up', account_id:id,
+    role:'primary', eligible:true, reason:'eligible', channel_name:'plugin'});
+  const changed = {...change,public_model:'Alias',before_eligible_count:2,after_eligible_count:2,
+    lost_last_eligible_plugin_route:false,before_candidates:[candidate(a),candidate(b)], candidates:[candidate(b),candidate(a)]};
+  const input = {...draft,use_account_order:true};
+  const exact = {...receipt,use_account_order:true,changed_models:[changed]};
+  const view = readImpact({impact:exact},'test',input).changes[0];
+  expect(view.beforeCandidates?.map(c => c.account_id)).toEqual([a,b]);
+  expect(view.candidates.map(c => c.account_id)).toEqual([b,a]);
+  for (const mismatch of [{use_account_order:false},{use_account_order:undefined},
+    {changed_models:[{...changed,before_candidates:[]}]},
+    {changed_models:[{...changed,before_candidates:[candidate('bad'),candidate(a)]}]}]) {
+    expect(() => readImpact({impact:{...exact,...mismatch}},'test',input)).toThrow();
+  }
+});

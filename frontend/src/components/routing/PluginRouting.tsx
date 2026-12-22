@@ -9,12 +9,12 @@ import RouteHistory from './PluginRouteHistory';
 import RouteImpactModels from './PluginRouteImpactModels';
 import './PluginRouting.css';
 
-type Editor = { id: string; name: string; revision: number; mode: NetworkChannel['mode']; accounts: AccountLine[] };
+type Editor = { useAccountOrder: boolean; id: string; name: string; revision: number; mode: NetworkChannel['mode']; accounts: AccountLine[] };
 const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const fresh = (): Editor => ({ id: '', name: '', revision: 0, mode: 'ordinary', accounts: [] });
+const fresh = (): Editor => ({ useAccountOrder: false, id: '', name: '', revision: 0, mode: 'ordinary', accounts: [] });
 const line = (account_id: string): AccountLine => ({ account_id, role: 'primary', priority: 0, weight: 1, available: true });
 function fromChannel(c: NetworkChannel): Editor {
-  return { id: c.channel_id, name: c.name, revision: c.revision, mode: c.mode, accounts: c.accounts.map(({account_id,role,priority,weight,available}) => ({account_id,role,priority,weight,available})) };
+  return { useAccountOrder: c.use_account_order === true, id: c.channel_id, name: c.name, revision: c.revision, mode: c.mode, accounts: c.accounts.map(({account_id,role,priority,weight,available}) => ({account_id,role,priority,weight,available})) };
 }
 
 export default function PluginRouting({model, onModel, advanced}: {model: string; onModel: (value: string) => void; advanced?: AdvancedAdapter}) {
@@ -85,7 +85,7 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
     if (!editor || !network || op.current || review || conflict || !editor.accounts.length) return;
     const ac = new AbortController(); op.current = ac;
     const {id,name,mode,accounts,revision} = editor;
-    const body = {name:name.trim(), mode, accounts, expected_revision:revision, expected_route_version:network.route_version};
+    const body = {...(network.supports_account_order ? {use_account_order:editor.useAccountOrder} : {}),name:name.trim(), mode, accounts, expected_revision:revision, expected_route_version:network.route_version};
     setBusy(true); setNotice('');
     try {
       const data = await request(ac.signal, '/api/plugins/route-channels/' + encodeURIComponent(id) + '/preview', body);
@@ -104,7 +104,13 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
     try {
       const data = await request(ac.signal, '/api/plugins/route-channels/' + encodeURIComponent(review.id),
         {...review.body, expected_impact_token:review.impact.token}, 'PUT');
-      if (!ac.signal.aborted) { setNetwork(readNetwork(data)); edit(null); setNotice('路由渠道已保存。'); }
+      if (!ac.signal.aborted) {
+        const saved = readNetwork(data);
+        if (review.body.use_account_order !== undefined &&
+            saved.channels.find(channel => channel.channel_id === review.id)?.use_account_order !== review.body.use_account_order)
+          throw new Error('Unconfirmed account order policy');
+        setNetwork(saved); edit(null); setNotice('路由渠道已保存。');
+      }
     } catch (e) {
       if (!ac.signal.aborted) {
         const stale = object(e)?.status === 409;
@@ -167,7 +173,21 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
           <label>{t('渠道名称')}<input required maxLength={128} value={editor.name} onChange={e => setEditor({...editor,name:e.target.value})}/></label>
           <label>{t('路由模式')}<select value={editor.mode} onChange={e => setEditor({...editor,mode:e.target.value as Editor['mode']})}>
             {Object.entries(MODE_TEXT).map(([key,text]) => <option key={key} value={key}>{t(text)}</option>)}</select></label>
-          {editor.accounts.map(a => <fieldset key={a.account_id}><legend>{labels.get(a.account_id) || a.account_id}</legend>
+          {network.supports_account_order && <div>
+            <label><input type="checkbox" checked={editor.useAccountOrder} onChange={event => setEditor({...editor,useAccountOrder:event.target.checked})}/>{t('使用本渠道的账号顺序')}</label>
+            <p>{t('默认关闭。只在本渠道中模型、来源、主备、优先级和权重均相同的候选间调整顺序。其他候选位置不变。')}</p>
+          </div>}
+          {editor.accounts.map((a,index) => <fieldset key={a.account_id}><legend>{labels.get(a.account_id) || a.account_id}</legend>
+            {network.supports_account_order && editor.useAccountOrder && <div>
+              <code>{a.account_id}</code>{' '}
+              {([-1,1] as const).map(delta => <Button type="button" size="sm" variant="outline" key={delta}
+                disabled={index + delta < 0 || index + delta >= editor.accounts.length}
+                onClick={() => {
+                  const reordered = [...editor.accounts];
+                  [reordered[index],reordered[index+delta]] = [reordered[index+delta],reordered[index]];
+                  setEditor({...editor,accounts:reordered});
+                }}>{delta < 0 ? t('上移') : t('下移')}</Button>)}
+            </div>}
             <label>{t('角色')}<select value={a.role} onChange={e => patch(a.account_id,{role:e.target.value as AccountLine['role']})}><option value="primary">{t('主')}</option><option value="backup">{t('备')}</option></select></label>
             <label>{t('优先级')}<input type="number" required min={-1000000} max={1000000} value={a.priority} onChange={e => patch(a.account_id,{priority:Number(e.target.value)})}/></label>
             <label>{t('权重')}<input type="number" required min={1} max={1000} value={a.weight} onChange={e => patch(a.account_id,{weight:Number(e.target.value)})}/></label>
@@ -184,6 +204,8 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
         {conflict && <Button type="button" size="sm" onClick={() => {edit(null); opened.current=''; setNetwork(null); setReload(x => x + 1);}}>{t('放弃草稿并重新读取')}</Button>}
         {review && <section className="pr-review" aria-label={t('草稿影响')}>
           <h4 ref={reviewTitle} tabIndex={-1}>{t('草稿影响')}</h4><p>{t('仅比较插件路由，不影响原生渠道。尚未保存。')}</p>
+          {review.body.use_account_order !== undefined && <p>{review.body.use_account_order
+            ? t('保存后启用本渠道的账号顺序。') : t('保存后不使用本渠道的账号顺序。')}</p>}
           <RouteImpactModels impact={review.impact} labels={labels}/>
           <div className="pr-actions"><Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setReview(null)}>{t('返回修改')}</Button>
           <Button type="button" size="sm" disabled={busy} onClick={() => void confirm()}>{t('确认并保存草稿')}</Button></div>

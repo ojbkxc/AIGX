@@ -2,8 +2,8 @@ import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/reac
 import {afterEach,expect,it,vi} from 'vitest';
 import type {Account} from './types';
 import AccountUsageDetail from './AccountUsageDetail';
-import {getSavedAccountUsage,querySingleAccountUsage} from './api';
-vi.mock('./api',()=>({getSavedAccountUsage:vi.fn().mockResolvedValue(null),querySingleAccountUsage:vi.fn()}));
+import {getAccountDetailReadings,querySingleAccountUsage} from './api';
+vi.mock('./api',()=>({getAccountDetailReadings:vi.fn().mockResolvedValue({usage:null,bodyPhases:[]}),querySingleAccountUsage:vi.fn()}));
 afterEach(()=>{cleanup();vi.resetAllMocks();});
 const account={id:'self',provider:'p'} as Account;
 it('does not query on open; a foreign receipt cannot display its balance',async()=>{
@@ -25,7 +25,7 @@ it('aborts outstanding reads on close',async()=>{
 });
 
 it('shows dated local zero without upstream fetch; manual request replaces old display',async()=>{
-  vi.mocked(getSavedAccountUsage).mockResolvedValue({generation:1,started_at_ms:1000,checked_at_ms:2000,supported:true,balance:0,unit:null,reason:null});
+  vi.mocked(getAccountDetailReadings).mockResolvedValue({usage:{generation:1,started_at_ms:1000,checked_at_ms:2000,supported:true,balance:0,unit:null,reason:null},bodyPhases:[]});
   vi.mocked(querySingleAccountUsage).mockResolvedValue({account_id:'self',provider:'p',supported:true,usage:{balance:3}});
   const {container}=render(<AccountUsageDetail account={{...account,generation:1}} disabled={false}/>);
   await screen.findByText(/余额: 0/);
@@ -34,4 +34,18 @@ it('shows dated local zero without upstream fetch; manual request replaces old d
   fireEvent.click(screen.getByRole('button'));
   await screen.findByText(/余额: 3/);
   expect(screen.queryByText(/余额: 0/)).toBeNull();
+});
+
+it('shows only local protocol phases, refreshes through read-only detail and does not query an upstream balance',async()=>{
+  vi.mocked(getAccountDetailReadings).mockResolvedValueOnce({usage:null,bodyPhases:[{protocol:'OpenAI Responses',count:0},{protocol:'Anthropic Messages',count:2}]})
+    .mockResolvedValueOnce({usage:null,bodyPhases:[]});
+  render(<AccountUsageDetail account={account} disabled={false}/>);
+  const group=await screen.findByRole('region',{name:'本实例原生响应体阶段'});
+  expect(group.querySelectorAll('dd')).toHaveLength(2);
+  expect([...group.querySelectorAll('dd')].map(el=>el.textContent)).toEqual(['0','2']);
+  expect(group.textContent).not.toContain('OpenAI Chat Completions');
+  fireEvent.click(screen.getByRole('button',{name:'刷新本实例读数'}));
+  await waitFor(()=>expect(screen.queryByRole('region',{name:'本实例原生响应体阶段'})).toBeNull());
+  expect(getAccountDetailReadings).toHaveBeenCalledTimes(2);
+  expect(querySingleAccountUsage).not.toHaveBeenCalled();
 });

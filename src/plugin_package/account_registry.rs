@@ -143,6 +143,8 @@ pub(crate) struct ValidationInput {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RouteChannelInput {
+    #[serde(default)]
+    pub(crate) use_account_order: Option<bool>,
     pub(crate) expected_revision: u64,
     pub(crate) expected_route_version: Option<u64>,
     pub(crate) expected_impact_token: Option<String>,
@@ -164,6 +166,8 @@ pub(crate) struct RouteChannelAccount {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RouteChannel {
+    #[serde(default, skip_serializing_if = "is_false")]
+    use_account_order: bool,
     channel_id: String,
     name: String,
     mode: PluginRouteMode,
@@ -206,6 +210,7 @@ pub(crate) struct RouteNetworkChannelAccountView {
 
 #[derive(Serialize)]
 pub(crate) struct RouteNetworkChannelView {
+    use_account_order: bool,
     channel_id: String,
     name: String,
     mode: &'static str,
@@ -241,6 +246,7 @@ pub(crate) struct RouteNetworkModelView {
 
 #[derive(Serialize)]
 pub(crate) struct RouteNetworkView {
+    supports_account_order: bool,
     route_version: u64,
     runner_ready: bool,
     channels: Vec<RouteNetworkChannelView>,
@@ -1254,6 +1260,97 @@ fn compare_bindings(a: &PluginRouteBinding, b: &PluginRouteBinding) -> std::cmp:
         .then_with(|| a.account_id.cmp(&b.account_id))
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+type CandidateScope<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str, i64, u32);
+
+/// Permute fixed slots only inside identical authority classes. A conditional
+/// pairwise comparator for opt-in channels would not be transitive.
+fn order_ties<T>(
+    book: &Book,
+    rows: &mut [T],
+    scope: impl for<'a> Fn(&'a T) -> Option<CandidateScope<'a>>,
+) {
+    if rows.len() < 2 || !book.routes.channels.values().any(|ch| ch.use_account_order) {
+        return;
+    }
+    // Build once per snapshot, not once per eligible alias/model row.
+    let sources: HashMap<&str, usize> = book
+        .accounts
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let source = book.accounts[..i]
+                .iter()
+                .position(|other| other.source_lock == a.source_lock)
+                .unwrap_or(i);
+            (a.id.as_str(), source)
+        })
+        .collect();
+    let mut ranks = HashMap::new();
+    for ch in book
+        .routes
+        .channels
+        .values()
+        .filter(|c| c.use_account_order)
+    {
+        for (rank, member) in ch.accounts.iter().enumerate().filter(|(_, m)| m.available) {
+            ranks.insert((ch.channel_id.as_str(), member.account_id.as_str()), rank);
+        }
+    }
+    let mut groups = BTreeMap::new();
+    for (slot, row) in rows.iter().enumerate() {
+        let Some((id, channel, alias, model, role, priority, weight)) = scope(row) else {
+            continue;
+        };
+        let Some(&rank) = ranks.get(&(channel, id)) else {
+            continue;
+        };
+        let Some(&source) = sources.get(id) else {
+            continue;
+        };
+        groups
+            .entry((channel, alias, model, role, priority, weight, source))
+            .or_insert_with(Vec::new)
+            .push((slot, rank));
+    }
+    let mut dest: Vec<usize> = (0..rows.len()).collect();
+    for (_, mut entries) in groups {
+        let slots: Vec<_> = entries.iter().map(|&(slot, _)| slot).collect();
+        entries.sort_by_key(|&(_, rank)| rank);
+        for ((from, _), to) in entries.into_iter().zip(slots) {
+            dest[from] = to;
+        }
+    }
+    for i in 0..rows.len() {
+        while dest[i] != i {
+            let to = dest[i];
+            rows.swap(i, to);
+            dest.swap(i, to);
+        }
+    }
+}
+
+fn order_network(book: &Book, candidates: &mut [RouteNetworkCandidateView]) {
+    candidates.sort_by(compare_network_candidates);
+    order_ties(book, candidates, |c| {
+        if !c.eligible {
+            return None;
+        }
+        Some((
+            &c.account_id,
+            c.channel_id.as_deref()?,
+            &c.public_model,
+            &c.model_id,
+            c.role?,
+            c.priority?,
+            c.weight?,
+        ))
+    });
+}
+
 fn compare_network_candidates(
     a: &RouteNetworkCandidateView,
     b: &RouteNetworkCandidateView,
@@ -1373,6 +1470,7 @@ fn route_network_from_book(book: &Book, runtime_ready: bool) -> RouteNetworkView
             })
             .collect();
         channels.push(RouteNetworkChannelView {
+            use_account_order: channel.use_account_order,
             channel_id: channel.channel_id.clone(),
             name: channel.name.clone(),
             mode: channel.mode.as_str(),
@@ -1402,7 +1500,7 @@ fn route_network_from_book(book: &Book, runtime_ready: bool) -> RouteNetworkView
     let models = models_map
         .into_iter()
         .map(|(public_model, mut candidates)| {
-            candidates.sort_by(compare_network_candidates);
+            order_network(book, &mut candidates);
             RouteNetworkModelView {
                 public_model,
                 candidates,
@@ -1410,6 +1508,7 @@ fn route_network_from_book(book: &Book, runtime_ready: bool) -> RouteNetworkView
         })
         .collect();
     RouteNetworkView {
+        supports_account_order: true,
         route_version: book.routes.version,
         runner_ready: runtime_ready,
         channels,
@@ -2286,6 +2385,14 @@ impl<'a> Registry<'a> {
                         Refusal::Conflict
                     );
                 }
+                let existing = book.routes.channels.get(&channel_id);
+                if channel.use_account_order || existing.is_some_and(|old| old.use_account_order) {
+                    anyhow::ensure!(
+                        input.expected_route_version.is_some()
+                            && input.expected_impact_token.is_some(),
+                        Refusal::Conflict
+                    );
+                }
                 let revision = channel.revision;
                 let account_count = channel.accounts.len() as u64;
                 let old = book.routes.channels.insert(channel_id.clone(), channel);
@@ -2451,6 +2558,7 @@ impl<'a> Registry<'a> {
     pub(crate) fn route_network(&self) -> anyhow::Result<RouteNetworkView> {
         let Some(book) = self.cached_book()? else {
             return Ok(RouteNetworkView {
+                supports_account_order: true,
                 route_version: 0,
                 runner_ready: self.runtime_ready,
                 channels: Vec::new(),
@@ -2556,6 +2664,17 @@ impl<'a> Registry<'a> {
             }
         }
         bindings.sort_by(compare_bindings);
+        order_ties(book, &mut bindings, |b| {
+            Some((
+                &b.account_id,
+                &b.channel_id,
+                &b.public_model,
+                &b.model_id,
+                b.role.as_str(),
+                b.priority,
+                b.weight,
+            ))
+        });
         Ok(bindings)
     }
 

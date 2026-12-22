@@ -58,6 +58,7 @@ pub struct RouteAccountContext {
 /// active, eligible for dispatch and still bound to the route's source lock.
 pub trait RouteAccountResolver: Send + Sync {
     fn resolve_route_account(&self, route_account_id: &str) -> Option<RouteAccountContext>;
+    fn admit_conversation(&self, route: &str, context: &RouteAccountContext) -> anyhow::Result<()>;
 }
 
 /// Pinned-runner transport used when no isolated HTTP upstream is configured.
@@ -91,6 +92,20 @@ impl RuntimePluginTransport {
             return Err(unavailable("plugin route account context is invalid"));
         }
         Ok(context)
+    }
+
+    async fn admit(
+        &self,
+        route: &str,
+        context: &RouteAccountContext,
+    ) -> Result<(), PluginTransportError> {
+        let accounts = self.accounts.clone();
+        let route = route.to_owned();
+        let context = context.clone();
+        tokio::task::spawn_blocking(move || accounts.admit_conversation(&route, &context))
+            .await
+            .map_err(|_| unavailable("provider admission unavailable"))?
+            .map_err(|_| unavailable("provider account admission denied"))
     }
 
     fn acquire_lease(
@@ -324,6 +339,12 @@ impl PluginTransport for RuntimePluginTransport {
         let cancel = CancelHandle::new();
         let _cancel_guard = CancelOnDrop(cancel.clone());
         let request = build_conversation_request(call, &context, timeout, cancel)?;
+        self.admit(&call.binding.account_id, &context).await?;
+        crate::bridge::logical_accounts::admitted(
+            &context.tenant_id,
+            &context.account_id,
+            context.account_generation,
+        );
         let (events_rx, done_rx) = spawn_invocation(lease, request);
         let collect = async move {
             let mut events_rx = events_rx;
@@ -400,6 +421,12 @@ impl PluginTransport for RuntimePluginTransport {
         let timeout = invocation_timeout();
         let cancel = CancelHandle::new();
         let request = build_conversation_request(call, &context, timeout, cancel.clone())?;
+        self.admit(&call.binding.account_id, &context).await?;
+        crate::bridge::logical_accounts::admitted(
+            &context.tenant_id,
+            &context.account_id,
+            context.account_generation,
+        );
         let (events, done) = spawn_invocation(lease, request);
         let state = RuntimeStreamState {
             events,
@@ -1196,6 +1223,13 @@ mod stored_accounts {
     }
 
     impl RouteAccountResolver for StoredRouteAccounts {
+        fn admit_conversation(
+            &self,
+            route: &str,
+            context: &RouteAccountContext,
+        ) -> anyhow::Result<()> {
+            crate::plugin_package::provider_accounts::rpm::admit(&self.store, route, context)
+        }
         fn resolve_route_account(&self, route_account_id: &str) -> Option<RouteAccountContext> {
             self.resolve(route_account_id)
         }
@@ -1346,6 +1380,9 @@ mod tests {
     }
 
     impl RouteAccountResolver for FakeRouteAccounts {
+        fn admit_conversation(&self, _: &str, _: &RouteAccountContext) -> anyhow::Result<()> {
+            Ok(())
+        }
         fn resolve_route_account(&self, route_account_id: &str) -> Option<RouteAccountContext> {
             self.contexts.lock().unwrap().get(route_account_id).cloned()
         }
@@ -1556,6 +1593,25 @@ mod tests {
                 data: b"data: [DONE]\n\n".to_vec(),
             },
         ]
+    }
+
+    #[tokio::test]
+    async fn admission_denial_never_reaches_streaming_or_aggregated_conversation() {
+        struct Denied;
+        impl RouteAccountResolver for Denied {
+            fn resolve_route_account(&self, _: &str) -> Option<RouteAccountContext> {
+                Some(route_context())
+            }
+            fn admit_conversation(&self, _: &str, _: &RouteAccountContext) -> anyhow::Result<()> {
+                anyhow::bail!("fixture full")
+            }
+        }
+        let runner = Arc::new(FakeRunner::new());
+        let transport =
+            RuntimePluginTransport::new(registry_with(runner.clone()), Arc::new(Denied));
+        assert!(transport.chat(&chat_call(false)).await.is_err());
+        assert!(transport.chat_stream(&chat_call(true)).await.is_err());
+        assert!(runner.seen().is_empty());
     }
 
     #[tokio::test]

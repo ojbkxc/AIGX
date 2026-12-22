@@ -92,6 +92,7 @@ impl Registry<'_> {
             .archived_channel(book, id, input.target_revision)?
             .ok_or(Refusal::NotFound)?;
         let mut draft = RouteChannelInput {
+            use_account_order: Some(old.use_account_order),
             expected_revision: current.revision,
             expected_route_version: Some(book.routes.version),
             expected_impact_token: input.expected_impact_token.clone(),
