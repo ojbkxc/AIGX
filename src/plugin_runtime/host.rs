@@ -3374,6 +3374,7 @@ mod tests {
 
     #[tokio::test]
     async fn provider_host_resources_protocol_and_helper_boundaries() {
+        crate::install_rustls_provider_for_tests();
         let host = ProviderHost::new(full_workbuddy_policy());
         let context = host_context("inv-res-1");
 

@@ -293,7 +293,7 @@ mod tests {
                 webhook_secret: SECRET.to_string(),
                 ..Default::default()
             },
-            client: reqwest::Client::new(),
+            client: crate::test_http_client(),
         }
     }
 

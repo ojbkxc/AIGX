@@ -44,10 +44,14 @@ use std::sync::Arc;
 const READ_POOL_SIZE: usize = 4;
 
 /// SQLite 持久化 KV 存储（WAL 单写连接 + 只读连接池）
+///
+/// 字段顺序有意将 `read_pool` 置于 `conn` 之前：Rust 按声明顺序 drop 字段，
+/// 先关闭所有只读连接再关闭可写主连接，SQLite 才能在最后一个连接退出时自动
+/// checkpoint WAL 并清理 `-wal`/`-shm` 伴随文件。
 pub struct SqliteStore {
-    pub(crate) conn: Arc<Mutex<Connection>>,
     read_pool: Arc<Vec<Mutex<Connection>>>,
     read_cursor: Arc<AtomicUsize>,
+    pub(crate) conn: Arc<Mutex<Connection>>,
 }
 
 impl SqliteStore {

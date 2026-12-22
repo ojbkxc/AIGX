@@ -996,7 +996,7 @@ mod tests {
             let _ = stop_rx.await;
         }));
 
-        let client = reqwest::Client::new();
+        let client = crate::test_http_client();
         let body = client
             .get(format!("http://{addr}/ip"))
             .send()
