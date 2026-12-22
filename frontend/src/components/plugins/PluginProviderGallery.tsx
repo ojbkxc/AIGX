@@ -1,7 +1,8 @@
 import { useDeferredValue, useEffect, useMemo, useState } from 'react'
 import FilterDisclosure from '../ui/FilterDisclosure'
 import { useTranslation } from 'react-i18next'
-import { LayoutGrid, List, Package, Search } from 'lucide-react'
+import PluginIcon from './PluginIcon'
+import { LayoutGrid, List, Search } from 'lucide-react'
 
 export type PluginProviderGalleryEcosystem = 'all' | 'a2a' | 'magpie' | 'custom'
 type Tier = 'all' | 'official' | 'recommended' | 'community'
@@ -10,6 +11,11 @@ type InstallFilter = 'all' | 'installed' | 'missing' | 'unknown' | 'updatable'
 export interface PluginProviderGalleryRow {
   /** Stable, source-scoped catalog identity; never substitute a display name. */
   id: string
+  /** Actual package identity. The source-scoped row id and display name are not icon keys. */
+  entryId: string
+  iconPackageId?: string
+  providerIds?: readonly string[]
+  family?: string
   name: string
   description?: string
   versions?: readonly string[]
@@ -251,7 +257,7 @@ export function PluginProviderGallery({
             const title = <span className="break-words text-sm font-medium">{row.name}</span>
             return (
               <li key={row.id} className="flex min-w-0 items-start gap-3 rounded-xl border border-hairline bg-card p-3">
-                <span className="rounded-lg bg-control p-2 text-glass-muted"><Package aria-hidden="true" size={16} /></span>
+                <PluginIcon pluginId={row.iconPackageId ?? row.entryId} providerIds={row.providerIds} label={row.name} family={row.family} size={view === 'cards' ? 32 : 24} />
                 <div className="min-w-0 flex-1">
                   {onSelect ? <button type="button" onClick={() => onSelect(row)} className="max-w-full text-left hover:underline">{title}</button> : title}
                   {row.description && <p className="mt-0.5 break-words text-xs text-glass-muted">{row.description}</p>}

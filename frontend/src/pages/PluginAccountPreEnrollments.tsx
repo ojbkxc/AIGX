@@ -1,3 +1,4 @@
+import PluginIcon from '../components/plugins/PluginIcon';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import PluginDetailLink from '../components/plugins/PluginDetailLink';
@@ -961,6 +962,7 @@ export default function PluginAccountPreEnrollments(): JSX.Element {
           <ul className="plugin-account-rows">
             {requestedAccount !== null && !state.accounts.some(account => account.id === focusedAccount) && <li>{t('未找到指定账号的预登记记录。')}</li>}
             {state.accounts.filter(account => requestedAccount === null || account.id === focusedAccount).map(account => <li key={account.id}>
+              <PluginIcon pluginId={account.source_lock.id} size={24} />
               <div className="plugin-account-summary"><strong>{account.source_lock.id} · {account.source_lock.version}</strong><br /><code>{account.id}</code></div>
               {(origin === null || (requestedAccount === account.id && params.getAll('fromProvider').length === 1 && UUID.test(origin))) &&
                 <a href={`/channels?tab=provider-accounts&catalogAccount=${encodeURIComponent(account.id)}${origin === null ? '' : '&providerAccount=' + encodeURIComponent(origin)}`}>{t('查看关联的账号')}</a>}

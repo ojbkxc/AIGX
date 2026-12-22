@@ -1,3 +1,4 @@
+import PluginIcon from '../components/plugins/PluginIcon';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import PluginDetailLink from '../components/plugins/PluginDetailLink';
@@ -1291,6 +1292,7 @@ export default function PluginProviderAccounts(): JSX.Element {
           <PluginProviderAccountExplorer key={JSON.stringify([focused, catalog, origin])} accounts={visible}>
             {account => (
               <li key={account.id} className="flex flex-wrap items-center gap-2 border-b pb-3">
+                <PluginIcon pluginId={account.source_lock.id} label={account.provider} size={24} />
                 <div className="min-w-0 flex-1 basis-60 break-words">
                   <strong>{account.source_lock.id} · {account.source_lock.version}</strong><br />
                   <span>{account.channel_id} · {account.provider} · {t('租户')} {account.tenant_id}</span><br />

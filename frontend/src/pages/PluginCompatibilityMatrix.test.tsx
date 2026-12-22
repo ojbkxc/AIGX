@@ -53,6 +53,14 @@ describe('PluginCompatibilityMatrix page', () => {
     expect(screen.getByTestId('compat-verdict-magpie-community-pages').textContent).toBe('不适用');
   });
 
+  it('uses the exact package brand without changing compatibility verdicts', () => {
+    renderPage();
+    const row = screen.getByTestId('compat-row-deepseek-web');
+    expect(row.querySelector('summary img')?.getAttribute('src')).toBe('/providers/deepseek.png');
+    expect(row.querySelector('summary img')?.getAttribute('alt')).toBe('');
+    expect(screen.getByTestId('compat-verdict-deepseek-web').textContent).toBe('未验证');
+  });
+
   it('renders release evidence, source-tree rows and catalog sync bounds without promoting them', () => {
     renderPage();
     const workbuddy = screen.getByTestId('compat-row-workbuddy');

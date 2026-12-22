@@ -352,6 +352,7 @@ describe('plugin provider accounts', () => {
     vi.stubGlobal('fetch', fetch);
     const { container } = render(<PluginProviderAccounts />);
     const pendingRow = (await screen.findByText(pendingId)).closest('li')!;
+    expect(pendingRow.querySelector('img')?.getAttribute('src')).toBe('/providers/atomcode.png');
     const activeElement = screen.getByText(activeId).closest('li')!;
     const disabledElement = screen.getByText(disabledId).closest('li')!;
     const revokedElement = screen.getByText(revokedId).closest('li')!;

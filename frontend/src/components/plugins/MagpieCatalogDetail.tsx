@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import type { MagpieCatalog, MagpieCatalogEntry, MagpieCatalogTier } from '../../api/magpieCatalog';
 import { Badge, Button } from '../ui';
+import PluginIcon from './PluginIcon';
 
 const TIER_LABELS: Record<MagpieCatalogTier, string> = {
   official: 'Magpie 官方',
@@ -66,6 +67,7 @@ export default function MagpieCatalogDetail({
   return (
     <div className="space-y-3" aria-label={t('喜鹊插件详情')} data-testid={`magpie-detail-${entry.id}`}>
       <div className="flex flex-wrap items-center gap-2">
+        <PluginIcon pluginId={entry.id} label={entry.label || entry.name} family={entry.kind} size={28} />
         <strong>{entry.label || entry.name}</strong>
         <code>{entry.name}</code>
         {entry.version && <Badge tone="neutral">v{entry.version}</Badge>}

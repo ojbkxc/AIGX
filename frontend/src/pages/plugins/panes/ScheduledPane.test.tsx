@@ -109,6 +109,18 @@ describe('ScheduledPane', () => {
     expect(screen.getByText('早间任务')).toBeTruthy();
   });
 
+  it('uses the plugin id, not the instance id or label, for both marks', async () => {
+    const id = 'agent2api-task-newapi-login-checkin';
+    mocks.listTaskPlugins.mockResolvedValue([plugin({ id, name: 'Check-in' })]);
+    mocks.listTaskJobs.mockResolvedValue([job({ id: 'unrelated-id', name: 'Gemini', pluginId: id })]);
+    renderPane();
+    const pluginRow = (await within(screen.getByRole('region', { name: '任务插件' })).findByText('Check-in')).closest('li')!;
+    const instanceRow = (await screen.findByText('Gemini')).closest('li')!;
+    for (const row of [pluginRow, instanceRow]) {
+      expect(row.querySelector('img')?.getAttribute('src')).toBe('/providers/newapi.png');
+    }
+  });
+
   it('applies the shared query keyword', async () => {
     mocks.listTaskPlugins.mockResolvedValue([plugin({ id: 'signin', name: '每日签到' })]);
     mocks.listTaskJobs.mockResolvedValue([

@@ -82,6 +82,21 @@ describe('CollectorsPane', () => {
     expect(screen.getByText('不可用：无采集运行接口')).toBeTruthy();
   });
 
+  it('uses the collector identity for its mark without implying that it can run', async () => {
+    mocks.listPluginSources.mockResolvedValue([source('official', [
+      { id: 'agent2api-collector-gemini-cli', name: 'CLI usage', category: 'local_collector', versions: [] },
+      { id: 'my-collector', name: 'Gemini', category: 'local_collector', versions: [] },
+    ])]);
+    mocks.listPluginInstalls.mockResolvedValue([]);
+    renderPane();
+    const known = (await screen.findByText('CLI usage')).closest('li')!;
+    expect(known.querySelector('img')?.getAttribute('src')).toBe('/providers/gemini-cli.svg');
+    const other = screen.getByText('Gemini').closest('li')!;
+    expect(other.querySelector('img')).toBeNull();
+    expect(other.querySelector('.aigx-plugin-icon svg')).not.toBeNull();
+    expect((within(known).getByRole('button', { name: '运行采集' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('filters by install state and keyword', async () => {
     mocks.listPluginSources.mockResolvedValue([
       source('official', [

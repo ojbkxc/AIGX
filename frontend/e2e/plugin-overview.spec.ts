@@ -110,11 +110,16 @@ test('shows one real status with actionable next steps and never shows approved 
 
   const install = page.getByTestId('overview-install-atomcode');
   await expect(install).toBeVisible();
+  await expect(install.locator('.aigx-plugin-icon img')).toHaveAttribute('src', '/providers/atomcode.png');
   await expect(page.getByTestId('overview-install-state-atomcode')).toHaveText('已批准安装 · 未启用');
   await expect(install.getByText('待批准启用')).toBeVisible();
   await expect(install.getByText('已启用', { exact: true })).toHaveCount(0);
 
   const enabled = page.getByTestId('overview-install-deepseek-web');
+  const deepseekIcon = enabled.locator('.aigx-plugin-icon img');
+  await expect(deepseekIcon).toHaveAttribute('src', '/providers/deepseek.png');
+  await deepseekIcon.scrollIntoViewIfNeeded();
+  await expect.poll(() => deepseekIcon.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
   await expect(page.getByTestId('overview-install-state-deepseek-web'))
     .toHaveText('已批准启用 · 运行器未就绪（不参与路由）');
   await expect(enabled.getByText('已启用', { exact: true })).toHaveCount(0);

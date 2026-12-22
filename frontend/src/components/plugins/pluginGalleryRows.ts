@@ -137,7 +137,7 @@ export function magpieCatalogRows(catalog: MagpieCatalog, language?: string): Ga
     return {
       id: JSON.stringify(['magpie', sourceId, entry.id]),
       sourceId,
-      entryId: entry.id,
+      entryId: entry.id, iconPackageId: entry.name, providerIds: entry.providers, family: 'provider',
       name: entry.label || entry.name,
       description: summary || undefined,
       versions,
@@ -182,7 +182,7 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
         const versions = [...new Set(releases.flatMap(release => release ? [release.version] : []))];
         rows.push({
           id: JSON.stringify(['a2a', source.id, entry.id]), sourceId: source.id, entryId: entry.id,
-          name: entry.name, searchTerms: [entry.id, ...versions], versions, ecosystem: 'a2a', sourceName: source.id, tier,
+          family: entry.family, name: entry.name, searchTerms: [entry.id, ...versions], versions, ecosystem: 'a2a', sourceName: source.id, tier,
           ...(tier === 'official' && source.url === OFFICIAL ? {trust: 'verified'} : {}),
           version: versions.length === 1 ? versions[0] : undefined,
           installed: exactInstalled(installs, entry.id, source.id, releases),
@@ -196,7 +196,7 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
         if (!accepts(entry.category)) continue;
         rows.push({
           id: JSON.stringify(['custom', source.id, entry.id]), sourceId: source.id, entryId: entry.id,
-          name: entry.name ?? entry.id, versions: entry.releases.map(r => r.version), searchTerms: [entry.id, ...entry.releases.map(r => r.version)], ecosystem:'custom', sourceName: source.id,
+          family: entry.category, name: entry.name ?? entry.id, versions: entry.releases.map(r => r.version), searchTerms: [entry.id, ...entry.releases.map(r => r.version)], ecosystem:'custom', sourceName: source.id,
           version: entry.releases.length === 1 ? entry.releases[0].version : undefined,
           installed: exactInstalled(installs, entry.id, source.id, entry.releases),
           ...(hasUpdateEvidence(installs, entry.id, source.id, entry.releases) ? {updatable: true} : {}),
@@ -209,6 +209,7 @@ export function pluginGalleryRows(sources: readonly PluginSource[], installs: re
     for (const pkg of source.packages) {
       rows.push({
         id: JSON.stringify(['magpie', source.id, pkg.id]), sourceId: source.id, entryId: pkg.id,
+        iconPackageId: pkg.packageName, providerIds: pkg.installation?.providerIds, family: 'provider',
         name: pkg.packageName, searchTerms: [pkg.id, ...(pkg.installation?.providerIds ?? [])], ecosystem: 'magpie', sourceName: source.label, tier: pkg.tier, trust: pkg.trust,
         version: pkg.installation?.artifact.version ?? (pkg.artifacts.length === 1 ? pkg.artifacts[0].version : undefined),
         installed: pkg.installation ? true : undefined,

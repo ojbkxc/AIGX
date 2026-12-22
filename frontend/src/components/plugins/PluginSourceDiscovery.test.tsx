@@ -139,3 +139,13 @@ describe('PluginSourceDiscovery feed install entry', () => {
     expect(screen.getByText(/列出的原包可校验版本/)).toBeTruthy();
   });
 });
+
+it('uses the native feed entry ID for decoration without using its display name as a brand', () => {
+  const { container } = renderFeed(feed('official', [
+    pack('web', { id: 'agent2api-wasm-deepseek-web', name: 'Local alias' }),
+    pack('agent', { id: 'other-package', name: 'DeepSeek' }),
+  ]));
+  const summaries = container.querySelectorAll('summary');
+  expect(summaries[0].querySelector('img')?.getAttribute('src')).toBe('/providers/deepseek.png');
+  expect(summaries[1].querySelector('img')).toBeNull();
+});

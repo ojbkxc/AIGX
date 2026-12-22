@@ -7,7 +7,6 @@
  */
 import { useTranslation } from 'react-i18next';
 import {
-  Boxes,
   Download,
   ExternalLink,
   ShieldAlert,
@@ -15,6 +14,7 @@ import {
   Star,
   type LucideIcon,
 } from 'lucide-react';
+import PluginIcon from '../../components/plugins/PluginIcon';
 import { Badge, Button } from '../../components/ui';
 import { ecosystemOf, tierOf, type PluginRow } from './mappers';
 
@@ -61,7 +61,7 @@ export function PluginCard({ row, onOpenDetail }: { row: PluginRow; onOpenDetail
   return (
     <li className="plugins-card" data-kind={row.kind}>
       <div className="plugins-card-head">
-        <div className="plugins-card-icon" aria-hidden="true"><Boxes size={18} /></div>
+        <PluginIcon pluginId={row.entryId} providerIds={row.providerIds} label={row.name} family={row.family} size={30} />
         <div className="plugins-card-title">
           <span className="plugins-card-name" title={row.name}>{row.name}</span>
           <span className="plugins-card-sub">
@@ -157,7 +157,12 @@ export function PluginRows({
             const tier = tierOf(row);
             return (
               <tr key={row.key} data-kind={row.kind}>
-                <td className="plugins-cell-name">{row.name}</td>
+                <td className="plugins-cell-name">
+                  <span className="plugins-inline-identity">
+                    <PluginIcon pluginId={row.entryId} providerIds={row.providerIds} label={row.name} family={row.family} size={20} />
+                    <span>{row.name}</span>
+                  </span>
+                </td>
                 <td>{eco === 'magpie' ? 'Magpie' : eco === 'a2a' ? 'Agent2API' : (row.sourceName || t('自定义源'))}</td>
                 <td>{tier === 'official' ? t('官方') : tier === 'recommended' ? t('推荐') : t('社区')}</td>
                 <td><InstallBadge row={row} /></td>

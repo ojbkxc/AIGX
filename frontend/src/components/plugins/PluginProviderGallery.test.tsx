@@ -12,14 +12,29 @@ vi.mock('react-i18next', () => ({
 afterEach(cleanup)
 
 const rows: PluginProviderGalleryRow[] = [
-  { id: 'a2a:official:a', name: 'Alpha', version: '1.0.0', ecosystem: 'a2a', tier: 'official', trust: 'verified', installed: true, updatable: true },
-  { id: 'a2a:community:b', name: 'Beta', ecosystem: 'a2a', tier: 'community', trust: 'verified', installed: false },
-  { id: 'magpie:recommended:a', name: 'Alpha', version: '2.0.0', ecosystem: 'magpie', tier: 'recommended', trust: 'verified' },
-  { id: 'magpie:official:d', name: 'Delta', description: 'Ｆｉｘｔｕｒｅ', ecosystem: 'magpie', tier: 'official' },
-  { id: 'custom:repo:a', name: 'Custom Alpha', ecosystem: 'custom', sourceName: 'Private Feed', tier: 'official', trust: 'verified' },
+  { id: 'a2a:official:a', entryId: 'a', name: 'Alpha', version: '1.0.0', ecosystem: 'a2a', tier: 'official', trust: 'verified', installed: true, updatable: true },
+  { id: 'a2a:community:b', entryId: 'b', name: 'Beta', ecosystem: 'a2a', tier: 'community', trust: 'verified', installed: false },
+  { id: 'magpie:recommended:a', entryId: 'a', name: 'Alpha', version: '2.0.0', ecosystem: 'magpie', tier: 'recommended', trust: 'verified' },
+  { id: 'magpie:official:d', entryId: 'd', name: 'Delta', description: 'Ｆｉｘｔｕｒｅ', ecosystem: 'magpie', tier: 'official' },
+  { id: 'custom:repo:a', entryId: 'a', name: 'Custom Alpha', ecosystem: 'custom', sourceName: 'Private Feed', tier: 'official', trust: 'verified' },
 ]
 
 describe('PluginProviderGallery', () => {
+  it('uses the exact package id, not display name or source key, in both gallery views', () => {
+    const catalogRows: PluginProviderGalleryRow[] = [
+      { id: 'source:private:gemini', entryId: 'agent2api-wasm-deepseek-web', name: 'Generic label', ecosystem: 'a2a' },
+      { id: 'source:custom:deepseek', entryId: 'not-a-known-plugin', name: 'DeepSeek', ecosystem: 'custom' },
+    ]
+    render(<PluginProviderGallery rows={catalogRows} />)
+    for (const view of ['卡片视图', '列表视图']) {
+      fireEvent.click(screen.getByRole('button', { name: view }))
+      const [known, unknown] = screen.getAllByRole('listitem')
+      expect(known.querySelector('img')?.getAttribute('src')).toBe('/providers/deepseek.png')
+      expect(unknown.querySelector('img')).toBeNull()
+    }
+    localStorage.removeItem('plugin-gallery:view')
+  })
+
   it('shows one unified gallery in upstream ecosystem order and selects by stable identity', () => {
     const onSelect = vi.fn()
     render(<PluginProviderGallery rows={rows} onSelect={onSelect} />)
@@ -122,8 +137,8 @@ describe('PluginProviderGallery', () => {
 
   it('uses authoritative Magpie counts and sorts by real downloads or stars', () => {
     const magpieRows: PluginProviderGalleryRow[] = [
-      { id: 'magpie:a', name: 'Low Downloads', ecosystem: 'magpie', tier: 'official', installed: false, downloads: 5, stars: 50 },
-      { id: 'magpie:b', name: 'High Downloads', ecosystem: 'magpie', tier: 'recommended', installed: false, downloads: 90, stars: 1 },
+      { id: 'magpie:a', entryId: 'a', name: 'Low Downloads', ecosystem: 'magpie', tier: 'official', installed: false, downloads: 5, stars: 50 },
+      { id: 'magpie:b', entryId: 'b', name: 'High Downloads', ecosystem: 'magpie', tier: 'recommended', installed: false, downloads: 90, stars: 1 },
     ]
     render(
       <PluginProviderGallery

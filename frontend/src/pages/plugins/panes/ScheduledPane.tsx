@@ -1,3 +1,4 @@
+import PluginIcon from '../../../components/plugins/PluginIcon';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -100,6 +101,7 @@ export default function ScheduledPane({ query }: ScheduledPaneProps): JSX.Elemen
             {pluginRows.map((row) => (
               <li key={row.key} className="manage-row">
                 <div className="manage-row-head">
+                  <PluginIcon pluginId={row.id} label={row.name} family="scheduled_task" size={22} />
                   <strong>{row.name}</strong>
                   <code>{row.id}</code>
                   <Badge tone="neutral">v{row.version}</Badge>
@@ -134,6 +136,7 @@ export default function ScheduledPane({ query }: ScheduledPaneProps): JSX.Elemen
             {jobRows.map(({ key, job, plugin }) => (
               <li key={key} className="manage-row">
                 <div className="manage-row-head">
+                  <PluginIcon pluginId={job.pluginId} label={plugin?.name ?? job.pluginId} family="scheduled_task" size={20} />
                   <strong>{job.name}</strong>
                   <Badge tone={job.enabled ? 'info' : 'neutral'}>{job.enabled ? t('已启用') : t('已停用')}</Badge>
                   {job.lastStatus && (

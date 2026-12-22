@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button } from '../ui';
+import PluginIcon from './PluginIcon';
 import { officialTarget, type Release } from '../../api/officialTaskCustody';
 import type { PluginSource } from '../../api/pluginCenter';
 import OfficialTaskCustody from './OfficialTaskCustody';
@@ -124,7 +125,7 @@ export default function PluginSourceDiscovery({value,snapshotRevision,source,ini
     {!rows.length && <p>{t('没有匹配的上游插件。')}</p>}
     <div className="plugin-center-entries">
       {rows.map(p=><details key={p.id} className="plugin-center-entry" open={entryId ? true : undefined}>
-        <summary><strong>{p.name}</strong>{p.name!==p.id && <> · <code>{p.id}</code></>}{' '}
+        <summary><PluginIcon pluginId={p.id} label={p.name} family={p.family} size={22} />{' '}<strong>{p.name}</strong>{p.name!==p.id && <> · <code>{p.id}</code></>}{' '}
           <PluginCatalogCategory category={p.family} />{' '}<Badge tone={p.status==='listed_only'?'neutral':'warning'}>{t(STATE[p.status])}</Badge>
         </summary>
         {p.require_signed===true && <p className="form-hint">{hasCustody ? (english?'Publisher signature required; a directory entry is not verification.':'上游要求签名；目录声明不是验签结果。') : t('上游要求签名；此处未验签。')}</p>}

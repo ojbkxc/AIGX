@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MagpieCatalogEntry } from '../../api/magpieCatalog';
@@ -6,6 +6,8 @@ import type { MagpieCatalogEntry } from '../../api/magpieCatalog';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (value: string, opts?: Record<string, unknown>) => (opts?.count !== undefined && value.includes('{{count}}') ? value.replace('{{count}}', String(opts.count)) : value) }),
 }));
+
+const installedProviderId = 'agent2api-wasm-deepseek-web';
 
 const sampleMagpie: MagpieCatalogEntry = {
   id: 'm1', name: 'magpie-one', label: '喜鹊一', version: '2.0.0', providers: ['p'], source: 'magpie',
@@ -37,8 +39,8 @@ vi.mock('../../api/pluginCenter', () => ({
         upstream_discovery: {
           feed_kind: 'official',
           packages: [
-            { id: 'alpha', name: 'Alpha', family: 'agent', enabled: true, status: 'listed_only',
-              releases: [{ release_ref: 'alpha@1.0.0', prerelease: false, artifact: { version: '1.0.0', target: 'wasm32-unknown-unknown', sha256: 'a'.repeat(64), size: 1024 } }] },
+            { id: installedProviderId, name: 'Alpha', family: 'agent', enabled: true, status: 'listed_only',
+              releases: [{ release_ref: `${installedProviderId}@1.0.0`, prerelease: false, artifact: { version: '1.0.0', target: 'wasm32-unknown-unknown', sha256: 'a'.repeat(64), size: 1024 } }] },
             { id: 'col-a', name: 'CollectorA', family: 'local_collector', enabled: true, status: 'listed_only',
               releases: [{ release_ref: 'col-a@1.0.0', prerelease: false, artifact: { version: '1.0.0', target: 'wasm32-unknown-unknown', sha256: 'b'.repeat(64), size: 1024 } }] },
           ],
@@ -47,14 +49,14 @@ vi.mock('../../api/pluginCenter', () => ({
     },
   ]),
   listPluginInstalls: () => Promise.resolve([
-    { plugin_id: 'alpha', revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },
+    { plugin_id: installedProviderId, revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },
     { plugin_id: 'col-a', revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },
   ]),
 }));
 
 import { PluginsPage } from './PluginsPage';
 
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); localStorage.removeItem('aigx-plugins-view-mode'); });
 
 function renderAt(entry = '/plugins') {
   return render(
@@ -82,6 +84,28 @@ describe('PluginsPage（插件主页面）', () => {
     expect(within(item('用量采集') as HTMLElement).getByText('1')).toBeTruthy();
     // error rail hidden (count 0)
     expect(within(rail).queryByText('启动异常')).toBeNull();
+  });
+
+  it('keeps the exact package logo in cards, rows and detail without trusting a catalog icon URL', async () => {
+    const unknown: MagpieCatalogEntry = {
+      ...sampleMagpie, label: 'DeepSeek (custom)', icon_url: 'https://icons.invalid/untrusted.svg',
+    };
+    const knownMagpie = { ...sampleMagpie, name: 'custom-catalog-entry', label: 'Verified mapping', providers: ['cursor'] };
+    magpieResource = { kind: 'ready', catalog: { entries: [unknown, knownMagpie], counts: { total: 2 }, refreshing: false } };
+    renderAt('/plugins?rail=providers');
+    const card = (await screen.findByText('Alpha')).closest('li') as HTMLElement;
+    expect(card.querySelector('img')?.getAttribute('src')).toBe('/providers/deepseek.png');
+    const unknownCard = screen.getByText('DeepSeek (custom)').closest('li') as HTMLElement;
+    expect(unknownCard.querySelector('img')).toBeNull();
+    const knownMagpieCard = screen.getByText('Verified mapping').closest('li') as HTMLElement;
+    expect(knownMagpieCard.querySelector('img')?.getAttribute('src')).toBe('/providers/cursor.svg');
+
+    fireEvent.click(screen.getByRole('button', { name: '列表视图' }));
+    const row = screen.getByRole('row', { name: /Alpha/ });
+    expect(row.querySelector('img')?.getAttribute('src')).toBe('/providers/deepseek.png');
+    fireEvent.click(within(row).getByRole('button', { name: '详情' }));
+    const dialog = screen.getByRole('dialog', { name: 'Alpha' });
+    expect(within(dialog).getByRole('heading', { name: 'Alpha' }).querySelector('img')?.getAttribute('src')).toBe('/providers/deepseek.png');
   });
 
   it('installed rail lists the collector row too (family not dropped)', async () => {

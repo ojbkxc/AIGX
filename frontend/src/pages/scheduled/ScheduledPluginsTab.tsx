@@ -1,3 +1,4 @@
+import PluginIcon from '../../components/plugins/PluginIcon';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import type { TaskPlugin, TaskPluginDraft, TaskPluginsPayload } from '../../api/taskPlugins';
@@ -126,6 +127,7 @@ export default function ScheduledPluginsTab({
                   data-testid="scheduled-draft-card"
                 >
                   <div className="scheduled-plugin-head">
+                    <PluginIcon pluginId={draft.id} label={draft.name || draft.id} family="scheduled_task" size={22} />
                     <span className="scheduled-plugin-name">{draft.name || draft.id}</span>
                     <code className="scheduled-meta">{draft.id}</code>
                     <Badge tone="neutral">v{draft.version}</Badge>
@@ -190,6 +192,7 @@ export default function ScheduledPluginsTab({
             return (
               <article key={plugin.id} className="scheduled-plugin-card" data-testid="scheduled-plugin-card">
                 <div className="scheduled-plugin-head">
+                  <PluginIcon pluginId={plugin.id} label={plugin.name} family="scheduled_task" size={22} />
                   <span className="scheduled-plugin-name">{plugin.name}</span>
                   <code className="scheduled-meta">{plugin.id}</code>
                   <Badge tone="neutral">v{plugin.version}</Badge>

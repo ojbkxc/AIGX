@@ -301,6 +301,20 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     expect(within(screen.getByRole('group', { name: '定时任务视图切换' })).getByRole('button', { name: /定时任务/ })).toBeTruthy();
   });
 
+  it('keeps task and plugin marks local and bound to plugin identity across tabs', async () => {
+    const id = 'agent2api-task-newapi-login-checkin';
+    mocks.getTaskPluginsPayload.mockResolvedValue(payload([
+      plugin({ id, name: 'Check-in', icon: 'https://untrusted.invalid/logo.svg' }),
+    ]));
+    mocks.getTaskJobsPayload.mockResolvedValue({ jobs: [job({ id: 'gemini', pluginId: id })], proxies: [], proxySupported: false });
+    renderPage();
+    const row = await screen.findByTestId('scheduled-job-row');
+    expect(row.querySelector('img')?.getAttribute('src')).toBe('/providers/newapi.png');
+    fireEvent.click(screen.getByRole('button', { name: /任务插件/ }));
+    const card = await screen.findByTestId('scheduled-plugin-card');
+    expect(card.querySelector('img')?.getAttribute('src')).toBe('/providers/newapi.png');
+  });
+
   it('shows the A2A empty state and switches to the plugins tab', async () => {
     renderPage();
 

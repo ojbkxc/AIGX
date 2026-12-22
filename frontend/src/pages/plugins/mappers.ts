@@ -52,6 +52,8 @@ export type PluginRow = {
   key: string;
   /** 目录条目 id（原生行 = package id；Magpie 行 = entry.name）。详情链接的 entry 参数用这个，不是 key。 */
   entryId: string;
+  /** Optional exact provider identifiers from parsed catalog metadata, never display labels or URLs. */
+  providerIds?: readonly string[];
   installed: InstalledFlag;
   updatable: boolean;
   errored: boolean;
@@ -324,6 +326,7 @@ export function buildMagpieRows(entries: readonly MagpieCatalogEntry[]): PluginR
       family: 'provider' as const,
       key: `magpie:${entry.source}:${entry.name}`,
       entryId: entry.name,
+      providerIds: entry.providers,
       installed: null,
       updatable: false,
       errored: false,

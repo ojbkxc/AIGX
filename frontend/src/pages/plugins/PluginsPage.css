@@ -180,7 +180,8 @@
 }
 
 .plugins-card-head { display: flex; align-items: flex-start; gap: 10px; }
-.plugins-card-icon { flex: 0 0 auto; padding: 6px; border-radius: 8px; background: var(--bg-hover); color: var(--text-muted); display: grid; place-items: center; }
+.plugins-inline-identity { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; vertical-align: middle; }
+.plugins-inline-identity > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .plugins-card-title { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; gap: 2px; }
 .plugins-card-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plugins-card-sub { display: flex; gap: 8px; font-size: 0.75rem; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

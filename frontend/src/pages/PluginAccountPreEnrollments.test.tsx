@@ -125,6 +125,7 @@ describe('plugin account lifecycle', () => {
     vi.stubGlobal('fetch', fetch);
     render(<PluginAccountPreEnrollments />);
     const row = (await screen.findByText(first.id)).closest('li')!;
+    expect(row.querySelector('img')?.getAttribute('src')).toBe('/providers/atomcode.png');
     const revokedRow = screen.getByText(second.id).closest('li')!;
     expect(within(row).getByRole('link', { name: '查看关联的账号' }).getAttribute('href')).toBe('/channels?tab=provider-accounts&catalogAccount=' + first.id);
     fireEvent.click(within(row).getByText('账号详情'));

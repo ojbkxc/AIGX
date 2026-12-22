@@ -1,3 +1,4 @@
+import PluginIcon from '../components/plugins/PluginIcon';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { MagpieCapabilityInventory } from '../components/MagpieCapabilityInventory';
@@ -290,6 +291,8 @@ export default function PluginCompatibilityMatrix(): JSX.Element {
               <details className="compat-row" data-testid={`compat-row-${row.id}`}>
                 <summary>
                   <span className="compat-row-title">
+                    <PluginIcon pluginId={row.sample.package} label={row.sample.name}
+                      family={row.family.startsWith('quickjs_') ? 'scheduled_task' : row.family} size={22} />
                     <strong>{row.sample.name}</strong>
                     <code>{row.sample.package}</code>
                     <span className="compat-version">{row.sample.version}</span>

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button } from '../ui';
+import PluginIcon from './PluginIcon';
 
 export type MagpieAction = 'install' | 'enable' | 'disable' | 'upgrade' | 'remove';
 type Artifact = { version: string; integrity: string };
@@ -113,7 +114,7 @@ export default function MagpieInventory({ contract, entryId }: { contract?: Magp
         }} /></label>
         {!packages.length && <p role="status">{t(query || tier !== 'all' ? '没有匹配的软件包。' : '暂无软件包。')}</p>}
         {packages.map(pkg => <details key={JSON.stringify([source.id, pkg.id])} open={entryId ? true : undefined}>
-          <summary><code>{pkg.packageName}</code>{' '}
+          <summary><PluginIcon pluginId={pkg.id} label={pkg.packageName} size={22} />{' '}<code>{pkg.packageName}</code>{' '}
             <Badge tone="neutral">{t(pkg.installation ? '已安装' : '未安装')}</Badge></summary>
           <ul>{pkg.artifacts.map(artifact => <li key={JSON.stringify([artifact.version, artifact.integrity])}>
             <code>{artifact.version}</code>{' '}<code style={{ overflowWrap: 'anywhere' }}>{artifact.integrity}</code>{' '}

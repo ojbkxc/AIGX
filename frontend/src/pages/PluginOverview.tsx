@@ -1,3 +1,4 @@
+import PluginIcon from '../components/plugins/PluginIcon';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -558,6 +559,7 @@ function PluginCenterSection({ sources, installs }: {
                 return (
                   <li key={install.pluginId} data-testid={`overview-install-${install.pluginId}`}>
                     <div className="plugin-overview-row-main">
+                      <PluginIcon pluginId={install.pluginId} size={20} />
                       <strong>{install.pluginId}</strong>
                       <span className="plugin-overview-muted" data-testid={`overview-install-state-${install.pluginId}`}>
                         {label}
@@ -641,6 +643,7 @@ function AccountsSection({ accounts }: { accounts: Loaded<ProviderAccountRow[]> 
               return (
                 <li key={account.id} data-testid={`overview-account-${account.id}`}>
                   <div className="plugin-overview-row-main">
+                    {account.provider && <PluginIcon pluginId={account.provider} size={20} />}
                     <strong>{account.provider || t('未知提供商')}</strong>
                     <span className="plugin-overview-muted"> {t('渠道')} <code>{account.channelId || '—'}</code></span>
                   </div>
@@ -711,6 +714,7 @@ function CheckinsSection({ checkins }: { checkins: Loaded<CheckinData> }): JSX.E
                 return (
                   <li key={account.accountId} data-testid={`overview-checkin-${account.accountId}`}>
                     <div className="plugin-overview-row-main">
+                      {account.pluginId && <PluginIcon pluginId={account.pluginId} size={20} />}
                       <strong>{account.pluginId || t('未知插件')}</strong>
                       <span className="plugin-overview-muted"> {account.pluginVersion} · <code>{account.accountId}</code></span>
                     </div>
@@ -865,6 +869,7 @@ function ModelsSection({ pre, catalogs }: {
               return (
                 <li key={account.id} data-testid={`overview-model-${account.id}`}>
                   <div className="plugin-overview-row-main">
+                    {account.packageId && <PluginIcon pluginId={account.packageId} size={20} />}
                     <strong>{account.packageId} · {account.version}</strong>
                     <code className="plugin-overview-url">{account.id}</code>
                   </div>

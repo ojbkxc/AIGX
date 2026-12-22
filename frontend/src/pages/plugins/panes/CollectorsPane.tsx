@@ -1,3 +1,4 @@
+import PluginIcon from '../../../components/plugins/PluginIcon';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -118,6 +119,7 @@ function CollectorRowItem({ row }: { row: CollectorRow }): JSX.Element {
   return (
     <li className="manage-row">
       <div className="manage-row-head">
+        <PluginIcon pluginId={row.id} label={row.name} family="local_collector" size={22} />
         <strong>{row.name}</strong>
         <code>{row.id}</code>
         <InstallBadge installed={row.installed} />

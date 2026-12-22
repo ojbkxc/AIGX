@@ -1,3 +1,4 @@
+import PluginIcon from '../components/plugins/PluginIcon';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -425,6 +426,7 @@ function SourcesSection({ sources, locks }: {
                               <CappedList total={entries.length}>
                                 {entries.map(entry => (
                                   <li key={entry.id} data-testid={`system-catalog-entry-${entry.id}`}>
+                                    <PluginIcon pluginId={entry.id} family={entry.category} size={18} />{' '}
                                     <code>{entry.id}</code> · {entry.category} · {t('版本')} {entry.releases.length}
                                     {' '}
                                     <Badge tone={entry.enabled ? 'info' : 'neutral'}>
@@ -443,6 +445,7 @@ function SourcesSection({ sources, locks }: {
                               <CappedList total={discovery.packages.length}>
                                 {discovery.packages.map(pkg => (
                                   <li key={pkg.id} data-testid={`system-discovery-${pkg.id}`}>
+                                    <PluginIcon pluginId={pkg.id} family={pkg.family} size={18} />{' '}
                                     <code>{pkg.id}</code> · {pkg.family} · {pkg.status} · {t('版本')} {pkg.releases}
                                     {pkg.requireSigned === true && <> · {t('要求签名')}</>}
                                   </li>
@@ -502,6 +505,7 @@ function InstallsSection({ installs }: { installs: Loaded<InstallsData> }): JSX.
                 return (
                   <li key={install.pluginId} data-testid={`system-install-${install.pluginId}`}>
                     <div className="a2a-system-row-main">
+                      <PluginIcon pluginId={install.pluginId} size={20} />
                       <strong>{install.pluginId}</strong>
                       <Badge tone={install.state === 'approved' ? 'warning'
                         : install.state === 'enabled' ? 'info' : 'neutral'}>
@@ -604,6 +608,7 @@ function AccountsSection({ accounts, preEnrollments }: {
               {accounts.value.map(account => (
                 <li key={account.id} data-testid={`system-account-${account.id}`}>
                   <div className="a2a-system-row-main">
+                    {account.provider && <PluginIcon pluginId={account.provider} size={20} />}
                     <strong>{account.provider || '—'}</strong>
                     <code>{account.id}</code>
                     <Badge tone={account.status === 'active' ? 'success'
@@ -702,6 +707,7 @@ function ModelsSection({ preEnrollments, catalogs }: {
                 return (
                   <li key={account.id} data-testid={`system-catalog-${account.id}`}>
                     <div className="a2a-system-row-main">
+                      {account.packageId && <PluginIcon pluginId={account.packageId} size={20} />}
                       <strong>{account.packageId || '—'}</strong>
                       <code>{account.id}</code>
                       {account.version && <span className="a2a-system-muted">{account.version}</span>}
@@ -818,6 +824,7 @@ function CheckinsSection({ checkins, taskGrants }: {
               {checkins.value.accounts.map(account => (
                 <li key={account.accountId} data-testid={`system-checkin-${account.accountId}`}>
                   <div className="a2a-system-row-main">
+                    {account.pluginId && <PluginIcon pluginId={account.pluginId} size={20} />}
                     <strong>{account.pluginId || '—'}</strong>
                     <span className="a2a-system-muted">{account.pluginVersion}</span>
                     <code>{account.accountId}</code>

@@ -6,6 +6,7 @@ import {
 } from '../api/pluginPreview';
 import { adminHttpStatus } from '../lib/admin-api-message';
 import { Badge, Button } from './ui';
+import PluginIcon from './plugins/PluginIcon';
 import PluginSourceMatch from './PluginSourceMatch';
 import PluginMagpieSampleCheck from './PluginMagpieSampleCheck';
 import PluginBuiltinTrial from './PluginBuiltinTrial';
@@ -51,7 +52,7 @@ function PreviewResult({ result }: { result: PluginPreview }): JSX.Element {
           {catalog.entries.map(entry => (
             <li key={entry.index}>
               <details>
-                <summary>{entry.name || entry.id || t('未命名条目')} {entry.category && <code>{entry.category}</code>}</summary>
+                <summary>{entry.id && <><PluginIcon pluginId={entry.id} label={entry.name} family={entry.category} size={18} />{' '}</>}{entry.name || entry.id || t('未命名条目')} {entry.category && <code>{entry.category}</code>}</summary>
                 {entry.releases.length > 0 && (
                   <ul className="plugin-preview-list">
                     {entry.releases.map((release, index) => (
@@ -91,7 +92,7 @@ function PreviewResult({ result }: { result: PluginPreview }): JSX.Element {
       <p><strong>{t('文件 SHA-256')}</strong> <code>{inspection.sha256}</code></p>
       {inspection.pack && (
         <p>
-          <strong>{inspection.pack.id}</strong> <code>{inspection.pack.version}</code>
+          <PluginIcon pluginId={inspection.pack.id} size={20} />{' '}<strong>{inspection.pack.id}</strong> <code>{inspection.pack.version}</code>
           {' · '}{t('协议 {{version}}', { version: inspection.pack.protocol })}
         </p>
       )}
@@ -104,7 +105,7 @@ function PreviewResult({ result }: { result: PluginPreview }): JSX.Element {
       {inspection.scheduledTask && (() => {
         const task = inspection.scheduledTask;
         return <details>
-          <summary>{t('定时任务声明')} · <code>{task.id}</code></summary>
+          <summary><PluginIcon pluginId={task.id} family="scheduled_task" size={18} />{' '}{t('定时任务声明')} · <code>{task.id}</code></summary>
           <p><code>{task.version}</code> · {t('字段 {{fields}}、动作 {{actions}}、状态 {{states}}', {
             fields: task.fieldCount, actions: task.actionCount, states: task.statusFieldCount,
           })}</p>
@@ -121,7 +122,7 @@ function PreviewResult({ result }: { result: PluginPreview }): JSX.Element {
         const collector = inspection.localCollector;
         const categories = ['home', 'app_config', 'app_data', 'local_app_data', 'env_or_home'] as const;
         return <details>
-          <summary>{t('本机采集器声明')} · <code>{collector.collectorId}</code></summary>
+          <summary><PluginIcon pluginId={collector.id} family="local_collector" size={18} />{' '}{t('本机采集器声明')} · <code>{collector.collectorId}</code></summary>
           <p><code>{collector.version}</code> · {t('协议 {{version}}', { version: collector.protocol })} · ABI {collector.abi}</p>
           {collector.declaredCapabilities.length > 0 && <CodeList values={collector.declaredCapabilities} />}
           <p>{t('根目录类别计数（无路径）')}</p>

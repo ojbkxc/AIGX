@@ -141,12 +141,13 @@ export function normalizeProviderKey(provider: string): string {
 }
 
 function lookup(key: string): string | undefined {
-  const direct = PROVIDER_ICON_FILES[key];
+  const direct = Object.prototype.hasOwnProperty.call(PROVIDER_ICON_FILES, key) ? PROVIDER_ICON_FILES[key] : undefined;
   if (direct) return direct;
   // 未单独收录的 `*-intl` / `*-cn` 变体退到同名基础家（仅当基础家已收录）。
   for (const suffix of FALLBACK_SUFFIXES) {
     if (key.length > suffix.length && key.endsWith(suffix)) {
-      const base = PROVIDER_ICON_FILES[key.slice(0, -suffix.length)];
+      const baseKey = key.slice(0, -suffix.length);
+      const base = Object.prototype.hasOwnProperty.call(PROVIDER_ICON_FILES, baseKey) ? PROVIDER_ICON_FILES[baseKey] : undefined;
       if (base) return base;
     }
   }

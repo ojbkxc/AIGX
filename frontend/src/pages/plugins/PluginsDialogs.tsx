@@ -9,6 +9,7 @@
  */
 import { useTranslation } from 'react-i18next';
 import { ExternalLink, ShieldAlert, ShieldCheck } from 'lucide-react';
+import PluginIcon from '../../components/plugins/PluginIcon';
 import { Badge, Button, Modal } from '../../components/ui';
 import type { PluginInstall, PluginSource } from '../../api/pluginCenter';
 import type { Resource } from '../../components/plugins/workspace/types';
@@ -37,7 +38,12 @@ function DetailDialog({ row, onClose }: { row: PluginRow; onClose: () => void })
   const eco = ecosystemOf(row);
   const isMagpie = row.kind === 'magpie-catalog';
   return (
-    <Modal open onClose={onClose} title={row.name} size="md">
+    <Modal open onClose={onClose} title={
+      <span className="plugins-inline-identity">
+        <PluginIcon pluginId={row.entryId} providerIds={row.providerIds} label={row.name} family={row.family} size={28} />
+        <span>{row.name}</span>
+      </span>
+    } size="md">
       <dl className="plugins-detail-grid">
         <div><dt>{t('来源')}</dt><dd>{eco === 'magpie' ? 'Magpie' : eco === 'a2a' ? 'Agent2API' : (row.sourceName || t('自定义源'))}</dd></div>
         <div><dt>{t('分级')}</dt><dd>{tier === 'official' ? t('官方') : tier === 'recommended' ? t('推荐') : t('社区')}</dd></div>

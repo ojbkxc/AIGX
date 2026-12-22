@@ -75,3 +75,13 @@ it('searches exact package fields and recorded provider IDs without retaining a 
   expect(screen.queryByRole('button', { name: '确认操作' })).toBeNull();
   expect(perform).not.toHaveBeenCalled();
 });
+
+it('uses exact package IDs for local icons rather than package display text', () => {
+  const { container } = render(<MagpieInventory contract={{ sources: [{ ...sources[0], packages: [
+    { ...pkg, id: 'magpie-gemini-app', packageName: 'package-alias' },
+    { ...pkg, id: 'another-package', packageName: 'Gemini' },
+  ] }], grants: [] }} />);
+  const summaries = container.querySelectorAll('summary');
+  expect(summaries[0].querySelector('img')?.getAttribute('src')).toBe('/providers/gemini-color.svg');
+  expect(summaries[1].querySelector('img')).toBeNull();
+});

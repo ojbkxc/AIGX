@@ -1,3 +1,4 @@
+import PluginIcon from '../components/plugins/PluginIcon';
 import PluginPreviewPanel from '../components/PluginPreviewPanel';
 import { MAINTENANCE_SETTINGS_PATH } from '../lib/settings-navigation';
 import PluginRail, { type PluginSection } from '../components/plugins/PluginRail';
@@ -919,6 +920,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
                           <details key={entry.id} className="plugin-center-entry" open={nativeTarget ? true : undefined}>
                             <summary>
                               <span className="plugin-center-entry-id">
+                                <PluginIcon pluginId={entry.id} label={entry.name} family={entry.category} size={20} />{' '}
                                 <strong>{entry.id}</strong>
                                 {entry.name && entry.name !== entry.id && <span className="plugin-center-entry-name"> · {entry.name}</span>}
                               </span>
@@ -1286,6 +1288,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
                                   onChange={() => toggleInstallSelection(install.plugin_id)} />
                               </label>
                             )}{' '}
+                            <PluginIcon pluginId={install.plugin_id} family={install.active_version ? install.versions[install.active_version]?.category : undefined} size={20} />{' '}
                             <strong>{install.plugin_id}</strong>{' '}
                             <Badge tone={install.state === 'enabled' ? 'info' : install.state === 'disabled' ? 'warning' : 'neutral'}>
                               {stateLabel(install.state)}
@@ -1362,7 +1365,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
         </>}
         </div>
       </div>
-      <Modal open={!!galleryTarget} onClose={closeGalleryDetail} title={galleryTarget?.name} size="lg" disabledClose={pending}>
+      <Modal open={!!galleryTarget} onClose={closeGalleryDetail} title={galleryTarget && <><PluginIcon pluginId={galleryTarget.iconPackageId ?? galleryTarget.entryId} providerIds={galleryTarget.providerIds} label={galleryTarget.name} family={galleryTarget.family} size={24} />{' '}{galleryTarget.name}</>} size="lg" disabledClose={pending}>
         {nativeTarget && <>
           <div role="status">{notice}</div>
           {error && <p role="alert">{error}</p>}

@@ -1,3 +1,4 @@
+import PluginIcon from '../../components/plugins/PluginIcon';
 import { useTranslation } from 'react-i18next';
 import type { TaskJob, TaskPlugin, TaskPluginInstallState } from '../../api/taskPlugins';
 import { Badge, Button, Select, Switch } from '../../components/ui';
@@ -88,6 +89,7 @@ export default function ScheduledJobsTable({
                 <td>
                   <div className="scheduled-job-cell">
                     <div className="scheduled-job-head">
+                      <PluginIcon pluginId={job.pluginId} label={plugin?.name ?? job.pluginId} family="scheduled_task" size={18} />
                       <span className="scheduled-job-name">{job.name}</span>
                       <Badge tone="neutral">{plugin?.name || job.pluginId}</Badge>
                       {availability === 'ready' ? null : (
