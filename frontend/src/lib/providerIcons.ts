@@ -110,6 +110,19 @@ export const PROVIDER_ICON_FILES: Readonly<Record<string, string>> = {
   tencentcloud: 'tencentcloud-color.svg',
   aihubmix: 'aihubmix-color.svg',
   'gemini-color': 'gemini-color.svg',
+
+  // —— 2026-12-22 补齐热门插件品牌图标（来自 A2A 社区目录/官方 plugin-assets）——
+  'welfare-hub-loomy': 'welfare-hub-loomy.png',
+  'welfare-hub-comate': 'welfare-hub-comate.svg',
+  'welfare-hub-scnet': 'welfare-hub-scnet.svg',
+  'amd-token-factory': 'amd-token-factory.png',
+  scnet: 'scnet.svg',
+  'scnet-lite': 'scnet.svg',
+  'scnet-agent2api': 'scnet.svg',
+  'scnet-lite-agent2api': 'scnet.svg',
+  dumate: 'dumate.png',
+  codar: 'codar.png',
+  'longcat-agent2api': 'longcat.svg',
 };
 
 const PLUGIN_PREFIXES = ['agent2api-wasm-', 'agent2api-'];
