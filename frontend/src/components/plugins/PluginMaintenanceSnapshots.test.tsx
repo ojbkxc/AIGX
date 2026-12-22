@@ -119,7 +119,9 @@ it('shows an explicit missing-task state when overview omits pluginCatalogCheck'
 
 it('runs only the advertised Magpie catalog task on manual request', async () => {
   const response = overview();
-  response.data.tasks.push({ ...response.data.tasks[0], id: 'magpiePluginCheck' });
+  const catalogTask = response.data.tasks[0];
+  if (!catalogTask) throw new Error('Missing maintenance fixture task');
+  response.data.tasks.push({ ...catalogTask, id: 'magpiePluginCheck' });
   vi.mocked(api.getMaintenanceOverview).mockResolvedValue(response);
   mount();
   const button = await screen.findByRole('button', { name: '立即刷新 Magpie 清单' });
