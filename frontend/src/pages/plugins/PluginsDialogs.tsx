@@ -25,6 +25,8 @@ export interface PluginsDialogsProps {
   sources: Resource<PluginSource[]>;
   installs: Resource<PluginInstall[]>;
   magpie: ReturnType<typeof useMagpieCatalog>;
+  actionBusyId?: string | null;
+  onToggleEnable?: (row: PluginRow, nextEnabled: boolean) => void;
   onReload: () => void;
 }
 
@@ -34,11 +36,22 @@ function installHref(row: PluginRow): string {
     + `&source=${encodeURIComponent(row.sourceName ?? '')}&entry=${encodeURIComponent(row.entryId)}`;
 }
 
-function DetailDialog({ row, onClose }: { row: PluginRow; onClose: () => void }): JSX.Element {
+function DetailDialog({
+  row, onClose, actionBusyId, onToggleEnable,
+}: {
+  row: PluginRow;
+  onClose: () => void;
+  actionBusyId?: string | null;
+  onToggleEnable?: (row: PluginRow, nextEnabled: boolean) => void;
+}): JSX.Element {
   const { t } = useTranslation();
   const tier = tierOf(row);
   const eco = ecosystemOf(row);
   const isMagpie = row.kind === 'magpie-catalog';
+  const canToggle = !isMagpie && row.installed === true && row.installRevision != null && Boolean(onToggleEnable)
+    && (row.installState === 'enabled' || row.installState === 'disabled' || row.installState === 'approved');
+  const nextEnabled = row.installState !== 'enabled';
+  const isBusy = actionBusyId === row.entryId;
   return (
     <Modal open onClose={onClose} title={
       <span className="plugins-inline-identity">
@@ -91,6 +104,17 @@ function DetailDialog({ row, onClose }: { row: PluginRow; onClose: () => void })
             <Button variant="outline" disabled>{t('不可安装')}</Button>
             <span className="form-hint">{row.unavailableReason ?? t('该条目当前没有可安装版本')}</span>
           </>
+        )}
+        {canToggle && onToggleEnable && (
+          <Button
+            size="sm"
+            variant="outline"
+            loading={isBusy}
+            disabled={actionBusyId !== null && actionBusyId !== undefined && !isBusy}
+            onClick={() => { onClose(); onToggleEnable(row, nextEnabled); }}
+          >
+            {nextEnabled ? t('启用') : t('停用')}
+          </Button>
         )}
         <Link className="btn btn-outline btn-sm" to={row.detailPath ?? '/plugin-installations'}>
           {t('安装管理页')}
@@ -251,9 +275,11 @@ function MoreDialog({ onClose, magpie, onReload }: {
 }
 
 export function PluginsDialogs(props: PluginsDialogsProps): JSX.Element | null {
-  const { state, onClose, sources, installs, magpie, onReload } = props;
+  const { state, onClose, sources, installs, magpie, actionBusyId, onToggleEnable, onReload } = props;
   if (!state) return null;
-  if (state.kind === 'detail') return <DetailDialog row={state.row} onClose={onClose} />;
+  if (state.kind === 'detail') {
+    return <DetailDialog row={state.row} onClose={onClose} actionBusyId={actionBusyId} onToggleEnable={onToggleEnable} />;
+  }
   if (state.kind === 'sources') return <SourcesDialog sources={sources} installs={installs} onClose={onClose} onReload={onReload} />;
   return <MoreDialog onClose={onClose} magpie={magpie} onReload={onReload} />;
 }

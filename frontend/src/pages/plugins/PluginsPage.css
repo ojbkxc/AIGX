@@ -1,7 +1,7 @@
 /* 插件主页面样式（A2A 插件菜单 1:1 视觉；plugins-page #3）。
-   沿用既有 token（--bg-*/--border/--text-*/--accent 等），不引入新依赖。 */
+   沿用既有 token（--bg-card / --border / --text-muted / --accent 等），不引入新依赖。 */
 
-.plugins-page { display: flex; flex-direction: column; gap: 16px; }
+.plugins-page { display: flex; flex-direction: column; gap: 12px; }
 
 .plugins-page-layout {
   display: grid;
@@ -60,9 +60,9 @@
 .plugins-rail-mobile { display: none; }
 
 /* ---------------- main + toolbar ---------------- */
-.plugins-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.plugins-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 
-.plugins-toolbar { display: flex; flex-direction: column; gap: 12px; }
+.plugins-toolbar { display: flex; flex-direction: column; gap: 8px; }
 
 .plugins-toolbar-head {
   display: flex;
@@ -80,9 +80,9 @@
 .plugins-toolbar-controls {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
-  padding-bottom: 12px;
+  padding-bottom: 8px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -142,7 +142,7 @@
 .plugins-seg-count { margin-left: 4px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
 /* ---------------- filter bar ---------------- */
-.plugins-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.plugins-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
 .plugins-filter-aside { display: flex; align-items: center; gap: 10px; margin-left: auto; flex-wrap: wrap; }
 .plugins-install-filter { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--text-muted); }
 .plugins-install-filter select { padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input, transparent); color: inherit; font: inherit; font-size: 0.8rem; }
@@ -159,16 +159,16 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   grid-auto-rows: 1fr;
-  gap: 12px;
+  gap: 10px;
 }
 
 .plugins-card {
   border: 1px solid var(--border);
   border-radius: var(--r-lg, 12px);
-  padding: 12px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
   background: var(--bg-card, var(--bg-elevated, transparent));
   transition: border-color var(--transition-fast, 120ms ease), box-shadow var(--transition-fast, 120ms ease);
@@ -207,7 +207,7 @@
 .plugins-table tbody tr:last-child td { border-bottom: 0; }
 .plugins-table tbody tr:hover { background: var(--bg-hover); }
 .plugins-cell-name { font-weight: 600; }
-.plugins-cell-actions { text-align: right; white-space: nowrap; }
+.plugins-cell-actions { text-align: right; white-space: nowrap; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .plugins-badges { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 
 /* ---------------- empty ---------------- */

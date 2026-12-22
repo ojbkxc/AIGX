@@ -28,7 +28,12 @@ vi.mock('../../components/plugins/useMagpieCatalog', () => ({
   }),
 }));
 
+const pluginMocks = vi.hoisted(() => ({
+  pluginInstallAction: vi.fn(() => Promise.resolve({})),
+}));
+
 vi.mock('../../api/pluginCenter', () => ({
+  pluginInstallAction: pluginMocks.pluginInstallAction,
   listPluginSources: () => Promise.resolve([
     {
       id: 'official', url: 'https://x/official.json', revision: 1, trusted_keys: [],
@@ -172,5 +177,24 @@ describe('PluginsPage（插件主页面）', () => {
     expect(screen.queryAllByText(/AIGX 没有本机\/远端采集运行接口/)).toHaveLength(0);
     expect(screen.getAllByText('采集运行不可用')).toHaveLength(1);
     expect(screen.queryByLabelText('插件排序')).toBeNull();
+  });
+
+  it('supports in-place disable confirmation with revision check and surfaces 409 without auto-retry', async () => {
+    pluginMocks.pluginInstallAction.mockReset();
+    pluginMocks.pluginInstallAction.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }));
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt('/plugins?rail=installed');
+    const card = (await screen.findByText('Alpha')).closest('li') as HTMLElement;
+    fireEvent.click(within(card).getByRole('button', { name: '停用' }));
+    const dialog = await screen.findByRole('dialog', { name: '停用插件' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '停用' }));
+    expect(await screen.findByText('插件安装状态已变化，请刷新页面后重试（未自动重试）。')).toBeTruthy();
+    expect(pluginMocks.pluginInstallAction).toHaveBeenCalledTimes(1);
+    expect(pluginMocks.pluginInstallAction).toHaveBeenCalledWith(
+      installedProviderId,
+      'disable',
+      { expected_revision: 1 },
+      expect.anything(),
+    );
   });
 });

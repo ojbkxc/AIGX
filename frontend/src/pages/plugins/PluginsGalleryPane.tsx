@@ -44,6 +44,8 @@ export interface PluginsGalleryPaneProps {
   tierCounts: Record<PluginTier | 'all', number>;
   hasMagpie: boolean;
   view: 'cards' | 'list';
+  actionBusyId?: string | null;
+  onToggleEnable?: (row: PluginRow, nextEnabled: boolean) => void;
   /** #4 注入的 pane（未就绪为 null）。 */
   scheduledPane?: DelegatedPane;
   collectorsPane?: DelegatedPane;
@@ -59,7 +61,8 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
   const {
     rail, visible, query, reloadToken, onRefresh, sharedSources, sharedInstalls,
     overviewType, onOverviewType, overviewCounts, filter, onFilter,
-    ecoCounts, tierCounts, hasMagpie, view, scheduledPane: ScheduledPane, collectorsPane: CollectorsPane,
+    ecoCounts, tierCounts, hasMagpie, view, actionBusyId, onToggleEnable,
+    scheduledPane: ScheduledPane, collectorsPane: CollectorsPane,
     onOpenDetail,
   } = props;
 
@@ -98,9 +101,9 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
           <p>{t('当前分类下没有插件。')}</p>
         </div>
       ) : view === 'cards' ? (
-        <PluginCards rows={visible} onOpenDetail={onOpenDetail} />
+        <PluginCards rows={visible} actionBusyId={actionBusyId} onToggleEnable={onToggleEnable} onOpenDetail={onOpenDetail} />
       ) : (
-        <PluginRows rows={visible} onOpenDetail={onOpenDetail} />
+        <PluginRows rows={visible} actionBusyId={actionBusyId} onToggleEnable={onToggleEnable} onOpenDetail={onOpenDetail} />
       )}
     </div>
   );

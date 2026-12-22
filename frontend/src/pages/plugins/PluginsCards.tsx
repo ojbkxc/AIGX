@@ -60,11 +60,25 @@ function detailHref(row: PluginRow): string {
   return `/plugin-installations?ecosystem=${encodeURIComponent(eco)}&source=${encodeURIComponent(row.sourceName ?? '')}&entry=${encodeURIComponent(row.entryId)}`;
 }
 
-export function PluginCard({ row, onOpenDetail }: { row: PluginRow; onOpenDetail: (row: PluginRow) => void }): JSX.Element {
+export function PluginCard({
+  row,
+  actionBusyId,
+  onToggleEnable,
+  onOpenDetail,
+}: {
+  row: PluginRow;
+  actionBusyId?: string | null;
+  onToggleEnable?: (row: PluginRow, nextEnabled: boolean) => void;
+  onOpenDetail: (row: PluginRow) => void;
+}): JSX.Element {
   const { t } = useTranslation();
   const eco = ecosystemOf(row);
   const tier = tierOf(row);
   const isMagpie = row.kind === 'magpie-catalog';
+  const canToggle = !isMagpie && row.installed === true && row.installRevision != null && Boolean(onToggleEnable)
+    && (row.installState === 'enabled' || row.installState === 'disabled' || row.installState === 'approved');
+  const nextEnabled = row.installState !== 'enabled';
+  const isBusy = actionBusyId === row.entryId;
   return (
     <li className="plugins-card" data-kind={row.kind}>
       <div className="plugins-card-head">
@@ -121,6 +135,17 @@ export function PluginCard({ row, onOpenDetail }: { row: PluginRow; onOpenDetail
         ) : (
           <Button size="xs" variant="outline" disabled title={row.unavailableReason ?? t('没有可安装版本')}>{t('不可安装')}</Button>
         )}
+        {canToggle && onToggleEnable && (
+          <Button
+            size="xs"
+            variant="outline"
+            loading={isBusy}
+            disabled={actionBusyId !== null && actionBusyId !== undefined && !isBusy}
+            onClick={() => onToggleEnable(row, nextEnabled)}
+          >
+            {nextEnabled ? t('启用') : t('停用')}
+          </Button>
+        )}
         {!isMagpie && (
           <Button size="xs" variant="ghost" onClick={() => onOpenDetail(row)}>{t('详情')}</Button>
         )}
@@ -130,19 +155,37 @@ export function PluginCard({ row, onOpenDetail }: { row: PluginRow; onOpenDetail
 }
 
 export function PluginCards({
-  rows, onOpenDetail,
-}: { rows: readonly PluginRow[]; onOpenDetail: (row: PluginRow) => void }): JSX.Element {
+  rows, actionBusyId, onToggleEnable, onOpenDetail,
+}: {
+  rows: readonly PluginRow[];
+  actionBusyId?: string | null;
+  onToggleEnable?: (row: PluginRow, nextEnabled: boolean) => void;
+  onOpenDetail: (row: PluginRow) => void;
+}): JSX.Element {
   return (
     <ul className="plugins-grid">
-      {rows.map((row) => <PluginCard key={row.key} row={row} onOpenDetail={onOpenDetail} />)}
+      {rows.map((row) => (
+        <PluginCard
+          key={row.key}
+          row={row}
+          actionBusyId={actionBusyId}
+          onToggleEnable={onToggleEnable}
+          onOpenDetail={onOpenDetail}
+        />
+      ))}
     </ul>
   );
 }
 
 /** 列表（行）视图：紧凑表格，保留关键列。 */
 export function PluginRows({
-  rows, onOpenDetail,
-}: { rows: readonly PluginRow[]; onOpenDetail: (row: PluginRow) => void }): JSX.Element {
+  rows, actionBusyId, onToggleEnable, onOpenDetail,
+}: {
+  rows: readonly PluginRow[];
+  actionBusyId?: string | null;
+  onToggleEnable?: (row: PluginRow, nextEnabled: boolean) => void;
+  onOpenDetail: (row: PluginRow) => void;
+}): JSX.Element {
   const { t } = useTranslation();
   return (
     <div className="plugins-table-wrap">
@@ -174,6 +217,18 @@ export function PluginRows({
                 <td><InstallBadge row={row} /></td>
                 <td>{row.version ? `v${row.version}` : '—'}</td>
                 <td className="plugins-cell-actions">
+                  {row.kind !== 'magpie-catalog' && row.installed === true && row.installRevision != null && onToggleEnable
+                    && (row.installState === 'enabled' || row.installState === 'disabled' || row.installState === 'approved') && (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      loading={actionBusyId === row.entryId}
+                      disabled={actionBusyId !== null && actionBusyId !== undefined && actionBusyId !== row.entryId}
+                      onClick={() => onToggleEnable(row, row.installState !== 'enabled')}
+                    >
+                      {row.installState === 'enabled' ? t('停用') : t('启用')}
+                    </Button>
+                  )}
                   {row.kind !== 'magpie-catalog' && row.aigxInstallSupported && (
                     <Link className="btn btn-primary btn-xs" to={detailHref(row)}>
                       {row.installed === true ? t('管理') : t('校验并安装')}

@@ -22,7 +22,14 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { Button, SkeletonList } from '../../components/ui';
-import { listPluginInstalls, listPluginSources, type PluginInstall, type PluginSource } from '../../api/pluginCenter';
+import ConfirmDialog, { type ConfirmState } from '../../components/ConfirmDialog';
+import {
+  listPluginInstalls,
+  listPluginSources,
+  pluginInstallAction,
+  type PluginInstall,
+  type PluginSource,
+} from '../../api/pluginCenter';
 import { failedResource, type Resource } from '../../components/plugins/workspace/types';
 import { useMagpieCatalog } from '../../components/plugins/useMagpieCatalog';
 import type { MagpieCatalog } from '../../api/magpieCatalog';
@@ -128,6 +135,8 @@ export function PluginsPage(): JSX.Element {
   const [reload, setReload] = useState(0);
   const [childReload, setChildReload] = useState(0);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [notice, setNotice] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
   const magpie = useMagpieCatalog(true);
 
@@ -269,6 +278,76 @@ export function PluginsPage(): JSX.Element {
     });
   };
 
+  const statusOfError = (error: unknown): number => (
+    typeof error === 'object' && error !== null && 'status' in error
+      ? Number((error as { status?: unknown }).status)
+      : NaN
+  );
+
+  const runEnable = (row: PluginRow) => {
+    if (row.installRevision == null || actionBusyId) return;
+    const version = row.activeVersion ?? row.version ?? row.versions[row.versions.length - 1];
+    if (!version) {
+      setNotice({ tone: 'alert', text: t('无法确定要启用的版本，请前往安装管理页处理。') });
+      return;
+    }
+    setActionBusyId(row.entryId);
+    setNotice(null);
+    const controller = new AbortController();
+    pluginInstallAction(
+      row.entryId,
+      'enable',
+      { expected_revision: row.installRevision, version },
+      controller.signal,
+    ).then(
+      () => {
+        setNotice({ tone: 'status', text: t('已启用插件：{{name}}', { name: row.name }) });
+        handleRefresh();
+      },
+      (error: unknown) => {
+        setNotice({
+          tone: 'alert',
+          text: statusOfError(error) === 409
+            ? t('插件安装状态已变化，请刷新页面后重试（未自动重试）。')
+            : t('启用插件失败：{{name}}', { name: row.name }),
+        });
+      },
+    ).finally(() => setActionBusyId(null));
+  };
+
+  const handleToggleEnable = (row: PluginRow, nextEnabled: boolean) => {
+    if (row.kind === 'magpie-catalog' || row.installed !== true || row.installRevision == null || actionBusyId) return;
+    if (nextEnabled) {
+      runEnable(row);
+      return;
+    }
+    const revision = row.installRevision;
+    setConfirm({
+      title: t('停用插件'),
+      message: t('确定停用「{{name}}」吗？停用后该插件不再参与新派发，账号和配置不会删除。', { name: row.name }),
+      confirmText: t('停用'),
+      danger: true,
+      onConfirm: async () => {
+        setActionBusyId(row.entryId);
+        setNotice(null);
+        const controller = new AbortController();
+        try {
+          await pluginInstallAction(row.entryId, 'disable', { expected_revision: revision }, controller.signal);
+          setNotice({ tone: 'status', text: t('已停用插件：{{name}}', { name: row.name }) });
+          handleRefresh();
+        } catch (error) {
+          const message = statusOfError(error) === 409
+            ? t('插件安装状态已变化，请刷新页面后重试（未自动重试）。')
+            : t('停用插件失败：{{name}}', { name: row.name });
+          setNotice({ tone: 'alert', text: message });
+          throw new Error(message);
+        } finally {
+          setActionBusyId(null);
+        }
+      },
+    });
+  };
+
   const hasUpdatedTimestamps = useMemo(() => rows.some((r) => r.publishedAtMs > 0), [rows]);
   const showSortAndView = rail !== 'scheduled' && rail !== 'collectors';
 
@@ -346,6 +425,8 @@ export function PluginsPage(): JSX.Element {
               tierCounts={tierCounts}
               hasMagpie={!!magpieCatalog && (magpieCatalog.entries.length > 0 || magpieCatalog.counts.total > 0)}
               view={view}
+              actionBusyId={actionBusyId}
+              onToggleEnable={handleToggleEnable}
               onOpenDetail={(row) => setDialog({ kind: 'detail', row })}
             />
           )}
@@ -358,8 +439,11 @@ export function PluginsPage(): JSX.Element {
         sources={data.sources}
         installs={data.installs}
         magpie={magpie}
+        actionBusyId={actionBusyId}
+        onToggleEnable={handleToggleEnable}
         onReload={() => { setReload((n) => n + 1); magpie.reload(); }}
       />
+      <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
     </div>
   );
 }
