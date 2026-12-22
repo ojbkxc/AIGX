@@ -151,6 +151,7 @@ fn failed_outcome(
         storage_dirty: false,
         new_storage: initial_storage,
         new_storage_ready: false,
+        persistence: TaskPersistence::Persisted,
     }
 }
 
@@ -299,6 +300,7 @@ impl TaskExecutor for RuntimeTaskExecutor {
                     storage_dirty: false,
                     new_storage: initial_storage,
                     new_storage_ready: false,
+                    persistence: TaskPersistence::Persisted,
                 }
             }
         }
