@@ -212,7 +212,7 @@ function cacheGroup(): HTMLElement {
 beforeEach(async () => {
   await i18nReady;
   localStorage.clear();
-  localStorage.setItem('mpg:view', 'table');
+  sessionStorage.setItem('mpg:view', 'table');
   localStorage.setItem('mpg:display', JSON.stringify({ currency: 'CNY', unit: '1m' }));
   localStorage.setItem('i18n_lang', 'zh');
   await i18n.changeLanguage('zh');

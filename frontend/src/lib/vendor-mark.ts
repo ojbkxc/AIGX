@@ -1,9 +1,30 @@
-/**
- * 模型厂商的品牌标记（模型价格页与模型卡片共用）。
- *
- * 没有引入图标库：按厂商取一个稳定的品牌色，配厂商/模型首字母作为标记，
- * 让同一厂商的行在列表里一眼可分组，且不增加首屏体积。
- */
+// 仅用于展示。模型系列优先于厂商，不能反向推断渠道、路由或计费归属。
+const FAMILY_ICONS = new Map<string, string>([
+  ['gemini', 'gemini'], ['gemma', 'gemma'], ['deepseek', 'deepseek'],
+  ['gpt', 'openai'], ['chatgpt', 'openai'], ['o1', 'openai'], ['o3', 'openai'], ['o4', 'openai'],
+  ['claude', 'claude'], ['grok', 'grok'], ['qwen', 'qwen'], ['qwq', 'qwen'],
+  ['glm', 'zhipu'], ['chatglm', 'zhipu'], ['kimi', 'kimi'], ['minimax', 'minimax'],
+  ['mistral', 'mistral'], ['mixtral', 'mistral'], ['llama', 'meta'], ['doubao', 'doubao'],
+  ['ernie', 'baidu'], ['hunyuan', 'hunyuan'],
+]);
+// 匹配分隔符后的系列和紧跟版本号的写法（如 qwen3）。不要把 mygpt、geminix 当成模型系列。
+const FAMILY_NAME = new RegExp(`(?:^|[^a-z0-9])(${[...FAMILY_ICONS.keys()].join('|')})(?![a-z])`);
+const PROVIDER_ICONS = new Set([
+  'anthropic', 'glm-cn', 'huggingface', 'minimax-cn', 'modelscope',
+  'nvidia', 'openrouter', 'sensenova', 'siliconflow', 'volcengine-ark',
+]);
+const BRAND_ICONS = new Set(FAMILY_ICONS.values());
+
+/** 只返回随前端发布的本地图标，不从接口拼接任意资源路径。 */
+export function pricingIcon(modelName: string, vendor?: string | null): string | undefined {
+  const model = modelName.slice(modelName.lastIndexOf('/') + 1).toLowerCase();
+  const family = FAMILY_NAME.exec(model)?.[1];
+  const id = vendor?.trim().toLowerCase() ?? '';
+  const icon = FAMILY_ICONS.get(family ?? id) ?? (BRAND_ICONS.has(id) ? id : undefined);
+  if (icon) return `/model-icons/${icon}.svg`;
+  if (PROVIDER_ICONS.has(id)) return `/providers/${id}.png`;
+  return undefined;
+}
 
 /** 已知厂商的品牌色（背景色 + 前景色，两者对比度均 ≥ 4.5:1）。 */
 const VENDOR_BRANDS: Record<string, { bg: string; fg: string }> = {

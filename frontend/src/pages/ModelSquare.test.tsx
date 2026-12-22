@@ -2,7 +2,7 @@
  * ModelSquare.test.tsx —— 「模型价格」（/pricing）new-api 对照新增能力测试：
  *
  * 1. 页面标题/菜单改名「模型价格」（路由与嵌入模式不变）；
- * 2. 表格 ↔ 卡片视图切换 + 独立持久化键 `mpg:view`（不破坏 `mpg:display` 形状）；
+ * 2. 表格 ↔ 卡片视图切换 + 标签页会话键 `mpg:view`（不破坏 `mpg:display` 形状）；
  * 3. 卡片内容：徽标、双计价、能力/上下文/厂商/标签/端点、真实性能徽标与「暂无数据」；
  * 4. 新增筛选维度：厂商 / 标签 / 端点 / 上下文长度（字段缺失时优雅降级）；
  * 5. 服务端 model_order：推荐排序 / 请求最多 / Token 最多（缺失时旧行为不变）；
@@ -151,7 +151,7 @@ function modelOrder(): string[] {
 beforeEach(async () => {
   await i18nReady;
   localStorage.clear();
-  localStorage.setItem('mpg:view', 'table');
+  sessionStorage.setItem('mpg:view', 'table');
   localStorage.setItem('mpg:display', JSON.stringify({ currency: 'CNY', unit: '1m' }));
   localStorage.setItem('i18n_lang', 'zh');
   await i18n.changeLanguage('zh');
@@ -176,7 +176,7 @@ describe('模型价格 — 标题与视图切换', () => {
   });
 
   it('首次进入默认展示价格卡片，点击模型名打开详情', async () => {
-    localStorage.removeItem('mpg:view');
+    sessionStorage.removeItem('mpg:view');
     renderPage();
     const name = await screen.findByRole('button', { name: 'gpt-4o-mini' });
     expect(name.closest('.mpg-card')).toBeTruthy();
@@ -184,7 +184,29 @@ describe('模型价格 — 标题与视图切换', () => {
     expect(await screen.findByRole('dialog', { name: 'gpt-4o-mini' })).toBeTruthy();
   });
 
-  it('已选择表格；切到卡片网格并写独立持久化键 mpg:view（mpg:display 形状不变）', async () => {
+  it('新标签页忽略旧列表偏好，Gemini 标识在卡片、抽屉和列表中一致', async () => {
+    sessionStorage.removeItem('mpg:view');
+    localStorage.setItem('mpg:view', 'table');
+    const model = 'google/gemini-2.5-flash';
+    stubApi({ ...BASE_DATA, models: [{ ...BASE_DATA.models[0], model_name: model, vendor: 'Google' }] });
+    renderPage({ embedded: true });
+    const button = await screen.findByRole('button', { name: model });
+    const card = button.closest('article')!;
+    expect(within(card).getByText('Google')).toBeTruthy();
+    expect(card.querySelector('img')?.getAttribute('src')).toBe('/model-icons/gemini.svg');
+    fireEvent.click(button);
+    const drawer = await screen.findByRole('dialog', { name: model });
+    expect(drawer.querySelector('img')?.getAttribute('src')).toBe('/model-icons/gemini.svg');
+    fireEvent.click(within(drawer).getByRole('button', { name: '关闭' }));
+    fireEvent.click(screen.getByRole('button', { name: '模型列表' }));
+    const mark = document.querySelector('.mpg-model-mark')!;
+    expect(mark.querySelector('img')?.getAttribute('src')).toBe('/model-icons/gemini.svg');
+    fireEvent.error(mark.querySelector('img')!);
+    expect(mark.querySelector('img')).toBeNull();
+    expect(mark.textContent).toBe('G');
+  });
+
+  it('已选择表格；切到卡片网格并写标签页会话键 mpg:view（mpg:display 形状不变）', async () => {
     renderPage();
     await screen.findByText('gpt-4o-mini');
     expect(document.querySelector('.mpg-table')).toBeTruthy();
@@ -193,7 +215,7 @@ describe('模型价格 — 标题与视图切换', () => {
     fireEvent.click(within(screen.getByRole('group', { name: '视图' })).getByRole('button', { name: '模型价格' }));
     await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
     expect(document.querySelector('.mpg-table')).toBeNull();
-    expect(localStorage.getItem('mpg:view')).toBe('card');
+    expect(sessionStorage.getItem('mpg:view')).toBe('card');
     expect(JSON.parse(localStorage.getItem('mpg:display') ?? '{}')).toEqual({ currency: 'CNY', unit: '1m' });
 
     // 重新进入：从 mpg:view 恢复卡片视图
@@ -203,7 +225,7 @@ describe('模型价格 — 标题与视图切换', () => {
     // 切回表格
     fireEvent.click(within(screen.getByRole('group', { name: '视图' })).getByRole('button', { name: '模型列表' }));
     await waitFor(() => expect(document.querySelector('.mpg-table')).toBeTruthy());
-    expect(localStorage.getItem('mpg:view')).toBe('table');
+    expect(sessionStorage.getItem('mpg:view')).toBe('table');
   });
 
   it('卡片视图：徽标 / 双计价 / 能力上下文 / 厂商标签端点 / 性能徽标', async () => {
@@ -217,7 +239,7 @@ describe('模型价格 — 标题与视图切换', () => {
       }
       return null;
     };
-    localStorage.setItem('mpg:view', 'card');
+    sessionStorage.setItem('mpg:view', 'card');
     renderPage();
     await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
     const card = document.querySelector('[data-model="gpt-4o-mini"]') as HTMLElement;
@@ -229,12 +251,16 @@ describe('模型价格 — 标题与视图切换', () => {
     expect(within(card).getByText('最大输出 16,384')).toBeTruthy();
     expect(within(card).getByText('openai')).toBeTruthy();
     expect(within(card).getByText('reasoning')).toBeTruthy();
+    expect(within(card).queryByText('/v1/chat/completions')).toBeNull();
+    fireEvent.click(within(card).getByRole('button', { name: '显示模型详情' }));
     expect(within(card).getByText('/v1/chat/completions')).toBeTruthy();
     // 真实性能统计
     await waitFor(() => expect(within(card).getByText('成功率 99.5%')).toBeTruthy());
     expect(within(card).getByText('延迟 820 ms')).toBeTruthy();
     // 无统计模型 → 明示暂无数据
     const tiny = document.querySelector('[data-model="tiny-local"]') as HTMLElement;
+    expect(within(tiny).queryByText('性能统计：暂无数据')).toBeNull();
+    fireEvent.click(within(tiny).getByRole('button', { name: '显示模型详情' }));
     expect(within(tiny).getByText('性能统计：暂无数据')).toBeTruthy();
     // 卡片内免费徽标
     const free = document.querySelector('[data-model="free-demo"]') as HTMLElement;
@@ -242,7 +268,7 @@ describe('模型价格 — 标题与视图切换', () => {
   });
 
   it.each(['token', 'count'])('卡片把当前套餐放在参考价之前，保留按次回退规则（%s）', async mode => {
-    localStorage.setItem('mpg:view', 'card');
+    sessionStorage.setItem('mpg:view', 'card');
     stubApi({ ...BASE_DATA, user_billing_mode: mode });
     renderPage();
     const card = (await screen.findByText('gpt-4o-mini')).closest('article')!;
@@ -254,13 +280,13 @@ describe('模型价格 — 标题与视图切换', () => {
     const local = screen.getByText('tiny-local').closest('article')!;
     expect(local.textContent?.includes('按固定额度')).toBe(mode === 'count');
     expect(screen.getByText('free-demo').closest('article')!.querySelector('.mpg-card-price-block')).toBeNull();
-    expect(card.querySelector('img')?.getAttribute('src')).toBe('/providers/openai.png');
+    expect(card.querySelector('img')?.getAttribute('src')).toBe('/model-icons/openai.svg');
     expect(local.querySelector('img')).toBeNull();
   });
 
   it('卡片视图 + 管理员：行内编辑表单与上下架按钮保留', async () => {
     setAdmin();
-    localStorage.setItem('mpg:view', 'card');
+    sessionStorage.setItem('mpg:view', 'card');
     renderPage();
     await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
     const card = document.querySelector('[data-model="gpt-4o-mini"]') as HTMLElement;
@@ -558,7 +584,7 @@ describe('模型价格 — 上下架 = 广场显示/隐藏文案', () => {
 
 describe('模型价格 — 第三批 A 移动端密度与价格对比', () => {
   it('视图按钮命名为「模型价格 / 模型列表」；旧持久化值 cards 兼容读作卡片', async () => {
-    localStorage.setItem('mpg:view', 'cards');
+    sessionStorage.setItem('mpg:view', 'cards');
     renderPage();
     await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
     const viewGroup = screen.getByRole('group', { name: '视图' });
@@ -566,14 +592,14 @@ describe('模型价格 — 第三批 A 移动端密度与价格对比', () => {
     expect(within(viewGroup).getByRole('button', { name: '模型列表' })).toBeTruthy();
     fireEvent.click(within(viewGroup).getByRole('button', { name: '模型列表' }));
     await waitFor(() => expect(document.querySelector('.mpg-table')).toBeTruthy());
-    expect(localStorage.getItem('mpg:view')).toBe('table');
+    expect(sessionStorage.getItem('mpg:view')).toBe('table');
     // 视图切换 / 能力筛选共享同一份公开定价快照：不重新请求 /api/pricing/public（e2e reads=1 契约）
     const publicReads = fetchMock.mock.calls.filter(([u]) => String(u).includes('/api/pricing/public')).length;
     expect(publicReads).toBe(1);
   });
 
   it('卡片能力标签：点击筛选 + aria-pressed，再点取消', async () => {
-    localStorage.setItem('mpg:view', 'card');
+    sessionStorage.setItem('mpg:view', 'card');
     renderPage();
     await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
     expect(document.querySelectorAll('.mpg-market-card')).toHaveLength(4);
@@ -590,7 +616,7 @@ describe('模型价格 — 第三批 A 移动端密度与价格对比', () => {
   });
 
   it('卡片「显示模型详情」内联展开调用示例，且「详情」抽屉仍可打开', async () => {
-    localStorage.setItem('mpg:view', 'card');
+    sessionStorage.setItem('mpg:view', 'card');
     renderPage();
     await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
     const card = document.querySelector('[data-model="gpt-4o-mini"]') as HTMLElement;
@@ -612,7 +638,7 @@ describe('模型价格 — 第三批 A 移动端密度与价格对比', () => {
   });
 
   it('卡片对比勾选：data-picked 标记 + 「加入对比」引导文案', async () => {
-    localStorage.setItem('mpg:view', 'card');
+    sessionStorage.setItem('mpg:view', 'card');
     renderPage();
     await waitFor(() => expect(document.querySelector('.mpg-card-grid')).toBeTruthy());
     const card = document.querySelector('[data-model="gpt-4o-mini"]') as HTMLElement;

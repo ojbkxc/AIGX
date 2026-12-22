@@ -378,27 +378,26 @@ export function capabilityLabel(cap: string, t: (key: string) => string): string
 /** 视图模式：卡片网格 ↔ 表格。首次访问默认卡片。 */
 export type ModelSquareView = 'table' | 'card';
 
-/** 视图偏好持久化键（独立于 `mpg:display`：币种/单位 JSON 形状保持不变）。 */
+/** 视图偏好会话键（独立于 `mpg:display`：币种/单位 JSON 形状保持不变）。 */
 export const VIEW_STORE_KEY = 'mpg:view';
 
 export function isModelSquareView(value: unknown): value is ModelSquareView {
   return value === 'table' || value === 'card';
 }
 
-/** 首次打开默认卡片。读持久化视图：'card'（以及上游旧键值 'cards'）→ 卡片；其余（非法/存储不可用）回落表格。 */
+/** 每个新标签页默认卡片。旧版 localStorage 的列表偏好不再覆盖默认值。 */
 export function readPersistedView(): ModelSquareView {
   try {
-    const raw = localStorage.getItem(VIEW_STORE_KEY);
-    return raw === null || raw === 'card' || raw === 'cards' ? 'card' : 'table';
+    return sessionStorage.getItem(VIEW_STORE_KEY) === 'table' ? 'table' : 'card';
   } catch {
-    return 'table';
+    return 'card';
   }
 }
 
-/** 写回视图偏好；写入失败（隐私模式等）静默降级为不持久化。 */
+/** 用户主动切换后，同一标签页刷新或返回时保留选择。 */
 export function persistView(view: ModelSquareView): void {
   try {
-    localStorage.setItem(VIEW_STORE_KEY, view);
+    sessionStorage.setItem(VIEW_STORE_KEY, view);
   } catch {
     /* 不影响本次会话内的展示 */
   }
