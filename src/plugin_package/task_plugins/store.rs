@@ -596,7 +596,12 @@ impl TaskStore {
                 error.downcast_ref::<TaskRefusal>(),
                 Some(TaskRefusal::NotFound(_))
             ) {
-                let _ = self.store.delete(&key);
+                // The job was stopped and deleted while this run was in
+                // flight. The run record above is still durably written, so
+                // the result was persisted; only the parent job update (and
+                // its history pruning) no longer applies. Callers must not
+                // treat this as a persistence failure.
+                return Ok(());
             }
             return Err(error);
         }
@@ -992,6 +997,40 @@ export async function onSchedule(ctx) { return null; }
         let kept = tasks.list_runs(&job.id, 100).unwrap();
         assert_eq!(kept.len(), MAX_RUNS_PER_JOB);
         assert!(kept.windows(2).all(|pair| pair[0].id > pair[1].id));
+    }
+
+    #[test]
+    fn finishing_a_run_after_its_job_was_deleted_still_persists_the_result() {
+        let (_dir, tasks, plugin) = fixture();
+        let job = create_job(&tasks, &plugin, true, BTreeMap::new());
+        let run_id = tasks.mark_run_started(&job.id, "manual", "手动").unwrap();
+        // Deleting the job while the run is still marked `running` (the
+        // scheduler stops the script first, then deletes the job record).
+        tasks.delete_job(&job.id).unwrap();
+        // The late finish writes the run record; the vanished job must not
+        // turn that into a persistence error.
+        tasks
+            .mark_run_finished(
+                &job.id,
+                run_id,
+                "manual",
+                "cancelled",
+                3,
+                "partial",
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("result is persisted even though the parent job is gone");
+        let run = tasks
+            .store
+            .get::<TaskJobRun>(&run_key(&job.id, run_id))
+            .unwrap()
+            .expect("run record kept");
+        assert_eq!(run.status, "cancelled");
+        assert_eq!(run.output, "partial");
+        assert_eq!(run.trigger_type, "manual");
     }
 
     #[test]
