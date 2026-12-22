@@ -515,7 +515,7 @@ export default function PluginAccountsPage() {
       <div role="status" aria-live="polite" className="pa-notice">{notice}</div>
       {usage.kind === 'unsupported' && (
         <p role="status" className="pa-usage-note">
-          {t('当前部署不支持查询账号余额 / 用量（后端返回 supported=false），不显示为 0。')}
+          {t('当前部署不支持查询账号余额 / 用量，因此不显示为 0。')}
           <code>{usage.reason}</code>
         </p>
       )}

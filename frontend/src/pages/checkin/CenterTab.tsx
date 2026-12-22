@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge, EmptyState, Input, Select } from '../../components/ui';
 import FilterDisclosure from '../../components/ui/FilterDisclosure';
+import PluginIcon from '../../components/plugins/PluginIcon';
 import AsyncCheckinProgress from '../../components/AsyncCheckinProgress';
 import CheckinBatch from '../../components/CheckinBatch';
 import { readCheckinSchedule } from '../../components/PluginAccountCheckin';
@@ -41,6 +42,7 @@ function AccountLine({ row, plugin }: { row: CheckinAccount; plugin: string }) {
   const rawVisible = derived !== 'unsupported' && derived !== 'disabled';
   const tone = accountStatusTone(derived);
   return <div className="ck-account-line">
+    <PluginIcon pluginId={row.plugin_id} label={row.plugin_id} size={20} />
     <Link to={accountHref(row.account_id, plugin)} className="ck-account-name break-all underline">
       {row.plugin_id} · <code>{row.account_id}</code>
     </Link>

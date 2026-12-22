@@ -10299,6 +10299,7 @@
   "确定停用「{{name}}」吗？停用后该插件不再参与新派发，账号和配置不会删除。": "Disable \"{{name}}\"? It will stop participating in new dispatches, while accounts and settings are preserved.",
   "已停用插件：{{name}}": "Disabled plugin: {{name}}",
   "停用插件失败：{{name}}": "Failed to disable plugin: {{name}}",
+  "当前部署不支持查询账号余额 / 用量，因此不显示为 0。": "Balance / usage queries are not supported in this deployment, so no value is shown as 0.",
   "运行器未就绪": "Runner not ready",
   "支持签到": "Check-in supported",
   "尚未确认是否支持签到": "Check-in support unconfirmed",
