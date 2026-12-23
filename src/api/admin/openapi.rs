@@ -2448,15 +2448,9 @@ mod tests {
             &["post"],
         );
         add("/api/plugins/provider-accounts/usage", &["get"]);
-        add(
-            "/api/plugins/provider-accounts/usage/snapshot",
-            &["get"],
-        );
+        add("/api/plugins/provider-accounts/usage/snapshot", &["get"]);
         add("/api/plugins/provider-accounts/connections", &["get"]);
-        add(
-            "/api/plugins/provider-accounts/groups",
-            &["get", "post"],
-        );
+        add("/api/plugins/provider-accounts/groups", &["get", "post"]);
         add(
             "/api/plugins/provider-accounts/groups/{name}",
             &["patch", "delete"],

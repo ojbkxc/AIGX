@@ -4485,8 +4485,20 @@ fn custom_groups_create_rename_reorder_and_delete() {
     // 空表：什么都没有，也不伪造分组。
     assert!(registry.list_groups().unwrap().is_empty());
 
-    let a = create(&registry, Some("tenant-a"), "channel-a", "provider-a", 1_000);
-    let b = create(&registry, Some("tenant-a"), "channel-b", "provider-b", 1_010);
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let b = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-b",
+        "provider-b",
+        1_010,
+    );
 
     // 自由文本分组经 set_label 落下时自动登记进分组表（推荐口径）。
     let grouped = registry
@@ -4605,10 +4617,16 @@ fn custom_groups_create_rename_reorder_and_delete() {
         .update_group("备用组".into(), None, Some(0), None, ACTOR.into(), 1_400)
         .unwrap();
     assert_eq!(
-        reordered.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+        reordered
+            .iter()
+            .map(|g| g.name.as_str())
+            .collect::<Vec<_>>(),
         vec!["备用组", "新主力组"]
     );
-    assert_eq!(registry.get(&a.id, 1_401).unwrap().revision, after_rename.revision);
+    assert_eq!(
+        registry.get(&a.id, 1_401).unwrap().revision,
+        after_rename.revision
+    );
     // 改序同样要求至少给一样东西。
     refusal(
         registry
@@ -4705,7 +4723,9 @@ fn book_validate_rejects_bad_group_table_but_accepts_legacy_empty() {
     let mut legacy = saved.clone();
     legacy["groups"] = json!([]);
     let parsed: Book = serde_json::from_value(legacy).unwrap();
-    parsed.validate().expect("旧数据（groups 为空）必须通过校验");
+    parsed
+        .validate()
+        .expect("旧数据（groups 为空）必须通过校验");
 
     // 重名的分组表 → Corrupt。
     let mut duplicated = saved.clone();
@@ -4720,7 +4740,10 @@ fn book_validate_rejects_bad_group_table_but_accepts_legacy_empty() {
     ));
 
     // 空名 / 控制字符 → Corrupt。
-    for bad in [json!([{"name": "", "order": 0}]), json!([{"name": "组\n二", "order": 0}])] {
+    for bad in [
+        json!([{"name": "", "order": 0}]),
+        json!([{"name": "组\n二", "order": 0}]),
+    ] {
         let mut book = saved.clone();
         book["groups"] = bad;
         let parsed: Book = serde_json::from_value(book).unwrap();

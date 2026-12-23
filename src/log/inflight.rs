@@ -231,8 +231,7 @@ impl InflightRegistry {
     /// 只统计**已回填账号归属**的条目；没有账号归属的渠道型在途请求不进结果，
     /// 调用方也不要给它们编一个"未知账号"的桶。返回的计数恒 `> 0`。
     pub fn active_by_account(&self) -> std::collections::BTreeMap<String, u32> {
-        let mut counts: std::collections::BTreeMap<String, u32> =
-            std::collections::BTreeMap::new();
+        let mut counts: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
         for kv in self.entries.iter() {
             if let Some(account_id) = kv.value().account_id.as_deref() {
                 let counter = counts.entry(account_id.to_owned()).or_insert(0);
@@ -512,7 +511,12 @@ mod tests {
             Some("acc-1".into()),
         );
         let (_c, gc) = reg.begin("m", true, None, None);
-        gc.set_route(&reg, Some("legacy-channel".into()), Some("legacy".into()), None);
+        gc.set_route(
+            &reg,
+            Some("legacy-channel".into()),
+            Some("legacy".into()),
+            None,
+        );
 
         let counts = reg.active_by_account();
         assert_eq!(counts.get("acc-1").copied(), Some(2));

@@ -723,7 +723,12 @@ impl Book {
     /// `MAX_GROUPS` 约束（超了返回 `Refusal::Capacity`，由调用方决定怎么报）。
     fn ensure_groups(&mut self) -> anyhow::Result<()> {
         let mut known: HashSet<String> = self.groups.iter().map(|g| g.name.clone()).collect();
-        let mut next_order = self.groups.iter().map(|g| g.order).max().map_or(0, |o| o + 1);
+        let mut next_order = self
+            .groups
+            .iter()
+            .map(|g| g.order)
+            .max()
+            .map_or(0, |o| o + 1);
         let mut pending: Vec<String> = Vec::new();
         for account in &self.accounts {
             let Some(group) = account.group.as_deref() else {
@@ -1250,10 +1255,7 @@ impl<'a> ProviderAccounts<'a> {
         actor: String,
         now_ms: u64,
     ) -> anyhow::Result<Vec<AccountGroupView>> {
-        anyhow::ensure!(
-            rename_to.is_some() || order.is_some(),
-            Refusal::Input
-        );
+        anyhow::ensure!(rename_to.is_some() || order.is_some(), Refusal::Input);
         let name = name.trim().to_owned();
         anyhow::ensure!(valid_group_name(&name), Refusal::Input);
         anyhow::ensure!(actor_valid(&actor), Refusal::Input);
@@ -1370,8 +1372,7 @@ impl<'a> ProviderAccounts<'a> {
                     .iter_mut()
                     .filter(|account| account.group.as_deref() == Some(name.as_str()))
                 {
-                    account.revision =
-                        account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                    account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
                     account.group = None;
                     account.updated_at_ms = now_ms;
                     let (audit_key, event) =

@@ -722,7 +722,16 @@ impl UsageReceipt {
                 balance.is_some()
                     && matches!(
                         *u,
-                        "积分" | "credits" | "tokens" | "points" | "USD" | "CNY" | "EUR" | "$" | "¥" | "元"
+                        "积分"
+                            | "credits"
+                            | "tokens"
+                            | "points"
+                            | "USD"
+                            | "CNY"
+                            | "EUR"
+                            | "$"
+                            | "¥"
+                            | "元"
                     )
             })
             .map(str::to_owned);
@@ -2114,9 +2123,21 @@ mod tests {
 
         // 两轮：上一轮 started=1000，最近一轮 started=2000，只取最近一轮。
         let rows = vec![
-            ("acc-a".to_owned(), "prov-a".to_owned(), receipt(1, 1_000, 1_050, 10)),
-            ("acc-b".to_owned(), "prov-b".to_owned(), receipt(1, 1_000, 1_050, 20)),
-            ("acc-a".to_owned(), "prov-a".to_owned(), receipt(1, 2_000, 2_050, 11)),
+            (
+                "acc-a".to_owned(),
+                "prov-a".to_owned(),
+                receipt(1, 1_000, 1_050, 10),
+            ),
+            (
+                "acc-b".to_owned(),
+                "prov-b".to_owned(),
+                receipt(1, 1_000, 1_050, 20),
+            ),
+            (
+                "acc-a".to_owned(),
+                "prov-a".to_owned(),
+                receipt(1, 2_000, 2_050, 11),
+            ),
         ];
         let (at, results) = latest_usage_round(rows.clone(), None);
         assert_eq!(at, Some(2_000));
