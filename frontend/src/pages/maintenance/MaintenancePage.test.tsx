@@ -68,7 +68,7 @@ describe('MaintenancePage（A2A 自动维护 1:1 面板）', () => {
     expect(screen.getByText('执行记录')).toBeTruthy();
     expect(screen.getByText('共 1 次执行')).toBeTruthy();
     // 概览请求带默认分页
-    await waitFor(() => expect(mocks.getMaintenanceOverview).toHaveBeenCalledWith(expect.objectContaining({ offset: 0, limit: 10 })));
+    await waitFor(() => expect(mocks.getMaintenanceOverview).toHaveBeenCalledWith(expect.objectContaining({ offset: 0, limit: 10 }), expect.any(AbortSignal)));
   });
 
   it('点任务即时执行的按钮调用 runMaintenance 并打开明细', async () => {
@@ -145,13 +145,13 @@ describe('MaintenancePage（A2A 自动维护 1:1 面板）', () => {
     const row = runBtn.closest('[role="button"]')!;
     fireEvent.keyDown(row, { key: 'Enter' });
     await waitFor(() =>
-      expect(mocks.getMaintenanceOverview).toHaveBeenCalledWith(expect.objectContaining({ taskId: 'modelRefresh' })),
+      expect(mocks.getMaintenanceOverview).toHaveBeenCalledWith(expect.objectContaining({ taskId: 'modelRefresh' }), expect.any(AbortSignal)),
     );
 
     const resetBtns = await screen.findAllByRole('button', { name: '重置筛选' });
     fireEvent.click(resetBtns[0]);
     await waitFor(() =>
-      expect(mocks.getMaintenanceOverview).toHaveBeenLastCalledWith(expect.objectContaining({ taskId: undefined, source: undefined, status: undefined, keyword: undefined })),
+      expect(mocks.getMaintenanceOverview).toHaveBeenLastCalledWith(expect.objectContaining({ taskId: undefined, source: undefined, status: undefined, keyword: undefined }), expect.any(AbortSignal)),
     );
   });
 

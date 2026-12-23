@@ -628,6 +628,12 @@ mod tests {
         }
     }
 
+    /// 测试便捷封装：把 `Option<String>` 的「未改写」折叠回原串，保持既有断言口径。
+    fn sanitize_text_with_rules(set: &CompiledRules, role: &str, text: &str) -> String {
+        sanitize_text_with_rules_if_changed(Some(set), role, text)
+            .unwrap_or_else(|| text.to_string())
+    }
+
     #[test]
     fn user_literal_rule_rewrites_positive_control() {
         // 正向对照：证明「替换确实生效」，避免后续「不变」断言是假绿。
