@@ -27,7 +27,6 @@ async fn dynamic_body_limit(
 }
 
 pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Router {
-
     // 注意：axum 0.7（matchit 0.7）的路由参数语法是 `:id`，不是 `{id}`。
     // `{id}` 是 axum 0.8（matchit 0.8）的语法，在 0.7 下会被当作字面量路径段，
     // 导致所有带参数路由匹配失败、请求掉到 fallback_service 返回 405/404。

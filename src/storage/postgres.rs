@@ -170,7 +170,7 @@ impl PgStore {
             key: key.to_string(),
             reply,
         })?;
-        let raw = rx.recv()??;
+        let raw = recv_reply(rx)?;
         match raw {
             Some(s) => Ok(Some(serde_json::from_str(&s)?)),
             None => Ok(None),
@@ -185,7 +185,7 @@ impl PgStore {
             value: raw.to_string(),
             reply,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
 
     /// 原子插入**原始 JSON 文本**（迁移用）：key 已存在时不写入，返回 false。
@@ -200,7 +200,7 @@ impl PgStore {
             value: raw.to_string(),
             reply,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
 
     /// 写入 JSON 值（INSERT ... ON CONFLICT 更新）
@@ -212,7 +212,7 @@ impl PgStore {
             value: content,
             reply,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
 
     /// 原子插入：key 已存在时不写入，返回 false（签到幂等等 CAS 场景）。
@@ -225,7 +225,7 @@ impl PgStore {
             value: content,
             reply,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
 
     /// 删除键
@@ -235,7 +235,7 @@ impl PgStore {
             key: key.to_string(),
             reply,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
 
     /// 列出所有键（支持前缀匹配，字典序升序）
@@ -245,7 +245,7 @@ impl PgStore {
             prefix: prefix.to_string(),
             reply,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
 
     /// 按字典序倒序取前 `limit` 个键（前缀过滤，索引范围扫描）
@@ -256,7 +256,7 @@ impl PgStore {
             limit,
             reply,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
 
     /// 原子更新（读取-修改-写入），返回旧值（若存在）。
@@ -292,7 +292,7 @@ impl PgStore {
             to: to.to_string(),
             reply,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
 
     /// 前缀内字典序 `[from, to)` 区间**升序**取前 `limit` 个键（索引范围扫描）。
@@ -313,7 +313,7 @@ impl PgStore {
             limit,
             reply,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
 
     fn send(&self, cmd: Cmd) -> anyhow::Result<()> {
@@ -335,7 +335,7 @@ impl PgStore {
             entries: entries.to_vec(),
             reply,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
 
     /// 原子读-改-写（单命令，actor 内既读又写）。返回 `(改写前的原始文本, 新文本)`。
@@ -353,7 +353,7 @@ impl PgStore {
             f: Box::new(f),
             reply,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
     #[cfg(feature = "sqlite-kv")]
     pub(crate) fn mutate_raw_with_writes(
@@ -368,7 +368,7 @@ impl PgStore {
             reply,
             replace: false,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
 
     #[cfg(feature = "sqlite-kv")]
@@ -384,7 +384,7 @@ impl PgStore {
             reply,
             replace: true,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
 
     /// 单事务读主键与只读依赖键（`FOR UPDATE`），upsert 主键并执行
@@ -409,7 +409,7 @@ impl PgStore {
             f: Box::new(f),
             reply,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
 
     /// 单事务读主键与 linked 快照（`FOR UPDATE`），upsert 两者并执行
@@ -431,7 +431,7 @@ impl PgStore {
             f: Box::new(f),
             reply,
         })?;
-        rx.recv()?
+        recv_reply(rx)
     }
 
     /// 单事务读主键、upsert 主键、insert-only 附属写，最后删除 prune 键。
@@ -453,6 +453,15 @@ impl PgStore {
             reply,
         })?;
         rx.recv()?
+    }
+}
+
+fn recv_reply<T>(rx: std::sync::mpsc::Receiver<anyhow::Result<T>>) -> anyhow::Result<T> {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| rx.recv()?)
+        }
+        _ => rx.recv()?,
     }
 }
 
@@ -564,10 +573,11 @@ fn pg_worker(rx: Receiver<Cmd>, url: &str, max_conn: u32) -> anyhow::Result<()> 
         .await
         .map_err(|e| anyhow::anyhow!("create kv table: {e}"))?;
 
-        sqlx::query("CREATE INDEX IF NOT EXISTS idx_kv_key ON kv(key)")
+        sqlx::query("CREATE INDEX IF NOT EXISTS idx_kv_key_c ON kv (key COLLATE \"C\")")
             .execute(&pool)
             .await
-            .map_err(|e| anyhow::anyhow!("create kv index: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("create kv collate C index: {e}"))?;
+        let _ = sqlx::query("DROP INDEX IF EXISTS idx_kv_key").execute(&pool).await;
 
         tracing::info!("PostgreSQL KV store ready (max_connections={max_conn})");
 

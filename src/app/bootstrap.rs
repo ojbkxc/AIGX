@@ -1123,15 +1123,17 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                 run: Box::new(move || {
                     let ls = log_store.clone();
                     Box::pin(async move {
-                        tokio::task::spawn_blocking(move || match ls.requests.backfill_user_index() {
-                            Ok(0) => 0,
-                            Ok(n) => {
-                                tracing::info!("用户日志索引回填完成: 补写 {n} 条");
-                                n as u64
-                            }
-                            Err(e) => {
-                                tracing::warn!("用户日志索引回填失败（下一周期重试）: {e}");
-                                0
+                        tokio::task::spawn_blocking(move || {
+                            match ls.requests.backfill_user_index() {
+                                Ok(0) => 0,
+                                Ok(n) => {
+                                    tracing::info!("用户日志索引回填完成: 补写 {n} 条");
+                                    n as u64
+                                }
+                                Err(e) => {
+                                    tracing::warn!("用户日志索引回填失败（下一周期重试）: {e}");
+                                    0
+                                }
                             }
                         })
                         .await

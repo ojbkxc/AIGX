@@ -247,13 +247,15 @@ impl SqliteStore {
 
     pub fn put_if_absent<T: Serialize>(&self, key: &str, value: &T) -> anyhow::Result<bool> {
         let content = serde_json::to_string(value)?;
-        let conn = self.conn.lock();
-        let mut stmt = conn.prepare_cached(
-            "INSERT INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())
-             ON CONFLICT(key) DO NOTHING",
-        )?;
-        let n = stmt.execute(rusqlite::params![key, content])?;
-        Ok(n > 0)
+        run_blocking(|| -> anyhow::Result<bool> {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare_cached(
+                "INSERT INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+                 ON CONFLICT(key) DO NOTHING",
+            )?;
+            let n = stmt.execute(rusqlite::params![key, content])?;
+            Ok(n > 0)
+        })
     }
 
     /// 判断键是否存在
@@ -519,23 +521,25 @@ impl SqliteStore {
         T: DeserializeOwned + Serialize + Clone,
         F: FnOnce(Option<T>) -> anyhow::Result<T>,
     {
-        let conn = self.conn.lock();
-        let existing: Option<T> = {
-            let mut stmt = conn.prepare_cached("SELECT value FROM kv WHERE key = ?1")?;
-            let mut rows = stmt.query_map([key], |row| row.get::<_, String>(0))?;
-            match rows.next() {
-                Some(Ok(value)) => Some(serde_json::from_str(&value)?),
-                Some(Err(e)) => return Err(e.into()),
-                None => None,
-            }
-        };
-        let new_value = f(existing)?;
-        let content = serde_json::to_string(&new_value)?;
-        let mut stmt = conn.prepare_cached(
-            "INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())",
-        )?;
-        stmt.execute(rusqlite::params![key, content])?;
-        Ok(new_value)
+        run_blocking(|| -> anyhow::Result<T> {
+            let conn = self.conn.lock();
+            let existing: Option<T> = {
+                let mut stmt = conn.prepare_cached("SELECT value FROM kv WHERE key = ?1")?;
+                let mut rows = stmt.query_map([key], |row| row.get::<_, String>(0))?;
+                match rows.next() {
+                    Some(Ok(value)) => Some(serde_json::from_str(&value)?),
+                    Some(Err(e)) => return Err(e.into()),
+                    None => None,
+                }
+            };
+            let new_value = f(existing)?;
+            let content = serde_json::to_string(&new_value)?;
+            let mut stmt = conn.prepare_cached(
+                "INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?1, ?2, unixepoch())",
+            )?;
+            stmt.execute(rusqlite::params![key, content])?;
+            Ok(new_value)
+        })
     }
 
     pub(crate) fn mutate_with_writes<T, F>(&self, key: &str, f: F) -> anyhow::Result<T>
@@ -716,8 +720,10 @@ impl SqliteStore {
     /// 锁序：闭包内只允许做 SQL，不得回调本结构或其它存储句柄——与
     /// `transaction` 同一约束。闭包返回后立即释放连接锁。
     pub fn with_conn<R>(&self, f: impl FnOnce(&Connection) -> R) -> R {
-        let conn = self.conn.lock();
-        f(&conn)
+        run_blocking(|| {
+            let conn = self.conn.lock();
+            f(&conn)
+        })
     }
 
     /// 在事务中执行多个操作。
@@ -747,26 +753,28 @@ impl SqliteStore {
             }
         }
 
-        let conn = self.conn.lock();
-        conn.execute("BEGIN IMMEDIATE", [])?;
-        let mut guard = RollbackOnDrop {
-            conn: &conn,
-            finished: false,
-        };
-        match f(&conn) {
-            Ok(result) => {
-                // COMMIT 失败（例如写锁被外部进程抢走）时事务仍然是开着的：
-                // finished 不置位，交给 Drop 的 ROLLBACK 收拾。
-                conn.execute("COMMIT", [])?;
-                guard.finished = true;
-                Ok(result)
+        run_blocking(|| -> anyhow::Result<R> {
+            let conn = self.conn.lock();
+            conn.execute("BEGIN IMMEDIATE", [])?;
+            let mut guard = RollbackOnDrop {
+                conn: &conn,
+                finished: false,
+            };
+            match f(&conn) {
+                Ok(result) => {
+                    // COMMIT 失败（例如写锁被外部进程抢走）时事务仍然是开着的：
+                    // finished 不置位，交给 Drop 的 ROLLBACK 收拾。
+                    conn.execute("COMMIT", [])?;
+                    guard.finished = true;
+                    Ok(result)
+                }
+                Err(e) => {
+                    let _ = conn.execute("ROLLBACK", []);
+                    guard.finished = true;
+                    Err(e)
+                }
             }
-            Err(e) => {
-                let _ = conn.execute("ROLLBACK", []);
-                guard.finished = true;
-                Err(e)
-            }
-        }
+        })
     }
 
     /// 返回数据库中总条目数
