@@ -57,6 +57,7 @@ vi.mock('../api/taskPlugins', async (importOriginal) => {
 
 import ScheduledTasksPage from './ScheduledTasksPage';
 import { ToastProvider } from '../components/Toast';
+import { serializeTaskPluginFile, templateLoginCheckin } from './scheduled/scheduledScriptTemplates';
 
 const plugin = (overrides: Partial<TaskPlugin> & { id: string }): TaskPlugin => ({
   name: overrides.id,
@@ -864,6 +865,34 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     fireEvent.click(screen.getByRole('button', { name: '导入任务脚本' }));
     const pickButton = await screen.findByRole('button', { name: '读取本地脚本文件' });
     expect(pickButton.tagName).toBe('BUTTON');
+  });
+
+  it('editor has visual / info / code tabs, templates and an honest preview-disabled notice', async () => {
+    mocks.getTaskPluginsPayload.mockResolvedValue({ ...payload([plugin({ id: 'signin', name: '每日签到' })]), previewSupported: false });
+    // 让 /parse 返回模板声明：可视化视图据此渲染真实动作按钮。
+    const seeded = templateLoginCheckin();
+    mocks.parseTaskPluginScript.mockImplementation(async (raw: string) => ({ plugin: seeded, rawScript: raw }));
+    renderPage('/scheduled-tasks?tab=plugins');
+    await screen.findByTestId('scheduled-plugins-tab');
+    fireEvent.click(screen.getByRole('button', { name: '导入任务脚本' }));
+    // 三页签 + 试跑入口关闭并说明原因
+    expect(await screen.findByRole('tab', { name: '可视化界面' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: '信息与权限' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: '脚本代码' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '试跑定时入口' })).toBeNull();
+    expect(screen.getByTestId('scheduled-preview-unsupported').textContent).toContain('不试跑未审批脚本');
+    const textarea = screen.getByLabelText('任务脚本') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: serializeTaskPluginFile(seeded) } });
+    await waitFor(() => expect(textarea.value).toContain('账密登录与定时签到'));
+    // 解析完成后「同步到界面」，可视化视图列出模板的输入项与动作按钮标识
+    const sync = await screen.findByRole('button', { name: '同步到界面' });
+    fireEvent.click(sync);
+    expect(await screen.findByTestId('scheduled-script-visual')).toBeTruthy();
+    expect(screen.getByDisplayValue('账号 / 邮箱')).toBeTruthy();
+    expect(screen.getByDisplayValue('login')).toBeTruthy();
+    expect(screen.getByText('表单输入项')).toBeTruthy();
+    expect(mocks.runTaskJob).not.toHaveBeenCalled();
+    expect(mocks.triggerTaskJobAction).not.toHaveBeenCalled();
   });
 
   it('ignores stale concurrent load responses via sequence guard and AbortController', async () => {

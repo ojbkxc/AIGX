@@ -1,6 +1,5 @@
 import PluginIcon from '../../components/plugins/PluginIcon';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
 import type { TaskPlugin, TaskPluginDraft, TaskPluginsPayload } from '../../api/taskPlugins';
 import { Badge, Button } from '../../components/ui';
 import {
@@ -31,6 +30,8 @@ export type ScheduledPluginsTabProps = {
   onDeleteDraft: (draft: TaskPluginDraft) => void;
   onExportPlugin: (plugin: TaskPlugin) => void;
   busyDraftId?: string;
+  /** 插件页/商店安装入口（A2A `onInstallPlugin`）。 */
+  onInstallPlugin?: () => void;
 };
 
 /**
@@ -61,6 +62,7 @@ export default function ScheduledPluginsTab({
   onDeleteDraft,
   onExportPlugin,
   busyDraftId,
+  onInstallPlugin,
 }: ScheduledPluginsTabProps): JSX.Element {
   const { t } = useTranslation();
   const store = payload?.store ?? [];
@@ -109,6 +111,16 @@ export default function ScheduledPluginsTab({
           ))}
         </div>
         <div className="scheduled-plugins-filter-actions">
+          {onInstallPlugin ? (
+            <Button
+              variant="outline"
+              size="sm"
+              title={t('打开插件页，从官方商店或本地文件安装定时任务插件')}
+              onClick={onInstallPlugin}
+            >
+              {t('安装插件')}
+            </Button>
+          ) : null}
           <Button
             variant="outline"
             size="sm"
@@ -139,7 +151,6 @@ export default function ScheduledPluginsTab({
                   data-testid="scheduled-draft-card"
                 >
                   <div className="scheduled-plugin-head">
-                    <PluginIcon pluginId={draft.id} label={draft.name || draft.id} family="scheduled_task" size={22} />
                     <span className="scheduled-plugin-name">{draft.name || draft.id}</span>
                     <code className="scheduled-meta">{draft.id}</code>
                     <Badge tone="neutral">v{draft.version}</Badge>
@@ -197,9 +208,6 @@ export default function ScheduledPluginsTab({
                   {t('重置筛选')}
                 </Button>
               ) : null}
-              {status === 'missing' ? (
-                <Link className="btn btn-outline btn-sm" to="/plugins?rail=scheduled">{t('前往插件页')}</Link>
-              ) : null}
               {!isFiltered ? (
                 <Button size="sm" variant="outline" onClick={onImportScript}>{t('导入脚本')}</Button>
               ) : null}
@@ -236,14 +244,10 @@ export default function ScheduledPluginsTab({
                   {t('允许访问的网址白名单')}：{plugin.domains.length > 0 ? plugin.domains.join('、') : t('未声明域名（仅本地纯计算）')}
                 </p>
                 <div className="scheduled-plugin-actions">
-                  {jobCount > 0 && <Button size="xs" variant="ghost" onClick={() => onViewJobs(plugin.id)}>{t('查看关联任务')}</Button>}
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={plugin.runtimeReady === false}
-                    title={plugin.runtimeReady === false ? t('运行器未就绪，暂不能创建或运行任务') : undefined}
-                    onClick={() => onCreateJob(plugin)}
-                  >
+                  {jobCount > 0 ? (
+                    <Button size="xs" variant="ghost" onClick={() => onViewJobs(plugin.id)}>{t('查看关联任务')}</Button>
+                  ) : null}
+                  <Button size="xs" variant="outline" onClick={() => onCreateJob(plugin)}>
                     {t('新建任务')}
                   </Button>
                   <Button size="xs" variant="ghost" onClick={() => onExportPlugin(plugin)}>
@@ -257,7 +261,6 @@ export default function ScheduledPluginsTab({
                   >
                     {t('编辑')}
                   </Button>
-                  <Link className="btn btn-ghost btn-xs" to="/plugins?rail=scheduled">{t('在插件页查看')}</Link>
                 </div>
               </article>
             );
@@ -266,8 +269,7 @@ export default function ScheduledPluginsTab({
       )}
 
       <p className="scheduled-hint">
-        {t('导入或编辑脚本只生成停用草稿：不安装、不审批、不运行，也不读取或导出任务参数与密钥；启用仍需插件中心审批。')}{' '}
-        <Link to="/plugin-installations?kind=scheduled_task">{t('查看定时插件安装记录')}</Link>
+        {t('导入或编辑脚本只生成停用草稿：不安装、不审批、不运行，也不读取或导出任务参数与密钥；启用仍需插件中心审批。')}
       </p>
     </div>
   );

@@ -26,6 +26,10 @@ export type ScheduledJobConfigDialogProps = {
   actionOutcome: TaskExecutionOutcome | null;
   onChangeDraft: (updater: (prev: TaskJobDraft) => TaskJobDraft) => void;
   onSelectPlugin: (pluginId: string) => void;
+  /** 在编辑器里查看/编辑该任务所用任务插件的脚本（对齐 A2A `onEditPlugin`）。 */
+  onEditPlugin?: (plugin: TaskPlugin) => void;
+  /** 切换插件级系统通知权限（对齐 A2A `onTogglePluginNotify`）。 */
+  onTogglePluginNotify?: (plugin: TaskPlugin, notifyAllowed: boolean) => void;
   onTriggerAction: (action: TaskPluginAction) => Promise<void>;
   onSave: () => void;
   onClose: () => void;
@@ -48,6 +52,8 @@ export default function ScheduledJobConfigDialog({
   actionOutcome,
   onChangeDraft,
   onSelectPlugin,
+  onEditPlugin,
+  onTogglePluginNotify,
   onTriggerAction,
   onSave,
   onClose,
@@ -104,6 +110,16 @@ export default function ScheduledJobConfigDialog({
               {draft.id ? (
                 <div className="scheduled-plugin-fixed">
                   <span>{draftPlugin?.name || draft.pluginId}</span>
+                  {draftPlugin && onEditPlugin && draftPlugin.source !== 'official' ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      title={t('在编辑器中查看/编辑该任务插件的脚本声明')}
+                      onClick={() => onEditPlugin(draftPlugin)}
+                    >
+                      {t('编辑插件')}
+                    </Button>
+                  ) : null}
                 </div>
               ) : (
                 <Select
@@ -262,10 +278,10 @@ export default function ScheduledJobConfigDialog({
                     </span>
                     <Switch
                       checked={notifyConfigured && draftPlugin.notifyAllowed === true}
-                      disabled={!notifyConfigured}
+                      disabled={!notifyConfigured || !onTogglePluginNotify}
                       ariaLabel={t('允许系统通知')}
                       title={notifyConfigured ? undefined : t('AIGX 未配置系统通知通道')}
-                      onChange={() => undefined}
+                      onChange={(checked) => onTogglePluginNotify?.(draftPlugin, checked)}
                     />
                   </div>
                 ) : null}
