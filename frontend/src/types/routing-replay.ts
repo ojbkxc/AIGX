@@ -164,3 +164,72 @@ export interface RouteReplaySnapshot {
   /** 超出 64 条上限未记录的尝试条数（不静默丢；0 时后端省略） */
   attempt_details_truncated?: number;
 }
+
+/* ─────────────── 会话粘滞 · 强制改绑（对照 A2A v3.7.4 routing-sticky.tsx） ─────────────── */
+
+/**
+ * `GET /api/routing/sticky/candidates?id=<session␟model>` 的候选状态。
+ * 后端 `evaluate_channel` 返回：usable / disabled / cooldown / breaker-open /
+ * model-unavailable / provider-not-allowed；插件候选恒为 usable。
+ */
+export type StickyCandidateState =
+  | 'usable'
+  | 'cooldown'
+  | 'breaker-open'
+  | 'disabled'
+  | 'model-unavailable'
+  | 'provider-not-allowed'
+  | 'limiter-deprioritized'
+  | 'limiter-blocked'
+  | 'no-credentials';
+
+export interface StickyCandidate {
+  candidateId: string;
+  channelId: string;
+  channelName: string;
+  provider: string;
+  providerLabel: string;
+  current: boolean;
+  selectable: boolean;
+  state: StickyCandidateState | string;
+  reason: string;
+  /** 插件账号候选（#37）：来源 / 插件 id / 账号 id / 映射目标模型 */
+  source?: string;
+  pluginId?: string;
+  accountId?: string;
+  modelId?: string;
+  routeVersion?: number;
+}
+
+/** 原请求的网关 Key 状态（后端 `tenant_json`）。 */
+export interface StickyTenant {
+  apiKeyId: string | null;
+  apiKeyName: string | null;
+  /** active / unverified（旧条目未记录租户）/ missing（Key 已删除）/ disabled */
+  status: 'active' | 'unverified' | 'missing' | 'disabled' | string;
+}
+
+export interface StickyCandidatesResponse {
+  id: string;
+  model: string;
+  currentCandidateId: string;
+  /** 当前绑定版本（rebind 的 expectedVersion 取它） */
+  version: number;
+  stickyRemainingSecs?: number;
+  hardRemainingSecs?: number;
+  tenant?: StickyTenant;
+  notice?: string | null;
+  candidates: StickyCandidate[];
+}
+
+/** `POST /api/routing/sticky/rebind` 回执（后端 `handle_rebind_route_sticky`）。 */
+export interface StickyRebindResult {
+  id: string;
+  model: string;
+  channelId: string;
+  channelName: string;
+  provider: string;
+  providerLabel: string;
+  version: number;
+  same: boolean;
+}

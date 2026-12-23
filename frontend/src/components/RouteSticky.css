@@ -138,6 +138,17 @@
   flex: 0 0 auto;
 }
 
+/* 强制改绑（对照 A2A sticky 行的「强制改绑」+「解除」双按钮）：改绑贴在右侧、
+   清除紧随其后；两者同高，桌面端同一行，移动端各占一行。 */
+.rs-rebind {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.rs-rebind + .rs-clear {
+  margin-left: 0;
+}
+
 .rs-total {
   margin-top: 10px;
   font-size: 12px;
@@ -181,6 +192,14 @@
   }
 
   .rs-clear {
+    margin-left: 0;
+    margin-top: 4px;
+    width: 100%;
+    min-height: 40px;
+    justify-content: center;
+  }
+
+  .rs-rebind {
     margin-left: 0;
     margin-top: 4px;
     width: 100%;
