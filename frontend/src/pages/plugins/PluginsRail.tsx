@@ -1,8 +1,10 @@
 /**
- * 六类 rail（照 A2A plugins-rail.tsx）。
+ * 六类 rail（照 A2A plugins-rail.tsx 的「管理 / 插件类型」两组结构）。
  *
- * - 标题 + 计数（null 表示“未知/未提供”，不渲染 0）；`error` 仅计数 >0 时出现；
- *   `updatable` 用 warning 色；`scheduled` / `collectors` 的点表示“有内容/需关注”。
+ * - 分组：管理 = 已安装 / 可更新 / 启动异常；插件类型 = 提供商 / 定时任务 / 用量采集。
+ * - 计数口径照 A2A：`已安装` 与 `可更新` 计数恒显示（0 也显示）；`error` 仅 >0 出现；
+ *   `可更新` 0 时显示灰色 0，>0 用 warning 徽章；`scheduled` / `collectors` 有可更新项时点 warning 灯。
+ * - `null` 计数表示「未提供」（例如定时任务 pane 尚未加载），渲染为「—」，不冒充 0。
  * - 桌面走左侧竖列（PluginRail）；移动端走横向可滚动条（PluginRailMobile）。
  */
 import { useTranslation } from 'react-i18next';
@@ -27,23 +29,49 @@ const RAIL_ICON: Record<PluginRailKey, LucideIcon> = {
   collectors: Activity,
 };
 
+const MANAGED_RAIL: PluginRailKey[] = ['installed', 'updatable', 'error'];
+const TYPED_RAIL: PluginRailKey[] = ['providers', 'scheduled', 'collectors'];
+
 export type RailCountOf = (key: PluginRailKey) => number | null;
+
+/** 定时任务 / 采集的「子可更新数」：用于 rail 上的 warning 点。 */
+export type RailUpdatableOf = (key: PluginRailKey) => number | null;
 
 function RailDot({ tone }: { tone: 'warning' | 'danger' | 'info' }) {
   return <span className={`plugins-rail-dot plugins-rail-dot--${tone}`} aria-hidden="true" />;
 }
 
-function RailItemContent({ entry, active, count }: { entry: PluginRailKey; active: boolean; count: number | null }) {
+function CountText({ count }: { count: number | null }) {
+  const { t } = useTranslation();
+  if (count === null) return <span className="plugins-rail-count plugins-rail-count--unknown" aria-label={t('计数未提供')}>—</span>;
+  if (count === 0) return <span className="plugins-rail-count plugins-rail-count--zero">0</span>;
+  return <span className="plugins-rail-count">{count}</span>;
+}
+
+function RailItemContent({
+  entry, active, count, updatable,
+}: { entry: PluginRailKey; active: boolean; count: number | null; updatable: number | null }) {
   const { t } = useTranslation();
   const Icon = RAIL_ICON[entry];
   return (
     <>
       <Icon size={16} aria-hidden="true" className="plugins-rail-icon" />
       <span className="plugins-rail-label">{t(PLUGIN_RAIL_LABEL[entry])}</span>
-      {count !== null && count > 0 && (
-        <Badge tone={entry === 'error' ? 'danger' : entry === 'updatable' ? 'warning' : 'neutral'}>{count}</Badge>
+      {entry === 'updatable' ? (
+        count !== null && count > 0
+          ? <Badge tone="warning">{count}</Badge>
+          : <CountText count={count} />
+      ) : entry === 'error' ? (
+        count !== null && count > 0 ? <Badge tone="danger">{count}</Badge> : null
+      ) : entry === 'installed' || entry === 'providers' ? (
+        <CountText count={count} />
+      ) : (
+        count !== null && count > 0 && <Badge tone="neutral">{count}</Badge>
       )}
-      {entry === 'updatable' && active && count !== null && count > 0 && <RailDot tone="warning" />}
+      {(entry === 'updatable' && active && count !== null && count > 0)
+        || ((entry === 'scheduled' || entry === 'collectors') && updatable !== null && updatable > 0)
+        ? <RailDot tone="warning" />
+        : null}
     </>
   );
 }
@@ -56,13 +84,20 @@ function visibleEntries(entries: PluginRailKey[], countOf: RailCountOf): PluginR
   });
 }
 
-export function PluginRail({
-  entries, rail, countOf, onChange,
-}: { entries: PluginRailKey[]; rail: PluginRailKey; countOf: RailCountOf; onChange: (key: PluginRailKey) => void }) {
-  const { t } = useTranslation();
+function RailGroup({ title, entries, rail, countOf, updatableOf, onChange }: {
+  title: string;
+  entries: PluginRailKey[];
+  rail: PluginRailKey;
+  countOf: RailCountOf;
+  updatableOf?: RailUpdatableOf;
+  onChange: (key: PluginRailKey) => void;
+}) {
+  const shown = visibleEntries(entries, countOf);
+  if (shown.length === 0) return null;
   return (
-    <nav className="plugins-rail" aria-label={t('插件分类')}>
-      {visibleEntries(entries, countOf).map((key) => (
+    <div className="plugins-rail-group">
+      <div className="plugins-rail-heading">{title}</div>
+      {shown.map((key) => (
         <button
           key={key}
           type="button"
@@ -70,28 +105,80 @@ export function PluginRail({
           aria-current={key === rail ? 'page' : undefined}
           onClick={() => onChange(key)}
         >
-          <RailItemContent entry={key} active={key === rail} count={countOf(key)} />
+          <RailItemContent
+            entry={key}
+            active={key === rail}
+            count={countOf(key)}
+            updatable={updatableOf ? updatableOf(key) : null}
+          />
         </button>
       ))}
+    </div>
+  );
+}
+
+export function PluginRail({
+  entries, rail, countOf, updatableOf, onChange,
+}: {
+  entries: PluginRailKey[];
+  rail: PluginRailKey;
+  countOf: RailCountOf;
+  updatableOf?: RailUpdatableOf;
+  onChange: (key: PluginRailKey) => void;
+}) {
+  const { t } = useTranslation();
+  const managed = entries.filter((key) => MANAGED_RAIL.includes(key));
+  const typed = entries.filter((key) => TYPED_RAIL.includes(key));
+  return (
+    <nav className="plugins-rail" aria-label={t('插件分类')}>
+      <RailGroup
+        title={t('管理')}
+        entries={managed}
+        rail={rail}
+        countOf={countOf}
+        updatableOf={updatableOf}
+        onChange={onChange}
+      />
+      <RailGroup
+        title={t('插件类型')}
+        entries={typed}
+        rail={rail}
+        countOf={countOf}
+        updatableOf={updatableOf}
+        onChange={onChange}
+      />
     </nav>
   );
 }
 
 export function PluginRailMobile({
-  entries, rail, countOf, onChange,
-}: { entries: PluginRailKey[]; rail: PluginRailKey; countOf: RailCountOf; onChange: (key: PluginRailKey) => void }) {
+  entries, rail, countOf, updatableOf, onChange,
+}: {
+  entries: PluginRailKey[];
+  rail: PluginRailKey;
+  countOf: RailCountOf;
+  updatableOf?: RailUpdatableOf;
+  onChange: (key: PluginRailKey) => void;
+}) {
   const { t } = useTranslation();
+  const shown = visibleEntries(entries, countOf);
   return (
     <nav className="plugins-rail-mobile" aria-label={t('插件分类')}>
-      {visibleEntries(entries, countOf).map((key) => (
+      {shown.map((key) => (
         <button
           key={key}
           type="button"
           className="plugins-rail-mobile-item"
+          data-group={MANAGED_RAIL.includes(key) ? 'managed' : 'typed'}
           aria-current={key === rail ? 'page' : undefined}
           onClick={() => onChange(key)}
         >
-          <RailItemContent entry={key} active={key === rail} count={countOf(key)} />
+          <RailItemContent
+            entry={key}
+            active={key === rail}
+            count={countOf(key)}
+            updatable={updatableOf ? updatableOf(key) : null}
+          />
         </button>
       ))}
     </nav>

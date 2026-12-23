@@ -111,3 +111,62 @@ pub(crate) async fn update_check(State(state): State<AppState>, headers: HeaderM
         Err(unavailable())
     }
 }
+
+/// `GET /api/plugins/scripts/runtime` — script host runtime status.
+///
+/// AIGX has no Bun script host, so script providers (Magpie / OpenCode / Pi)
+/// cannot be installed, enabled or run. The endpoint reports that explicitly
+/// instead of fabricating a runtime; the admin UI disables those actions and
+/// shows the reason.
+pub(crate) async fn runtime(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        Ok(reply(runtime_status()))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        Err(unavailable())
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn runtime_status() -> Value {
+    json!({
+        "mode": "script_runtime_status",
+        "supported": false,
+        "host": "none",
+        "reason": "no_bun_host",
+        "message": "AIGX does not embed a Bun script host; script providers cannot be installed or run.",
+        "capabilities": {
+            "bun_runtime_configure": false,
+            "runtime_probe": false,
+            "script_install": false,
+            "script_enable": false,
+            "script_settings": false,
+        },
+    })
+}
+
+#[cfg(all(test, feature = "sqlite-kv"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_status_reports_no_bun_host_without_faking_capabilities() {
+        let status = runtime_status();
+        assert_eq!(status["mode"], "script_runtime_status");
+        assert_eq!(status["supported"], false);
+        assert_eq!(status["host"], "none");
+        assert_eq!(status["reason"], "no_bun_host");
+        for capability in [
+            "bun_runtime_configure",
+            "runtime_probe",
+            "script_install",
+            "script_enable",
+            "script_settings",
+        ] {
+            assert_eq!(status["capabilities"][capability], false, "{capability}");
+        }
+    }
+}

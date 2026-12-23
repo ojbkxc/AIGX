@@ -4,6 +4,13 @@
 > 本表不把单测、合成夹具、目录声明或 `frontend/e2e` API 桩写成真实账号/真实上游可用。
 > 未本地编译 Rust；未 push；未改动生产。更新日期 2026-12-20。
 >
+> 2026-12-23 插件中心 wave（分支 `feat/a2a-clone-plugins`，基线 `c1c550578`）：新增
+> `GET /api/plugins/update`（只读更新汇总）、`POST /api/plugins/sources/refresh`（逐源刷新）、
+> `GET /api/plugins/scripts/runtime`（脚本宿主状态，AIGX 恒 `supported=false`/`no_bun_host`）；
+> 前端 rail 分组（管理/插件类型）、「检查更新」改为真实刷新+评估（不再假装已检查）、详情版本切换区分
+> 升级/回滚语义（已启用态回滚须走升级入口）、更多操作面板显示脚本宿主状态并禁用 Bun 配置。
+> 仍**不含** Bun 运行/下载/探针/脚本 settings；官方 provider 内嵌签名（D9）、GitHub 仓库直装（D7）
+> 与跨源防顶替（D10）未在本次实现。
 > 2026-12-21 wave5 更新：`fix/plugin-pg-storage` 已支持单实例 PostgreSQL 插件元数据
 > （多实例一致性仍未实现）；`feat/plugin-default-a2a-sources` 已在生产源列表幂等播种
 > `a2a-official`/`a2a-community` 默认源，原生目录条目可经逐版本校验→审批→启用安装

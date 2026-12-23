@@ -10,6 +10,8 @@ import { authHeaders, handleUnauthorized } from './auth-session';
 
 const PLUGINS_PATH = '/api/task-plugins';
 const JOBS_PATH = '/api/task-jobs';
+/** 已安装脚本更新评估（插件中心脚本清单接口，非 task-plugins 命名空间）。 */
+const SCRIPTS_UPDATE_CHECK_PATH = '/api/plugins/scripts/update-check';
 
 export type TaskPluginField = {
   key: string;
@@ -822,4 +824,41 @@ export async function validateTaskJobTemplate(template: TaskJobTemplate): Promis
     versionMismatch: data.versionMismatch === true,
     draft: draft as TaskJobTemplateValidation['draft'],
   };
+}
+
+export type InstalledScriptUpdateOutcome = {
+  id: string;
+  name: string;
+  current: string;
+  latest: string;
+  sourceLabel: string;
+  available: boolean;
+  error: string | null;
+};
+
+/**
+ * `POST /api/plugins/scripts/update-check`: evaluate every installed QuickJS
+ * task script against the current catalog snapshots. Read-only — nothing is
+ * approved or installed. Per-script assessment failures are surfaced in `error`.
+ */
+export async function checkInstalledScriptUpdates(signal?: AbortSignal): Promise<InstalledScriptUpdateOutcome[]> {
+  const data = await requestData(SCRIPTS_UPDATE_CHECK_PATH, jsonInit('POST', {}), signal);
+  if (!Array.isArray(data.outcomes)) throw new Error('Invalid script update-check response');
+  return data.outcomes.map((row) => {
+    if (typeof row !== 'object' || row === null) throw new Error('Invalid script update-check row');
+    const item = row as Record<string, unknown>;
+    if (typeof item.id !== 'string' || typeof item.current !== 'string'
+        || typeof item.latest !== 'string' || typeof item.available !== 'boolean') {
+      throw new Error('Invalid script update-check row');
+    }
+    return {
+      id: item.id,
+      name: typeof item.name === 'string' ? item.name : item.id,
+      current: item.current,
+      latest: item.latest,
+      sourceLabel: typeof item.source_label === 'string' ? item.source_label : '',
+      available: item.available,
+      error: typeof item.error === 'string' ? item.error : null,
+    };
+  });
 }

@@ -1908,6 +1908,12 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/sources/{id}/refresh": {
             "post": op_body("插件", "服务端拉取并保存源目录快照（单进程配额、大小上限与超时）", "expected_revision")
         },
+        "/api/plugins/sources/refresh": {
+            "post": op("插件", "逐个刷新全部已配置插件源目录快照；逐源返回成功/失败与真实状态码，不批准或安装任何插件")
+        },
+        "/api/plugins/update": {
+            "get": op("插件", "基于当前安装账本与目录快照汇总可更新插件（只读，不联网刷新、不批准、不安装；逐项附 update_status）")
+        },
         "/api/plugins/sources/{id}/verify": {
             "post": op_body("插件", "下载并校验指定版本的包/模块摘要与签名状态，仅预览不安装", "plugin_id, version, expected_source_revision, expected_snapshot_revision")
         },
@@ -1967,6 +1973,9 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/scripts/update-check": {
             "post": op("插件", "对已安装脚本做一次更新评估（按目录快照；未决状态写入逐项 error）")
+        },
+        "/api/plugins/scripts/runtime": {
+            "get": op("插件", "查询脚本宿主运行环境状态；AIGX 无 Bun 宿主时明确返回 supported=false 与原因，不伪造运行环境")
         },
         "/api/plugins/capacity": {
             "get": op("插件", "查询运行容量设置（数据面准入并发限制）"),
@@ -2542,6 +2551,8 @@ mod tests {
         add("/api/plugins/sources", &["get"]);
         add("/api/plugins/sources/{id}", &["put", "delete"]);
         add("/api/plugins/sources/{id}/refresh", &["post"]);
+        add("/api/plugins/sources/refresh", &["post"]);
+        add("/api/plugins/update", &["get"]);
         add("/api/plugins/sources/{id}/verify", &["post"]);
         add("/api/plugins/sources/{id}/upstream-task/verify", &["post"]);
         add("/api/plugins/sources/{id}/upstream-task/stage", &["post"]);
@@ -2571,6 +2582,7 @@ mod tests {
         add("/api/plugins/installs/{plugin_id}/impact", &["get"]);
         add("/api/plugins/scripts/installed", &["get"]);
         add("/api/plugins/scripts/update-check", &["post"]);
+        add("/api/plugins/scripts/runtime", &["get"]);
         add("/api/web-tool-emulation", &["get", "put"]);
         add("/api/prompt/rules", &["get", "put"]);
         add("/api/prompt/rules/preview", &["post"]);
