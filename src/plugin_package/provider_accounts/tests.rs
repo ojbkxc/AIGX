@@ -4665,7 +4665,13 @@ fn legacy_book_without_groups_still_loads_and_registers_on_write() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let registry = accounts(&store, dir.path());
-    let a = create(&registry, Some("tenant-a"), "channel-a", "provider-a", 1_000);
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
     let grouped = registry
         .set_label(
             "tenant-a",
@@ -4712,7 +4718,13 @@ fn book_validate_rejects_bad_group_table_but_accepts_legacy_empty() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let registry = accounts(&store, dir.path());
-    let a = create(&registry, Some("tenant-a"), "channel-a", "provider-a", 1_000);
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
     let _ = a;
     registry
         .create_group("组一".into(), ACTOR.into(), 1_100)

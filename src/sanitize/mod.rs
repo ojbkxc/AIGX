@@ -632,8 +632,11 @@ mod tests {
     fn user_literal_rule_rewrites_positive_control() {
         // 正向对照：证明「替换确实生效」，避免后续「不变」断言是假绿。
         let set = compiled(&[rule("SECRET", "[redacted]", false)]);
-        let out = sanitize_text_with_rules(&set, "system", "value SECRET here");
-        assert_eq!(out, "value [redacted] here");
+        // 数据面重构把本函数拆成 `sanitize_content_with_rules`（就地改写 `&mut Value`）
+        // 与 `sanitize_text_with_rules_if_changed`（返回是否变化），旧名已不存在。
+        let mut value = serde_json::json!("value SECRET here");
+        sanitize_content_with_rules(Some(&set), "system", &mut value);
+        assert_eq!(value, serde_json::json!("value [redacted] here"));
     }
 
     #[test]
