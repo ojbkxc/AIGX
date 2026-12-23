@@ -178,7 +178,8 @@ describe('PluginAccountsPage', () => {
     renderPage();
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
     fireEvent.click(screen.getByRole('button', { name: '查询余额' }));
-    expect(await screen.findByText(/余额: 42 · USD/)).toBeTruthy();
+    // 读数既进「查询余额」结果面板，也进账号表的「余额」列（A2A 列语义），两处同源同文案。
+    expect((await screen.findAllByText(/余额: 42 · USD/)).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('account_not_active')).toBeTruthy();
   });
 

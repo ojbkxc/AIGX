@@ -153,10 +153,15 @@
 .pa-table col[data-col="pick"] { width: 44px; }
 .pa-table col[data-col="order"] { width: 96px; }
 .pa-table col[data-col="account"] { width: auto; }
+.pa-table col[data-col="proxy"] { width: 140px; }
+.pa-table col[data-col="connections"] { width: 72px; }
 .pa-table col[data-col="status"] { width: 240px; }
+.pa-table col[data-col="limits"] { width: 120px; }
 .pa-table col[data-col="expiry"] { width: 140px; }
 .pa-table col[data-col="catalog"] { width: 130px; }
+.pa-table col[data-col="usage"] { width: 220px; }
 .pa-table col[data-col="actions"] { width: 320px; }
+.pa-usage-reading { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .pa-table tr:last-child td { border-bottom: 0; }
 
 .pa-band td { padding: 0; background: var(--surface-2); }

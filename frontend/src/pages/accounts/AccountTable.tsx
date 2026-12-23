@@ -13,6 +13,8 @@ import { accountStatusLabel, dispatchReasonLabel } from '../../lib/pluginStatus'
 import { AccountWindowControls, accountPageWindow, useAccountWindow } from './AccountListControls';
 import ProviderIcon from './ProviderIcon';
 import { AccountMobileList, useAccountMobile } from './AccountMobileView';
+import { usageSummary } from './safeUsageReadings';
+import type { ProviderUsageItem } from './api';
 import {
   credentialView, displayName, expiryState, formatDateTime, sourceLabel,
   type AccountStatusCounts, type ExpiryState, type ProviderAccountRow,
@@ -27,16 +29,43 @@ const STATUS_TONE: Record<AccountStatus, 'success' | 'warning' | 'neutral' | 'da
   revoked: 'danger',
 };
 
-/** 表格列（照 A2A accounts 表的列语义；AIGX 无后端数据的列——代理/连接数/限流/余额——不渲染）。 */
+/**
+ * 表格列（照 A2A accounts 表的 10 列语义 `pick/order/account/proxy/connections/status/limits/expiry/usage/actions`，
+ * 外加 AIGX 自己的 `catalog` 模型目录列）。
+ *
+ * AIGX 后端目前没有账号级代理字段、活跃连接数接口、账号级限流快照：这三列照样渲染，
+ * 但显示「—」并在 title 里说明原因——**不显示假 0**（0 会被读成「没有连接 / 没有限流」）。
+ * 余额列只在本次「查询余额」返回了该账号读数时显示读数，否则同样显示「—」。
+ */
 export const ACCOUNT_TABLE_COLUMNS = [
   { key: 'pick', label: '选择' },
   { key: 'order', label: '顺序' },
   { key: 'account', label: '账号' },
+  { key: 'proxy', label: '代理' },
+  { key: 'connections', label: '连接数' },
   { key: 'status', label: '状态' },
+  { key: 'limits', label: '限流' },
   { key: 'expiry', label: '有效期' },
   { key: 'catalog', label: '模型目录' },
+  { key: 'usage', label: '余额' },
   { key: 'actions', label: '操作' },
 ] as const;
+
+/** 表头悬停说明（照 A2A accounts-columns.ts 的 title；AIGX 缺的后端能力在这里写明原因）。 */
+export const ACCOUNT_TABLE_COLUMN_NOTES: Record<string, string> = {
+  order: '组内先后：拖动左侧把手，或聚焦后按上下方向键调整',
+  proxy: '该账号出网走的代理。当前后端没有账号级代理字段，暂不支持在此设置；可在「网络代理」页查看全局代理池',
+  connections: '此刻正在使用这个账号的请求数。当前后端没有账号级活跃连接数接口，暂不支持',
+  limits: '该账号当前限流中的模型。当前后端只在账号设置里提供 RPM 策略，没有账号级限流快照',
+  usage: '余额 / 积分读数，来自工具栏「查询余额」的结果；未查询或后端未返回时不显示数字',
+};
+
+/** AIGX 当前后端不提供的账号级字段：显示「—」+ 原因，绝不显示假 0。 */
+const UNSUPPORTED_ACCOUNT_COLUMN_REASON: Record<string, string> = {
+  proxy: '当前后端没有账号级代理字段，暂不支持',
+  connections: '当前后端没有账号级活跃连接数接口，暂不支持',
+  limits: '当前后端没有账号级限流快照，暂不支持',
+};
 
 const columnKey = tableColcfgKey('plugin-provider-accounts');
 const columnDefs = ACCOUNT_TABLE_COLUMNS.map(column => ({
@@ -70,7 +99,7 @@ function expiryText(t: ReturnType<typeof useTranslation>['t'], expiry: ExpirySta
 }
 
 function AccountTableRow({
-  account, rank, groupSize, pending, locale, on, selected, loginPanel, columns, compact = false,
+  account, rank, groupSize, pending, locale, on, selected, loginPanel, columns, usageRow, usageQueried, compact = false,
 }: {
   account: Account;
   compact?: boolean;
@@ -82,6 +111,9 @@ function AccountTableRow({
   selected: boolean;
   loginPanel: JSX.Element | null;
   columns: ReturnType<typeof applyTableColumns>;
+  /** 本次「查询余额」返回的、已按账号匹配过的读数（没有就是 undefined）。 */
+  usageRow?: ProviderUsageItem;
+  usageQueried: boolean;
 }) {
   const { t } = useTranslation();
   const now = Date.now();
@@ -93,6 +125,10 @@ function AccountTableRow({
   const sessionPending = account.login_session?.phase === 'pending';
   const enabled = account.status === 'active';
   const statusToggleable = account.status === 'active' || account.status === 'disabled';
+  const usageReading = usageRow ? usageSummary(usageRow, t) : null;
+  const usageEmptyTitle = usageQueried
+    ? t('本次「查询余额」没有返回该账号的读数')
+    : t('尚未查询余额，点击工具栏「查询余额」');
   const pointer = useRef<{ id: number; x: number; y: number } | null>(null);
   const dragOverRow = useRef<HTMLTableRowElement | null>(null);
   const clearDragOver = () => {
@@ -217,6 +253,12 @@ function AccountTableRow({
             ? <Link className="pa-link" to={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</Link>
             : <span className="pa-muted">{t('未关联')}</span>}
     </>,
+    proxy: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.proxy)}>—</span>,
+    connections: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.connections)}>—</span>,
+    limits: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.limits)}>—</span>,
+    usage: usageReading
+      ? <span className="pa-usage-reading" title={usageReading}>{usageReading}</span>
+      : <span className="pa-muted" title={usageEmptyTitle}>{t('—')}</span>,
     actions: <>
           <div className="pa-row-actions">
             {!sessionPending && account.status !== 'revoked' && (
@@ -252,6 +294,10 @@ function AccountTableRow({
     <div className="pa-mobile-card-head">{cells.pick}{cells.order}</div>
     {cells.account}{cells.status}
     <div>{t('有效期')}：{cells.expiry}</div>
+    <div>{t('代理')}：{cells.proxy}</div>
+    <div>{t('连接数')}：{cells.connections}</div>
+    <div>{t('限流')}：{cells.limits}</div>
+    <div>{t('余额')}：{cells.usage}</div>
     <div>{t('模型目录')}：{cells.catalog}</div>
     {cells.actions}{loginPanel}{detail}
   </article>;
@@ -280,6 +326,7 @@ function AccountTableRow({
 
 export default function AccountTable({
   rows, orderedRows = rows, windowScope = '', counts, pending, locale, handlers, loginPanelFor, unsupported, selected, collapsed,
+  usageRows = [], usageQueried = false,
 }: {
   rows: ProviderAccountRow<Account>[];
   orderedRows?: ProviderAccountRow<Account>[];
@@ -292,8 +339,13 @@ export default function AccountTable({
   unsupported: Set<string>;
   selected: ReadonlySet<string>;
   collapsed: ReadonlySet<string>;
+  /** 工具栏「查询余额」返回的、已按账号匹配过的读数（没有查询或后端不支持时为空）。 */
+  usageRows?: readonly ProviderUsageItem[];
+  /** 是否已经完成过一次「查询余额」（后端返回 supported）：区分「未查询」与「查了但没这个账号」。 */
+  usageQueried?: boolean;
 }) {
   const { t } = useTranslation();
+  const usageByAccount = useMemo(() => new Map(usageRows.map(row => [row.account_id, row])), [usageRows]);
   const ranks = useMemo(() => new Map(orderedRows.flatMap(group => group.accounts.map((account, index) =>
     [account.id, { rank: index + 1, size: group.accounts.length }] as const))), [orderedRows]);
   const matched = rows.flatMap(group => group.accounts);
@@ -336,7 +388,8 @@ export default function AccountTable({
         renderAccount={account => <AccountTableRow key={account.id} compact
           account={account} rank={ranks.get(account.id)?.rank ?? 1} groupSize={ranks.get(account.id)?.size ?? 1}
           pending={pending} locale={locale} on={handlers} selected={selected.has(account.id)}
-          loginPanel={loginPanelFor(account)} columns={columns} />} /> : <>
+          loginPanel={loginPanelFor(account)} columns={columns}
+          usageRow={usageByAccount.get(account.id)} usageQueried={usageQueried} />} /> : <>
       <div ref={anchorRef} style={{ position: 'relative', display: 'inline-block' }}>
         <Button size="sm" variant="outline" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(open => !open)}>{t('列设置')}</Button>
         <TableColumnSettings open={settingsOpen} onClose={() => setSettingsOpen(false)} defs={columnDefs}
@@ -352,6 +405,7 @@ export default function AccountTable({
             <tr>
               {columns.map(column => (
                 <th key={column.key} data-col={column.key} scope="col"
+                  title={ACCOUNT_TABLE_COLUMN_NOTES[column.key] ? t(ACCOUNT_TABLE_COLUMN_NOTES[column.key]) : undefined}
                   style={{ textAlign: column.align }}>
                   {column.key === 'pick' && handlers.onPickVisible ? <input type="checkbox"
                     aria-label={t('全选当前结果')} disabled={pending || !matched.length}
@@ -394,6 +448,8 @@ export default function AccountTable({
                       selected={selected.has(account.id)}
                       loginPanel={loginPanelFor(account)}
                       columns={columns}
+                      usageRow={usageByAccount.get(account.id)}
+                      usageQueried={usageQueried}
                     />
                   ))}
                   {!isCollapsed && row.pageMembers.some(account => unsupported.has(account.id)) && (

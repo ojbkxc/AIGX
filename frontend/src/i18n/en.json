@@ -9569,5 +9569,15 @@
   "调整搜索词、插件或状态筛选后再查看。": "Adjust search text, plugin, or status filters and try again.",
   "选中当前可见": "Select visible",
   "重置筛选": "Reset filters",
-  "首字超时后补发": "Hedge after first-token timeout"
+  "首字超时后补发": "Hedge after first-token timeout",
+  "组内先后：拖动左侧把手，或聚焦后按上下方向键调整": "Order within the group: drag the grip on the left, or focus it and press the up/down arrow keys",
+  "该账号出网走的代理。当前后端没有账号级代理字段，暂不支持在此设置；可在「网络代理」页查看全局代理池": "The proxy this account uses for outbound traffic. The current backend has no per-account proxy field, so it cannot be set here yet; the global proxy pool is on the Network proxy page",
+  "此刻正在使用这个账号的请求数。当前后端没有账号级活跃连接数接口，暂不支持": "Number of requests currently using this account. The current backend has no per-account active connection count endpoint yet, so it is not supported",
+  "该账号当前限流中的模型。当前后端只在账号设置里提供 RPM 策略，没有账号级限流快照": "Models currently rate-limited on this account. The current backend only offers an RPM policy in account settings, with no per-account rate-limit snapshot",
+  "余额 / 积分读数，来自工具栏「查询余额」的结果；未查询或后端未返回时不显示数字": "Balance / credit reading from the Query balance action in the toolbar; no number is shown before querying or when the backend returns none",
+  "当前后端没有账号级代理字段，暂不支持": "The current backend has no per-account proxy field; not supported yet",
+  "当前后端没有账号级活跃连接数接口，暂不支持": "The current backend has no per-account active connection count endpoint; not supported yet",
+  "当前后端没有账号级限流快照，暂不支持": "The current backend has no per-account rate-limit snapshot; not supported yet",
+  "本次「查询余额」没有返回该账号的读数": "The last Query balance run returned no reading for this account",
+  "尚未查询余额，点击工具栏「查询余额」": "Balance has not been queried yet; click Query balance in the toolbar"
 }

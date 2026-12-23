@@ -728,6 +728,8 @@ export default function PluginAccountsPage() {
             unsupported={state.unsupported}
             selected={selected}
             collapsed={collapsed}
+            usageRows={usageRows}
+            usageQueried={usage.kind === 'supported'}
           />
         )
       )}
