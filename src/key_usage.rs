@@ -828,10 +828,9 @@ pub fn record_request_logs_batch(events: &[(String, String, i64, u64, u16)]) {
                                     state.snapshots.remove(&key_id);
                                 }
                             }
-                        }
+                         }
                     }
                     return;
-                }
             }
         }
     }
