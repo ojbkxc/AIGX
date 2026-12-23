@@ -2389,6 +2389,16 @@ pub(crate) fn manual_preview(
     authority: &AccountAuthority,
     now_ms: i64,
 ) -> anyhow::Result<(&'static str, Option<ManualFence>)> {
+    manual_preview_with_host(store, authority, host().as_ref(), now_ms)
+}
+
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn manual_preview_with_host(
+    store: &FileStore,
+    authority: &AccountAuthority,
+    host: &dyn CheckinHost,
+    now_ms: i64,
+) -> anyhow::Result<(&'static str, Option<ManualFence>)> {
     if !authority.active {
         return Ok(("account_inactive", None));
     }
@@ -2399,13 +2409,14 @@ pub(crate) fn manual_preview(
     if !manual_evidence_matches(&ledger, authority) {
         return Ok(("authority_changed", None));
     }
-    manual_preview_from_ledger(&ledger, authority, now_ms)
+    manual_preview_from_ledger(&ledger, authority, host, now_ms)
 }
 
 #[cfg(feature = "sqlite-kv")]
 fn manual_preview_from_ledger(
     ledger: &Ledger,
     authority: &AccountAuthority,
+    host: &dyn CheckinHost,
     now_ms: i64,
 ) -> anyhow::Result<(&'static str, Option<ManualFence>)> {
     let capability = capability_view(
@@ -2423,7 +2434,7 @@ fn manual_preview_from_ledger(
     if ledger.occurrences.contains_key(&fence.occurrence_day) {
         return Ok(("already_claimed", None));
     }
-    if !host().ready_for(
+    if !host.ready_for(
         &authority.plugin_id,
         &authority.plugin_version,
         &authority.package_digest,
@@ -2464,7 +2475,8 @@ pub(crate) fn daily_operations_view(
     if !manual_evidence_matches(&ledger, authority) {
         return Ok(blocked("authority_changed"));
     }
-    let (manual_preview, _) = manual_preview_from_ledger(&ledger, authority, now_ms)?;
+    let (manual_preview, _) =
+        manual_preview_from_ledger(&ledger, authority, host().as_ref(), now_ms)?;
     let capability_evidence = if ledger.capability.is_some() {
         "admin_recorded"
     } else {
@@ -3201,10 +3213,11 @@ mod tests {
         let authority = authority();
         let store = enabled_store(dir.path(), &authority);
         let now = 1_800_000_000_000;
+        let host = FakeHost::new(UpstreamOutcome::Confirmed, VerificationOutcome::CheckedIn);
         // Default: participating, preview is eligible, auto plan can be enabled.
         let view = account_view(&store, &authority).unwrap();
         assert!(view.checkin_enabled);
-        let (outcome, _) = manual_preview(&store, &authority, now).unwrap();
+        let (outcome, _) = manual_preview_with_host(&store, &authority, &host, now).unwrap();
         assert_eq!(outcome, "eligible");
         let enabled = set_schedule(
             &store,
@@ -3226,7 +3239,8 @@ mod tests {
         let paused = set_participation(&store, &authority, false, None, now + 1).unwrap();
         assert!(!paused.checkin_enabled);
         assert_eq!(paused.history_count, 1);
-        let (outcome, fence) = manual_preview(&store, &authority, now + 2).unwrap();
+        let (outcome, fence) =
+            manual_preview_with_host(&store, &authority, &host, now + 2).unwrap();
         assert_eq!(outcome, "excluded");
         assert!(fence.is_none());
         let refused = set_schedule(
@@ -3246,7 +3260,7 @@ mod tests {
         // Turning participation back on re-enables preview.
         let resumed = set_participation(&store, &authority, true, None, now + 4).unwrap();
         assert!(resumed.checkin_enabled);
-        let (outcome, _) = manual_preview(&store, &authority, now + 5).unwrap();
+        let (outcome, _) = manual_preview_with_host(&store, &authority, &host, now + 5).unwrap();
         assert_eq!(outcome, "eligible");
     }
 
@@ -3276,19 +3290,16 @@ mod tests {
         assert_eq!(result.outcome, "confirmed");
         assert!(result.checked_in);
         // The scheduled worker skips an opted-out account, so no second claim.
-        assert_eq!(
-            process_worker_ledger(
-                store.clone(),
-                dir.path(),
-                host.clone(),
-                &ledger_key(&authority.account_id),
-                now + 2 * MINUTE_MS,
-                &|_, _, _, _| unreachable!("opted-out account must not reach authority"),
-            )
-            .await
-            .unwrap(),
-            false
-        );
+        assert!(!process_worker_ledger(
+            store.clone(),
+            dir.path(),
+            host.clone(),
+            &ledger_key(&authority.account_id),
+            now + 2 * MINUTE_MS,
+            &|_, _, _, _| unreachable!("opted-out account must not reach authority"),
+        )
+        .await
+        .unwrap());
         assert_eq!(host.claims.load(Ordering::SeqCst), 1);
     }
 

@@ -484,6 +484,14 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "已安装脚本更新评估（只读评估，管理员触发，不自动升级）",
         ),
         (
+            "/api/plugins/scripts/runtime",
+            "脚本宿主运行态只读诊断（仅管理员插件页查看，不开放给运维代理）",
+        ),
+        (
+            "/api/plugins/update",
+            "插件中心聚合更新检查（只读评估，管理员插件页触发，不自动升级）",
+        ),
+        (
             "/api/plugins/package/inspect",
             "管理员手工提交的插件归档离线检查，不运行、不安装；不开放给 AI 运维",
         ),

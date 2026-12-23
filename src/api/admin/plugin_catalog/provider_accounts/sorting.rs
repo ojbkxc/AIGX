@@ -259,21 +259,20 @@ pub(crate) fn planned_queue(
     accounts: &[&AccountView],
 ) -> anyhow::Result<(Vec<String>, Value)> {
     let book = read_book(store)?;
-    let mut groups: std::collections::BTreeMap<&str, Vec<&AccountView>> =
+    let mut queue: Vec<String> = accounts.iter().map(|a| a.id().to_owned()).collect();
+    let mut groups: std::collections::BTreeMap<&str, Vec<usize>> =
         std::collections::BTreeMap::new();
     let mut provider_order: Vec<&str> = Vec::new();
-    for account in accounts {
-        let account = *account;
+    for (index, account) in accounts.iter().enumerate() {
         if !groups.contains_key(account.provider()) {
             provider_order.push(account.provider());
         }
-        groups.entry(account.provider()).or_default().push(account);
+        groups.entry(account.provider()).or_default().push(index);
     }
-    let mut queue: Vec<String> = Vec::with_capacity(accounts.len());
     let mut applied: serde_json::Map<String, Value> = serde_json::Map::new();
     let mut skipped: serde_json::Map<String, Value> = serde_json::Map::new();
     for provider in provider_order {
-        let mut members = groups.remove(provider).unwrap_or_default();
+        let positions = groups.remove(provider).unwrap_or_default();
         let rules: Vec<&SortRule> = book
             .rules
             .get(provider)
@@ -288,9 +287,9 @@ pub(crate) fn planned_queue(
             if !rules.is_empty() {
                 skipped.insert(provider.to_owned(), json!("no_observable_rules"));
             }
-            queue.extend(members.iter().map(|a| a.id().to_owned()));
             continue;
         }
+        let mut members: Vec<&AccountView> = positions.iter().map(|i| accounts[*i]).collect();
         // Apply in reverse as stable tie-breakers (the first rule dominates).
         for rule in observable.iter().rev() {
             if matches!(rule.key, RuleKey::Expiry) {
@@ -308,7 +307,11 @@ pub(crate) fn planned_queue(
             provider.to_owned(),
             json!(observable.iter().map(|rule| rule.key).collect::<Vec<_>>()),
         );
-        queue.extend(members.iter().map(|a| a.id().to_owned()));
+        // Rules only reorder within the provider's own slots; the flat
+        // positions of other providers stay untouched.
+        for (position, member) in positions.iter().zip(members) {
+            queue[*position] = member.id().to_owned();
+        }
     }
     Ok((
         queue,

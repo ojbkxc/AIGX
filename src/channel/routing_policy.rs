@@ -504,10 +504,20 @@ pub struct RoutingMember {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_order_mode: Option<AccountOrderMode>,
     /// 成员账号范围（对齐 A2A v3.7.4 `account_scope`）：`None` = `Selected`（缺省）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "accountScope",
+        alias = "account_scope"
+    )]
     pub account_scope: Option<MemberAccountScope>,
     /// `All` 范围下要排除的账号 id（对齐 A2A `excluded_accounts`）。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        rename = "excludedAccounts",
+        alias = "excluded_accounts"
+    )]
     pub excluded_accounts: Vec<String>,
 }
 
