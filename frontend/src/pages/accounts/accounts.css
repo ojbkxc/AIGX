@@ -108,6 +108,26 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 未显示账号：入口按钮 + 抽屉（照 A2A accounts-hidden-notice） */
+.pa-hidden-entry { display: inline-flex; align-items: center; gap: 6px; }
+.pa-hidden-lead, .pa-hidden-foot { margin: 0; color: var(--text-muted); font-size: 12.5px; }
+.pa-hidden-segments { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: var(--r-md); background: var(--surface-2); }
+.pa-hidden-segments .pa-segment:disabled { opacity: .45; cursor: not-allowed; }
+.pa-hidden-rows { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.pa-hidden-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color, rgb(0 0 0 / 8%));
+  border-radius: var(--r-md);
+}
+.pa-hidden-info { display: grid; gap: 2px; min-width: 0; }
+.pa-hidden-name { overflow-wrap: anywhere; }
+.pa-hidden-detail { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.pa-empty-small { margin: 0; color: var(--text-muted); font-size: 13px; }
+.pa-hidden-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
 /* 批量条（勾选后出现）：全选 / 计数 / 清除筛选 / 分组折叠 / 批量动作 */
 .pa-batch {
   display: flex;

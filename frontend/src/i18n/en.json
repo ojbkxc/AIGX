@@ -9579,5 +9579,14 @@
   "当前后端没有账号级活跃连接数接口，暂不支持": "The current backend has no per-account active connection count endpoint; not supported yet",
   "当前后端没有账号级限流快照，暂不支持": "The current backend has no per-account rate-limit snapshot; not supported yet",
   "本次「查询余额」没有返回该账号的读数": "The last Query balance run returned no reading for this account",
-  "尚未查询余额，点击工具栏「查询余额」": "Balance has not been queried yet; click Query balance in the toolbar"
+  "尚未查询余额，点击工具栏「查询余额」": "Balance has not been queried yet; click Query balance in the toolbar",
+  "未显示账号": "Hidden accounts",
+  "未显示的账号": "Hidden accounts",
+  "查看因插件未就绪而暂未显示的账号": "View accounts currently hidden because their plugin is not ready",
+  "{{providers}} 种来源插件、共 {{total}} 个账号。数据仍在，只是当前没有可用的插件来执行它们。": "{{providers}} source plugins, {{total}} accounts in total. The data is still here; there is just no usable plugin to run them right now.",
+  "按未显示原因筛选": "Filter by why the account is hidden",
+  "刷新插件状态失败，下面显示的是上一次结果；这不代表插件启动失败。": "Refreshing plugin status failed; the list below is the previous result and does not mean the plugin failed to start.",
+  "这一类现在没有账号": "No accounts in this bucket right now",
+  "这里只影响「显示」：插件未安装、停用或原包被替换时，账号不会被删除；恢复后会自动回到列表。插件状态读取失败时账号照常显示（未知不隐藏）。": "This only affects whether an account is listed: uninstalling, disabling the plugin or replacing the pinned package never deletes accounts, and they return automatically once it is healthy again. If plugin status cannot be read, accounts stay listed (unknown never hides).",
+  "原包不一致": "Package mismatch"
 }

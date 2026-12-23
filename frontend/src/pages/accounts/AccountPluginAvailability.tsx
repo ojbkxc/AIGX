@@ -6,7 +6,7 @@ import Modal from '../../components/ui/Modal';
 import type { Account } from './types';
 
 type Reason = 'uninstalled' | 'disabled' | 'inactivePin';
-type Hidden = { account: Account; reason: Reason };
+export type Hidden = { account: Account; reason: Reason };
 type VisibilityAccount = Pick<Account, 'id' | 'source_lock' | 'channel_id'>;
 type Install = Pick<PluginInstall, 'plugin_id' | 'active_version' | 'state'> & {
   versions: Record<string, { archive_sha256: string; installed: boolean }>;

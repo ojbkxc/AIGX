@@ -1,4 +1,5 @@
-import AccountPluginAvailability, { restoreHiddenQueueSlots, useAccountPluginAvailability } from './AccountPluginAvailability';
+import { restoreHiddenQueueSlots, useAccountPluginAvailability } from './AccountPluginAvailability';
+import { HiddenAccountsNotice, requeryPluginInstalls } from './HiddenAccountsDrawer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -578,7 +579,9 @@ export default function PluginAccountsPage() {
         {accountFilters}
       </AccountMobileFilters> : <div className="pa-filters">{accountSearch}{accountFilters}</div>}
 
-      <AccountPluginAvailability hidden={hidden} />
+      {hidden.length > 0 && (
+        <HiddenAccountsNotice hidden={hidden} onRefreshStatus={requeryPluginInstalls} />
+      )}
       <div role="status" aria-live="polite" className="pa-notice">{notice}</div>
       {usage.kind === 'unsupported' && (
         <p role="status" className="pa-usage-note">
