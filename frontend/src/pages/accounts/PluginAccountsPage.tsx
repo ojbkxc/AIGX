@@ -25,6 +25,7 @@ import { downloadAccountMetadata } from './accountMetadataExport';
 import SelectedUsageQuery from './SelectedUsageQuery';
 import AccountSettingsDialog from './AccountSettingsDialog';
 import AddAccountDialog from './AddAccountDialog';
+import GroupSettingsDialog from './GroupSettingsDialog';
 import type { DeclaredMethod } from './addAccountDeclaredFields';
 import { declaredMethodList } from './addAccountDeclaredFields';
 import LoginPanel, { type LoginPanelState } from './LoginPanel';
@@ -86,6 +87,7 @@ export default function PluginAccountsPage() {
   const [notice, setNotice] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [declaredLogin, setDeclaredLogin] = useState<{ provider: string; methods: DeclaredMethod[] } | null>(null);
+  const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
   const [addLoginId, setAddLoginId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [login, setLogin] = useState<LoginPanelState>({ kind: 'idle' });
@@ -671,6 +673,12 @@ export default function PluginAccountsPage() {
           )}
           <div className="pa-batch-actions">
             <Button size="xs" variant="outline"
+              title={t('调整分组的先后与组内顺位（保存后整队提交一次）')}
+              disabled={pending || orderedRows.length === 0}
+              onClick={() => setGroupSettingsOpen(true)}>
+              {t('分组设置')}
+            </Button>
+            <Button size="xs" variant="outline"
               title={allCollapsed ? t('展开全部分组') : t('折叠全部分组（只留组头）')}
               disabled={rows.length === 0}
               onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(rows.map(row => row.provider)))}>
@@ -805,6 +813,23 @@ export default function PluginAccountsPage() {
         })}
       />
       <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
+      <GroupSettingsDialog
+        open={groupSettingsOpen}
+        pending={pending}
+        groups={{
+          groupOrder: orderedRows.map(row => row.provider),
+          members: Object.fromEntries(orderedRows.map(row => [row.provider, row.accounts])),
+        }}
+        onClose={() => setGroupSettingsOpen(false)}
+        onSave={queue => {
+          // 只在「保存排序」时提交一次整队；关闭弹窗由用户确认提交后再收起。
+          setGroupSettingsOpen(false);
+          void mutate(async signal => {
+            await reorderAccounts(signal, restoreHiddenQueueSlots(accounts, queue));
+            return t('分组顺序已保存。');
+          });
+        }}
+      />
     </section>
   );
 }

@@ -128,6 +128,34 @@
 .pa-empty-small { margin: 0; color: var(--text-muted); font-size: 13px; }
 .pa-hidden-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
+/* 分组设置弹窗：组顺序 + 组内顺位（照 A2A accounts-group-settings 的两节） */
+.pa-group-section { display: grid; gap: 6px; padding-block: 8px; border-top: 1px solid var(--border-color, rgb(0 0 0 / 8%)); }
+.pa-group-section:first-of-type { border-top: 0; padding-block-start: 0; }
+.pa-group-section h4 { margin: 0; font-size: 13px; display: flex; gap: 6px; align-items: baseline; }
+.pa-group-order, .pa-group-members { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.pa-group-order-row, .pa-group-member-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: var(--r-md);
+}
+.pa-group-order-row:hover, .pa-group-member-row:hover { background: var(--hover-bg); }
+.pa-group-name {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  padding: 2px 0;
+}
+.pa-group-name[aria-pressed="true"] { font-weight: 600; }
+.pa-group-member-name { flex: 1; overflow-wrap: anywhere; }
+.pa-group-unsupported summary { cursor: pointer; color: var(--text-muted); font-size: 12.5px; }
+.pa-group-unsupported ul { margin: 6px 0 0; padding-inline-start: 18px; color: var(--text-muted); font-size: 12px; }
+
 /* 批量条（勾选后出现）：全选 / 计数 / 清除筛选 / 分组折叠 / 批量动作 */
 .pa-batch {
   display: flex;
