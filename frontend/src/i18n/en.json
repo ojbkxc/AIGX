@@ -9632,5 +9632,12 @@
   "默认展开或收起、新账号落到组首还是组尾、组内并发上限、本组代理：AIGX 无对应存储。": "Default expanded/collapsed, new accounts at group head or tail, per-group concurrency cap, per-group proxy: AIGX has no storage for these.",
   "当前视图没有完整列出所有账号（例如正在筛选或折叠），无法拼出完整队列；请先清除筛选与折叠再调整分组顺序。": "The current view does not list every account (for example a filter or collapsed group is active), so a complete queue cannot be assembled; clear filters and expand groups before reordering.",
   "调整分组的先后与组内顺位（保存后整队提交一次）": "Adjust group order and in-group order (the whole queue is submitted once on save)",
-  "分组顺序已保存。": "Group order saved."
+  "分组顺序已保存。": "Group order saved.",
+  "已安装并已接入的插件，按启用状态与运行情况展示。": "Installed and connected plugins, shown by enabled state and runtime status.",
+  "已安装且存在新版本可用的插件。": "Installed plugins that have a newer version available.",
+  "启动失败、文件缺失或待更新的插件。": "Plugins that failed to start, have missing files, or are pending an update.",
+  "各上游 provider 的转发与账号实现，从官方、社区与自定义源浏览并按生态筛选。": "Forwarding and account implementations for each upstream provider; browse official, community and custom sources and filter by ecosystem.",
+  "可安装与已安装的定时任务插件。": "Installable and installed scheduled-task plugins.",
+  "按热门度": "By popularity",
+  "全部分级": "All tiers"
 }
