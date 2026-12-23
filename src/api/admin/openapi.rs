@@ -1675,6 +1675,12 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/provider-accounts/refresh-expiring": {
             "post": op_body("插件", "批量续期所有已过期/临期且无待处理登录会话的 ACTIVE 账号；逐账号返回结果，缺少登录运行时返回 runner_unavailable", "window_ms?（默认 24h，1min~30d）")
         },
+        "/api/plugins/provider-accounts/export-files": {
+            "post": op_body("插件", "按 confirm=true 导出单个账号或某提供商全部账号的明文凭据（格式 aigx-provider-accounts/v1）；只导出服务端已持有的凭据，非 active 账号凭据为 null", "confirm: true, id? 或 provider?（二选一）")
+        },
+        "/api/plugins/provider-accounts/login-method-schema": {
+            "get": op("插件", "返回登录方式/动态 prompt 的稳定字段契约（与 /:id/login-methods 的 methods 形状一致），供添加账号向导预渲染表单")
+        },
         "/api/plugins/provider-accounts/{id}": {
             "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")]),
             "patch": plugin_provider_account_update_op(),
@@ -1699,6 +1705,10 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/provider-accounts/sorting/apply": {
             "post": op("插件", "把已保存且启用的自动排序规则落库为管理员显示顺序（仅同一提供商分组内重排，applied/skipped 逐提供商报告）；无规则时保持原顺序")
+        },
+        "/api/plugins/provider-accounts/provider-groups": {
+            "get": op("插件", "读取管理员自定义的提供商分组与分组映射（仅展示设置，不影响路由）"),
+            "put": op_body("插件", "保存提供商分组与映射（最多 64 组、512 条映射；未知分组映射自动清理；颜色限定 blue/emerald/amber/violet/rose/slate）", "groups: [{id, name, color?}], assignments: {provider: group_id}")
         },
         "/api/plugins/provider-accounts/{id}/move": {
             "post": op_params("插件", "在同一提供商分组内与上方/下方相邻账号交换显示顺序（已到边界时返回原顺序）", &[path_param("id")])
@@ -2462,6 +2472,11 @@ mod tests {
         add("/api/plugins/provider-accounts/usage/snapshot", &["get"]);
         add("/api/plugins/provider-accounts/selection", &["post"]);
         add("/api/plugins/provider-accounts/refresh-expiring", &["post"]);
+        add("/api/plugins/provider-accounts/export-files", &["post"]);
+        add(
+            "/api/plugins/provider-accounts/login-method-schema",
+            &["get"],
+        );
         add(
             "/api/plugins/provider-accounts/{id}",
             &["get", "patch", "delete"],
@@ -2478,6 +2493,10 @@ mod tests {
         add("/api/plugins/provider-accounts/reorder", &["post"]);
         add("/api/plugins/provider-accounts/sorting", &["get", "put"]);
         add("/api/plugins/provider-accounts/sorting/apply", &["post"]);
+        add(
+            "/api/plugins/provider-accounts/provider-groups",
+            &["get", "put"],
+        );
         add("/api/plugins/provider-accounts/{id}/move", &["post"]);
         add("/api/plugins/provider-accounts/batch", &["post"]);
         add("/api/plugins/provider-accounts/{id}/login", &["post"]);

@@ -13,7 +13,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::*;
+use crate::plugin_package::provider_accounts::{
+    valid_provider, AccountView, ProviderAccounts, Refusal,
+};
+use crate::storage::FileStore;
 
 pub(crate) const RULES_KEY: &str = "plugin_provider_account_sort_rules:v1";
 pub(crate) const MAX_RULE_GROUPS: usize = 64;
@@ -131,15 +134,22 @@ pub(crate) fn view(accounts: &[&AccountView]) -> Value {
             list.push(json!(account.id()));
         }
     }
-    let ranks: serde_json::Map<String, Value> = provider_order
+    let provider_rank: serde_json::Map<String, Value> = provider_order
         .iter()
         .enumerate()
         .map(|(index, provider)| (provider.clone(), json!(index + 1)))
         .collect();
+    let account_rank: serde_json::Map<String, Value> = ranks(accounts)
+        .into_iter()
+        .map(|(id, (provider_rank, rank))| {
+            (id, json!({"provider_rank": provider_rank, "rank": rank}))
+        })
+        .collect();
     json!({
         "provider_order": provider_order,
         "account_order": account_order,
-        "provider_rank": ranks,
+        "provider_rank": provider_rank,
+        "account_rank": account_rank,
         "mode": "manual",
         "applied": true,
         "source": "admin_reorder_queue",
@@ -217,7 +227,7 @@ pub(crate) fn save(
 /// Per-account sorting view: `provider_rank` + within-provider `rank` (1-based)
 /// so the UI can show group order without re-deriving it from the queue.
 pub(crate) fn ranks(
-    accounts: &[AccountView],
+    accounts: &[&AccountView],
 ) -> std::collections::BTreeMap<String, (usize, usize)> {
     let mut order: Vec<&str> = Vec::new();
     let mut counters: std::collections::BTreeMap<&str, usize> = Default::default();
@@ -246,14 +256,14 @@ pub(crate) fn ranks(
 /// ever reorder inside a provider group.
 pub(crate) fn planned_queue(
     store: &FileStore,
-    accounts: &[AccountView],
+    accounts: &[&AccountView],
 ) -> anyhow::Result<(Vec<String>, Value)> {
-    use crate::plugin_package::provider_accounts::Status;
     let book = read_book(store)?;
     let mut groups: std::collections::BTreeMap<&str, Vec<&AccountView>> =
         std::collections::BTreeMap::new();
     let mut provider_order: Vec<&str> = Vec::new();
     for account in accounts {
+        let account = *account;
         if !groups.contains_key(account.provider()) {
             provider_order.push(account.provider());
         }
@@ -300,7 +310,6 @@ pub(crate) fn planned_queue(
         );
         queue.extend(members.iter().map(|a| a.id().to_owned()));
     }
-    let _ = Status::Active;
     Ok((
         queue,
         json!({ "applied": applied, "skipped": skipped, "revision": book.revision }),
@@ -619,6 +628,7 @@ mod tests {
         let b1 = create(&accounts, "provider-b", 1_001);
         let a2 = create(&accounts, "provider-a", 1_002);
         let list = accounts.list(1_003).unwrap();
+        let refs: Vec<&AccountView> = list.iter().collect();
         let ranked = ranks(&refs);
         assert_eq!(ranked[&a1], (1, 1));
         assert_eq!(ranked[&a2], (1, 2));

@@ -397,7 +397,7 @@ fn valid_channel(value: &str) -> bool {
     valid_slug(value, 128, &[])
 }
 
-fn valid_provider(value: &str) -> bool {
+pub(crate) fn valid_provider(value: &str) -> bool {
     valid_slug(value, 128, b".:")
 }
 

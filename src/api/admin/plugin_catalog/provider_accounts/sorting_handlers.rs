@@ -24,10 +24,7 @@ pub(crate) async fn get_sorting(State(state): State<AppState>, headers: HeaderMa
     authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        run(state, |accounts: &ProviderAccounts<'_>| {
-            sorting_view(&accounts, now_ms())
-        })
-        .await
+        run(state, |accounts| sorting_view(&accounts, now_ms())).await
     }
     #[cfg(not(feature = "sqlite-kv"))]
     Err(unavailable())
@@ -38,7 +35,7 @@ pub(crate) async fn save_sorting(State(state): State<AppState>, request: Request
     #[cfg(feature = "sqlite-kv")]
     {
         let input: UpdateRulesRequest = read_json(request, 8 * 1024).await?;
-        run(state, move |accounts: &ProviderAccounts<'_>| {
+        run(state, move |accounts| {
             let list = accounts.list(now_ms())?;
             let refs: Vec<&crate::plugin_package::provider_accounts::AccountView> =
                 list.iter().collect();
@@ -59,9 +56,11 @@ pub(crate) async fn apply_sorting(State(state): State<AppState>, headers: Header
     let _ = authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        run(state, |accounts: &ProviderAccounts<'_>| {
+        run(state, |accounts| {
             let list = accounts.list(now_ms())?;
-            let (queue, mut report) = super::sorting::planned_queue(accounts.store(), &list)?;
+            let refs: Vec<&crate::plugin_package::provider_accounts::AccountView> =
+                list.iter().collect();
+            let (queue, mut report) = super::sorting::planned_queue(accounts.store(), &refs)?;
             let accounts = accounts.reorder(queue, now_ms())?;
             report["mode"] = serde_json::json!("rules_enforced");
             Ok(serde_json::json!({ "accounts": accounts, "report": report }))
@@ -84,7 +83,7 @@ pub(crate) async fn move_account(
     #[cfg(feature = "sqlite-kv")]
     {
         let input: MoveRequest = read_json(request, 1024).await?;
-        run(state, move |accounts: &ProviderAccounts<'_>| {
+        run(state, move |accounts| {
             let list = super::sorting::move_account(&accounts, &id, input.direction, now_ms())?;
             Ok(serde_json::json!({ "accounts": list }))
         })
