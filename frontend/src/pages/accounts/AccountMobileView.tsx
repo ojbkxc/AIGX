@@ -66,9 +66,26 @@ export function AccountMobileList({
   {onLoadMore && shownCount < totalCount && (
     <div className="pa-mobile-more">
       <Button size="sm" variant="outline" disabled={pending} onClick={onLoadMore}>
-        {t('加载更多')} ({shownCount} / {totalCount})
+        {t('加载更多（已显示 {{shown}} / {{total}}）', { shown: shownCount, total: totalCount })}
       </Button>
     </div>
   )}
+  </div>;
+}
+
+/** A2A 移动端空态（还没加账号 / 筛选没命中，分别指路「添加第一个账号」与「重置筛选」）。 */
+export function AccountMobileEmpty({ empty, onAdd, onReset, hasFilter }: {
+  empty: boolean; onAdd(): void; onReset(): void; hasFilter: boolean;
+}) {
+  const { t } = useTranslation();
+  if (empty) return <div className="pa-empty pa-mobile-empty" role="status">
+    <p><strong>{t('还没有添加任何账号')}</strong></p>
+    <p className="pa-muted">{t('添加上游 Agent 或网页端账号后，即可通过网关统一路由与调用')}</p>
+    <Button size="sm" onClick={onAdd}>{t('添加第一个账号')}</Button>
+  </div>;
+  return <div className="pa-empty pa-mobile-empty" role="status">
+    <p><strong>{t('没有匹配的账号')}</strong></p>
+    <p className="pa-muted">{t('尝试更换筛选条件或搜索关键词')}</p>
+    {hasFilter && <Button size="sm" variant="ghost" onClick={onReset}>{t('重置筛选')}</Button>}
   </div>;
 }

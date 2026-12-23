@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Fragment, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, GripVertical } from 'lucide-react';
 import Badge from '../../components/ui/Badge';
@@ -9,6 +9,8 @@ import { tableColcfgKey } from '../../lib/storage-keys';
 import { applyTableColumns, readTableColumns, resetTableColumns, writeTableColumns, type TableColumnItem } from '../../lib/tableColumns';
 import Switch from '../../components/ui/Switch';
 import PluginDetailLink from '../../components/plugins/PluginDetailLink';
+import { copyText } from '../../lib/clipboard';
+import { useColumnResize } from '../../components/ui/useColumnResize';
 import { accountStatusLabel, dispatchReasonLabel } from '../../lib/pluginStatus';
 import { AccountWindowControls, accountPageWindow, useAccountWindow } from './AccountListControls';
 import ProviderIcon from './ProviderIcon';
@@ -20,6 +22,7 @@ import {
   type AccountStatusCounts, type ExpiryState, type ProviderAccountRow,
 } from './mappers';
 import type { Account, AccountStatus } from './types';
+import { ACCOUNT_TABLE_DEFS, isAvailableColumn, unavailableReasonKey, type AccountColumnKey } from './AccountColumns';
 import './accounts.css';
 
 const STATUS_TONE: Record<AccountStatus, 'success' | 'warning' | 'neutral' | 'danger'> = {
@@ -30,50 +33,36 @@ const STATUS_TONE: Record<AccountStatus, 'success' | 'warning' | 'neutral' | 'da
 };
 
 /**
- * 表格列（照 A2A accounts 表的 10 列语义 `pick/order/account/proxy/connections/status/limits/expiry/usage/actions`，
- * 外加 AIGX 自己的 `catalog` 模型目录列）。
+ * 表格列（照 A2A accounts 表的 11 列语义 `pick/order/account/proxy/connections/status/limits/expiry/usage/dailyburn/actions`，
+ * 外加 AIGX 自己的 `catalog` 模型目录列；见 AccountColumns.ts）。
  *
- * AIGX 后端目前没有账号级代理字段、活跃连接数接口、账号级限流快照：这三列照样渲染，
- * 但显示「—」并在 title 里说明原因——**不显示假 0**（0 会被读成「没有连接 / 没有限流」）。
+ * AIGX 后端未实现的列（代理 / 连接数 / 限流 / 今日消耗）照样渲染，单元格显示「—」并在
+ * title 里写明原因——**不显示假 0**（0 会被读成「没有连接 / 没有限流」）。
  * 余额列只在本次「查询余额」返回了该账号读数时显示读数，否则同样显示「—」。
  */
-export const ACCOUNT_TABLE_COLUMNS = [
-  { key: 'pick', label: '选择' },
-  { key: 'order', label: '顺序' },
-  { key: 'account', label: '账号' },
-  { key: 'proxy', label: '代理' },
-  { key: 'connections', label: '连接数' },
-  { key: 'status', label: '状态' },
-  { key: 'limits', label: '限流' },
-  { key: 'expiry', label: '有效期' },
-  { key: 'catalog', label: '模型目录' },
-  { key: 'usage', label: '余额' },
-  { key: 'actions', label: '操作' },
-] as const;
+export const ACCOUNT_TABLE_COLUMNS = ACCOUNT_TABLE_DEFS;
 
 /** 表头悬停说明（照 A2A accounts-columns.ts 的 title；AIGX 缺的后端能力在这里写明原因）。 */
 export const ACCOUNT_TABLE_COLUMN_NOTES: Record<string, string> = {
   order: '组内先后：拖动左侧把手，或聚焦后按上下方向键调整',
-  proxy: '该账号出网走的代理。当前后端没有账号级代理字段，暂不支持在此设置；可在「网络代理」页查看全局代理池',
+  proxy: '该账号出网走的代理。当前后端不支持账号级代理设置（PATCH 返回 501）；可在「网络代理」页查看全局代理池',
   connections: '此刻正在使用这个账号的请求数。当前后端没有账号级活跃连接数接口，暂不支持',
-  limits: '该账号当前限流中的模型。当前后端只在账号设置里提供 RPM 策略，没有账号级限流快照',
+  limits: '该账号当前限流中的模型。当前后端没有账号级限流快照；按账号的 RPM 策略在设置 → 提供商页',
   usage: '余额 / 积分读数，来自工具栏「查询余额」的结果；未查询或后端未返回时不显示数字',
+  dailyburn: '该账号今日累计消耗积分（基于余额快照分段统计）。当前后端只保存单条余额回执，没有历史序列，暂不支持',
 };
 
 /** AIGX 当前后端不提供的账号级字段：显示「—」+ 原因，绝不显示假 0。 */
 const UNSUPPORTED_ACCOUNT_COLUMN_REASON: Record<string, string> = {
-  proxy: '当前后端没有账号级代理字段，暂不支持',
-  connections: '当前后端没有账号级活跃连接数接口，暂不支持',
-  limits: '当前后端没有账号级限流快照，暂不支持',
+  proxy: '当前后端不支持账号级代理设置（PATCH 返回 501）；可在「网络代理」页查看全局代理池',
+  connections: '当前后端没有账号级活跃连接数接口（A2A: /api/panel/events 推送）',
+  limits: '当前后端没有账号级限流快照；按账号的 RPM 策略在设置 → 提供商页',
+  dailyburn: '今日消耗需要历史余额序列，当前后端只保存单条余额回执，暂不支持',
 };
 
 const columnKey = tableColcfgKey('plugin-provider-accounts');
-const columnDefs = ACCOUNT_TABLE_COLUMNS.map(column => ({
-  ...column,
-  locked: ['pick', 'account', 'status', 'actions'].includes(column.key),
-  align: column.key === 'actions' ? 'right' as const : 'left' as const,
-}));
-type ColumnKey = typeof ACCOUNT_TABLE_COLUMNS[number]['key'];
+const columnDefs = ACCOUNT_TABLE_DEFS;
+type ColumnKey = AccountColumnKey;
 
 export type RowActionHandlers = {
   onLogin: (account: Account) => void;
@@ -91,7 +80,109 @@ export type RowActionHandlers = {
   onToggleGroup: (provider: string) => void;
   /** 失败重查：重新读取该账号的服务端状态（不改写）。 */
   onRequery: (account: Account) => void;
+  /** A2A ⋯ 菜单：刷新 Token（POST /{id}/refresh，与 renew 同一流程）。 */
+  onRefreshToken?: (account: Account) => void;
+  /** A2A ⋯ 菜单：删除账号（DELETE /{id}，不可恢复）。 */
+  onDelete?: (account: Account) => void;
+  /** A2A ⋯ 菜单：导出账号文件（POST /export-files，含凭据）。 */
+  onExport?: (account: Account) => void;
+  /** A2A ⋯ 菜单：查看 / 复制凭据（POST /{id}/reveal-credentials）。 */
+  onReveal?: (account: Account) => void;
+  /** 「复制账号 ID」结果通知。 */
+  onCopyId?: (account: Account, ok: boolean) => void;
+  /** 批量刷新临期令牌（工具栏按钮用；菜单里逐账号刷新走 onRefreshToken）。 */
+  refreshAvailable?: boolean;
+  deleteAvailable?: boolean;
 };
+
+/**
+ * 行尾「⋯」更多操作菜单（照 A2A MoreMenu）：启用/停用、复制账号 ID、重新读取、
+ * 刷新 Token、导出账号、查看凭据、删除账号。后端未提供的项禁用并标原因（不假成功）。
+ */
+function AccountMoreMenu({ account, pending, on, onCopyId }: {
+  account: Account;
+  pending: boolean;
+  on: RowActionHandlers;
+  onCopyId: () => void;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const enabled = account.status === 'active';
+  const toggleable = account.status === 'active' || account.status === 'disabled';
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => { if (!rootRef.current?.contains(event.target as Node)) setOpen(false); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
+  }, [open]);
+  const close = (run: () => void) => { setOpen(false); run(); };
+  const refreshReady = on.refreshAvailable !== false && Boolean(on.onRefreshToken);
+  const deleteReady = on.deleteAvailable !== false && Boolean(on.onDelete);
+  return (
+    <div className="pa-more" ref={rootRef}>
+      <Button size="xs" variant="outline" title={t('更多操作')} aria-label={t('更多操作')} aria-haspopup="menu" aria-expanded={open}
+        disabled={pending} onClick={() => setOpen(value => !value)}>⋯</Button>
+      {open && (
+        <div className="pa-more-menu" role="menu" aria-label={t('更多操作')}>
+          <button type="button" role="menuitem" className="pa-more-item"
+            disabled={pending || !toggleable}
+            title={toggleable
+              ? (enabled ? t('禁用（不参与转发）') : t('启用'))
+              : t('当前状态不支持开关（待登录 / 已撤销请在操作列处理）')}
+            onClick={() => close(() => on.onToggleStatus(account, !enabled))}>
+            {enabled ? t('禁用') : t('启用')}
+          </button>
+          <button type="button" role="menuitem" className="pa-more-item"
+            title={t('把该账号 ID 复制到剪贴板')}
+            onClick={() => close(onCopyId)}>
+            {t('复制账号 ID')}
+          </button>
+          <button type="button" role="menuitem" className="pa-more-item" disabled={pending}
+            title={t('重新读取该账号的服务端状态，不改写')}
+            onClick={() => close(() => on.onRequery(account))}>
+            {t('重新读取')}
+          </button>
+          <button type="button" role="menuitem" className="pa-more-item"
+            disabled={!refreshReady || account.status === 'revoked' || pending}
+            title={refreshReady
+              ? t('逐个刷新 Token（未到期也会尝试），不改其他配置')
+              : `${t('不可用')}：${t('刷新 Token 接口尚未提供（A2A: runAccountAction refresh）')}`}
+            onClick={() => close(() => on.onRefreshToken?.(account))}>
+            {t('刷新 Token')}
+          </button>
+          <button type="button" role="menuitem" className="pa-more-item"
+            disabled={!on.onReveal || pending}
+            title={t('查看 / 复制该账号保存在服务端的凭据（需二次确认）')}
+            onClick={() => close(() => on.onReveal?.(account))}>
+            {t('查看凭据')}
+          </button>
+          <button type="button" role="menuitem" className="pa-more-item"
+            disabled={!on.onExport || pending}
+            title={t('导出该账号文件（含凭据，需二次确认）')}
+            onClick={() => close(() => on.onExport?.(account))}>
+            {t('导出账号')}
+          </button>
+          <div className="pa-more-sep" role="separator" />
+          <button type="button" role="menuitem" className="pa-more-item pa-more-danger"
+            disabled={!deleteReady || pending}
+            title={deleteReady
+              ? t('删除这条账号记录（包括其登录态），此操作不可恢复')
+              : `${t('不可用')}：${t('删除账号接口尚未提供（A2A: DELETE /api/accounts/:id）')}`}
+            onClick={() => close(() => on.onDelete?.(account))}>
+            {t('删除账号')}
+          </button>
+          <div className="pa-more-sep" role="separator" />
+          <div className="pa-more-detail">
+            <PluginDetailLink lock={account.source_lock} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function expiryText(t: ReturnType<typeof useTranslation>['t'], expiry: ExpiryState): string {
   if (expiry.kind === 'none') return t('未设置');
@@ -258,6 +349,7 @@ function AccountTableRow({
     proxy: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.proxy)}>—</span>,
     connections: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.connections)}>—</span>,
     limits: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.limits)}>—</span>,
+    dailyburn: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.dailyburn)}>—</span>,
     usage: usageReading
       ? <span className="pa-usage-reading" title={usageReading}>{usageReading}</span>
       : <span className="pa-muted" title={usageEmptyTitle}>{t('—')}</span>,
@@ -275,10 +367,11 @@ function AccountTableRow({
             <Button size="xs" variant="outline" disabled={pending} onClick={() => on.onSettings(account)}>{t('设置')}</Button>
             <Button size="xs" variant="ghost" disabled={pending} title={t('重新读取该账号的服务端状态，不改写')}
               onClick={() => on.onRequery(account)}>{t('重查')}</Button>
-            <PluginDetailLink lock={account.source_lock} />
             <Button size="xs" variant="ghost" onClick={() => setExpanded(value => !value)} aria-expanded={expanded}>
               {expanded ? t('收起详情') : t('详情')}
             </Button>
+            <AccountMoreMenu account={account} pending={pending} on={on}
+              onCopyId={() => { void copyText(account.id).then(ok => on.onCopyId?.(account, ok)); }} />
             {account.status !== 'revoked' && (
               <Button size="xs" variant="danger" disabled={pending} onClick={() => on.onRevoke(account)}>{t('撤销')}</Button>
             )}
@@ -304,6 +397,7 @@ function AccountTableRow({
     <div>{t('连接数')}：{cells.connections}</div>
     <div>{t('限流')}：{cells.limits}</div>
     <div>{t('余额')}：{cells.usage}</div>
+    <div>{t('今日消耗')}：{cells.dailyburn}</div>
     <div>{t('模型目录')}：{cells.catalog}</div>
     {cells.actions}{loginPanel}{detail}
   </article>;
@@ -370,11 +464,37 @@ export default function AccountTable({
     ? accountPageWindow(rows, collapsed, 0, mobileShown)
     : accountPageWindow(rows, collapsed, win.offset, win.end);
   const columns = applyTableColumns(columnState, columnDefs);
+  const unavailableMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const def of columnDefs) {
+      const reason = unavailableReasonKey(def.key);
+      if (reason && !isAvailableColumn(def.key)) map.set(def.key, reason);
+    }
+    return map;
+  }, []);
   const changeColumns = (items: TableColumnItem[], persist: boolean) => {
     const next = { ...columnState, items };
     setColumnState(next);
     if (persist) writeTableColumns(columnKey, next);
   };
+  /** A2A 列宽拖拽：表头把手拖动改列宽，双击还原；存进列设置（width 覆盖）。 */
+  const colResize = useColumnResize({
+    widths: Object.fromEntries(columnState.items.filter(item => item.width != null).map(item => [item.key, item.width as number])),
+    setWidths: next => {
+      changeColumns(columnState.items.map(item => {
+        const w = next[item.key];
+        const defW = columnDefs.find(def => def.key === item.key)?.width;
+        if (w == null || (defW != null && w === defW)) {
+          const { width: _drop, ...rest } = item;
+          return rest;
+        }
+        return { ...item, width: w };
+      }), true);
+    },
+    defaultWidths: Object.fromEntries(columnDefs.map(def => [def.key, def.width])),
+    lockedKeys: new Set(columnDefs.filter(def => def.locked).map(def => def.key)),
+    onCommit: () => { /* 落盘已在 setWidths 内做 */ },
+  });
   return (
     <div className="pa-table-wrap">
       <p className="pa-counts" role="status">
@@ -400,27 +520,38 @@ export default function AccountTable({
         <Button size="sm" variant="outline" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(open => !open)}>{t('列设置')}</Button>
         <TableColumnSettings open={settingsOpen} onClose={() => setSettingsOpen(false)} defs={columnDefs}
           items={columnState.items} onChange={changeColumns} onReset={() => setColumnState(resetTableColumns(columnKey, columnDefs))}
-          anchorRef={anchorRef} />
+          anchorRef={anchorRef} unavailable={unavailableMap} />
       </div>
       <div className="pa-scroll">
         <table className="pa-table">
           <colgroup>
-            {columns.map(column => <col data-col={column.key} key={column.key} style={{ width: column.width }} />)}
+            {columns.map(column => <col data-col={column.key} key={column.key}
+              style={{ width: `${colResize.effectiveWidth(column.key) ?? column.width}px` }} />)}
           </colgroup>
           <thead>
             <tr>
-              {columns.map(column => (
+              {columns.map((column, index) => {
+                const def = columnDefs.find(item => item.key === column.key);
+                const reason = unavailableMap.get(column.key);
+                const note = ACCOUNT_TABLE_COLUMN_NOTES[column.key];
+                const grip = colResize.gripProps(column.key, {
+                  isLast: index === columns.length - 1, locked: def?.locked, defaultWidth: def?.width,
+                });
+                return (
                 <th key={column.key} data-col={column.key} scope="col"
-                  title={ACCOUNT_TABLE_COLUMN_NOTES[column.key] ? t(ACCOUNT_TABLE_COLUMN_NOTES[column.key]) : undefined}
+                  title={note ? t(note) : (reason ? `${t('不可用')}：${t(reason)}` : undefined)}
                   style={{ textAlign: column.align }}>
                   {column.key === 'pick' && handlers.onPickVisible ? <input type="checkbox"
                     aria-label={t('全选当前结果')} disabled={pending || !matched.length}
                     checked={matched.length > 0 && pickCount === matched.length}
                     ref={node => { if (node) node.indeterminate = pickCount > 0 && pickCount < matched.length; }}
                     onChange={event => handlers.onPickVisible?.(event.target.checked)} />
-                    : t(columnDefs.find(def => def.key === column.key)?.label ?? column.key)}
+                    : t(def?.label ?? column.key)}
+                  {def?.width != null && index < columns.length - 1 && (
+                    <span className="pa-col-grip" title={t('拖动调整列宽 · 双击还原')} {...grip} />
+                  )}
                 </th>
-              ))}
+              );})}
             </tr>
           </thead>
           <tbody>

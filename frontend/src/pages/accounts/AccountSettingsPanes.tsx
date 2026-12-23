@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
+import Button from '../../components/ui/Button';
 import type { Account } from './types';
 
 /**
@@ -99,18 +100,26 @@ export function AccountUsageWindowPane({ account, usage, reason }: {
   );
 }
 
-/** 导出页：AIGX 没有服务端导出接口，也没有凭据导出；只说明现成的元数据导出路径。 */
-export function AccountExportPane() {
+/** 导出页：元数据导出（批量条）+ 服务端 export-files / reveal-credentials（accounts-api 契约）。 */
+export function AccountExportPane({ account, onExport, onReveal }: {
+  account: Account;
+  onExport?: (account: Account) => void;
+  onReveal?: (account: Account) => void;
+}) {
   const { t } = useTranslation();
   return (
     <section className="pa-settings" aria-label={t('导出')}>
       <h3>{t('导出')}</h3>
       <dl className="pa-row-detail">
         <div><dt>{t('账号元数据导出')}</dt><dd>{t('可用：在账号列表勾选后，用批量条上的「导出已选账号信息（不含凭据）」')}</dd></div>
-        <div><dt>{t('服务端导出接口')}</dt><dd>{t('暂不支持（AIGX 没有 /api/accounts/export）')}</dd></div>
-        <div><dt>{t('凭据导出')}</dt><dd>{t('不提供：凭据只保存在服务端，页面不读取明文')}</dd></div>
+        <div><dt>{t('服务端导出接口')}</dt><dd>{t('可用：导出单个账号文件（含服务端已保存的凭据，需二次确认）')}</dd></div>
+        <div><dt>{t('查看凭据')}</dt><dd>{t('可用：查看服务端保存的凭据明文（先探测再确认，明文只在弹窗里显示）')}</dd></div>
       </dl>
-      <p className="pa-muted">{t('导出文件只含账号的展示与状态字段，不含任何 token、cookie 或密钥。')}</p>
+      <div className="pa-login-actions">
+        <Button size="sm" variant="outline" disabled={!onExport} onClick={() => onExport?.(account)}>{t('导出账号')}</Button>
+        <Button size="sm" variant="outline" disabled={!onReveal} onClick={() => onReveal?.(account)}>{t('查看凭据')}</Button>
+      </div>
+      <p className="pa-muted">{t('导出文件包含登录凭证，可直接用于登录。请妥善保管，不要外传或上传到公共位置。')}</p>
     </section>
   );
 }

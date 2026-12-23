@@ -86,10 +86,26 @@ export async function accountRpmPolicy(signal: AbortSignal, id: string, change?:
   return {policy_revision:p.policy_revision,max_rpm:p.max_rpm,storage_supports_enable:p.storage_supports_enable};
 }
 
-export async function listProviderAccounts(signal: AbortSignal): Promise<{ accounts: unknown[] }> {
-  const data = await call(signal, ACCOUNT_PATH);
+export async function listProviderAccounts(signal: AbortSignal, query?: {
+  provider?: string; status?: string; q?: string; limit?: number; offset?: number;
+}): Promise<{ accounts: unknown[]; total?: number; matchedIds?: string[]; summary?: Record<string, unknown> }> {
+  let path = ACCOUNT_PATH;
+  if (query) {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== '') params.set(key, String(value));
+    }
+    const qs = params.toString();
+    if (qs) path = `${ACCOUNT_PATH}?${qs}`;
+  }
+  const data = await call(signal, path);
   if (!Array.isArray(data.accounts)) throw new Error('Invalid account list');
-  return { accounts: data.accounts };
+  return {
+    accounts: data.accounts,
+    total: typeof data.total === 'number' ? data.total : undefined,
+    matchedIds: Array.isArray(data.matched_ids) ? data.matched_ids.filter((id): id is string => typeof id === 'string') : undefined,
+    summary: object(data.summary),
+  };
 }
 
 export async function listPreEnrollments(signal: AbortSignal): Promise<PreEnrollment[]> {
@@ -398,6 +414,219 @@ export async function batchAccounts(
     }
     return { id: entry.id, ok: false, error: typeof entry.error === 'string' ? entry.error : 'unknown' };
   });
+}
+
+/** 删除单个账号（A2A remove；AIGX 清除凭据与全部会话，不可恢复）。 */
+export async function deleteProviderAccount(
+  signal: AbortSignal,
+  accountId: string,
+): Promise<{ id: string; provider: string }> {
+  if (!UUID.test(accountId)) throw new Error('Invalid account ID');
+  const { removed } = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(accountId)}`, undefined, 'DELETE');
+  const entry = object(removed);
+  if (!entry || entry.id !== accountId || typeof entry.provider !== 'string') throw new Error('Invalid delete receipt');
+  return { id: entry.id, provider: entry.provider };
+}
+
+/** 刷新单个账号 Token（A2A refresh；AIGX 与 renew 同一流程，要求当前 revision）。 */
+export async function refreshProviderAccount(
+  signal: AbortSignal,
+  account: Pick<Account, 'id' | 'revision'>,
+): Promise<Account> {
+  const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(account.id)}/refresh`, {
+    expected_revision: account.revision,
+  });
+  if (!isAccount(data.account) || data.account.id !== account.id) throw new Error('Invalid refresh receipt');
+  return data.account;
+}
+
+export type RefreshExpiringResult = {
+  results: BatchItemOutcome[];
+  candidates: number;
+  refreshed: number;
+  failed: number;
+  windowMs: number;
+};
+
+/** 批量刷新临期令牌（A2A refresh-expiring；window_ms 默认 24h）。 */
+export async function refreshExpiringAccounts(signal: AbortSignal, windowMs?: number): Promise<RefreshExpiringResult> {
+  const body: Record<string, unknown> = {};
+  if (windowMs !== undefined) body.window_ms = windowMs;
+  const data = await call(signal, `${ACCOUNT_PATH}/refresh-expiring`, body);
+  if (!Array.isArray(data.results) || typeof data.candidates !== 'number' ||
+      typeof data.refreshed !== 'number' || typeof data.failed !== 'number' || typeof data.window_ms !== 'number') {
+    throw new Error('Invalid refresh-expiring receipt');
+  }
+  const results: BatchItemOutcome[] = data.results.map(row => {
+    const entry = object(row);
+    if (!entry || typeof entry.id !== 'string' || typeof entry.ok !== 'boolean') throw new Error('Invalid refresh-expiring receipt');
+    if (entry.ok === true) {
+      if (!isAccount(entry.account) || entry.account.id !== entry.id) throw new Error('Invalid refresh-expiring receipt');
+      return { id: entry.id, ok: true, account: entry.account };
+    }
+    return { id: entry.id, ok: false, error: typeof entry.error === 'string' ? entry.error : 'unknown' };
+  });
+  return { results, candidates: data.candidates, refreshed: data.refreshed, failed: data.failed, windowMs: data.window_ms };
+}
+
+export type ExportedAccountFile = { id: string; provider: string; credential: string | null; exported_at_ms: number };
+
+/** 导出账号文件（A2A export-files；仅服务端已有凭据，需 confirm:true）。 */
+export async function exportAccountFiles(
+  signal: AbortSignal,
+  selection: { id: string } | { provider: string },
+): Promise<{ format: string; accounts: ExportedAccountFile[]; exportedAtMs: number }> {
+  const data = await call(signal, `${ACCOUNT_PATH}/export-files`, { confirm: true, ...selection });
+  if (data.format !== 'aigx-provider-accounts/v1' || !Array.isArray(data.accounts) || typeof data.exported_at_ms !== 'number') {
+    throw new Error('Invalid export receipt');
+  }
+  const accounts: ExportedAccountFile[] = data.accounts.map(row => {
+    const entry = object(row);
+    if (!entry || typeof entry.id !== 'string' || typeof entry.provider !== 'string' ||
+        !(entry.credential === null || typeof entry.credential === 'string') || typeof entry.exported_at_ms !== 'number') {
+      throw new Error('Invalid export receipt');
+    }
+    return { id: entry.id, provider: entry.provider, credential: entry.credential, exported_at_ms: entry.exported_at_ms };
+  });
+  return { format: data.format, accounts, exportedAtMs: data.exported_at_ms };
+}
+
+export type RevealedCredential = { id: string; provider: string; fields: Array<{ key: string; label: string; value: string }> };
+
+/** 查看单个账号的凭据明文（先 probe 再 confirm，两步都要求管理会话）。 */
+export async function probeRevealCredentials(signal: AbortSignal, accountId: string): Promise<{ requiresPassword: boolean; requiresConfirm: boolean }> {
+  if (!UUID.test(accountId)) throw new Error('Invalid account ID');
+  const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(accountId)}/reveal-credentials`, { probe: true });
+  return { requiresPassword: data.requiresPassword === true, requiresConfirm: data.requiresConfirm === true };
+}
+
+export async function revealCredentials(signal: AbortSignal, accountId: string): Promise<RevealedCredential> {
+  if (!UUID.test(accountId)) throw new Error('Invalid account ID');
+  const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(accountId)}/reveal-credentials`, { confirm: true });
+  if (data.id !== accountId || typeof data.provider !== 'string' || !Array.isArray(data.fields)) {
+    throw new Error('Invalid reveal receipt');
+  }
+  const fields = data.fields.map(row => {
+    const entry = object(row);
+    if (!entry || typeof entry.key !== 'string' || typeof entry.label !== 'string' || typeof entry.value !== 'string') {
+      throw new Error('Invalid reveal receipt');
+    }
+    return { key: entry.key, label: entry.label, value: entry.value };
+  });
+  return { id: data.id, provider: data.provider, fields };
+}
+
+/** 组内相邻上移/下移（A2A move；同 provider 组内交换，到边界返回原顺序）。 */
+export async function moveAccount(signal: AbortSignal, accountId: string, direction: 'up' | 'down'): Promise<Account[]> {
+  if (!UUID.test(accountId)) throw new Error('Invalid account ID');
+  const { accounts } = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(accountId)}/move`, { direction });
+  if (!Array.isArray(accounts) || !accounts.every(isAccount)) throw new Error('Invalid move receipt');
+  return accounts as Account[];
+}
+
+/** 只读持久化用量回执（不调上游；未查过的账号 supported:false）。 */
+export async function getUsageSnapshot(signal: AbortSignal): Promise<ProviderUsageQuery & { source?: string }> {
+  const data = await call(signal, `${ACCOUNT_PATH}/usage/snapshot`);
+  if (data.supported === false) {
+    return {
+      kind: 'unsupported',
+      reason: typeof data.reason === 'string' && data.reason ? data.reason : 'usage_never_queried',
+      source: typeof data.source === 'string' ? data.source : undefined,
+    };
+  }
+  if (data.supported === true && Array.isArray(data.results)) {
+    const results = data.results.map(parseUsageItem).filter((item): item is ProviderUsageItem => item !== null);
+    return { kind: 'supported', results, source: typeof data.source === 'string' ? data.source : undefined };
+  }
+  throw new Error('Invalid usage snapshot response');
+}
+
+/** 跨页多选：按当前筛选拿全部命中账号 id（A2A selection）。 */
+export async function selectAccountIds(signal: AbortSignal, query: { provider?: string; status?: string; q?: string }): Promise<{ ids: string[]; total: number }> {
+  const data = await call(signal, `${ACCOUNT_PATH}/selection`, query);
+  if (!Array.isArray(data.ids) || !data.ids.every(id => typeof id === 'string') || typeof data.total !== 'number') {
+    throw new Error('Invalid selection receipt');
+  }
+  return { ids: data.ids as string[], total: data.total };
+}
+
+export type AccountSortRule = { key: 'manual' | 'priority' | 'expiry'; direction: 'asc' | 'desc'; enabled: boolean };
+export type AccountSorting = {
+  provider_order: string[];
+  account_order: Record<string, string[]>;
+  rules: { revision: number; rules: Record<string, AccountSortRule[]>; unsupported_keys: string[] };
+};
+
+/** 读取排序规则与顺序（A2A sorting）。 */
+export async function getAccountSorting(signal: AbortSignal): Promise<AccountSorting> {
+  const data = await call(signal, `${ACCOUNT_PATH}/sorting`);
+  const rules = object(data.rules);
+  if (!Array.isArray(data.provider_order) || !object(data.account_order) || !rules || typeof rules.revision !== 'number' || !object(rules.rules)) {
+    throw new Error('Invalid sorting receipt');
+  }
+  return {
+    provider_order: data.provider_order.filter((item): item is string => typeof item === 'string'),
+    account_order: data.account_order as Record<string, string[]>,
+    rules: {
+      revision: rules.revision,
+      rules: rules.rules as Record<string, AccountSortRule[]>,
+      unsupported_keys: Array.isArray(rules.unsupported_keys) ? rules.unsupported_keys.filter((k): k is string => typeof k === 'string') : [],
+    },
+  };
+}
+
+/** 保存某个 provider 的排序规则（revision CAS；null 清空）。 */
+export async function saveAccountSorting(
+  signal: AbortSignal,
+  payload: { expected_revision: number; provider: string; rules: AccountSortRule[] | null },
+): Promise<AccountSorting> {
+  const data = await call(signal, `${ACCOUNT_PATH}/sorting`, payload, 'PUT');
+  const rules = object(data.rules);
+  if (!Array.isArray(data.provider_order) || !object(data.account_order) || !rules || typeof rules.revision !== 'number' || !object(rules.rules)) {
+    throw new Error('Invalid sorting receipt');
+  }
+  return {
+    provider_order: data.provider_order.filter((item): item is string => typeof item === 'string'),
+    account_order: data.account_order as Record<string, string[]>,
+    rules: {
+      revision: rules.revision,
+      rules: rules.rules as Record<string, AccountSortRule[]>,
+      unsupported_keys: Array.isArray(rules.unsupported_keys) ? rules.unsupported_keys.filter((k): k is string => typeof k === 'string') : [],
+    },
+  };
+}
+
+/** 把已启用规则落为显示顺序（A2A sorting/apply）。 */
+export async function applyAccountSorting(signal: AbortSignal): Promise<{ accounts: Account[]; report: unknown }> {
+  const data = await call(signal, `${ACCOUNT_PATH}/sorting/apply`, {});
+  if (!Array.isArray(data.accounts) || !data.accounts.every(isAccount)) throw new Error('Invalid sorting apply receipt');
+  return { accounts: data.accounts as Account[], report: data.report };
+}
+
+export type ProviderGroup = { id: string; name: string; color: string };
+export type ProviderGroups = { groups: ProviderGroup[]; assignments: Record<string, string> };
+
+/** 提供商分组（仅展示，不影响路由；A2A provider-groups）。 */
+export async function getProviderGroups(signal: AbortSignal): Promise<ProviderGroups> {
+  const data = await call(signal, `${ACCOUNT_PATH}/provider-groups`);
+  return readProviderGroups(data);
+}
+
+export async function saveProviderGroups(signal: AbortSignal, value: ProviderGroups): Promise<ProviderGroups> {
+  const data = await call(signal, `${ACCOUNT_PATH}/provider-groups`, value, 'PUT');
+  return readProviderGroups(data);
+}
+
+function readProviderGroups(data: Record<string, unknown>): ProviderGroups {
+  if (!Array.isArray(data.groups) || !object(data.assignments)) throw new Error('Invalid provider groups receipt');
+  const groups = data.groups.map(row => {
+    const entry = object(row);
+    if (!entry || typeof entry.id !== 'string' || typeof entry.name !== 'string' || typeof entry.color !== 'string') {
+      throw new Error('Invalid provider groups receipt');
+    }
+    return { id: entry.id, name: entry.name, color: entry.color };
+  });
+  return { groups, assignments: data.assignments as Record<string, string> };
 }
 
 export async function linkPrivateCatalog(

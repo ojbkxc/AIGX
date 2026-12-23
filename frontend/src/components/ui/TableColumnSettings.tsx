@@ -35,6 +35,8 @@ export interface TableColumnSettingsProps {
   onReset: () => void;
   /** 触发按钮 ref 所在容器（浮层贴它定位；缺省贴面板父级） */
   anchorRef?: React.RefObject<HTMLElement | null>;
+  /** 列 key → 不可用原因（后端尚未提供数据的列；面板里加「不可用」标注，仍可显隐排序）。 */
+  unavailable?: ReadonlyMap<string, string>;
 }
 
 export default function TableColumnSettings({
@@ -45,6 +47,7 @@ export default function TableColumnSettings({
   onChange,
   onReset,
   anchorRef,
+  unavailable,
 }: TableColumnSettingsProps): JSX.Element | null {
   const { t } = useTranslation();
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -224,9 +227,10 @@ export default function TableColumnSettings({
                 >
                   <GripVertical size={14} />
                 </span>
-                <span className="tbl-colset-name" title={labelOf(item.key)}>
+                <span className="tbl-colset-name" title={unavailable?.get(item.key) ? `${labelOf(item.key)} · ${t('不可用')}：${unavailable.get(item.key)}` : labelOf(item.key)}>
                   {labelOf(item.key)}
                   {locked && <em className="tbl-colset-locked">{t('锁定')}</em>}
+                  {unavailable?.get(item.key) && <em className="tbl-colset-locked" title={unavailable.get(item.key)}>{t('不可用')}</em>}
                 </span>
                 <label className="tbl-colset-switch">
                   <input

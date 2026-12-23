@@ -10,6 +10,7 @@ import AccountRpmPolicy from './AccountRpmPolicy';
 import AccountUsageDetail from './AccountUsageDetail';
 import AccountLimiterPane, { AccountExportPane, AccountProxyPane, AccountUsageWindowPane } from './AccountSettingsPanes';
 import { getAccountDetailReadings } from './api';
+import Switch from '../../components/ui/Switch';
 import './accounts.css';
 
 /**
@@ -19,7 +20,7 @@ import './accounts.css';
  * 标签页对照 A2A 的 代理 / 限流 / 用量窗口 / 导出 四组：AIGX 没有对应后端能力的页
  * 一律只读说明（AccountSettingsPanes），不摆点了没反应的表单。
  */
-export default function AccountSettingsDialog({ account, pending, groups = [], onClose, onSaveMeta, onLogin, onRenew, onRevoke, onDelete, onLinkCatalog }: {
+export default function AccountSettingsDialog({ account, pending, groups = [], onClose, onSaveMeta, onLogin, onRenew, onRevoke, onDelete, onLinkCatalog, onSaveEnabled, onExport, onReveal }: {
   account: Account | null;
   pending: boolean;
   /** 已有自定义分组（供输入建议，不强制选择）。 */
@@ -32,10 +33,16 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
   /** 物理删除账号（不可恢复）；不传就不渲染删除入口。 */
   onDelete?: (account: Account) => void;
   onLinkCatalog: (account: Account) => void;
+  /** A2A 设置「基本信息」里的启用开关（AIGX 走 /enable 与 /disable）。 */
+  onSaveEnabled?: (account: Account, enabled: boolean) => void;
+  /** 导出页：导出账号文件（含凭据）/ 查看凭据（均由页面弹二次确认）。 */
+  onExport?: (account: Account) => void;
+  onReveal?: (account: Account) => void;
 }) {
   const { t, i18n } = useTranslation();
   const [label, setLabel] = useState('');
   const [group, setGroup] = useState('');
+  const [enabled, setEnabled] = useState(false);
   const labels = ['概览','凭据','查询','提供商','代理','限流','用量窗口','导出'] as const;
   const [pane, setPane] = useState(0);
   const [rpmSaving, setRpmSaving] = useState(false);
@@ -48,7 +55,8 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
   useEffect(() => {
     setLabel(account?.label ?? '');
     setGroup(account?.group ?? '');
-  }, [account?.id, account?.label, account?.group]);
+    setEnabled(account?.status === 'active');
+  }, [account?.id, account?.label, account?.group, account?.status]);
   // 「用量窗口」页只读展示该账号最近一次保存的读数；只在打开这个页时读一次，不改写。
   const usageScope = account ? JSON.stringify([account.id, account.provider, account.generation, account.revision]) : '';
   useEffect(() => {
@@ -66,7 +74,8 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
   if (!account) return null;
   const view = credentialView(account.credential, Date.now());
   const locale = i18n.language || 'zh';
-  const dirty = label.trim() !== (account.label ?? '') || group.trim() !== (account.group ?? '');
+  const dirty = label.trim() !== (account.label ?? '') || group.trim() !== (account.group ?? '')
+    || enabled !== (account.status === 'active');
   const dirtyHint = dirty
     ? <p className="pa-dirty-hint" role="status">{t('概览页有未保存修改，请先保存或放弃后再执行此操作。')}</p>
     : null;
@@ -84,7 +93,10 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
             <Button variant="ghost" onClick={() => setDiscard(false)}>{t('继续编辑')}</Button>
             <Button variant="outline" onClick={onClose}>{t('放弃修改')}</Button>
           </> : <Button variant="ghost" onClick={() => dirty ? setDiscard(true) : onClose()} disabled={pending || rpmSaving}>{t('关闭')}</Button>}
-          <Button loading={pending} disabled={!dirty || pending || rpmSaving} onClick={() => onSaveMeta(account, label, group)}>
+          <Button loading={pending} disabled={!dirty || pending || rpmSaving} onClick={() => {
+            if (label.trim() !== (account.label ?? '') || group.trim() !== (account.group ?? '')) onSaveMeta(account, label, group);
+            if (onSaveEnabled && enabled !== (account.status === 'active')) onSaveEnabled(account, enabled);
+          }}>
             {t('保存账号信息')}
           </Button>
         </>
@@ -135,6 +147,20 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
           )}
           <small className="pa-muted">{t('留空即清除分组。')}</small>
         </label>
+
+        <div className="pa-field">
+          <span>{t('启用账号')}</span>
+          <Switch checked={enabled}
+            disabled={pending || !(account.status === 'active' || account.status === 'disabled')}
+            ariaLabel={`${enabled ? t('停用') : t('启用')} ${displayName(account)}`}
+            title={account.status === 'active' || account.status === 'disabled'
+              ? t('关闭后不参与转发，余额查询不受影响。')
+              : t('当前状态不支持开关（待登录 / 已撤销请在操作列处理）')}
+            onChange={setEnabled} />
+          {!(account.status === 'active' || account.status === 'disabled') && (
+            <small className="pa-muted">{t('当前状态不支持开关（待登录 / 已撤销请在操作列处理）')}</small>
+          )}
+        </div>
 
         </section>
         <section role="tabpanel" id={id+'-panel-1'} aria-labelledby={id+'-tab-1'} hidden={pane!==1}>
@@ -206,7 +232,7 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
             usage={usageFields?.key === usageScope ? usageFields.fields ?? undefined : undefined} />
         </section>
         <section role="tabpanel" id={id+'-panel-7'} aria-labelledby={id+'-tab-7'} hidden={pane!==7}>
-          <AccountExportPane />
+          <AccountExportPane account={account} onExport={onExport} onReveal={onReveal} />
         </section>
       </div>
     </Modal>
