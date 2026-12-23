@@ -49,16 +49,40 @@ export function KeyPoolDrawer({ channel, t, addToast, confirm, refresh }: KeyPoo
     setRows(channelKeyRows(channel));
   }, [channel]);
 
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
   const activeRows = rows.filter((r) => !r.deleted);
   const coolingCount = activeRows.filter(
     (r) => r.enabled && r.cooldown_until && r.cooldown_until > now,
   ).length;
   const enabledCount = activeRows.filter((r) => r.enabled).length;
+
+  useEffect(() => {
+    if (coolingCount === 0) return undefined;
+    let timer: number | undefined;
+    const start = () => {
+      if (timer !== undefined) window.clearInterval(timer);
+      if (typeof document !== 'undefined' && document.hidden) return;
+      timer = window.setInterval(() => {
+        if (typeof document === 'undefined' || !document.hidden) {
+          setNow(Math.floor(Date.now() / 1000));
+        }
+      }, 1000);
+    };
+    const onVisibility = () => {
+      if (!document.hidden) {
+        setNow(Math.floor(Date.now() / 1000));
+        start();
+      } else if (timer !== undefined) {
+        window.clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    start();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      if (timer !== undefined) window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [coolingCount]);
 
   /** 统一的 PATCH 提交通道：mutate 改副本 → buildApiKeysPayload（三态 + id 增量保留）→ PATCH */
   const patchRows = async (

@@ -24,9 +24,9 @@ declare const __APP_VERSION__: string;
 const POLL_INTERVAL_MS = 60_000;
 
 /** 返回「当前部署的前端版本」，读取失败返回 null（不误报）。 */
-async function fetchDeployedVersion(): Promise<string | null> {
+async function fetchDeployedVersion(signal?: AbortSignal): Promise<string | null> {
   try {
-    const res = await fetch(`/version.json?ts=${Date.now()}`, { cache: 'no-store' });
+    const res = await fetch(`/version.json?ts=${Date.now()}`, { cache: 'no-store', signal });
     if (!res.ok) return null;
     const data = (await res.json()) as { version?: string | null };
     const version = typeof data.version === 'string' ? data.version.trim() : '';
@@ -44,21 +44,31 @@ async function fetchDeployedVersion(): Promise<string | null> {
  */
 export function useVersionGuard(): { stale: boolean; deployed: string | null } {
   const [deployed, setDeployed] = useState<string | null>(null);
+  const baked = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__.trim() : '';
+  const stale = Boolean(baked && deployed && baked !== deployed);
+
   useEffect(() => {
+    if (stale) return undefined;
     let cancelled = false;
+    const controller = new AbortController();
     const check = async () => {
-      const version = await fetchDeployedVersion();
-      if (!cancelled) setDeployed(version);
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const version = await fetchDeployedVersion(controller.signal);
+      if (!cancelled && version !== null) setDeployed(version);
     };
     void check();
     const timer = window.setInterval(() => void check(), POLL_INTERVAL_MS);
+    const onVisibility = () => {
+      if (!document.hidden) void check();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       cancelled = true;
+      controller.abort();
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [stale]);
 
-  const baked = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__.trim() : '';
-  const stale = Boolean(baked && deployed && baked !== deployed);
   return { stale, deployed };
 }

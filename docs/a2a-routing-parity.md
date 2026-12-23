@@ -19,7 +19,7 @@
 | 保存前影响检查、回滚上一版档案 | `RoutingChanges`、回滚确认 | 已有 |
 | 错误处理规则（全局） | `RoutingErrorsPanel` | 已有 |
 | 特殊请求路由（紧凑/标题/图片理解）与命中 | `components/routing/special/*` | 已有 |
-| 请求回放：筛选（时间/模型/失败/在途）、分页、链接复制、执行过程 | `Routing.tsx` replay + `trace-exec-model` | 已有 |
+| 请求回放：筛选（时间/模型/失败/在途）、分页、链接复制、执行过程 | `Routing.tsx` replay | 已有 |
 | 插件路由（候选/主备/影响预览/历史/回滚） | `PluginRouting`、`PluginsRoutingView`、`PluginRouteHistory` | 已有 |
 | 网络代理池 | `ProxyPool` | 已有 |
 | 并发请求配置 | `ParallelRequestsPanel` | 配置可存；**数据面不执行**（文案已明示） |

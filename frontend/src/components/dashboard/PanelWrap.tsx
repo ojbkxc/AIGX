@@ -5,22 +5,20 @@ import { useTranslation } from 'react-i18next';
 import { SkeletonList } from '../ui';
 import type { UseQueryResult } from '@tanstack/react-query';
 
-interface Props {
+interface Props<T> {
   title: string;
   /** 面板副标题右侧的小字（如窗口标签 / approx 标注） */
   extra?: JSX.Element | null;
-  query: Pick<UseQueryResult<unknown, Error>, 'isPending' | 'isError' | 'refetch' | 'data'>;
+  query: Pick<UseQueryResult<T | null, Error>, 'isPending' | 'isError' | 'refetch' | 'data'>;
   empty?: JSX.Element | null;
   /** data 为空时的文案（后端返回 null / 空数组） */
   emptyText?: string;
-  // data 的实际形状由各面板的 query 泛型保证；外壳只判空并透传。
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  children: (data: any) => JSX.Element;
+  children: (data: T) => JSX.Element;
   style?: React.CSSProperties;
   className?: string;
 }
 
-export default function PanelWrap({
+export default function PanelWrap<T = unknown>({
   title,
   extra,
   query,
@@ -29,7 +27,7 @@ export default function PanelWrap({
   children,
   style,
   className = 'section-card',
-}: Props): JSX.Element {
+}: Props<T>): JSX.Element {
   const { t } = useTranslation();
   return (
     <div className={className} style={style}>
@@ -43,7 +41,7 @@ export default function PanelWrap({
         ) : query.isError ? (
           <div className="empty-state" style={{ padding: 22, textAlign: 'center' }}>
             <p style={{ marginBottom: 8 }}>{t('面板数据加载失败')}</p>
-            <button className="btn btn-outline btn-sm" onClick={() => void query.refetch()}>
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => void query.refetch()}>
               {t('重试')}
             </button>
           </div>

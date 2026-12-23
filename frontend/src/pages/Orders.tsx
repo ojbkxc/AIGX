@@ -132,7 +132,14 @@ function OrderAccount({ order }: { order: AccountDisplay | null }): JSX.Element 
 }
 
 function useOrderSearch() {
-  const [mobile] = useState(() => !!window.matchMedia?.('(max-width: 767px)').matches);
+  const [mobile, setMobile] = useState(() => !!window.matchMedia?.('(max-width: 767px)').matches);
+  useEffect(() => {
+    const mq = window.matchMedia?.('(max-width: 767px)');
+    if (!mq) return undefined;
+    const onChange = (e: MediaQueryListEvent) => setMobile(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
   const [query, setQuery] = useState('');
   const [account, setAccount] = useState('');
   const [applied, setApplied] = useState({ keyword: '', accountFilter: '' });
