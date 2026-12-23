@@ -59,10 +59,20 @@ AIGX `/api/plugins/provider-accounts`：list · create · create-options · get/
 
 ## 9. 本轮已完成
 
-- 线上清空：2 条账号已全部 revoked（`9b00d12a…` 由 pending_login 撤销；`6e88c8d1…` 原为 revoked）。AIGX 无删除接口，故按撤销口径执行。
+- 线上清空：2 条账号已全部 revoked（其中 1 条由 pending_login 撤销，另 1 条原为 revoked）。AIGX 无删除接口，故按撤销口径执行。
+
+## 9.1 已完成（前端 5 块，`feat/a2a-accounts-1to1`）
+
+- `9b4f7d06b` 账号表 11 列（A2A 10 列语义 + AIGX 自有 catalog），proxy/connections/limits/usage 四格缺后端数据时显示「—」+ 原因，不显示假 0。
+- `c5591d296` 「未显示账号」入口 + 抽屉（未安装/已停用/原包不一致 三档 + 计数 + 就地刷新）。
+- `f1c782aa0` 设置弹窗 8 个标签页（概览/凭据/查询/提供商/代理/限流/用量窗口/导出），后四页为只读说明或只读读数。
+- `b2eb9d417` 添加账号第二步只读预览插件声明的登录字段（复用 LoginPanel 同一套解析器）。
+- `57ae9f884` 分组设置弹窗：组顺序 + 组内顺位草稿 → 一次 `reorderAccounts` 整队提交，保留隐藏账号槽位。
+
+后端仍缺：账号级代理字段、活跃连接数、限流快照、`DELETE /:id`、`usage/snapshot`、分组 CRUD（见 `docs/a2a-accounts-backend.md`）。
 
 ## 10. 下一步
 
 1. 后端：`DELETE /api/plugins/provider-accounts/:id`（物理删除 + 审计）、`connections`、`usage/snapshot`、分组 CRUD。
-2. 前端：补 proxy/connections/limits/usage 四列；补「未显示账号」抽屉；账号设置弹窗补代理表单、用量窗口、分组设置；添加账号第二步渲染插件声明字段。
-3. 每个模块完成后跑 `vitest` + `tsc` + `eslint` + 相关 `playwright`，CI 全绿再报完成。
+2. 前端接后端真实数据：四列读数、代理/限流保存、用量窗口分窗、分组 CRUD。
+3. 插件菜单其余项（插件、签到、路由、定时任务、自动维护）逐项对照 A2A。
