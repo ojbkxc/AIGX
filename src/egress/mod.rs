@@ -37,6 +37,7 @@ pub struct EgressCache {
     clients: DashMap<String, Arc<reqwest::Client>>,
     timeout: Duration,
     connect_timeout: Duration,
+    #[allow(dead_code)]
     read_idle: Duration,
 }
 
@@ -126,17 +127,23 @@ fn normalize_proxy(proxy: Option<&str>) -> String {
 
 /// 构造出口 Client：强制 HTTP/1.1（与全局共享 Client 同策略，防 h2 PING
 /// 帧掩蔽读超时），按代理串配置 `Proxy::all`。
+///
+/// 不设置 reqwest 的 `read_timeout`：它在请求发出即开始计时，会在慢 TTFT
+/// （思考模型）到达首字节前误杀连接为 502。总时长仍由 `timeout` 兜底。
 fn build_client(
     proxy: &str,
     timeout: Duration,
     connect_timeout: Duration,
-    read_idle: Duration,
+    _read_idle: Duration,
 ) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .http1_only()
         .timeout(timeout)
         .connect_timeout(connect_timeout)
-        .read_timeout(read_idle);
+        .tcp_keepalive(Duration::from_secs(60))
+        .pool_max_idle_per_host(16)
+        .pool_idle_timeout(Duration::from_secs(30))
+        .tcp_nodelay(true);
     if !proxy.is_empty() {
         let parsed =
             reqwest::Proxy::all(proxy).map_err(|e| format!("invalid proxy '{proxy}': {e}"))?;

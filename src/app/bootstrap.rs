@@ -927,8 +927,12 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                     let us = user_store.clone();
                     let ks = api_key_store.clone();
                     Box::pin(async move {
-                        let ttl = 30 * 60;
-                        us.release_stale_reservations(ttl) + ks.release_stale_reservations(ttl)
+                        tokio::task::spawn_blocking(move || {
+                            let ttl = 30 * 60;
+                            us.release_stale_reservations(ttl) + ks.release_stale_reservations(ttl)
+                        })
+                        .await
+                        .unwrap_or(0)
                     })
                 }),
             });
@@ -944,8 +948,12 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                 run: Box::new(move || {
                     let cs = channel_store.clone();
                     Box::pin(async move {
-                        let a = cs.health_archive();
-                        a.flush() + a.prune()
+                        tokio::task::spawn_blocking(move || {
+                            let a = cs.health_archive();
+                            a.flush() + a.prune()
+                        })
+                        .await
+                        .unwrap_or(0)
                     })
                 }),
             });
@@ -1009,74 +1017,55 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                     let kv = kv_store.clone();
                     let cm = cfg_manager.clone();
                     Box::pin(async move {
-                        let (days, _capacity, audit_days, daily_days) =
-                            ls.requests.retention_full();
-                        // 容量上限由写入路径的 purge_overflow 消费（同样读
-                        // retention 配置），此处只负责按天清理。
-                        // 两类日志各自独立：审计可单独设天数（未设时跟随请求日志），
-                        // 因此请求日志未设天数时仍要清理审计。
-                        let mut removed: u64 = 0;
-                        let req_cutoff =
-                            days.map(|d| chrono::Utc::now().timestamp() - (d as i64) * 86400);
-                        if let Some(cutoff) = req_cutoff {
-                            match ls.requests.delete_older_than(cutoff) {
-                                Ok(n) => removed += n as u64,
-                                Err(e) => tracing::warn!("请求日志保留清理失败: {e}"),
-                            }
-                            // API Key 用量台账与请求日志同窗保留：台账本是
-                            // 「独立于日志明细」的累计口径，永不清理会无限膨胀，
-                            // 且管理面列 token 要全表聚合。复用请求日志的天数，
-                            // 不新造配置键（未配置天数时与 reqlog 一样不清理）。
-                            // 台账 ts 是毫秒，reqlog 是秒，这里换算。
-                            match crate::key_usage::purge_before(cutoff.saturating_mul(1000)) {
-                                Ok(n) => removed += n as u64,
-                                Err(e) => tracing::warn!("用量台账保留清理失败: {e}"),
-                            }
-                        }
-                        let audit_cutoff = audit_days
-                            .map(|d| chrono::Utc::now().timestamp() - (d as i64) * 86400)
-                            .or(req_cutoff);
-                        if let Some(cutoff) = audit_cutoff {
-                            match ls.audits.delete_older_than(cutoff) {
-                                Ok(m) => removed += m as u64,
-                                Err(e) => tracing::warn!("审计日志保留清理失败: {e}"),
-                            }
-                        }
-                        // 第三档：日聚合保留（None = 永久）。键区间尾段是
-                        // YYYY-MM-DD，含今天 N 个自然日 → cutoff=今天−(N−1)。
-                        if let Some(n) = daily_days {
-                            let cutoff = crate::log::daily_agg::cutoff_date_key(n);
-                            match ls.daily.prune_before(&cutoff) {
-                                Ok(k) => removed += k as u64,
-                                Err(e) => tracing::warn!("日聚合保留清理失败: {e}"),
-                            }
-                        }
-                        // 第四档：遗留 KV 键清扫（08-prod P2-8）。`token_daily_*` /
-                        // `token_monthly_*` 是日聚合上线前的旧格式记账键（数据已
-                        // 折进 dailyagg 主档），`price:e2e-*` 是测试残留。清完即
-                        // 静默（幂等：之后每轮 0 条）。
-                        removed += legacy_kv_sweep(&kv);
-                        // 第五档：生成图片资产目录的容量淘汰（#48）。上限
-                        // 与日志 max_capacity 同口径（容量而非天数）；落盘
-                        // 开关默认关时目录不存在，本档空转、行为不变。
                         let cfg = cm.get().await;
-                        let assets_dir = crate::config::expand_path(&cfg.server.data_dir)
-                            .join("generated_images");
-                        removed += crate::api::openai::sweep_generated_assets(
-                            &assets_dir,
-                            cfg.server.generated_images_max_bytes,
-                        )
-                        .removed;
-                        // 第六档：终态审批留痕 TTL（#35 批1 后半）。approval.rs 模块头
-                        // 一直宣称「终态留痕，7 天后清扫」但全仓无实现，`agent_approval:*`
-                        // 只增不减；只删「已终结 ∩ 超 7 天」，pending 一律不动。
-                        // kv 与 AgentState 用的是同一个 FileStore（main 构造处 store.clone()），
-                        // 所以这里不需要另取 agent_state。
-                        removed += crate::agent::approval::sweep_terminal_approvals(
-                            &kv,
-                            crate::agent::approval::TRACE_TTL_DAYS,
-                        );
-                        removed
+                        tokio::task::spawn_blocking(move || {
+                            let (days, _capacity, audit_days, daily_days) =
+                                ls.requests.retention_full();
+                            let mut removed: u64 = 0;
+                            let req_cutoff =
+                                days.map(|d| chrono::Utc::now().timestamp() - (d as i64) * 86400);
+                            if let Some(cutoff) = req_cutoff {
+                                match ls.requests.delete_older_than(cutoff) {
+                                    Ok(n) => removed += n as u64,
+                                    Err(e) => tracing::warn!("请求日志保留清理失败: {e}"),
+                                }
+                                match crate::key_usage::purge_before(cutoff.saturating_mul(1000)) {
+                                    Ok(n) => removed += n as u64,
+                                    Err(e) => tracing::warn!("用量台账保留清理失败: {e}"),
+                                }
+                            }
+                            let audit_cutoff = audit_days
+                                .map(|d| chrono::Utc::now().timestamp() - (d as i64) * 86400)
+                                .or(req_cutoff);
+                            if let Some(cutoff) = audit_cutoff {
+                                match ls.audits.delete_older_than(cutoff) {
+                                    Ok(m) => removed += m as u64,
+                                    Err(e) => tracing::warn!("审计日志保留清理失败: {e}"),
+                                }
+                            }
+                            if let Some(n) = daily_days {
+                                let cutoff = crate::log::daily_agg::cutoff_date_key(n);
+                                match ls.daily.prune_before(&cutoff) {
+                                    Ok(k) => removed += k as u64,
+                                    Err(e) => tracing::warn!("日聚合保留清理失败: {e}"),
+                                }
+                            }
+                            removed += legacy_kv_sweep(&kv);
+                            let assets_dir = crate::config::expand_path(&cfg.server.data_dir)
+                                .join("generated_images");
+                            removed += crate::api::openai::sweep_generated_assets(
+                                &assets_dir,
+                                cfg.server.generated_images_max_bytes,
+                            )
+                            .removed;
+                            removed += crate::agent::approval::sweep_terminal_approvals(
+                                &kv,
+                                crate::agent::approval::TRACE_TTL_DAYS,
+                            );
+                            removed
+                        })
+                        .await
+                        .unwrap_or(0)
                     })
                 }),
             });
@@ -1094,25 +1083,29 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                 run: Box::new(move || {
                     let ls = log_store.clone();
                     Box::pin(async move {
-                        if ls.daily.agg_available() {
-                            return 0;
-                        }
-                        match ls.backfill_history(5000) {
-                            Ok(r) => {
-                                tracing::info!(
-                                    "日聚合回填完成: 扫描 {} 条明细, 主档 {} 天, 用户行 {}, shrink 守卫跳过 {}",
-                                    r.scanned,
-                                    r.days_written,
-                                    r.user_rows_written,
-                                    r.skipped_shrink
-                                );
-                                r.days_written as u64
+                        tokio::task::spawn_blocking(move || {
+                            if ls.daily.agg_available() {
+                                return 0;
                             }
-                            Err(e) => {
-                                tracing::warn!("日聚合回填失败（下一周期重试）: {e}");
-                                0
+                            match ls.backfill_history(5000) {
+                                Ok(r) => {
+                                    tracing::info!(
+                                        "日聚合回填完成: 扫描 {} 条明细, 主档 {} 天, 用户行 {}, shrink 守卫跳过 {}",
+                                        r.scanned,
+                                        r.days_written,
+                                        r.user_rows_written,
+                                        r.skipped_shrink
+                                    );
+                                    r.days_written as u64
+                                }
+                                Err(e) => {
+                                    tracing::warn!("日聚合回填失败（下一周期重试）: {e}");
+                                    0
+                                }
                             }
-                        }
+                        })
+                        .await
+                        .unwrap_or(0)
                     })
                 }),
             });
@@ -1130,7 +1123,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                 run: Box::new(move || {
                     let ls = log_store.clone();
                     Box::pin(async move {
-                        match ls.requests.backfill_user_index() {
+                        tokio::task::spawn_blocking(move || match ls.requests.backfill_user_index() {
                             Ok(0) => 0,
                             Ok(n) => {
                                 tracing::info!("用户日志索引回填完成: 补写 {n} 条");
@@ -1140,7 +1133,9 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                                 tracing::warn!("用户日志索引回填失败（下一周期重试）: {e}");
                                 0
                             }
-                        }
+                        })
+                        .await
+                        .unwrap_or(0)
                     })
                 }),
             });
@@ -1158,7 +1153,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                 run: Box::new(move || {
                     let ls = log_store.clone();
                     Box::pin(async move {
-                        match ls.requests.backfill_id_index() {
+                        tokio::task::spawn_blocking(move || match ls.requests.backfill_id_index() {
                             Ok(0) => 0,
                             Ok(n) => {
                                 tracing::info!("请求日志 id 索引回填完成: 补写 {n} 条");
@@ -1168,7 +1163,9 @@ pub(crate) async fn run() -> anyhow::Result<()> {
                                 tracing::warn!("请求日志 id 索引回填失败（下一周期重试）: {e}");
                                 0
                             }
-                        }
+                        })
+                        .await
+                        .unwrap_or(0)
                     })
                 }),
             });
@@ -1442,7 +1439,8 @@ pub(crate) async fn run() -> anyhow::Result<()> {
         ),
     }
 
-    // 关闭序列最后一步：把日志异步写队列刷干净（内部自带 10s 超时兜底）。
+    // 关闭序列最后一步：先持久化破甲统计快照，再把日志异步写队列刷干净。
+    crate::purge::save_last_run(&store);
     log_store.flush().await;
     tracing::info!("Graceful shutdown complete");
 

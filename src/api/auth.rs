@@ -835,8 +835,8 @@ pub(crate) fn normalize_model_list(list: Option<Vec<String>>) -> Option<Vec<Stri
 pub struct SessionRegistry {
     /// 已撤销的 jti → 撤销时间戳（TTL 后清扫，与会话有效期对齐）
     revoked: dashmap::DashMap<String, i64>,
-    /// email → 活跃 jti 集合（登录注册，撤销/过期移除）
-    active: dashmap::DashMap<String, dashmap::DashSet<String>>,
+    /// email → 活跃 jti → 注册时间戳（登录注册，撤销/过期移除）
+    active: dashmap::DashMap<String, dashmap::DashMap<String, i64>>,
 }
 
 impl Default for SessionRegistry {
@@ -858,7 +858,7 @@ impl SessionRegistry {
         self.active
             .entry(email.to_string())
             .or_default()
-            .insert(session_id.to_string());
+            .insert(session_id.to_string(), chrono::Utc::now().timestamp());
     }
 
     /// 是否已撤销。
@@ -910,6 +910,10 @@ impl SessionRegistry {
     pub fn sweep_expired_revocations(&self, before: i64) -> usize {
         let old_len = self.revoked.len();
         self.revoked.retain(|_, ts| *ts >= before);
+        self.active.retain(|_, sessions| {
+            sessions.retain(|_, ts| *ts >= before);
+            !sessions.is_empty()
+        });
         old_len - self.revoked.len()
     }
 
