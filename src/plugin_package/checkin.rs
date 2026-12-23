@@ -3292,14 +3292,6 @@ mod tests {
         assert_eq!(host.claims.load(Ordering::SeqCst), 1);
     }
 
-    fn checkin_events(store: &FileStore, account_id: &str, outcome: &str) -> usize {
-        history(store, account_id, MAX_HISTORY)
-            .unwrap()
-            .into_iter()
-            .filter(|event| event.outcome == outcome)
-            .count()
-    }
-
     #[test]
     fn clear_history_removes_retained_events_and_keeps_occurrences() {
         let dir = tempfile::tempdir().unwrap();
