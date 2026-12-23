@@ -3,6 +3,29 @@ import { expect, loginAsAdmin, test } from './fixtures';
 const root = '/api/plugins/provider-accounts';
 const accountId = '00000000-0000-4000-8000-000000000011';
 const sessionId = '00000000-0000-4000-8000-000000000021';
+
+/**
+ * 自动刷新默认开启时，页面挂载即 GET `/usage/snapshot`（只读持久化回执）和
+ * GET 单个账号。桩若只允许 POST 会把这两类读请求误判为写请求。返回非 null 表示
+ * 已应答，桩应立即 return。
+ */
+function fulfillReadOnly(
+  route: import('@playwright/test').Route,
+  path: string,
+  current: Record<string, unknown>,
+): boolean {
+  const request = route.request();
+  if (request.method() !== 'GET') return false;
+  if (path === `${root}/usage/snapshot`) {
+    void route.fulfill({ json: { success: true, data: { supported: false, reason: 'usage_never_queried' } } });
+    return true;
+  }
+  if (path === `${root}/${accountId}`) {
+    void route.fulfill({ json: { success: true, data: { account: current } } });
+    return true;
+  }
+  return false;
+}
 const source = {
   id: 'fixture-plugin', version: '1.0.0', target: 'wasm32-unknown-unknown',
   catalog_sha256: 'a'.repeat(64), archive_sha256: 'b'.repeat(64), archive_bytes: 123,
@@ -65,6 +88,7 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
         methods: [{ method_index: 0, kind: 'oauth', label: 'Fixture OAuth' }],
       } } });
     }
+    if (fulfillReadOnly(route, path, current)) return;
     expect(request.method()).toBe('POST');
     calls.push('POST ' + path);
     const body = request.postDataJSON();
@@ -164,6 +188,7 @@ test('cancels a login session and reports the unavailable runner blocker honestl
         methods: [{ method_index: 0, kind: 'oauth', label: 'Fixture OAuth' }],
       } } });
     }
+    if (fulfillReadOnly(route, path, current)) return;
     expect(request.method()).toBe('POST');
     calls.push('POST ' + path);
     const body = request.postDataJSON();
@@ -235,6 +260,7 @@ test('account cards show unlinked state and link a catalog from the row action',
       linked = { ...baseAccount, pre_enroll_account_id: catalogId };
       return route.fulfill({ json: { success: true, data: { account: linked } } });
     }
+    if (fulfillReadOnly(route, path, linked)) return;
     return route.fulfill({ status: 500, json: { success: false } });
   });
   await page.route('**/api/plugins/accounts/pre-enrollments/*/catalog', route => {

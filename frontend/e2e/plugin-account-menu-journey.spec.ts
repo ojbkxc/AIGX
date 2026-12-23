@@ -72,7 +72,8 @@ test('account menu: browse by keyboard, filter, and dismiss add without changing
   }
   const search = accounts.getByRole('textbox', { name: '搜索账号' });
   await search.fill('nonexistent-fixture');
-  await expect(accounts.getByText('当前筛选条件下没有账号')).toBeVisible();
+  // 桌面空态「当前筛选条件下没有账号」，移动端复用 AccountMobileEmpty「没有匹配的账号」。
+  await expect(accounts.getByText(/当前筛选条件下没有账号|没有匹配的账号/)).toBeVisible();
   await search.fill('');
   await expect(band).toBeVisible();
 

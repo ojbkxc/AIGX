@@ -1757,10 +1757,21 @@ fn paths_settings_ops() -> Value {
             "post": op_body("插件", "为某个 provider 插件创建平台级签到计划并把 cron/时区/启停应用到其账号（默认关闭；账号级时区/能力/版本校验保留，逐账号返回结果）", "{plugin_id, cron, timezone, enabled?: boolean}")
         },
         "/api/plugins/checkins/schedules/{id}": {
-            "put": op_body("插件", "修改/启停平台级签到计划（按 expected_revision 栅栏），并把新计划应用到该插件的账号（逐账号返回结果）", "{expected_revision, cron, timezone, enabled}")
+            "put": op_body("插件", "修改/启停平台级签到计划（按 expected_revision 栅栏），并把新计划应用到该插件的账号（逐账号返回结果）", "{expected_revision, cron, timezone, enabled}"),
+            "delete": op_params("插件", "删除平台级签到计划（按 expected_revision 栅栏），先关闭该插件全部已启用账号级计划后再删除；账号记录与历史保留", &[path_param("id")])
         },
         "/api/plugins/checkins/schedules/{id}/results": {
             "get": op_params("插件", "读取平台级签到计划下各账号的最近签到结果与历史计数", &[path_param("id")])
+        },
+        "/api/plugins/checkins/settings": {
+            "get": op("插件", "读取定时签到总开关（全局 settings；默认开启）"),
+            "put": op_body("插件", "设置定时签到总开关（关闭后 worker 不再自动签到；手动单签仍可用）", "{auto_enabled: boolean}")
+        },
+        "/api/plugins/checkins/records/clear": {
+            "post": op_body("插件", "清空历史签到台账（保留 occurrences 与计划）；需显式 confirm", "{confirm: true}")
+        },
+        "/api/plugins/checkins/accounts/{id}/participation": {
+            "put": op_body("插件", "设置账号是否参与定时/批量签到（revision 栅栏）；关闭时 worker 与批量跳过该账号，手动单签仍可用", "{expected_account_revision, enabled: boolean}")
         },
         "/api/plugins/checkins/batch/preview": {
             "post": op_body("插件", "预检明确选择的上游账号；不签到、不修改计划，不写入历史。每批 1 至 16 个不重复账号", "{accounts:[{account_id,excluded}]}")
@@ -2533,8 +2544,10 @@ mod tests {
         );
         add("/api/plugins/checkins", &["get"]);
         add("/api/plugins/checkins/schedules", &["get", "post"]);
-        add("/api/plugins/checkins/schedules/{id}", &["put"]);
+        add("/api/plugins/checkins/schedules/{id}", &["put", "delete"]);
         add("/api/plugins/checkins/schedules/{id}/results", &["get"]);
+        add("/api/plugins/checkins/settings", &["get", "put"]);
+        add("/api/plugins/checkins/records/clear", &["post"]);
         add("/api/plugins/checkins/batch/preview", &["post"]);
         add("/api/plugins/checkins/batch/run", &["post"]);
         add("/api/plugins/checkins/batch/start", &["post"]);
@@ -2545,6 +2558,10 @@ mod tests {
         add("/api/plugins/checkins/accounts/{id}/run", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/schedule", &["put"]);
         add("/api/plugins/checkins/accounts/{id}/capability", &["put"]);
+        add(
+            "/api/plugins/checkins/accounts/{id}/participation",
+            &["put"],
+        );
         add(
             "/api/plugins/checkins/accounts/{id}/activity-capability",
             &["get"],

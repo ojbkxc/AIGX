@@ -1465,10 +1465,10 @@ mod tests {
         assert!(text.ends_with('…'));
     }
 
-    /// 插件类失败项：账号/来源作为对象括号后缀，便于定位。
+    /// 插件目录检查：有 metadata.message 时直接带出汇总（不重复拼计数）。
     #[test]
     fn summary_includes_account_for_plugin_failures() {
-        let detail = make_failure_detail(
+        let mut detail = make_failure_detail(
             PLUGIN_CATALOG_CHECK,
             vec![types::item(
                 &json!({
@@ -1481,9 +1481,18 @@ mod tests {
                 0,
             )],
         );
-        // 插件目录检查走 metadata 分支；本用例没有 metadata，走通用计数 + 失败详情。
+        detail.run.metadata = Some(types::item(
+            &json!({
+                "provider": "installedPlugins",
+                "status": "refreshed",
+                "count": 1,
+                "message": "已安装插件更新检查（catalog）: 来源不可信，未评估更新",
+            }),
+            0,
+        ));
         let text = summary(&detail);
-        assert!(text.contains("安装检查: 来源不可信，未评估更新"));
+        assert!(text.contains("失败 1"));
+        assert!(text.contains("；已安装插件更新检查（catalog）: 来源不可信，未评估更新"));
     }
 
     #[test]
