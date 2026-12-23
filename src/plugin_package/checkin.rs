@@ -3238,7 +3238,9 @@ mod tests {
         // the reviewed-batch preview refuses the account.
         let paused = set_participation(&store, &authority, false, None, now + 1).unwrap();
         assert!(!paused.checkin_enabled);
-        assert_eq!(paused.history_count, 1);
+        // Opting out appends exactly one history row (capability + schedule
+        // already recorded two before it).
+        assert_eq!(paused.history_count, enabled.history_count + 1);
         let (outcome, fence) =
             manual_preview_with_host(&store, &authority, &host, now + 2).unwrap();
         assert_eq!(outcome, "excluded");
