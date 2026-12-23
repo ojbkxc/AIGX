@@ -7,7 +7,7 @@
  * - 品牌数据在设置页保存后不自动刷新（需重新加载页面或重新调用 hook）。
  */
 import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { endpoints as usersModelsApi } from '../api/endpoints/users_models';
 import type { BrandingData } from '../types';
 
 /** 默认品牌（后端未响应/失败时回退，与后端默认值一致） */
@@ -72,7 +72,7 @@ function loadBranding(): Promise<BrandingData | null> {
     return Promise.resolve(cachedBranding.data);
   }
   if (inflightBranding) return inflightBranding;
-  inflightBranding = api
+  inflightBranding = usersModelsApi
     .getPublicBranding()
     .then((res) => {
       if (!res.success || !res.data) return null;

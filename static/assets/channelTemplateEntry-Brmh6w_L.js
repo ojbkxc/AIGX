@@ -1,1 +1,0 @@
-const n="/channels?tab=providers",o=n+"&intent=choose-template";function l(t){return t.getAll("tab").length===1&&t.get("tab")==="providers"&&t.getAll("intent").length===1&&t.get("intent")==="choose-template"&&[...t.keys()].every(e=>e==="tab"||e==="intent")}export{o as N,n as a,l as o};

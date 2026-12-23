@@ -17,8 +17,8 @@ const getRealtime = vi.fn();
 const getChannelHealth = vi.fn();
 const getTodayTokens = vi.fn();
 
-vi.mock('../api', () => ({
-  api: {
+vi.mock('../api/endpoints/storage_reports', () => ({
+  endpoints: {
     getRealtime: () => getRealtime(),
     getChannelHealth: () => getChannelHealth(),
     getTodayTokens: () => getTodayTokens(),

@@ -7,7 +7,7 @@ import { i18nReady } from '../i18n';
 import SidebarCheckin from './SidebarCheckin';
 
 const mocks = vi.hoisted(() => ({ checkinStatus: vi.fn(), doCheckin: vi.fn(), getToken: vi.fn() }));
-vi.mock('../api', () => ({ api: mocks }));
+vi.mock('../api/endpoints/tickets', () => ({ endpoints: mocks }));
 vi.mock('../api/auth-session', () => ({ getToken: mocks.getToken }));
 
 const eligible = { success: true, data: { enabled: true, checked_today: false, completed_calls: 3, required_calls: 3, eligible: true } };
