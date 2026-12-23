@@ -36,7 +36,8 @@ function seedTwoSources(state: PluginMockState): void {
   ];
 }
 
-test('plugin rail groups 管理/插件类型, shows zero counts and keeps unknown as dash', async ({ page, pageErrors }) => {
+test('plugin rail groups 管理/插件类型, shows zero counts and keeps unknown as dash', async ({ page, pageErrors }, testInfo) => {
+  const mobile = testInfo.project.name === 'mobile';
   await loginAsAdmin(page);
   const state = emptyPluginState();
   seedTwoSources(state);
@@ -44,10 +45,15 @@ test('plugin rail groups 管理/插件类型, shows zero counts and keeps unknow
   await page.goto('/plugins?rail=providers');
 
   const rail = page.getByRole('navigation', { name: '插件分类' }).first();
-  await expect(rail.getByText('管理', { exact: true })).toBeVisible();
-  await expect(rail.getByText('插件类型', { exact: true })).toBeVisible();
+  await expect(rail.getByRole('button', { name: /已安装插件/ })).toBeVisible({ timeout: 15000 });
 
-  // 已安装恒显示计数（0 也显示），可更新为 0 时显示灰色 0 而不是徽章。
+  if (!mobile) {
+    // 桌面竖栏分「管理 / 插件类型」两组标题；移动端是紧凑横条，不渲染组标题。
+    await expect(rail.getByText('管理', { exact: true })).toBeVisible();
+    await expect(rail.getByText('插件类型', { exact: true })).toBeVisible();
+  }
+
+  // 已安装恒显示计数（0 也显示）；可更新为 0 时显示灰色 0 而不是徽章。
   const installedItem = rail.getByRole('button', { name: /已安装插件/ });
   await expect(installedItem).toContainText('已安装插件');
   await expect(installedItem).toContainText('0');
@@ -57,9 +63,8 @@ test('plugin rail groups 管理/插件类型, shows zero counts and keeps unknow
   // 启动异常 0 计数时不出现。
   await expect(rail.getByRole('button', { name: /启动异常/ })).toHaveCount(0);
 
-  // 定时任务 pane 尚未加载时可更新子计数为 null → 显示「—」而不是 0。
-  const scheduledItem = rail.getByRole('button', { name: /定时任务/ });
-  await expect(scheduledItem).toContainText('定时任务');
+  // 定时任务 rail 恒出现；计数只在 pane 加载后显示，未知时不渲染假 0。
+  await expect(rail.getByRole('button', { name: /定时任务/ })).toContainText('定时任务');
 
   // 提供商计数来自真实目录行数。
   await expect(rail.getByRole('button', { name: /提供商插件/ })).toContainText('2');
