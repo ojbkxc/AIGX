@@ -625,7 +625,13 @@ impl UsageReceipt {
         };
         let unit = usage["unit"]
             .as_str()
-            .filter(|u| balance.is_some() && matches!(*u, "积分" | "credits" | "tokens" | "points"))
+            .filter(|u| {
+                balance.is_some()
+                    && matches!(
+                        *u,
+                        "积分" | "credits" | "tokens" | "points" | "USD" | "CNY" | "EUR" | "$" | "¥" | "元"
+                    )
+            })
             .map(str::to_owned);
         let reason = (!supported).then(|| {
             match row["reason"].as_str() {
@@ -755,11 +761,20 @@ pub(crate) async fn usage(State(state): State<AppState>, headers: HeaderMap) -> 
         .map_err(|error| registry_error(&error))?;
         let account_count = rows.len();
         let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
-        let tasks = rows.into_iter().map(|account| {
+        let mut results_by_id: std::collections::HashMap<String, Value> =
+            std::collections::HashMap::with_capacity(account_count);
+        let pending_meta: Vec<(String, String)> = rows
+            .iter()
+            .map(|a| (a.id().to_owned(), a.provider().to_owned()))
+            .collect();
+        let mut tasks = futures::stream::FuturesUnordered::new();
+        for account in rows {
             let semaphore = semaphore.clone();
-            async move {
+            tasks.push(async move {
                 let _permit = semaphore.acquire_owned().await.ok();
-                match tokio::time::timeout(
+                let id = account.id().to_owned();
+                let provider = account.provider().to_owned();
+                let value = match tokio::time::timeout(
                     Duration::from_secs(20),
                     query_single_account_usage(&account),
                 )
@@ -767,18 +782,43 @@ pub(crate) async fn usage(State(state): State<AppState>, headers: HeaderMap) -> 
                 {
                     Ok(value) => value,
                     Err(_) => serde_json::json!({
-                        "account_id": account.id(),
-                        "provider": account.provider(),
+                        "account_id": id,
+                        "provider": provider,
                         "supported": false,
                         "reason": "timeout",
                     }),
+                };
+                (id, value)
+            });
+        }
+        let deadline = tokio::time::sleep(Duration::from_secs(30));
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                next = futures::StreamExt::next(&mut tasks) => {
+                    match next {
+                        Some((id, value)) => {
+                            results_by_id.insert(id, value);
+                        }
+                        None => break,
+                    }
                 }
+                _ = &mut deadline => break,
             }
-        });
-        let results =
-            tokio::time::timeout(Duration::from_secs(30), futures::future::join_all(tasks))
-                .await
-                .unwrap_or_default();
+        }
+        let results: Vec<Value> = pending_meta
+            .into_iter()
+            .map(|(id, provider)| {
+                results_by_id.remove(&id).unwrap_or_else(|| {
+                    serde_json::json!({
+                        "account_id": id,
+                        "provider": provider,
+                        "supported": false,
+                        "reason": "timeout",
+                    })
+                })
+            })
+            .collect();
         let supported_count = results
             .iter()
             .filter(|item| item.get("supported").and_then(Value::as_bool) == Some(true))
@@ -1498,7 +1538,7 @@ pub(crate) async fn remove(
         use crate::plugin_package::provider_accounts::{cancel_account_inflight, ActionInput};
         let input: RevisionRequest = read_json(request, 4 * 1024).await?;
         let account_id = id.clone();
-        let result = run(state, move |accounts| {
+        let value = run_value(state.clone(), move |accounts| {
             let tenant = accounts.tenant_of(&account_id)?;
             let action = ActionInput {
                 expected_revision: input.expected_revision,
@@ -1510,7 +1550,24 @@ pub(crate) async fn remove(
         })
         .await?;
         cancel_account_inflight(&id);
-        Ok(result)
+        let store = state.alert_store.clone();
+        let pre_enroll = value["account"]["pre_enroll_account_id"]
+            .as_str()
+            .map(str::to_owned);
+        let removed_id = id.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(route) = pre_enroll {
+                let _ = crate::plugin_package::provider_accounts::rpm::clear_for_owner(
+                    &store,
+                    &route,
+                    &removed_id,
+                );
+            }
+            let _ = store.delete(&usage_receipt_key(&removed_id));
+        })
+        .await;
+        usage_jobs::remove_schedule(&state, &id).await;
+        ok_data(value)
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
