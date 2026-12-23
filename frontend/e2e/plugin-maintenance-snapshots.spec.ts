@@ -70,7 +70,7 @@ test('plugin maintenance shows real task state and only writes on explicit actio
   expect(reads).toBe(0);
   expect(writes).toEqual([]);
   await panel.getByRole('button', { name: '读取已保存的目录快照' }).click();
-  await expect(panel.getByText('2026-12-20 00:12:09 UTC', { exact: true })).toBeVisible();
+  await expect(panel.locator('time[datetime="2026-12-20T00:12:09.000Z"]')).toBeVisible();
   await expect(panel.getByText(/此快照来自旧的来源配置/)).toBeVisible();
   expect(reads).toBe(1);
   expect(writes).toEqual([]);

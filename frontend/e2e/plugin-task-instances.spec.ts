@@ -64,7 +64,7 @@ const formPlugin: TaskPluginMock = {
 };
 
 const rowOf = (page: import('@playwright/test').Page, name: string) =>
-  page.getByTestId('scheduled-job-row').filter({ hasText: name });
+  page.getByTestId('scheduled-job-row').or(page.getByTestId('scheduled-job-card')).filter({ hasText: name });
 
 async function openConfig(page: import('@playwright/test').Page, name: string) {
   await rowOf(page, name).getByRole('button', { name: '配置', exact: true }).click();
@@ -99,8 +99,12 @@ test('admin scheduled tasks page renders real instances and sends only real task
   await page.goto('/scheduled-tasks');
   await expect(page.getByTestId('scheduled-tasks-page')).toBeVisible();
   await expect(page.getByRole('heading', { level: 1, name: '定时任务' })).toBeVisible();
-  for (const header of ['任务与状态', '执行计划', '网络代理', '最近执行', '启用', '操作']) {
-    await expect(page.getByRole('columnheader', { name: header })).toBeVisible();
+  if ((page.viewportSize()?.width ?? 1280) > 767) {
+    for (const header of ['任务与状态', '执行计划', '网络代理', '最近执行', '启用', '操作']) {
+      await expect(page.getByRole('columnheader', { name: header })).toBeVisible();
+    }
+  } else {
+    await expect(page.getByTestId('scheduled-job-cards')).toBeVisible();
   }
   const row = rowOf(page, 'Fixture Job');
   await expect(row).toBeVisible();
@@ -127,6 +131,10 @@ test('admin scheduled tasks page renders real instances and sends only real task
   await expect(history.getByText('ran')).toBeVisible();
   expect(writes.some(item => item.method === 'DELETE')).toBe(false);
   await history.getByRole('button', { name: '清空记录' }).click();
+  const clearConfirm = page.getByRole('dialog', { name: '清空运行记录' });
+  await expect(clearConfirm).toBeVisible();
+  expect(writes.some(item => item.method === 'DELETE')).toBe(false);
+  await clearConfirm.getByRole('button', { name: '确认清空' }).click();
   await expect.poll(() => writes.some(item => item.method === 'DELETE' && item.path === '/api/task-jobs/job-1/runs')).toBe(true);
   await history.getByRole('button', { name: '完成' }).click();
   await expect(history).toHaveCount(0);
@@ -149,7 +157,7 @@ test('admin scheduled tasks page renders real instances and sends only real task
   await expect.poll(() => writes.some(item => item.method === 'POST' && item.path === '/api/task-jobs/job-1/run')).toBe(true);
 
   // Toggle enabled via the row switch → PATCH {enabled:false}.
-  await rowOf(page, 'Fixture Job').getByRole('switch', { name: '启用定时任务' }).click();
+  await rowOf(page, 'Fixture Job').getByRole('switch', { name: '启用定时任务：Fixture Job' }).click();
   await expect.poll(() => writes.some(item => item.method === 'PATCH' && item.path === '/api/task-jobs/job-1')).toBe(true);
   expect(writes.find(item => item.method === 'PATCH')).toMatchObject({ body: { enabled: false } });
 
@@ -166,7 +174,7 @@ test('admin scheduled tasks page renders real instances and sends only real task
   await rowOf(page, 'Fixture Job').getByRole('button', { name: '删除', exact: true }).click();
   await page.getByRole('dialog', { name: '删除定时任务' }).getByRole('button', { name: '确认删除' }).click();
   await expect.poll(() => writes.some(item => item.method === 'DELETE' && item.path === '/api/task-jobs/job-1')).toBe(true);
-  await expect(page.getByTestId('scheduled-job-row')).toHaveCount(0);
+  await expect(page.getByTestId('scheduled-job-row').or(page.getByTestId('scheduled-job-card'))).toHaveCount(0);
 });
 
 test('admin scheduled tasks page reports an unavailable task API without fabricated rows', async ({ page }) => {
@@ -186,7 +194,7 @@ test('admin scheduled tasks page reports an unavailable task API without fabrica
   }));
   await page.goto('/scheduled-tasks');
   await expect(page.getByRole('alert')).toContainText('local sqlite only');
-  await expect(page.getByTestId('scheduled-job-row')).toHaveCount(0);
+  await expect(page.getByTestId('scheduled-job-row').or(page.getByTestId('scheduled-job-card'))).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('group', { name: '定时任务视图切换' }).getByRole('button', { name: /任务插件/ }).click();
   await expect(page.getByTestId('scheduled-plugin-card')).toHaveCount(0);
@@ -222,7 +230,7 @@ test('admin creates a disabled instance from the approved plugin list', async ({
   const row = rowOf(page, 'Fixture Task');
   await expect(row).toHaveCount(1);
   await expect(row.locator('.scheduled-job-name')).toHaveText('Fixture Task');
-  await expect(row.getByRole('switch', { name: '启用定时任务' })).not.toBeChecked();
+  await expect(row.getByRole('switch', { name: '启用定时任务：Fixture Task' })).not.toBeChecked();
 });
 
 test('admin edits dynamic fields, keeps the secret boundary and triggers declared actions with QR outcome', async ({ page }) => {

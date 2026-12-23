@@ -249,7 +249,7 @@ test.describe('IA 整合 · 用户管理 / 系统设置 / 模型管理', () => {
     // 独立页：A2A 侧栏「诊断 → 自动维护」
     await page.goto('/maintenance');
     await expect(page).toHaveURL(/\/maintenance$/);
-    await expect(page.locator('.maintenance-page h2')).toHaveText('自动维护');
+    await expect(page.locator('.maintenance-page h1')).toHaveText('自动维护');
 
     // 旧 ?tab=scheduled 书签改道独立定时任务页
     await page.goto('/settings?tab=scheduled');
