@@ -25,7 +25,7 @@ pub(crate) async fn handle_metrics(
 
     let bearer_ok = metrics_bearer_authorized(&headers);
     if !bearer_ok
-        && crate::api::admin::common::verify_admin(&state, &headers)
+        && crate::api::admin::common::verify_admin_for_metrics(&state, &headers)
             .await
             .is_err()
     {

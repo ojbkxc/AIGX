@@ -387,7 +387,12 @@ impl EpayClient {
 
         let expected = self.sign(&filtered);
         let got = params.get("sign").ok_or_else(|| anyhow!("missing sign"))?;
-        let verify_status = got == &expected;
+        let verify_status = got.len() == expected.len()
+            && got
+                .bytes()
+                .zip(expected.bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0;
 
         let trade_status = params.get("trade_status").cloned().unwrap_or_default();
         let out_trade_no = params.get("out_trade_no").cloned().unwrap_or_default();

@@ -7,21 +7,26 @@ use crate::config;
 use crate::web;
 
 use super::health::{handle_health, handle_livez, handle_metrics, handle_readyz};
-use super::middleware::{build_cors_layer, compression_layer, track_inflight};
+use super::middleware::{build_cors_layer, compression_layer, security_headers, track_inflight};
+
+/// 请求体大小上限在运行期可经管理后台修改，故此处用中间件每次请求实时读
+/// 配置快照，并经 `DefaultBodyLimit::layer(next)` 写入 axum-core 实际读取的
+/// 内部限额扩展（直接 insert `DefaultBodyLimit` 公开结构体在 Axum 0.7 下无效）。
+async fn dynamic_body_limit(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use tower::{Layer as _, ServiceExt as _};
+    let limit = state.config_manager.max_request_body_bytes();
+    let svc = axum::extract::DefaultBodyLimit::max(limit).layer(next);
+    match svc.oneshot(req).await {
+        Ok(res) => res,
+        Err(never) => match never {},
+    }
+}
 
 pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Router {
-    // 请求体大小上限在运行期可经管理后台修改，故此处用中间件每次请求
-    // 实时读配置快照（config_manager 为 tokio RwLock），不依赖启动时的
-    // config 副本，保证后台改完后无需重启即生效。
-    let body_limit_state = state.clone();
-    let body_limit_mw = tower::ServiceBuilder::new().map_request(
-        move |mut req: axum::http::Request<axum::body::Body>| {
-            let limit = body_limit_state.config_manager.max_request_body_bytes();
-            req.extensions_mut()
-                .insert(axum::extract::DefaultBodyLimit::max(limit));
-            req
-        },
-    );
 
     // 注意：axum 0.7（matchit 0.7）的路由参数语法是 `:id`，不是 `{id}`。
     // `{id}` 是 axum 0.8（matchit 0.8）的语法，在 0.7 下会被当作字面量路径段，
@@ -2044,7 +2049,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .fallback_service(web::serve_static_files())
         .layer(build_cors_layer(config))
         .layer(compression_layer())
-        .layer(body_limit_mw)
+        .layer(axum::middleware::from_fn(security_headers))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            dynamic_body_limit,
+        ))
         // 最外层：每请求维护 in-flight 计数（含探针与静态资源请求）
         .layer(axum::middleware::from_fn(track_inflight))
         .with_state(state)

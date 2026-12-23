@@ -974,7 +974,13 @@ impl SessionStore {
         } else {
             self.compute_signature(&email_str, expires_str)
         };
-        if _sig != expected_sig {
+        let sig_ok = _sig.len() == expected_sig.len()
+            && _sig
+                .bytes()
+                .zip(expected_sig.bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0;
+        if !sig_ok {
             return None;
         }
 

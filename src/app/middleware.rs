@@ -52,6 +52,26 @@ impl hyper::body::Body for InflightBody {
     }
 }
 
+pub(crate) async fn security_headers(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::{header, HeaderName, HeaderValue};
+
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert(HeaderValue::from_static("SAMEORIGIN"));
+    headers
+        .entry(HeaderName::from_static("referrer-policy"))
+        .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
+    res
+}
+
 /// 每请求 in-flight 计数中间件：进入 +1，响应体结束/丢弃时 -1。
 ///
 /// 顺带做**运行容量准入**（对齐 Agent2API runtimeCapacity）：数据面路径

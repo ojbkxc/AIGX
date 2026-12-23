@@ -153,7 +153,17 @@ pub async fn verify_admin(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<AppConfig, (StatusCode, Json<Value>)> {
-    verify_admin_principal(state, headers)
+    verify_admin_principal_inner(state, headers, false)
+        .await
+        .map(|(config, _, _, _)| config)
+}
+
+/// 专供 `/metrics` 端点使用：允许在首登强制改密期间放行 Prometheus 抓取。
+pub(crate) async fn verify_admin_for_metrics(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<AppConfig, (StatusCode, Json<Value>)> {
+    verify_admin_principal_inner(state, headers, true)
         .await
         .map(|(config, _, _, _)| config)
 }
@@ -163,6 +173,14 @@ pub async fn verify_admin(
 pub(crate) async fn verify_admin_principal(
     state: &AppState,
     headers: &HeaderMap,
+) -> Result<(AppConfig, String, String, i64), (StatusCode, Json<Value>)> {
+    verify_admin_principal_inner(state, headers, false).await
+}
+
+async fn verify_admin_principal_inner(
+    state: &AppState,
+    headers: &HeaderMap,
+    allow_metrics_exempt: bool,
 ) -> Result<(AppConfig, String, String, i64), (StatusCode, Json<Value>)> {
     let token = extract_session_token(headers)
         .ok_or_else(|| error_response("Not authenticated", StatusCode::UNAUTHORIZED))?;
@@ -185,14 +203,17 @@ pub(crate) async fn verify_admin_principal(
             if u.status == "active" && u.is_admin() {
                 // S1：首登强制改密的**后端**强制点（前端 localStorage 跳转可被清空绕过）。
                 if u.must_change_password {
-                    // 反代若透传原始 URI，按路径精确判定白名单；
-                    // 否则仅豁免 Prometheus 采集器对 /metrics 的抓取。
-                    let path = headers
-                        .get("x-original-uri")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or_default();
+                    // 仅在信任反代头时参考 `x-original-uri`；Prometheus 豁免仅限 /metrics。
+                    let path = if crate::config::trust_proxy_headers() {
+                        headers
+                            .get("x-original-uri")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                    } else {
+                        ""
+                    };
                     let allowed = if path.is_empty() {
-                        is_metrics_scrape(headers)
+                        allow_metrics_exempt && is_metrics_scrape(headers)
                     } else {
                         password_change_gate(path, true)
                     };

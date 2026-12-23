@@ -2021,7 +2021,12 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
         let mut hasher = Sha256::new();
         hasher.update(password.as_bytes());
         let expected = hex::encode(hasher.finalize());
-        return expected == hash;
+        return expected.len() == hash.len()
+            && expected
+                .bytes()
+                .zip(hash.bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0;
     }
     // argon2 验证
     PasswordHash::new(hash)
