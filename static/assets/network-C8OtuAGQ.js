@@ -1,0 +1,1 @@
+import{B as t}from"./index-WY4TrGJ4.js";async function a(){return t("GET","/api/network/status")}async function s(r,n){return t("PUT",`/api/network/config/${r}`,n)}async function o(){return t("POST","/api/network/restart")}async function u(){return t("GET","/api/network/status")}export{a,u as g,o as r,s as u};
