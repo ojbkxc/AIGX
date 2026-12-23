@@ -13,7 +13,9 @@ import { Loader2, RefreshCw } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import { Button, Card, Input } from '../components/ui';
-import { ErrorPreviewPanel, ErrorRules, mergeProviderRules } from './RoutingErrorsFeatures';
+import ConfirmDialog from './ConfirmDialog';
+import type { ConfirmState } from './ConfirmDialog';
+import { ERROR_POLICY_CHANGED, ErrorPreviewPanel, ErrorRules, errorPolicyValidation, mergeProviderRules } from './RoutingErrorsFeatures';
 import type { ErrorKind, ErrorPreviewInput, ErrorRule, ErrorSettings, PluginErrorRule } from './RoutingErrorsFeatures';
 import '../components/routing/trace-exec.css';
 
@@ -84,20 +86,6 @@ const LIMIT_FIELDS: Array<{ key: keyof ErrorSettings; label: string; min: number
   { key: 'backoffSeconds', label: '首次休息时间（秒）', min: 1, max: 3600 },
   { key: 'backoffCapSeconds', label: '连续失败最长休息（秒）', min: 1, max: 3600 },
 ];
-
-function validate(settings: ErrorSettings, t: (k: string, v?: Record<string, string | number>) => string): string | null {
-  for (const { key, label, min, max } of LIMIT_FIELDS) {
-    const v = settings[key] as number;
-    if (!Number.isFinite(v) || v < min || v > max) {
-      return t('{{name}}必须是 {{min}}–{{max}} 的整数', { name: t(label), min, max });
-    }
-  }
-  for (const rule of [...settings.rules, ...settings.overrides]) {
-    if (!rule.name.trim()) return t('请填写规则名称。');
-    if (rule.fallbackCapSeconds < rule.fallbackSeconds) return t('冷却上限不能短于首次冷却时间。');
-  }
-  return null;
-}
 
 export default function RoutingErrorsPanel({
   onDirty,
@@ -338,8 +326,11 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
   const [invalidResponse, setInvalidResponse] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  /** 分类（对齐 A2A RoutingErrorsPanel：处理规则 / 失败保护 / 安全边界） */
-  const [tab, setTab] = useState<'rules' | 'protection' | 'boundaries'>('rules');
+  const [message, setMessage] = useState('');
+  /** 分类（对齐 A2A v3.7.4 RoutingErrorsPanel：处理规则 / 失败保护；安全边界收进按钮浮层） */
+  const [tab, setTab] = useState<'rules' | 'protection'>('rules');
+  const [boundariesOpen, setBoundariesOpen] = useState(false);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [ruleScope, setRuleScope] = useState<'global' | 'provider'>('global');
   const [previewInput, setPreviewInput] = useState<ErrorPreviewInput>({ scenario: 'rate', provider: '', model: '', started: false, uncertain: false, pinned: false, switchesUsed: 0, resendsUsed: 0, strikes: 1, customStatus: '', customCode: '' });
   const dirtyRef = useRef(false);
@@ -372,10 +363,14 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
     setView(next);
     setDraft(copyErrorSettings(next.settings));
     setPreviewInput(current => ({ ...current, provider: current.provider || next.providers[0]?.id || '*' }));
+    setError('');
+    setMessage('');
     edited.current = false;
   };
 
-  const load = useCallback(async (): Promise<void> => {
+  const load = useCallback(async (force = false): Promise<void> => {
+    // 有未保存草稿时自动刷新不覆盖（显式「重新读取」由按钮禁用拦下）。
+    if (!force && dirtyRef.current) return;
     try {
       const res = await api.getRoutingErrors();
       const data = readErrorPolicyView(res?.data);
@@ -397,10 +392,16 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
   useEffect(() => {
     void load();
   }, [load]);
+  useEffect(() => {
+    const reload = () => { void load(); };
+    window.addEventListener(ERROR_POLICY_CHANGED, reload);
+    return () => window.removeEventListener(ERROR_POLICY_CHANGED, reload);
+  }, [load]);
 
   const patch = (next: Partial<ErrorSettings>): void => {
     if (!draft) return;
     setDraft({ ...draft, ...next });
+    setMessage('');
     edited.current = true;
   };
 
@@ -411,7 +412,7 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
 
   const save = async (): Promise<void> => {
     if (!draft || !view || busy) return;
-    const invalid = validate(draft, t);
+    const invalid = errorPolicyValidation(draft, t);
     if (invalid) {
       setError(invalid);
       return;
@@ -427,7 +428,9 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
       }
       adopt(data);
       setInvalidResponse(false);
+      setMessage(t('错误处理设置已保存，下一个请求生效'));
       addToast(t('错误处理设置已保存，下一个请求生效'));
+      window.dispatchEvent(new Event(ERROR_POLICY_CHANGED));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -465,6 +468,7 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
   }
 
   return (
+    <>
     <Card
       title={t('错误处理')}
       actions={
@@ -472,23 +476,37 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
           <Button
             variant="outline"
             size="sm"
-            onClick={() => {
-              const next = copyErrorSettings(view.defaults);
-              setDraft(next);
-              addToast(t('已填入建议值（保存后才生效，已有账号与冷却记录保持不变）'));
-            }}
+            aria-expanded={boundariesOpen}
+            onClick={() => setBoundariesOpen((open) => !open)}
+            disabled={busy}
+          >
+            {t('安全边界')}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setConfirmState({
+              title: t('恢复建议值'),
+              message: t('将填入建议值，保存后才生效；已有账号、冷却记录和其他路由保持不变。'),
+              confirmText: t('恢复'),
+              onConfirm: () => {
+                setDraft(copyErrorSettings(view.defaults));
+                setMessage('');
+                addToast(t('已填入建议值（保存后才生效，已有账号与冷却记录保持不变）'));
+              },
+            })}
             disabled={busy}
           >
             {t('恢复建议值')}
           </Button>
-          <Button variant="outline" size="sm" onClick={() => void load()} disabled={busy || dirty}>
+          <Button variant="outline" size="sm" onClick={() => void load(true)} disabled={busy || dirty}>
             <RefreshCw size={13} /> {t('重新读取')}
           </Button>
         </>
       }
     >
       <div className="settings-form">
-        {/* 分类分段（A2A 的 SegmentedControl：处理规则 / 失败保护 / 安全边界） */}
+        {/* 分类分段（A2A 的 SegmentedControl：处理规则 / 失败保护） */}
         <div className="rt-seg" role="tablist" aria-label={t('错误处理分类')} style={{ marginBottom: 12 }}>
           <button
             type="button"
@@ -508,16 +526,34 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
           >
             {t('失败保护')}
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'boundaries'}
-            className={`rt-seg-btn${tab === 'boundaries' ? ' is-on' : ''}`}
-            onClick={() => setTab('boundaries')}
-          >
-            {t('安全边界')}
-          </button>
         </div>
+        {/* 安全边界浮层（对齐 A2A 的 Popover）：静态说明，没有可编辑字段 —— 这些是
+            网关无论如何都不会做的四件事，写出来是为了让人知道「重试/换号」的能力边界。 */}
+        {boundariesOpen ? (
+          <div className="rt-group-card" style={{ marginBottom: 12 }}>
+            <div className="rt-group-head">
+              <div className="rt-group-title"><b>{t('始终保留的保护')}</b></div>
+            </div>
+            <ul className="rt-boundaries">
+              <li>
+                <strong>{t('已经开始输出')}</strong>
+                <span>{t('不从头重发，不拼接另一个账号的回答。')}</span>
+              </li>
+              <li>
+                <strong>{t('任务或计费结果不确定')}</strong>
+                <span>{t('没有可靠的安全重放依据时，不重复提交。')}</span>
+              </li>
+              <li>
+                <strong>{t('验证、风控与明确拒绝')}</strong>
+                <span>{t('不通过换号绕过；保留原因，返回客户端。')}</span>
+              </li>
+              <li>
+                <strong>{t('既有权限与路由范围')}</strong>
+                <span>{t('不扩大网关密钥授权，不擅自改指定账号，不新增付费操作。')}</span>
+              </li>
+            </ul>
+          </div>
+        ) : null}
         {/* 每条请求的重试上限（对齐 A2A `re-limit-strip`）：四个最常调的字段常驻在
             分类之上 —— 切到哪个分类都看得到，不必为了改「最多再换账号」先切回某个 tab。 */}
         <div className="re-limit-strip" role="group" aria-label={t('每条请求的重试上限')}>
@@ -537,12 +573,17 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
               </div>
             ))}
           </div>
+          <details style={{ marginTop: 8 }}>
+            <summary className="form-hint" style={{ cursor: 'pointer' }}>{t('重试计数说明')}</summary>
+            <p className="form-hint" style={{ margin: '4px 0 0' }}>{t('不含首发；重发次数由整条请求共用。每次换号都计数，包括 429。')}</p>
+            <p className="form-hint" style={{ margin: '4px 0 0' }}>{t('某家提供商需要单独加码重发时，可在其规则内单独指定次数与间隔，不影响其他提供商。')}</p>
+          </details>
         </div>
         <span className="form-hint">
           {t('上游失败后按规则换账号或跳过提供商；每条请求的重试与换号受下列上限约束。保存后下一个请求生效。')}
         </span>
         {view.legacy ? (
-          <span className="form-hint">{t('已保留原重试与失败休息参数，错误处理已统一；429 也计入换号上限。')}</span>
+          <span className="form-hint">{t('已保留原重试与失败休息参数，错误处理已统一；429 也计入换号上限，已有冷却记录不清除。')}</span>
         ) : null}
 
         <div className="re-workspace-grid">
@@ -660,39 +701,21 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
         </div>
 
         </>
-        ) : tab === 'boundaries' ? (
-        /* 安全边界（对齐 A2A `ErrorBoundaries`）：静态说明，没有可编辑字段 —— 这些是
-           网关无论如何都不会做的四件事，写出来是为了让人知道「重试/换号」的能力边界。 */
-        <div className="rt-group-card">
-          <div className="rt-group-head">
-            <div className="rt-group-title"><b>{t('始终保留的保护')}</b></div>
-          </div>
-          <ul className="rt-boundaries">
-            <li>
-              <strong>{t('已经开始输出')}</strong>
-              <span>{t('不从头重发，不拼接另一个账号的回答。')}</span>
-            </li>
-            <li>
-              <strong>{t('任务或计费结果不确定')}</strong>
-              <span>{t('没有可靠的安全重放依据时，不重复提交。')}</span>
-            </li>
-            <li>
-              <strong>{t('验证、风控与明确拒绝')}</strong>
-              <span>{t('不通过换号绕过；保留原因，返回客户端。')}</span>
-            </li>
-            <li>
-              <strong>{t('既有权限与路由范围')}</strong>
-              <span>{t('不扩大网关密钥授权，不擅自改指定账号，不新增付费操作。')}</span>
-            </li>
-          </ul>
-        </div>
         ) : (
         <>
           <div className="rt-seg" role="tablist" aria-label={t('处理规则范围')} style={{ marginBottom: 12 }}>
             <button type="button" role="tab" aria-selected={ruleScope === 'global'} className={`rt-seg-btn${ruleScope === 'global' ? ' is-on' : ''}`} onClick={() => setRuleScope('global')}>{t('全局处理规则')}</button>
             <button type="button" role="tab" aria-selected={ruleScope === 'provider'} className={`rt-seg-btn${ruleScope === 'provider' ? ' is-on' : ''}`} onClick={() => setRuleScope('provider')}>{t('提供商处理规则（{{n}}）', { n: mergeProviderRules(draft, view.providerRules).length })}</button>
           </div>
-          <ErrorRules settings={draft} providers={view.providers} providerRules={view.providerRules} scope={ruleScope} onChange={next => { setDraft(next); edited.current = true; }} onPreview={inspect} />
+          <ErrorRules
+            settings={draft}
+            providers={view.providers}
+            providerRules={view.providerRules}
+            scope={ruleScope}
+            onChange={next => { setDraft(next); setMessage(''); edited.current = true; }}
+            onPreview={inspect}
+            onPreviewProvider={provider => setPreviewInput(current => ({ ...current, provider }))}
+          />
         </>)}
 
           </div>
@@ -700,6 +723,7 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
         </div>
 
         {error || invalidResponse ? <div className="error-message" role="alert">{error || t('错误处理设置读取失败')}</div> : null}
+        {message ? <p role="status" className="form-hint">{message}</p> : null}
 
         <div className="settings-actions">
           <Button variant="primary" disabled={!dirty || busy || invalidResponse} onClick={() => void save()}>
@@ -708,5 +732,7 @@ function ErrorsCard({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}): J
         </div>
       </div>
     </Card>
+    <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
+    </>
   );
 }

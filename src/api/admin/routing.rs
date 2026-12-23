@@ -855,8 +855,8 @@ fn restore_routing_profiles(
 ///
 /// 响应形状对齐上游 `groups_json`：
 /// - `groups`：每项 `{group, revision}`。revision 为组内容的 SHA-256
-///   （AIGX 无配置版本号 CAS，写入口是既有 `PUT /api/routing/*`；
-///   这里照搬上游口径给出内容指纹，供前端做本地比对，不承担写冲突检测）。
+///   （与 `PUT /api/routing/profiles/group/:id` 的 `{group, revision}` 形状
+///   同源：把这里的 revision 原样回传即做组级 CAS，失配 409）。
 /// - `newRevision`：上游 `revision(None)` 同口径（空内容的指纹）。
 /// - `catalog`：组成员可选 provider×model 清单。上游从账号快照 +
 ///   可执行 provider + 自定义 provider 拼；AIGX 从渠道快照推导
@@ -962,16 +962,54 @@ pub async fn handle_get_routing_group(
         })
 }
 
+/// PUT /api/routing/profiles/group/:id 的请求体（对齐 A2A v3.7.4 `GroupSave`）。
+///
+/// - 新形状：`{ id?, group, revision }`，`revision` 必填 —— 与 `GET
+///   /api/routing/profiles/groups` 返回的该组内容指纹比对，不一致返回 409
+///   （A2A「路由配置已在其他位置修改，请刷新后重试」）。
+/// - 兼容旧形状：请求体本身就是裸 `RoutingGroup`（无 `group` 键）—— 旧客户端
+///   没有组指纹，按 AIGX 旧口径不加 CAS（文档化的有意偏差）。
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum RoutingGroupPutBody {
+    Save {
+        #[serde(default)]
+        id: Option<String>,
+        group: RoutingGroup,
+        revision: String,
+    },
+    Legacy(RoutingGroup),
+}
+
 /// PUT /api/routing/profiles/group/:id — 单组 upsert（同 id 替换，否则追加）。
 ///
 /// body.id 为空时以路径 id 为准；两者都有且不一致则 400（防「改 A 写成 B」）。
+/// `{group, revision}` 形状带组指纹 CAS，`revision` 失配返回 409。
 pub async fn handle_put_routing_group(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(mut group): Json<RoutingGroup>,
+    Json(body): Json<RoutingGroupPutBody>,
 ) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
+    let (mut group, body_id, expected_group_revision) = match body {
+        RoutingGroupPutBody::Save {
+            id: body_id,
+            group,
+            revision,
+        } => (group, body_id, Some(revision)),
+        RoutingGroupPutBody::Legacy(group) => (group, None, None),
+    };
+    if let Some(body_id) = body_id.filter(|value| !value.is_empty()) {
+        if group.id.is_empty() {
+            group.id = body_id;
+        } else if group.id != body_id {
+            return Err(super::common::error_response(
+                &format!("body.id `{}` 与路径 id `{body_id}` 不一致", group.id),
+                axum::http::StatusCode::BAD_REQUEST,
+            ));
+        }
+    }
     if group.id.is_empty() {
         group.id = id.clone();
     }
@@ -986,6 +1024,15 @@ pub async fn handle_put_routing_group(
         .edit(
             None,
             |policy, _| {
+                if let Some(expected) = expected_group_revision.as_deref() {
+                    let current = routing_group_revision(policy.profiles.group(&id));
+                    if current != expected {
+                        return Err(super::common::error_response(
+                            "路由配置已在其他位置修改，请刷新后重试；草稿未丢失",
+                            StatusCode::CONFLICT,
+                        ));
+                    }
+                }
                 if policy.profiles.group(&id).is_none()
                     && policy.profiles.groups.len() >= caps::MAX_GROUPS
                 {
@@ -1142,6 +1189,100 @@ mod tests {
 
     fn store() -> crate::channel::routing_policy::RoutingPolicyStore {
         crate::channel::routing_policy::RoutingPolicyStore::in_memory(RoutingPolicy::default())
+    }
+
+    /// 组保存请求体：A2A `GroupSave`（`{group, revision}`）带组指纹 CAS，
+    /// 旧裸 `RoutingGroup` 形状保持可用（不 CAS）。
+    #[test]
+    fn group_put_body_parses_a2a_shape_and_legacy_shape() {
+        let save = serde_json::from_value::<RoutingGroupPutBody>(json!({
+            "id": "g1",
+            "revision": "abc",
+            "group": { "id": "g1", "name": "快速组", "model": "", "members": [] },
+        }))
+        .expect("A2A GroupSave 形状可解析");
+        match save {
+            RoutingGroupPutBody::Save {
+                id,
+                group,
+                revision,
+            } => {
+                assert_eq!(id.as_deref(), Some("g1"));
+                assert_eq!(group.id, "g1");
+                assert_eq!(revision, "abc");
+            }
+            RoutingGroupPutBody::Legacy(_) => panic!("应识别为 GroupSave 形状"),
+        }
+
+        let legacy = serde_json::from_value::<RoutingGroupPutBody>(json!({
+            "id": "g1", "name": "", "model": "", "members": [],
+        }))
+        .expect("旧裸组形状仍可解析");
+        match legacy {
+            RoutingGroupPutBody::Legacy(group) => assert_eq!(group.id, "g1"),
+            RoutingGroupPutBody::Save { .. } => panic!("无 group 键应识别为旧形状"),
+        }
+    }
+
+    /// 组指纹 CAS（对齐 A2A `routing_groups::save` 的 revision 比对）：
+    /// 指纹失配 → 409 且草稿不动；指纹匹配 → 落盘；从未存在的组用
+    /// `newRevision` 指纹（空内容）即可新增。
+    #[test]
+    fn group_put_revision_cas_rejects_stale_and_accepts_matching() {
+        use crate::channel::routing_policy::RoutingPolicyStore;
+        let policy_store = store();
+        let draft = group("g1", Vec::new());
+        let initial_revision = routing_group_revision(Some(&draft));
+
+        // 辅助：按 handler 的内联闭包逻辑跑一次 CAS 写入。
+        let put = |expected: Option<&str>, group: RoutingGroup| {
+            policy_store
+                .edit(
+                    None,
+                    |policy, _| {
+                        if let Some(expected) = expected {
+                            if routing_group_revision(policy.profiles.group(&group.id)) != expected
+                            {
+                                return Err::<(), _>(super::super::common::error_response(
+                                    "路由配置已在其他位置修改，请刷新后重试；草稿未丢失",
+                                    StatusCode::CONFLICT,
+                                ));
+                            }
+                        }
+                        policy.profiles.upsert_group(group);
+                        Ok(())
+                    },
+                    |_| {},
+                )
+                .map_err(routing_write_error)
+                .map(|(saved, _, ())| saved)
+        };
+
+        // 新建：指纹 = 空内容指纹
+        put(Some(&routing_group_revision(None)), draft.clone()).expect("新增组指纹匹配");
+        assert!(policy_store.snapshot().profiles.group("g1").is_some());
+
+        // 改内容：用旧指纹（当前组内容的指纹）改一次成功
+        let mut renamed = draft.clone();
+        renamed.name = "改名后".into();
+        put(Some(&initial_revision), renamed.clone()).expect("指纹匹配应成功");
+        assert_eq!(
+            policy_store.snapshot().profiles.group("g1").unwrap().name,
+            "改名后"
+        );
+
+        // 没刷新又用同一指纹改 → 409，草稿未应用
+        let mut stale = draft.clone();
+        stale.name = "并发改名".into();
+        let err = put(Some(&initial_revision), stale).expect_err("旧指纹必须冲突");
+        assert_eq!(err.0, StatusCode::CONFLICT);
+        let after = policy_store
+            .snapshot()
+            .profiles
+            .group("g1")
+            .cloned()
+            .unwrap();
+        assert_eq!(after.name, "改名后", "冲突时不得覆盖当前内容");
     }
 
     #[test]

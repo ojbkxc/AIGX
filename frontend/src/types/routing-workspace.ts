@@ -419,8 +419,23 @@ export type RoutingFlowScope = 'window' | 'running';
 export interface RoutingFlowQuery {
   minutes: number;
   scope: RoutingFlowScope;
-  /** 只看某个请求模型的路径（A2A 同名参数；UI 暂未使用） */
+  /** 只看某个请求模型的路径（A2A 同名参数；回放左栏用） */
   model?: string;
+  /** 模糊搜索 ID / 请求号 / 模型 / 渠道名 / 客户端 / 供应商（A2A `FlowQuery.search`） */
+  search?: string;
+  /** 会话搜索（A2A `sessionSearch`；AIGX 无会话维度 → 恒不命中） */
+  sessionSearch?: string;
+  /** 下钻档：requests（请求行）/ sessions / models（窗口内模型清单） */
+  detail?: 'requests' | 'sessions' | 'models';
+  offset?: number;
+  limit?: number;
+}
+
+/** `detail=models` 的 data：窗口内真实请求过的模型（A2A `FlowModels`）。 */
+export interface RoutingFlowModels {
+  available?: boolean;
+  models?: string[];
+  now?: number;
 }
 
 export interface RoutingFlowPath {
@@ -553,6 +568,15 @@ export interface RoutingReplaysList {
   matched?: number;
   offset?: number;
   limit?: number;
+}
+
+/** `detail=requests` 的 data（A2A `FlowDetails`）。 */
+export interface RoutingFlowDetails {
+  available?: boolean;
+  entries?: RoutingTraceRow[];
+  matched?: number;
+  unknownRequests?: number;
+  now?: number;
 }
 
 /** 时间窗选项（5/10/30/60 分钟，与后端 flow/trace 的 minutes 参数同口径） */

@@ -475,6 +475,20 @@ pub struct ResolvedProfile {
     pub provenance: ProfileProvenance,
 }
 
+/// 路由组成员的账号范围（对齐 A2A v3.7.4 `MemberAccountScope`）。
+///
+/// 账号池整体下线后，AIGX 的数据面不再按成员账号名单裁候选；这两个字段
+/// 只为契约兼容与配置保真保留（面板如实说明「不生效」）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MemberAccountScope {
+    /// 该提供商下所有账号自动参与
+    All,
+    /// 仅成员点名的账号参与（缺省，与 A2A 一致）
+    #[default]
+    Selected,
+}
+
 /// 路由组成员（映射 A2A `config/routing_groups.rs`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoutingMember {
@@ -489,12 +503,23 @@ pub struct RoutingMember {
     /// `None` = 跟随提供商组（`FollowGroup`，默认）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_order_mode: Option<AccountOrderMode>,
+    /// 成员账号范围（对齐 A2A v3.7.4 `account_scope`）：`None` = `Selected`（缺省）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_scope: Option<MemberAccountScope>,
+    /// `All` 范围下要排除的账号 id（对齐 A2A `excluded_accounts`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_accounts: Vec<String>,
 }
 
 impl RoutingMember {
     /// 成员账号消耗顺序来源（缺省 = 跟随提供商组）。
     pub fn order_mode(&self) -> AccountOrderMode {
         self.account_order_mode.unwrap_or_default()
+    }
+
+    /// 成员账号范围（缺省 = `Selected`，与 A2A `account_scope()` 同口径）。
+    pub fn account_scope(&self) -> MemberAccountScope {
+        self.account_scope.unwrap_or_default()
     }
 }
 
@@ -596,6 +621,30 @@ impl RoutingProfiles {
                         m.model,
                         m.accounts.len(),
                         caps::MAX_ACCOUNTS
+                    ));
+                }
+                // 成员账号范围（A2A `excluded_accounts` 校验同口径）：去重、非空、
+                // 无控制字符，且与点名账号名单位数合计不超上限。
+                if m.excluded_accounts.len() > caps::MAX_ACCOUNTS
+                    || m.accounts.len() + m.excluded_accounts.len() > caps::MAX_ACCOUNTS
+                {
+                    return Err(format!(
+                        "路由组 `{}` 成员 `{}/{}` 账号名单合计超上限 {}",
+                        g.id,
+                        m.provider,
+                        m.model,
+                        caps::MAX_ACCOUNTS
+                    ));
+                }
+                let excluded: std::collections::HashSet<_> = m.excluded_accounts.iter().collect();
+                if excluded.len() != m.excluded_accounts.len()
+                    || m.excluded_accounts.iter().any(|id| {
+                        id.is_empty() || id.len() > 256 || id.chars().any(char::is_control)
+                    })
+                {
+                    return Err(format!(
+                        "路由组 `{}` 成员 `{}/{}` 排除账号为空、重复或含控制字符",
+                        g.id, m.provider, m.model
                     ));
                 }
             }
@@ -1496,6 +1545,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(member.order_mode(), AccountOrderMode::Manual);
+    }
+
+    /// 成员账号范围（对齐 A2A v3.7.4 `MemberAccountScope`）：缺省 = Selected，
+    /// `accountScope: "all"` + `excludedAccounts` 可往返，删除项不落盘。
+    #[test]
+    fn routing_member_account_scope_defaults_selected_and_roundtrips() {
+        let legacy: RoutingMember = serde_json::from_str(
+            r#"{"provider":"openai","model":"gpt-4o","included":true,"accounts":["a1"]}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.account_scope(), MemberAccountScope::Selected);
+        assert!(legacy.excluded_accounts.is_empty());
+        // Selected 缺省时不输出多余键（与旧存档逐字节兼容）
+        let value = serde_json::to_value(&legacy).unwrap();
+        assert!(value.get("accountScope").is_none());
+        assert!(value.get("excludedAccounts").is_none());
+
+        let all: RoutingMember = serde_json::from_str(
+            r#"{"provider":"openai","model":"gpt-4o","included":true,"accounts":[],
+                "accountScope":"all","excludedAccounts":["a2"]}"#,
+        )
+        .unwrap();
+        assert_eq!(all.account_scope(), MemberAccountScope::All);
+        assert_eq!(all.excluded_accounts, vec!["a2".to_string()]);
+        let round = serde_json::to_value(&all).unwrap();
+        assert_eq!(round["accountScope"], "all");
+        assert_eq!(round["excludedAccounts"][0], "a2");
     }
 
     // ── #40 路由多规则体系 ─────────────────────────────────────────────

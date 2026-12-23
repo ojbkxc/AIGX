@@ -46,6 +46,8 @@ import type {
 import type {
   CompactRoutesConfig,
   CompactRoutesView,
+  RoutingFlowDetails,
+  RoutingFlowModels,
   RoutingFlowQuery,
   RoutingFlowSnapshot,
   RoutingReplaysList,
@@ -91,8 +93,18 @@ export const endpoints = {
       `${API_BASE}/routing/workspace${bounded ? `?model=${encodeURIComponent(bounded)}` : ''}`,
     );
   },
-  getRoutingFlow: (query: RoutingFlowQuery): Promise<ApiResponse<RoutingFlowSnapshot>> =>
-    request<ApiResponse<RoutingFlowSnapshot>>('GET', `${API_BASE}/routing/flow?${buildQuery({ ...query })}`),
+  getRoutingFlow: <D extends RoutingFlowQuery['detail'] = undefined>(
+    query: RoutingFlowQuery & { detail?: D },
+  ): Promise<ApiResponse<
+    D extends 'requests' ? RoutingFlowDetails
+      : D extends 'models' ? RoutingFlowModels
+        : D extends 'sessions' ? RoutingFlowDetails
+          : RoutingFlowSnapshot
+  >> =>
+    request(
+      'GET',
+      `${API_BASE}/routing/flow?${buildQuery({ ...query })}`,
+    ) as never,
   getRoutingTrace: (query: RoutingTraceQuery): Promise<ApiResponse<RoutingTraceList>> =>
     request<ApiResponse<RoutingTraceList>>('GET', `${API_BASE}/routing/trace?${buildQuery({ ...query })}`),
   /** 可回放请求列表（route_replay 有捕获的终态日志；「最近命中」右栏复用）。 */

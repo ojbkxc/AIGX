@@ -41,6 +41,7 @@ import { RoutingSelect } from './routing-select';
 import { routeModelKey } from './routing-group-form';
 import { RoutingDragOverlay, reorderRoute, useRoutingDrag, type RoutingDrop } from './routing-drag';
 import { RoutingActions } from './routing-actions';
+import { RoutingPriorityDialog, RoutingPriorityRow } from './routing-priority-dialog';
 import './RoutingCards.css';
 
 const STRATEGY_LABELS: Record<RouteStrategy, string> = {
@@ -56,12 +57,6 @@ const STICKY_LABELS: Record<StickyMode, string> = {
   session: '会话内',
   turn: '每轮',
   off: '关闭',
-};
-
-/** 生效优先级 → 中文（对齐 A2A routing-priority-dialog 的档位文案） */
-const PRIORITY_LABELS: Record<RoutingPriority, string> = {
-  sticky: '会话粘滞 > 消耗顺序',
-  consumption: '消耗顺序 > 会话粘滞',
 };
 
 /** 新组 id：在既有 id 上取一个不冲突的默认值（可改） */
@@ -80,6 +75,10 @@ export default function GroupEditor({
   focusId = null,
   /** 模型目录候选（provider + model）；缺省 = 从 /api/models/manage 拉取 */
   catalog,
+  /** 全局生效优先级（组未表态时显示「继承全局：…」并给「恢复跟随全局」） */
+  globalPriority = 'sticky',
+  /** 全局会话粘滞档位（组未覆盖时用于置灰「会话粘滞」规则） */
+  inheritedSticky = null,
 }: {
   groups: RoutingGroup[];
   onChange: (next: RoutingGroup[]) => void;
@@ -90,6 +89,8 @@ export default function GroupEditor({
    */
   focusId?: string | null;
   catalog?: RouteModelChoice[];
+  globalPriority?: RoutingPriority;
+  inheritedSticky?: string | null;
 }): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
@@ -124,8 +125,8 @@ export default function GroupEditor({
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   /** 搜索（对齐 A2A「搜索提供商或模型」）：只筛显示，不改数据 */
   const [search, setSearch] = useState('');
-  /** 当前弹窗 */
-  const [dialog, setDialog] = useState<{ kind: 'group' | 'add' | 'example' | 'create'; group: string } | null>(null);
+  /** 当前弹窗（`priority` = 生效优先级排序弹窗，对齐 A2A RoutingPriorityDialog） */
+  const [dialog, setDialog] = useState<{ kind: 'group' | 'add' | 'example' | 'create' | 'priority'; group: string } | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
   useEffect(() => {
@@ -226,6 +227,7 @@ export default function GroupEditor({
     Boolean(focusId) && group.id !== focusId && !dupIds.has(group.id) && !expanded.has(`${group.id}-${index}`);
 
   const dialogGroup = dialog ? groups[findGroupIndex(dialog.group)] : undefined;
+  const priorityGroup = dialog?.kind === 'priority' ? dialogGroup : undefined;
 
   return (
     <div className="rt-group-panel">
@@ -356,21 +358,28 @@ export default function GroupEditor({
                 />
               </div>
               <div className="rt-rule-field">
-                <label>{t('生效优先级')}</label>
+                <label>{t('会话粘滞')}</label>
                 <RoutingSelect
-                  label={t('生效优先级')}
-                  value={group.priority ?? ''}
+                  label={t('会话粘滞')}
+                  value={group.sticky ?? ''}
                   disabled={locked}
                   options={[
                     ['', t('继承上层（不覆盖）')],
-                    ...(Object.keys(PRIORITY_LABELS) as RoutingPriority[]).map(
-                      (key): [string, string] => [key, t(PRIORITY_LABELS[key])],
+                    ...(Object.keys(STICKY_LABELS) as StickyMode[]).map(
+                      (key): [string, string] => [key, t(STICKY_LABELS[key])],
                     ),
                   ]}
-                  onChange={(value) => patchGroup(groupIndex, { priority: (value || null) as RoutingPriority | null })}
+                  onChange={(value) => patchGroup(groupIndex, { sticky: (value || null) as StickyMode | null })}
                 />
               </div>
             </div>
+            <RoutingPriorityRow
+              priority={group.priority}
+              globalPriority={globalPriority}
+              sticky={group.sticky ?? inheritedSticky}
+              disabled={locked}
+              onOpen={() => setDialog({ kind: 'priority', group: group.id })}
+            />
             <p className="rt-config-note rt-config-note-pad">
               {group.sticky === 'auto' || group.sticky === 'session'
                 ? t('同一会话优先保持模型与账号，不可用时才顺延。')
@@ -477,6 +486,17 @@ export default function GroupEditor({
           </section>
         );
       })}
+
+      {dialog?.kind === 'priority' && priorityGroup ? (
+        <RoutingPriorityDialog
+          title={priorityGroup.name || priorityGroup.id}
+          value={priorityGroup.priority}
+          globalValue={globalPriority}
+          sticky={priorityGroup.sticky ?? inheritedSticky}
+          onChange={(next: RoutingPriority | undefined) => patchGroup(findGroupIndex(priorityGroup.id), { priority: next ?? null })}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
 
       <div className="rt-group-toolbar">
         <button

@@ -124,6 +124,9 @@ const FLOW = {
   success: true,
   data: {
     available: true,
+    entries: [],
+    matched: 0,
+    models: [],
     paths: [],
     pathCount: 0,
     requests: 0,
@@ -133,6 +136,16 @@ const FLOW = {
     since: 0,
   },
 };
+
+/** flow 端点回执（detail=requests / detail=models 共用一份形状：loader 各取所需）。 */
+const flowReply = (data: Record<string, unknown> = {}) => ({
+  success: true,
+  data: { available: true, entries: [], matched: 0, models: [], ...data },
+});
+
+/** 只数 `detail=requests` 的调用（`detail=models` 的候选拉取不算）。 */
+const requestFlowCalls = () =>
+  apiMock.getRoutingFlow.mock.calls.filter(([q]) => q && q.detail === 'requests');
 
 const TRACE = { success: true, data: { available: true, entries: [], matched: 0 } };
 
@@ -195,14 +208,14 @@ describe('Routing 页冒烟', () => {
   };
 
   it('从仪表盘链接直达指定请求，不自动切到更新的请求', async () => {
-    apiMock.listRequestLogs.mockResolvedValue({
-      success: true,
-      data: [{ id: 'newer-request', model: 'gpt-4o', status_code: 200 }],
-    });
+    apiMock.getRoutingFlow.mockResolvedValue(flowReply({
+      entries: [{ id: 'newer-request', model: 'gpt-4o', status: 200, ts: 1_700_000_000_000 }],
+      matched: 1,
+    }));
     apiMock.getRouteReplay.mockResolvedValue({ data: null });
 
     const { container } = renderRouting('/routing?request=dashboard-log');
-    await waitFor(() => expect(apiMock.listRequestLogs).toHaveBeenCalled());
+    await waitFor(() => expect(requestFlowCalls().length).toBeGreaterThan(0));
     expect(modeButton(container, '请求回放').getAttribute('aria-selected')).toBe('true');
     await waitFor(() => expect(apiMock.getRouteReplay).toHaveBeenCalledWith('dashboard-log'));
     expect(apiMock.getRouteReplay).not.toHaveBeenCalledWith('newer-request');
@@ -287,10 +300,10 @@ describe('Routing 页冒烟', () => {
         </>
       );
     }
-    apiMock.listRequestLogs.mockResolvedValue({
-      success: true,
-      data: [{ id: 'row/log', model: 'Recent model', status_code: 200 }],
-    });
+    apiMock.getRoutingFlow.mockResolvedValue(flowReply({
+      entries: [{ id: 'row/log', model: 'Recent model', status: 200, ts: 1_700_000_000_000 }],
+      matched: 1,
+    }));
     apiMock.getRouteReplay.mockImplementation((id: string) =>
       Promise.resolve({ success: true, data: { request_id: id, model: id, selected_channel: 'provider' } }),
     );
@@ -421,7 +434,7 @@ describe('Routing 页冒烟', () => {
     expect(proxyTab.getAttribute('aria-selected')).toBe('true');
     expect(await screen.findByRole('heading', { name: '出口代理列表' })).toBeTruthy();
     expect(apiMock.getRoutingPolicy).not.toHaveBeenCalled();
-    expect(apiMock.listRequestLogs).not.toHaveBeenCalled();
+    expect(apiMock.getRoutingFlow).not.toHaveBeenCalled();
 
     fireEvent.keyDown(proxyTab, { key: 'ArrowRight' });
     const configTab = screen.getByRole('tab', { name: '路由配置' });
@@ -668,10 +681,10 @@ describe('Routing 页冒烟', () => {
 
     fireEvent.click(modeButton(container, '请求回放'));
     await screen.findByText('暂无可回放的请求');
-    const calls = apiMock.listRequestLogs.mock.calls.length;
+    const calls = requestFlowCalls().length;
     const policyCalls = apiMock.getRoutingPolicy.mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: /^刷新$/ }));
-    await waitFor(() => expect(apiMock.listRequestLogs.mock.calls.length).toBeGreaterThan(calls));
+    await waitFor(() => expect(requestFlowCalls().length).toBeGreaterThan(calls));
     expect(apiMock.getRoutingPolicy).toHaveBeenCalledTimes(policyCalls);
 
     fireEvent.click(modeButton(container, '路由配置'));
@@ -747,8 +760,8 @@ describe('Routing 页冒烟', () => {
     // 切到回放模式
     fireEvent.click(modeButton(container, '请求回放'));
     await waitFor(() => expect(container.textContent).toContain('暂无可回放的请求'));
-    // 左栏「最近请求」走 requestLogs 列表端点
-    expect(apiMock.listRequestLogs).toHaveBeenCalled();
+    // 左栏「最近请求」走 flow 端点（A2A 同端）：detail=requests
+    expect(requestFlowCalls().length).toBeGreaterThan(0);
 
     // 右栏默认是按 ID 回放面板（输入框提示在）；空列表不渲染请求按钮
     expect(container.querySelectorAll('.rt-replay-item').length).toBe(0);
@@ -756,31 +769,32 @@ describe('Routing 页冒烟', () => {
     expect(apiMock.getRouteReplay).not.toHaveBeenCalled();
   });
 
-  it('已筛选的回放只按条件查询和手动刷新，不反复扫描归档', async () => {
+  it('已筛选的回放按条件查询并每 3 秒静默轮询（A2A 同口径）', async () => {
     vi.useFakeTimers();
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     try {
-      apiMock.listRequestLogs.mockResolvedValue({ success: true, total: 37, data: [] });
+      apiMock.getRoutingFlow.mockResolvedValue(flowReply({ matched: 37 }));
       renderRouting('/routing?routingReplay=choose');
       await act(async () => {});
-      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(1);
+      expect(requestFlowCalls()).toHaveLength(1);
       fireEvent.change(screen.getByRole('textbox', { name: '搜索请求、模型或账号' }), { target: { value: 'abc' } });
       await act(async () => { await vi.advanceTimersByTimeAsync(250); });
-      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(2);
-      expect(apiMock.listRequestLogs).toHaveBeenLastCalledWith(
-        { page: 1, size: 30, keyword: 'abc' }, expect.any(AbortSignal),
-      );
-      expect(screen.getByText('已筛选或翻页的结果不会自动刷新。')).toBeTruthy();
+      expect(requestFlowCalls()).toHaveLength(2);
+      expect(requestFlowCalls()[1][0]).toMatchObject({
+        minutes: 60, scope: 'window', detail: 'requests', offset: 0, limit: 30, search: 'abc',
+      });
       expect(screen.getByText('37')).toBeTruthy();
-      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      // 筛选态同样 3 秒静默轮询
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+      expect(requestFlowCalls()).toHaveLength(3);
+      // 页面隐藏时不轮询
       hidden.mockReturnValue(true);
-      fireEvent(document, new Event('visibilitychange'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+      expect(requestFlowCalls()).toHaveLength(3);
       hidden.mockReturnValue(false);
-      fireEvent(document, new Event('visibilitychange'));
-      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(2);
       fireEvent.click(screen.getByRole('button', { name: /^刷新$/ }));
       await act(async () => {});
-      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(3);
+      expect(requestFlowCalls()).toHaveLength(4);
     } finally {
       cleanup();
       hidden.mockRestore();
@@ -788,37 +802,33 @@ describe('Routing 页冒烟', () => {
     }
   });
 
-  it('未筛选首页只在可见时轮询，慢响应不重叠且离开后不更新', async () => {
+  it('回放列表在可见时轮询，慢响应不重叠且离开后不更新', async () => {
     vi.useFakeTimers();
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
     try {
       let resolveRequest: ((data: unknown) => void) | undefined;
-      apiMock.listRequestLogs.mockImplementationOnce(() => new Promise((done) => { resolveRequest = done; }));
+      apiMock.getRoutingFlow.mockImplementation((q: { detail?: string }) =>
+        q?.detail === 'requests'
+          ? new Promise((done) => { resolveRequest = done; })
+          : Promise.resolve(flowReply()));
       renderRouting('/routing?routingReplay=choose');
-      await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
-      expect(apiMock.listRequestLogs).not.toHaveBeenCalled();
-
-      hidden.mockReturnValue(false);
-      fireEvent(document, new Event('visibilitychange'));
-      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(1);
-      await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
-      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(1);
-
-      hidden.mockReturnValue(true);
-      fireEvent(document, new Event('visibilitychange'));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      // 首拉在挂载即发（A2A 同口径），但隐藏页不更新
+      expect(requestFlowCalls()).toHaveLength(1);
       await act(async () => {
-        resolveRequest?.({ success: true, total: 999, data: [{ id: 'hidden-result' }] });
+        resolveRequest?.({ success: true, data: { available: true, entries: [{ id: 'hidden-result', model: 'gpt-4o', status: 200, ts: 1 }], matched: 999 } });
         await vi.advanceTimersByTimeAsync(9_000);
       });
-      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(1);
       expect(screen.queryByText('999')).toBeNull();
-
+      // 恢复可见：补拉一次，再按 3s 轮询
       hidden.mockReturnValue(false);
+      apiMock.getRoutingFlow.mockResolvedValue(flowReply({ matched: 5 }));
       fireEvent(document, new Event('visibilitychange'));
-      await act(async () => {});
-      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(requestFlowCalls()).toHaveLength(2);
       await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
-      expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(3);
+      expect(requestFlowCalls()).toHaveLength(3);
+      expect(screen.getByText('5')).toBeTruthy();
     } finally {
       cleanup();
       hidden.mockRestore();
@@ -827,142 +837,131 @@ describe('Routing 页冒烟', () => {
   });
 
   it('回放刷新只刷新列表与所选请求，不重读配置覆盖草稿', async () => {
-    apiMock.listRequestLogs.mockResolvedValue({ data: [{ id: 'req-20', status_code: 200 }] });
+    apiMock.getRoutingFlow.mockResolvedValue(flowReply({
+      entries: [{ id: 'req-20', model: 'gpt-4o', status: 200, ts: 1_700_000_000_000 }],
+      matched: 1,
+    }));
     apiMock.getRouteReplay.mockResolvedValue({ data: null });
     const { container } = renderRouting();
     await waitFor(() => expect(modeButton(container, '请求回放')).toBeTruthy());
     fireEvent.click(modeButton(container, '请求回放'));
     await waitFor(() => expect(apiMock.getRouteReplay).toHaveBeenCalledWith('req-20'));
     const before = apiMock.getRoutingPolicy.mock.calls.length;
+    const calls = requestFlowCalls().length;
     fireEvent.click(screen.getByRole('button', { name: /^刷新$/ }));
     expect(apiMock.getRoutingPolicy).toHaveBeenCalledTimes(before);
-    await waitFor(() => expect(apiMock.listRequestLogs).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(requestFlowCalls().length).toBeGreaterThan(calls));
     expect(apiMock.getRouteReplay).toHaveBeenCalledTimes(2);
   });
 
   it('回放左栏：列结构 + 筛选项 + 服务端过滤参数 + 翻页（对齐 A2A RoutingRequestList）', async () => {
-    apiMock.listRequestLogs.mockResolvedValue({
-      success: true,
-      total: 45,
-      data: [
-        {
-          id: 'req-aaa',
-          request_id: 'chatcmpl-aaa',
-          model: 'gpt-4o',
-          status_code: 200,
-          latency_ms: 820,
-          created_at: 1_700_000_000,
-          channel_id: 'ch-1',
-        },
-        {
-          id: 'req-bbb',
-          request_id: 'chatcmpl-bbb',
-          model: 'claude-3',
-          status_code: 500,
-          latency_ms: 1200,
-          created_at: 1_700_000_600,
-          channel_id: 'ch-2',
-        },
-        {
-          // status_code=0 = 后端未记录（u16 + serde(default) 的中断/未完成日志）：
-          // 必须落「未记录」而不是「失败」，与 Logs.tsx 的 statusKind 同一口径
-          id: 'req-ccc',
-          request_id: 'chatcmpl-ccc',
-          model: 'claude-3',
-          status_code: 0,
-          latency_ms: 0,
-          created_at: 1_700_000_900,
-          channel_id: 'ch-3',
-        },
-      ],
-    });
+    apiMock.getRoutingFlow.mockImplementation((q: { detail?: string }) =>
+      Promise.resolve(q?.detail === 'models'
+        ? flowReply({ models: ['claude-3', 'gpt-4o'] })
+        : flowReply({
+          matched: 45,
+          entries: [
+            {
+              id: 'req-aaa',
+              requestId: 'chatcmpl-aaa',
+              model: 'gpt-4o',
+              status: 200,
+              durationMs: 820,
+              ts: 1_700_000_000_000,
+              channelId: 'ch-1',
+              channelName: '渠道一',
+            },
+            {
+              id: 'req-bbb',
+              requestId: 'chatcmpl-bbb',
+              model: 'claude-3',
+              status: 500,
+              durationMs: 1200,
+              ts: 1_700_000_600_000,
+              channelId: 'ch-2',
+              channelName: '渠道二',
+            },
+            {
+              // status=0 = 在途/未定论（flow 行同口径）：落「未记录」而不是「失败」
+              id: 'req-ccc',
+              requestId: 'chatcmpl-ccc',
+              model: 'claude-3',
+              status: 0,
+              durationMs: 0,
+              ts: 1_700_000_900_000,
+              channelId: 'ch-3',
+              channelName: '渠道三',
+            },
+          ],
+        })));
     const { container } = renderRouting();
     await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
 
     fireEvent.click(modeButton(container, '请求回放'));
     await waitFor(() => expect(container.querySelectorAll('.rt-replay-item').length).toBe(3));
 
-    /** 最近一次列表请求的参数（target 是 ES2020，不用 Array.prototype.at） */
+    /** 最近一次列表请求的参数 */
     const lastParams = (): Record<string, unknown> | undefined => {
-      const calls = apiMock.listRequestLogs.mock.calls;
+      const calls = requestFlowCalls();
       return calls.length ? (calls[calls.length - 1][0] as Record<string, unknown>) : undefined;
     };
 
-    // 头：匹配数来自服务端 total（不是本页条数）
+    // 头：匹配数来自服务端 matched（不是本页条数）
     expect(container.querySelector('.rt-replay-rail-title .rt-count')?.textContent).toBe('45');
 
     // 行结构：模型 + 状态点；副行 = 时间 · 渠道 · 请求 id
     const rows = container.querySelectorAll('.rt-replay-item');
     expect(rows[0].querySelector('.rt-replay-state.is-success')).toBeTruthy();
     expect(rows[1].querySelector('.rt-replay-state.is-failed')).toBeTruthy();
-    // status_code=0 → 未记录（中性），不是失败：旧实现在这里渲染成 is-failed
     expect(rows[2].querySelector('.rt-replay-state.is-unknown')).toBeTruthy();
     expect(rows[2].querySelector('.rt-replay-state.is-failed')).toBeNull();
     expect(rows[2].textContent).toContain('未记录');
     expect(rows[0].textContent).toContain('chatcmpl-aaa');
-    expect(rows[0].textContent).toContain('#ch-1');
+    expect(rows[0].textContent).toContain('渠道一');
 
-    // 首次请求参数：page 1 / size 30（A2A 每页 30 条）
-    expect(apiMock.listRequestLogs).toHaveBeenLastCalledWith({ page: 1, size: 30 }, expect.any(AbortSignal));
+    // 首次请求参数：flow / 默认 60 分钟窗口 / offset 0 / limit 30（A2A 每页 30 条）
+    expect(requestFlowCalls()[0][0]).toMatchObject({
+      minutes: 60, scope: 'window', detail: 'requests', offset: 0, limit: 30,
+    });
 
-    // 搜索 → 服务端 keyword，且页码归零
+    // 搜索 → 服务端 search，且 offset 归零
     const search = container.querySelector<HTMLInputElement>(
       'input[aria-label="搜索请求、模型或账号"]',
     );
     expect(search).toBeTruthy();
     fireEvent.change(search as HTMLInputElement, { target: { value: 'aaa' } });
-    await waitFor(() =>
-      expect(apiMock.listRequestLogs).toHaveBeenLastCalledWith({ page: 1, size: 30, keyword: 'aaa' }, expect.any(AbortSignal)),
-    );
+    await waitFor(() => expect(lastParams()).toMatchObject({ search: 'aaa', offset: 0 }));
 
-    // 请求模型下拉：候选取本页出现过的模型
+    // 请求模型下拉：候选取 `detail=models`（窗口内真实请求过的模型）
     const modelSelect = container.querySelector<HTMLSelectElement>('select[aria-label="请求模型"]');
-    expect(Array.from(modelSelect?.options ?? []).map((o) => o.value)).toEqual([
+    await waitFor(() => expect(Array.from(modelSelect?.options ?? []).map((o) => o.value)).toEqual([
       '',
       'claude-3',
       'gpt-4o',
-    ]);
+    ]));
     fireEvent.change(modelSelect as HTMLSelectElement, { target: { value: 'gpt-4o' } });
-    await waitFor(() =>
-      expect(apiMock.listRequestLogs).toHaveBeenLastCalledWith({
-        page: 1,
-        size: 30,
-        keyword: 'aaa',
-        model: 'gpt-4o',
-      }, expect.any(AbortSignal)),
-    );
+    await waitFor(() => expect(lastParams()).toMatchObject({ model: 'gpt-4o', search: 'aaa' }));
 
-    // 时间范围：60 分钟档 → start = now - 60min（unix 秒）
-    const before = Math.floor((Date.now() - 60 * 60_000) / 1000);
+    // 时间范围：只有 5/10/30/60 四档（flow 窗口）
     const windowSelect = container.querySelector<HTMLSelectElement>(
       'select[aria-label="已完成请求时间范围"]',
     );
-    expect(Array.from(windowSelect?.options ?? []).map((o) => o.value)).toEqual([
-      '0',
-      '5',
-      '10',
-      '30',
-      '60',
-    ]);
-    fireEvent.change(windowSelect as HTMLSelectElement, { target: { value: '60' } });
-    await waitFor(() => {
-      const last = lastParams() as { start?: number } | undefined;
-      expect(last?.start).toBeGreaterThanOrEqual(before);
-      expect(last?.start).toBeLessThanOrEqual(before + 5);
-    });
+    expect(Array.from(windowSelect?.options ?? []).map((o) => o.value)).toEqual(['5', '10', '30', '60']);
+    fireEvent.change(windowSelect as HTMLSelectElement, { target: { value: '5' } });
+    await waitFor(() => expect(lastParams()).toMatchObject({ minutes: 5 }));
 
-    // 仅失败 → status=error
-    fireEvent.click(screen.getByText('仅失败'));
-    await waitFor(() => expect(lastParams()).toMatchObject({ status: 'error' }));
+    // 仅在途 → scope=running
+    fireEvent.click(screen.getByRole('checkbox', { name: '仅在途' }));
+    await waitFor(() => expect(lastParams()).toMatchObject({ scope: 'running' }));
 
-    // 翻页：total=45 → 2 页；下一页 → page 2
+    // 翻页：matched=45 → 2 页；下一页 → offset 30
     expect(container.querySelector('.rt-replay-foot')?.textContent).toContain('1 / 2');
     const next = Array.from(container.querySelectorAll<HTMLElement>('.rt-replay-foot button')).find(
       (b) => b.textContent === '下一页',
     );
     expect(next).toBeTruthy();
     fireEvent.click(next as HTMLElement);
-    await waitFor(() => expect(lastParams()).toMatchObject({ page: 2 }));
+    await waitFor(() => expect(lastParams()).toMatchObject({ offset: 30 }));
   });
 
   it('有未保存修改时「重新读取」先确认（对齐 A2A reloadConfig，不静默丢草稿）', async () => {
@@ -1114,93 +1113,100 @@ describe('Routing 页冒烟', () => {
     expect(container.querySelector('.routing-canvas')).toBeNull();
   });
 
-  it('回放筛选把真实值映射为日志查询参数，并在服务端过滤后保留已选模型', async () => {
-    apiMock.listRequestLogs.mockResolvedValue({
-      success: true,
-      total: 1,
-      data: [
-        { id: 'req-1', model: 'gpt-4o', status_code: 500, created_at: 1_700_000_000 },
-        { id: 'req-2', model: 'claude-3', status_code: 200, created_at: 1_700_000_001 },
-      ],
-    });
+  it('回放筛选把真实值映射为 flow 查询参数，并在服务端过滤后保留已选模型', async () => {
+    apiMock.getRoutingFlow.mockImplementation((q: { detail?: string }) =>
+      Promise.resolve(q?.detail === 'models'
+        ? flowReply({ models: ['claude-3', 'gpt-4o'] })
+        : flowReply({
+          matched: 2,
+          entries: [
+            { id: 'req-1', model: 'gpt-4o', status: 500, ts: 1_700_000_000_000 },
+            { id: 'req-2', model: 'claude-3', status: 200, ts: 1_700_000_001_000 },
+          ],
+        })));
     const { container } = renderRouting();
     fireEvent.click(modeButton(container, '请求回放'));
-    await waitFor(() => expect(apiMock.listRequestLogs).toHaveBeenCalled());
+    await waitFor(() => expect(requestFlowCalls().length).toBeGreaterThan(0));
     await waitFor(() => expect(
       Array.from((screen.getByLabelText('请求模型') as HTMLSelectElement).options)
         .map((option) => option.value),
     ).toEqual(expect.arrayContaining(['gpt-4o', 'claude-3'])));
-    apiMock.listRequestLogs.mockClear();
+    apiMock.getRoutingFlow.mockClear();
 
     fireEvent.change(screen.getByLabelText('请求模型'), { target: { value: 'gpt-4o' } });
     fireEvent.change(screen.getByLabelText('已完成请求时间范围'), { target: { value: '5' } });
-    fireEvent.click(screen.getByRole('checkbox', { name: '仅失败' }));
     fireEvent.change(screen.getByRole('textbox', { name: '搜索请求、模型或账号' }), {
       target: { value: '  gpt  ' },
     });
 
     await waitFor(() => {
-      expect(apiMock.listRequestLogs.mock.calls.some(([params]) =>
-        params.keyword === 'gpt' && params.model === 'gpt-4o' && params.status === 'error'
-          && typeof params.start === 'number' && params.page === 1 && params.size === 30,
+      expect(requestFlowCalls().some(([params]) =>
+        params.model === 'gpt-4o' && params.search === 'gpt' && params.minutes === 5
+          && params.scope === 'window' && params.detail === 'requests'
+          && params.offset === 0 && params.limit === 30,
       )).toBe(true);
     }, { timeout: 1500 });
-    const calls = apiMock.listRequestLogs.mock.calls;
-    const params = calls[calls.length - 1][0] as Record<string, number | string>;
-    const expectedStart = Math.floor((Date.now() - 5 * 60_000) / 1000);
-    expect(Math.abs(Number(params.start) - expectedStart)).toBeLessThanOrEqual(5);
     // The active selection stays available even though filtered rows only contain it.
     expect(Array.from(screen.getByLabelText('请求模型').querySelectorAll('option')).map((o) => o.getAttribute('value')))
       .toContain('gpt-4o');
   });
 
-  it('仅在途筛选按时间窗、大小写不敏感搜索和页大小本地分页', async () => {
-    const now = Math.floor(Date.now() / 1000);
-    apiMock.listInflightRequests.mockResolvedValue({
-      success: true,
-      total: 3,
-      data: [
-        { id: 'inflight-new', model: 'GPT-4o', channel_name: 'FastChannel', started_at: now - 30, elapsed_ms: 120, stream: true },
-        { id: 'inflight-old', model: 'GPT-4o', channel_name: 'SlowChannel', started_at: now - 3600, elapsed_ms: 900, stream: true },
-        { id: 'inflight-other', model: 'claude-3', channel_name: 'OtherChannel', started_at: now - 20, elapsed_ms: 80, stream: true },
-      ],
-    });
+  it('仅在途筛选走 flow scope=running，搜索与时间窗都下推服务端', async () => {
+    apiMock.getRoutingFlow.mockImplementation((q: { detail?: string; scope?: string }) =>
+      Promise.resolve(q?.detail === 'models'
+        ? flowReply({ models: [] })
+        : flowReply({
+          matched: 2,
+          entries: [
+            { id: 'inflight-new', model: 'GPT-4o', channelName: 'FastChannel', status: 0, durationMs: 120, ts: Date.now() - 30_000 },
+            { id: 'inflight-other', model: 'claude-3', channelName: 'OtherChannel', status: 0, durationMs: 80, ts: Date.now() - 20_000 },
+          ],
+        })));
     const { container } = renderRouting();
     fireEvent.click(modeButton(container, '请求回放'));
-    await waitFor(() => expect(apiMock.listRequestLogs).toHaveBeenCalled());
+    await waitFor(() => expect(requestFlowCalls().length).toBeGreaterThan(0));
     fireEvent.click(screen.getByRole('checkbox', { name: '仅在途' }));
-    await waitFor(() => expect(apiMock.listInflightRequests).toHaveBeenCalled());
-    await waitFor(() => expect(container.querySelectorAll('.rt-replay-item')).toHaveLength(3));
+    await waitFor(() => expect(requestFlowCalls().some(([q]) => q.scope === 'running')).toBe(true));
+    await waitFor(() => expect(container.querySelectorAll('.rt-replay-item')).toHaveLength(2));
+    // 在途行状态点 = running（「在途」），不是失败
+    expect(container.querySelector('.rt-replay-item .rt-replay-state.is-running')).toBeTruthy();
+    expect(container.querySelector('.rt-replay-item')?.textContent).toContain('FastChannel');
 
-    // Case-insensitive search must match uppercase model text in local in-flight filtering.
     fireEvent.change(screen.getByRole('textbox', { name: '搜索请求、模型或账号' }), {
       target: { value: 'gpt' },
     });
-    await waitFor(() => expect(container.querySelectorAll('.rt-replay-item')).toHaveLength(2), { timeout: 1500 });
+    await waitFor(() => expect(requestFlowCalls().some(([q]) =>
+      q.scope === 'running' && q.search === 'gpt')).toBe(true), { timeout: 1500 });
 
-    // Time window also applies to the local in-flight table.
     fireEvent.change(screen.getByLabelText('已完成请求时间范围'), { target: { value: '5' } });
-    await waitFor(() => expect(container.querySelectorAll('.rt-replay-item')).toHaveLength(1));
-    expect(container.querySelector('.rt-replay-item')?.textContent).toContain('FastChannel');
+    await waitFor(() => expect(requestFlowCalls().some(([q]) =>
+      q.scope === 'running' && q.minutes === 5)).toBe(true));
   });
 
-  it('仅在途列表按 30 条分页切片而不是一次渲染全部', async () => {
-    const now = Math.floor(Date.now() / 1000);
-    const rows = Array.from({ length: 31 }, (_, index) => ({
-      id: `inflight-${index}`,
-      model: 'gpt-4o',
-      started_at: now - index,
-      elapsed_ms: index,
-      stream: false,
-    }));
-    apiMock.listInflightRequests.mockResolvedValue({ success: true, total: rows.length, data: rows });
+  it('仅在途列表按服务端 30 条分页（下一页 → offset 30），不一次渲染全部', async () => {
+    apiMock.getRoutingFlow.mockImplementation((q: { detail?: string; offset?: number }) =>
+      Promise.resolve(q?.detail === 'models'
+        ? flowReply({ models: [] })
+        : flowReply({
+          matched: 31,
+          entries: q.offset === 30
+            ? [{ id: 'inflight-30', model: 'gpt-4o', status: 0, ts: 1 }]
+            : Array.from({ length: 30 }, (_, index) => ({
+              id: `inflight-${index}`,
+              model: 'gpt-4o',
+              status: 0,
+              durationMs: index,
+              ts: 1_700_000_000_000 - index * 1000,
+            })),
+        })));
     const { container } = renderRouting();
     fireEvent.click(modeButton(container, '请求回放'));
-    await waitFor(() => expect(apiMock.listRequestLogs).toHaveBeenCalled());
+    await waitFor(() => expect(requestFlowCalls().length).toBeGreaterThan(0));
     fireEvent.click(screen.getByRole('checkbox', { name: '仅在途' }));
     await waitFor(() => expect(container.querySelectorAll('.rt-replay-item')).toHaveLength(30));
     expect(container.querySelector('.rt-replay-foot')?.textContent).toContain('1 / 2');
     fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+    await waitFor(() => expect(requestFlowCalls().some(([q]) => q.offset === 30 && q.scope === 'running')).toBe(true));
     await waitFor(() => expect(container.querySelectorAll('.rt-replay-item')).toHaveLength(1));
     expect(container.querySelector('.rt-replay-item')?.textContent).toContain('inflight-30');
   });

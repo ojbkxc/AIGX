@@ -18,7 +18,6 @@
 import { useTranslation } from 'react-i18next';
 import { ArrowDown, ArrowUp, ListOrdered } from 'lucide-react';
 import type { RoutingPriority } from '../../types';
-
 type RuleItem = 'sticky' | 'consumption';
 
 /** 缺省 / 未知值 → `sticky`（与后端 `from_id` 同口径）。 */
@@ -38,6 +37,40 @@ export function prioritySummaryText(
     : t('会话粘滞 > 消耗顺序');
 }
 
+/**
+ * 卡片上的优先级摘要行（对齐 A2A `RoutingPriorityRow`）：图标 + 标签 + 摘要徽标 + 调整。
+ * 本层未表态（`undefined` / `null` 且有全局值）时显示「继承全局：…」。
+ */
+export function RoutingPriorityRow({
+  priority,
+  globalPriority,
+  sticky,
+  disabled,
+  onOpen,
+}: {
+  priority?: RoutingPriority | null;
+  globalPriority?: RoutingPriority;
+  sticky?: string | null;
+  disabled?: boolean;
+  onOpen(): void;
+}): JSX.Element {
+  const { t } = useTranslation();
+  const inherited = globalPriority !== undefined && !priority;
+  const text = prioritySummaryText(priority || globalPriority, sticky, t);
+  return (
+    <div className="rt-priority-summary">
+      <ListOrdered size={14} aria-hidden="true" />
+      <span>{t('生效优先级')}</span>
+      <span className="rt-priority-summary-value">
+        {inherited ? t('继承全局：{{value}}', { value: text }) : text}
+      </span>
+      <button type="button" className="rt-link-btn" disabled={disabled} onClick={onOpen}>
+        {t('调整')}
+      </button>
+    </div>
+  );
+}
+
 export function RoutingPriorityDialog({
   title,
   value,
@@ -48,8 +81,8 @@ export function RoutingPriorityDialog({
 }: {
   /** 面板标题里的作用域名（全局默认 / 模型名 / 组名） */
   title: string;
-  /** 本层当前值；`null` = 本层未表态（继承） */
-  value: RoutingPriority | null;
+  /** 本层当前值；`null` / `undefined` = 本层未表态（继承） */
+  value: RoutingPriority | null | undefined;
   /** 全局现值（用于「恢复跟随全局」与继承提示；无则不显示） */
   globalValue?: RoutingPriority;
   /** 会话粘滞档位（off / turn 时置灰「会话粘滞」行） */
@@ -147,7 +180,7 @@ export function RoutingPriorityDialog({
           </p>
         </div>
         <div className="modal-footer">
-          {globalValue !== undefined && value !== null ? (
+          {globalValue !== undefined && value != null ? (
             <button type="button" className="btn btn-secondary" onClick={() => onChange(undefined)}>
               {t('恢复跟随全局')}
             </button>

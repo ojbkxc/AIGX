@@ -13,7 +13,7 @@
 //!
 //! - `GET /api/routing/workspace?model=`：模型覆盖（effective vs inherited）+
 //!   实时指标 + provider 行
-//! - `GET /api/routing/flow?minutes=&model=&scope=&client=&provider=&account=&detail=&offset=&limit=`
+//! - `GET /api/routing/flow?minutes=&model=&scope=&search=&sessionSearch=&client=&provider=&account=&detail=&offset=&limit=`
 //! - `GET /api/routing/trace?model=&search=&status=&start=&end=&offset=&limit=`
 //! - `GET /api/routing/trace/request?id=&ts=`
 //! - `GET /api/routing/replays?model=&status=&offset=&limit=`（回放列表；单条详情
@@ -738,6 +738,21 @@ pub async fn handle_get_routing_flow(
         .get("account")
         .map(|value| value.trim())
         .filter(|value| !value.is_empty());
+    let search = params
+        .get("search")
+        .map(|value| value.trim().to_lowercase())
+        .filter(|value| !value.is_empty());
+    let session_search = params
+        .get("sessionSearch")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty());
+    if search.as_deref().is_some_and(|value| value.len() > 1024)
+        || session_search
+            .as_deref()
+            .is_some_and(|value| value.len() > 1024)
+    {
+        return Err(bad_request("流向查询条件过长"));
+    }
     if model.is_some_and(|value| value.len() > 1024)
         || client.is_some_and(|value| value.len() > 256)
         || provider.is_some_and(|value| value.len() > 256)
@@ -755,6 +770,8 @@ pub async fn handle_get_routing_flow(
         client: client.map(str::to_string),
         provider: provider.map(str::to_string),
         account: account.map(str::to_string),
+        search,
+        session_search,
     };
     let now = now_secs();
     let data = match scope {
@@ -770,6 +787,34 @@ pub(crate) struct FlowFilters {
     client: Option<String>,
     provider: Option<String>,
     account: Option<String>,
+    /// 模糊搜索 ID / 请求号 / 模型 / 渠道名 / 客户端 / 供应商（A2A `FlowQuery.search`，小写）。
+    search: Option<String>,
+    /// 会话搜索（A2A `sessionSearch`）。AIGX 无会话标识 → 置位时**恒不命中**
+    /// （如同 `account`，诚实退化，不按别的字段冒充会话）。
+    session_search: Option<String>,
+}
+
+/// 搜索口径与 `filter_trace_logs` 同口径：小写、去空白，大小写不敏感。
+pub(crate) fn flow_search_hit(
+    log: &RequestLog,
+    meta: &HashMap<String, ChannelMeta>,
+    query: &str,
+) -> bool {
+    let channel = resolved_channel_name(meta, log);
+    let client = crate::log::normalize_client_name(&log.client_name);
+    log.model.to_lowercase().contains(query)
+        || log
+            .origin_model
+            .as_deref()
+            .is_some_and(|origin| origin.to_lowercase().contains(query))
+        || log.id.to_lowercase().contains(query)
+        || log
+            .request_id
+            .as_deref()
+            .is_some_and(|request_id| request_id.to_lowercase().contains(query))
+        || channel.to_lowercase().contains(query)
+        || client.to_lowercase().contains(query)
+        || provider_of(meta, log).to_lowercase().contains(query)
 }
 
 pub(crate) fn filter_flow_logs<'a>(
@@ -802,6 +847,19 @@ pub(crate) fn filter_flow_logs<'a>(
                     return false;
                 }
             }
+            if let Some(query) = filters.search.as_deref() {
+                if !flow_search_hit(log, meta, query) {
+                    return false;
+                }
+            }
+            // 会话维度无数据源：`sessionSearch` 置位时恒不命中
+            if filters
+                .session_search
+                .as_deref()
+                .is_some_and(|value| !value.is_empty())
+            {
+                return false;
+            }
             // AIGX RequestLog 无 account_id：account 维度恒不命中（不造假数据）
             !filters
                 .account
@@ -809,6 +867,26 @@ pub(crate) fn filter_flow_logs<'a>(
                 .is_some_and(|value| !value.is_empty())
         })
         .collect()
+}
+
+/// 在途行是否命中模糊搜索（在途表字段有限：ID / 模型 / 渠道名 / 供应商）。
+pub(crate) fn running_search_hit(
+    entry: &InflightEntry,
+    meta: &HashMap<String, ChannelMeta>,
+    query: &str,
+) -> bool {
+    let provider = provider_of_id(meta, entry.channel_id.as_deref());
+    entry.id.to_lowercase().contains(query)
+        || entry.model.to_lowercase().contains(query)
+        || entry
+            .channel_id
+            .as_deref()
+            .is_some_and(|id| id.to_lowercase().contains(query))
+        || entry
+            .channel_name
+            .as_deref()
+            .is_some_and(|name| name.to_lowercase().contains(query))
+        || provider.to_lowercase().contains(query)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -1139,6 +1217,13 @@ fn flow_running(
                 .as_deref()
                 .is_none_or(|want| entry.model.eq_ignore_ascii_case(want))
         })
+        .filter(|entry| {
+            filters
+                .search
+                .as_deref()
+                .is_none_or(|query| running_search_hit(entry, &meta, query))
+        })
+        .filter(|_| filters.session_search.is_none())
         .collect();
     entries.sort_by(|left, right| {
         right
@@ -2031,6 +2116,43 @@ mod tests {
             ..FlowFilters::default()
         };
         assert_eq!(filter_flow_logs(&logs, &meta, &by_account).len(), 0);
+    }
+
+    /// flow 模糊搜索（A2A `FlowQuery.search`）：ID / 请求号 / 模型 / 渠道名 /
+    /// 客户端 / 供应商；`sessionSearch` 因无会话数据源恒不命中。
+    #[test]
+    fn flow_filters_search_and_session_search() {
+        let mut log = log_with("r1", "gpt-4o", None, "ch1", 200, 1, 1);
+        log.client_name = "Claude Code".to_string();
+        log.request_id = Some("req-ABC-123".to_string());
+        let logs = [log];
+        let meta = meta();
+
+        for query in ["r1", "req-abc", "gpt-4o", "claude", "主力"] {
+            let hit = FlowFilters {
+                search: Some(query.to_string()),
+                ..FlowFilters::default()
+            };
+            assert_eq!(
+                filter_flow_logs(&logs, &meta, &hit).len(),
+                1,
+                "搜索 `{query}` 应命中"
+            );
+        }
+
+        let miss = FlowFilters {
+            search: Some("zzz-not-here".to_string()),
+            ..FlowFilters::default()
+        };
+        assert_eq!(filter_flow_logs(&logs, &meta, &miss).len(), 0);
+
+        // 会话搜索无数据源 → 恒不命中（即使其他维度全部命中）
+        let session = FlowFilters {
+            model: Some("gpt-4o".to_string()),
+            session_search: Some("sess-1".to_string()),
+            ..FlowFilters::default()
+        };
+        assert_eq!(filter_flow_logs(&logs, &meta, &session).len(), 0);
     }
 
     // ── trace 过滤 ──

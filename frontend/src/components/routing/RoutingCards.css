@@ -999,3 +999,15 @@
     flex-wrap: wrap;
   }
 }
+
+/* 并发请求摘要行（配置卡 / 组卡）：徽标文案可能较长（「12 路并发 · 补位 4 次 · 单独配置」），
+   允许换行；「配置」按钮贴右、不被挤压。 */
+.rt-parallel-summary {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.rt-parallel-summary .badge,
+.rt-parallel-summary > span:first-child {
+  white-space: normal;
+}

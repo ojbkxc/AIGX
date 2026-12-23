@@ -26,6 +26,7 @@ import { toMillis } from '../lib/utils';
 import { useToast } from './Toast';
 import ConfirmDialog, { type ConfirmState } from './ConfirmDialog';
 import { Badge, EmptyState, Loading } from './ui';
+import StickyRebindDialog from './StickyRebindDialog';
 import type { RouteStickyList } from '../types/routing-replay';
 import './RouteSticky.css';
 
@@ -122,6 +123,8 @@ export default function RouteSticky(): JSX.Element {
   ])).sort();
   const visible = modelScope ? entries.filter((e) => splitStickyId(e.id).model === modelScope) : entries;
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  /** 强制改绑的条目（对照 A2A routing-sticky.tsx 的 StickyRebindDialog） */
+  const [rebindTarget, setRebindTarget] = useState<RouteStickyList['entries'][number] | null>(null);
   const debounceRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
@@ -429,6 +432,14 @@ export default function RouteSticky(): JSX.Element {
                   ) : null}
                   <button
                     type="button"
+                    className="btn btn-secondary btn-sm rs-rebind"
+                    disabled={!e.generation && !Number.isSafeInteger(e.version)}
+                    onClick={() => setRebindTarget(e)}
+                  >
+                    {t('强制改绑')}
+                  </button>
+                  <button
+                    type="button"
                     className="btn btn-secondary btn-sm rs-clear"
                     disabled={!e.generation && !Number.isSafeInteger(e.version)}
                     onClick={() => clearOne(e)}
@@ -453,6 +464,16 @@ export default function RouteSticky(): JSX.Element {
         )}
       </div>
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
+      {rebindTarget ? (
+        <StickyRebindDialog
+          entry={rebindTarget}
+          onClose={() => setRebindTarget(null)}
+          onRebound={async () => {
+            setRebindTarget(null);
+            await load(applied);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
