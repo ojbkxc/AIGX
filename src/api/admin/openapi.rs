@@ -1666,6 +1666,20 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/provider-accounts/usage": {
             "get": op("插件", "查询全部上游账号的余额/用量；通过已就绪的 provider 运行时调用 `usage.query`，未支持或无运行器时明确返回 supported=false（不返回假 0）")
         },
+        "/api/plugins/provider-accounts/usage/snapshot": {
+            "get": op_params("插件", "读取最近一轮用量查询落盘的每账号读数（at 为该轮开始时间；无快照时 at=null、results=[]），只读缓存不重复调上游", &[query_param("account_id", "string", "可选：只返回该账号的读数（规范 v4 UUID）")])
+        },
+        "/api/plugins/provider-accounts/connections": {
+            "get": op("插件", "按上游账号统计网关数据面当前在途请求数（只列 active>0 的账号；无账号归属的渠道型在途请求不计入任何账号）")
+        },
+        "/api/plugins/provider-accounts/groups": {
+            "get": op("插件", "列出自定义分组（按 order 升序，附成员数），不补登、不查上游"),
+            "post": op_body("插件", "新建自定义分组；重名返回 409、名字非法返回 400", "name: string（trim 后非空、无控制字符、≤64 字符）")
+        },
+        "/api/plugins/provider-accounts/groups/{name}": {
+            "patch": op_body("插件", "分组改名（同步改写成员账号的 group）或改显示顺序；改名为版本栅栏操作，expected_revision 必填", "name?: 新名, order?: 新顺序, expected_revision?: 账号版本（改名时必填）"),
+            "delete": op_params("插件", "删除分组并把成员账号的 group 清空；账号本身不删除", &[path_param("name")])
+        },
         "/api/plugins/provider-accounts/{id}": {
             "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")]),
             "patch": plugin_provider_account_update_op(),
@@ -2434,6 +2448,19 @@ mod tests {
             &["post"],
         );
         add("/api/plugins/provider-accounts/usage", &["get"]);
+        add(
+            "/api/plugins/provider-accounts/usage/snapshot",
+            &["get"],
+        );
+        add("/api/plugins/provider-accounts/connections", &["get"]);
+        add(
+            "/api/plugins/provider-accounts/groups",
+            &["get", "post"],
+        );
+        add(
+            "/api/plugins/provider-accounts/groups/{name}",
+            &["patch", "delete"],
+        );
         add(
             "/api/plugins/provider-accounts/{id}",
             &["get", "patch", "delete"],

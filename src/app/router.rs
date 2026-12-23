@@ -779,6 +779,24 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::provider_accounts::usage),
         )
         .route(
+            "/api/plugins/provider-accounts/usage/snapshot",
+            get(api::admin::plugin_catalog::provider_accounts::usage_snapshot),
+        )
+        .route(
+            "/api/plugins/provider-accounts/connections",
+            get(api::admin::plugin_catalog::provider_accounts::connections),
+        )
+        .route(
+            "/api/plugins/provider-accounts/groups",
+            get(api::admin::plugin_catalog::provider_accounts::groups)
+                .post(api::admin::plugin_catalog::provider_accounts::create_group),
+        )
+        .route(
+            "/api/plugins/provider-accounts/groups/:name",
+            patch(api::admin::plugin_catalog::provider_accounts::update_group)
+                .delete(api::admin::plugin_catalog::provider_accounts::delete_group),
+        )
+        .route(
             "/api/plugins/provider-accounts/:id",
             get(api::admin::plugin_catalog::provider_accounts::get)
                 .patch(api::admin::plugin_catalog::provider_accounts::update)

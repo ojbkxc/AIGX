@@ -4467,3 +4467,269 @@ fn remove_deletes_account_tombstones_credential_clears_sessions_and_frees_pre_en
         .unwrap();
     assert!(registry.list(1_630).unwrap().is_empty());
 }
+
+/// 自定义分组：创建/重名/非法名/重命名同步账号/改序/删除清空账号 group。
+///
+/// 一条链路测完整套语义，避免"每个动词一个夹具"把同一份 book 造十遍：
+/// - 账号上的自由文本 `group`（set_label）会自动登记进分组表；
+/// - 分组名全局唯一（重名 = Conflict = 409，非法名 = Input = 400）；
+/// - 改名要给 CAS 栅栏，且**同步改写成员账号**的 `group` 并推进其版本；
+/// - 改序只动分组表、不碰账号；列表按 order 升序；
+/// - 删除分组只清空成员账号的 `group`，**账号本身不删**。
+#[test]
+fn custom_groups_create_rename_reorder_and_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+
+    // 空表：什么都没有，也不伪造分组。
+    assert!(registry.list_groups().unwrap().is_empty());
+
+    let a = create(&registry, Some("tenant-a"), "channel-a", "provider-a", 1_000);
+    let b = create(&registry, Some("tenant-a"), "channel-b", "provider-b", 1_010);
+
+    // 自由文本分组经 set_label 落下时自动登记进分组表（推荐口径）。
+    let grouped = registry
+        .set_label(
+            "tenant-a",
+            &a.id,
+            LabelInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                label: None,
+                group: Some("主力组".into()),
+            },
+            1_100,
+        )
+        .unwrap();
+    assert_eq!(grouped.group.as_deref(), Some("主力组"));
+    let groups = registry.list_groups().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].name, "主力组");
+    assert_eq!(groups[0].account_count, 1);
+    assert_eq!(groups[0].order, 0);
+
+    // 新建：名字 trim 后落库，order 接在已有最大 order 之后；重名 409、非法名 400。
+    let created = registry
+        .create_group("  备用组  ".into(), ACTOR.into(), 1_200)
+        .unwrap();
+    assert_eq!(
+        created.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+        vec!["主力组", "备用组"]
+    );
+    assert_eq!(created[1].order, 1);
+    assert_eq!(created[1].account_count, 0);
+    refusal(
+        registry
+            .create_group("主力组".into(), ACTOR.into(), 1_201)
+            .map(|_| ()),
+        is_conflict,
+    );
+    refusal(
+        registry
+            .create_group("bad\tname".into(), ACTOR.into(), 1_202)
+            .map(|_| ()),
+        is_input,
+    );
+    refusal(
+        registry
+            .create_group("   ".into(), ACTOR.into(), 1_203)
+            .map(|_| ()),
+        is_input,
+    );
+
+    // 改名：必须带 CAS 栅栏，且栅栏必须命中该组当前成员的版本。
+    refusal(
+        registry
+            .update_group(
+                "主力组".into(),
+                Some("新主力组".into()),
+                None,
+                None,
+                ACTOR.into(),
+                1_300,
+            )
+            .map(|_| ()),
+        is_input,
+    );
+    refusal(
+        registry
+            .update_group(
+                "主力组".into(),
+                Some("新主力组".into()),
+                None,
+                Some(999),
+                ACTOR.into(),
+                1_301,
+            )
+            .map(|_| ()),
+        is_conflict,
+    );
+    let renamed = registry
+        .update_group(
+            "主力组".into(),
+            Some("新主力组".into()),
+            None,
+            Some(grouped.revision),
+            ACTOR.into(),
+            1_302,
+        )
+        .unwrap();
+    assert_eq!(
+        renamed.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+        vec!["新主力组", "备用组"]
+    );
+    // 成员账号的 group 被同步改写、版本推进；非成员不受影响。
+    let after_rename = registry.get(&a.id, 1_303).unwrap();
+    assert_eq!(after_rename.group.as_deref(), Some("新主力组"));
+    assert_eq!(after_rename.revision, grouped.revision + 1);
+    assert_eq!(registry.get(&b.id, 1_304).unwrap().revision, 1);
+
+    // 改名成一个已存在的组名 = 409。
+    refusal(
+        registry
+            .update_group(
+                "备用组".into(),
+                Some("新主力组".into()),
+                None,
+                Some(after_rename.revision),
+                ACTOR.into(),
+                1_305,
+            )
+            .map(|_| ()),
+        is_conflict,
+    );
+
+    // 改序：只动分组表，不推进账号版本；列表按 order 升序。
+    let reordered = registry
+        .update_group("备用组".into(), None, Some(0), None, ACTOR.into(), 1_400)
+        .unwrap();
+    assert_eq!(
+        reordered.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+        vec!["备用组", "新主力组"]
+    );
+    assert_eq!(registry.get(&a.id, 1_401).unwrap().revision, after_rename.revision);
+    // 改序同样要求至少给一样东西。
+    refusal(
+        registry
+            .update_group("备用组".into(), None, None, None, ACTOR.into(), 1_402)
+            .map(|_| ()),
+        is_input,
+    );
+
+    // 删除：分组消失，成员账号的 group 清空，账号仍在（只推进版本）。
+    let after_delete = registry
+        .delete_group("新主力组".into(), ACTOR.into(), 1_500)
+        .unwrap();
+    assert_eq!(
+        after_delete
+            .iter()
+            .map(|g| g.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["备用组"]
+    );
+    let cleared = registry.get(&a.id, 1_501).unwrap();
+    assert_eq!(cleared.group, None);
+    assert_eq!(cleared.revision, after_rename.revision + 1);
+    assert_eq!(registry.list(1_502).unwrap().len(), 2);
+    refusal(
+        registry
+            .delete_group("新主力组".into(), ACTOR.into(), 1_503)
+            .map(|_| ()),
+        is_not_found,
+    );
+}
+
+/// 旧数据兼容：book 里没有 `groups` 键时照样能读（`#[serde(default)]`），
+/// 账号上的自由文本分组在下一次写操作时被补登记，且旧账号不会被判坏。
+#[test]
+fn legacy_book_without_groups_still_loads_and_registers_on_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(&registry, Some("tenant-a"), "channel-a", "provider-a", 1_000);
+    let grouped = registry
+        .set_label(
+            "tenant-a",
+            &a.id,
+            LabelInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                label: None,
+                group: Some("旧分组".into()),
+            },
+            1_100,
+        )
+        .unwrap();
+    assert_eq!(registry.list_groups().unwrap().len(), 1);
+
+    // 模拟"这一版之前的 book"：删掉 groups 键再读。
+    let mut book: Value = store.get(KEY).unwrap().expect("book 应存在");
+    let object = book.as_object_mut().expect("book 应是对象");
+    object.remove("groups");
+    assert!(object.get("groups").is_none());
+    store.put(KEY, &book).unwrap();
+    // 缺键 = 空分组表，但账号上的 group 还在，且账号仍然可读（不判 Corrupt）。
+    assert!(registry.list_groups().unwrap().is_empty());
+    assert_eq!(
+        registry.get(&a.id, 1_200).unwrap().group.as_deref(),
+        Some("旧分组")
+    );
+    // 下一次写操作把旧自由文本分组补登记回表。
+    let groups = registry
+        .create_group("新分组".into(), ACTOR.into(), 1_300)
+        .unwrap();
+    assert_eq!(
+        groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+        vec!["旧分组", "新分组"]
+    );
+    assert_eq!(groups[0].account_count, 1);
+    let _ = grouped;
+}
+
+/// `Book::validate`：分组表本身的坏形态必须判 Corrupt（重名、空名、控制字符），
+/// 而**旧数据（groups 为空）必须通过**——兼容旧 book 是这个字段加 default 的全部理由。
+#[test]
+fn book_validate_rejects_bad_group_table_but_accepts_legacy_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(&registry, Some("tenant-a"), "channel-a", "provider-a", 1_000);
+    let _ = a;
+    registry
+        .create_group("组一".into(), ACTOR.into(), 1_100)
+        .unwrap();
+
+    let saved: Value = store.get(KEY).unwrap().expect("book 应存在");
+    // 旧数据形态：groups 为空表 → validate 通过。
+    let mut legacy = saved.clone();
+    legacy["groups"] = json!([]);
+    let parsed: Book = serde_json::from_value(legacy).unwrap();
+    parsed.validate().expect("旧数据（groups 为空）必须通过校验");
+
+    // 重名的分组表 → Corrupt。
+    let mut duplicated = saved.clone();
+    duplicated["groups"] = json!([
+        {"name": "组一", "order": 0},
+        {"name": "组一", "order": 1},
+    ]);
+    let parsed: Book = serde_json::from_value(duplicated).unwrap();
+    assert!(matches!(
+        parsed.validate(),
+        Err(error) if error.downcast_ref::<Refusal>().is_some_and(is_corrupt)
+    ));
+
+    // 空名 / 控制字符 → Corrupt。
+    for bad in [json!([{"name": "", "order": 0}]), json!([{"name": "组\n二", "order": 0}])] {
+        let mut book = saved.clone();
+        book["groups"] = bad;
+        let parsed: Book = serde_json::from_value(book).unwrap();
+        assert!(matches!(
+            parsed.validate(),
+            Err(error) if error.downcast_ref::<Refusal>().is_some_and(is_corrupt)
+        ));
+    }
+
+    // 落盘的那份仍然能正常读。
+    assert_eq!(registry.list_groups().unwrap().len(), 1);
+}

@@ -1450,6 +1450,29 @@ pub(crate) fn plugin_route_channel_id(
     )
 }
 
+/// 从合成渠道 id `plugin-route:<route_version>:<account_id>` 里拆出账号 id。
+///
+/// 数据面把插件账号压成渠道 id 走既有选路/失败回写链路，账号归属只能从这个
+/// 前缀里恢复：管理面「账号级活跃连接数」按它统计。判据与
+/// `api::admin::routing_workspace::plugin_evidence::plugin_ref` 同形——
+/// 版本号必须是规范十进制（`017` 不是），账号必须是规范 v4 UUID，任何一项
+/// 不合就返回 `None`（**不猜**：渠道型候选、坏 id 一律没有账号归属）。
+///
+/// 不按 `#[cfg(feature = "sqlite-kv")]` 编译：它只读字符串前缀，是纯函数，
+/// 无 sqlite-kv 的构建（含 `cargo test --no-default-features` 一类）也必须有
+/// 同一份实现，否则调用方要跟着长 cfg 分支。
+pub(crate) fn plugin_account_id_of_channel(channel_id: &str) -> Option<&str> {
+    let (version, account_id) = channel_id
+        .strip_prefix(crate::bridge::plugin::PLUGIN_ROUTE_CHANNEL_PREFIX)?
+        .split_once(':')?;
+    let route_version = version.parse::<u64>().ok().filter(|v| *v != 0)?;
+    if version != route_version.to_string() || account_id.contains(':') {
+        return None;
+    }
+    let uuid = uuid::Uuid::parse_str(account_id).ok()?;
+    (uuid.get_version_num() == 4 && uuid.to_string() == account_id).then_some(account_id)
+}
+
 /// Public alias names a customer request can resolve to: the requested name
 /// itself plus every resolved mapping target (chain-terminal, deduped
 /// case-insensitively). Normal-channel candidates are selected per target, so
@@ -4741,5 +4764,35 @@ mod tests {
         assert_eq!(bindings[1].public_model, "t");
         assert_eq!(bindings[1].account_id, "acc-2");
         assert_eq!(bindings[1].model_id, "m2");
+    }
+
+    /// 账号归属只认规范形态：合成渠道 id 拆出的账号必须是规范 v4 UUID，
+    /// 版本号必须是规范十进制。任何一项不合都回 `None`——渠道型候选与坏 id
+    /// 不得被"猜"成某个账号（账号级在途统计据此判真伪）。
+    #[test]
+    fn plugin_account_id_of_channel_only_accepts_canonical_route_ids() {
+        let account = "00000000-0000-4000-8000-0000000000aa";
+        let channel = format!("plugin-route:17:{account}");
+        assert_eq!(super::plugin_account_id_of_channel(&channel), Some(account));
+
+        for rejected in [
+            // 渠道型（非插件账号）候选
+            "ordinary-channel".to_string(),
+            // 前缀在、版本非规范
+            format!("plugin-route:0:{account}"),
+            format!("plugin-route:017:{account}"),
+            format!("plugin-route:abc:{account}"),
+            // 账号不是规范 v4 UUID
+            "plugin-route:17:secret-account-fixture".to_string(),
+            "plugin-route:17:00000000-0000-3000-8000-0000000000aa".to_string(),
+            // 多段
+            format!("plugin-route:17:{account}:extra"),
+        ] {
+            assert_eq!(
+                super::plugin_account_id_of_channel(&rejected),
+                None,
+                "不得从 {rejected} 推断账号归属"
+            );
+        }
     }
 }
