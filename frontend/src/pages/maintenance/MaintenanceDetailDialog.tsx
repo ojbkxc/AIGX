@@ -7,12 +7,12 @@ import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import Pagination from '../../components/ui/Pagination';
-import type { MaintenanceDetailView, MaintenanceItemView, MaintenanceResultStatus } from '../../types/a2a';
+import type { MaintenanceDetailView, MaintenanceItemView } from '../../types/a2a';
 import {
   changeColumnTitle, duration, hasFailures, itemChange, itemMessage, scopeColumnTitle, sourceLabel,
-  stamp, targetColumnTitle, taskLabel, type T,
+  stamp, targetColumnTitle, taskLabel, versionSummary, type T,
 } from './format';
-import { ItemStatus } from './shared';
+import { ItemStatus, StatusFilter, type StatusFilterValue } from './shared';
 
 const PAGE_SIZE = 10;
 
@@ -31,12 +31,11 @@ interface DetailProps {
 export default function MaintenanceDetailDialog({
   t, compact = false, detail, loading, error, busy, onReload, onClose, onRetry,
 }: DetailProps): JSX.Element {
-  const [filter, setFilter] = useState<MaintenanceResultStatus | 'all'>('all');
+  const [filter, setFilter] = useState<StatusFilterValue>('all');
   const [provider, setProvider] = useState('');
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<MaintenanceItemView | null>(null);
   const appliedDefault = useRef(false);
-  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     if (!detail || appliedDefault.current) return;
@@ -53,8 +52,12 @@ export default function MaintenanceDetailDialog({
   }, [detail]);
   const byProvider = (detail?.results ?? []).filter((item) => !provider || item.provider === provider);
   const rows = byProvider.filter((item) => filter === 'all' || item.status === filter);
-  const statusCount = (value: MaintenanceResultStatus | 'all'): number =>
-    (value === 'all' ? byProvider : byProvider.filter((item) => item.status === value)).length;
+  const counts: Record<StatusFilterValue, number> = {
+    all: byProvider.length,
+    failed: byProvider.filter((item) => item.status === 'failed').length,
+    refreshed: byProvider.filter((item) => item.status === 'refreshed').length,
+    skipped: byProvider.filter((item) => item.status === 'skipped').length,
+  };
   const pageCount = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const current = Math.min(page, pageCount);
   const shown = rows.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
@@ -67,25 +70,12 @@ export default function MaintenanceDetailDialog({
   const scopeTitle = scopeColumnTitle(t, taskId);
   const changeTitle = changeColumnTitle(t, taskId);
   const emptyScope = taskId === 'modelRefresh' ? t('未使用账号') : '—';
-
-  const filterOptions: Array<{ value: MaintenanceResultStatus | 'all'; label: string }> = [
-    { value: 'all', label: t('全部') },
-    { value: 'failed', label: t('失败') },
-    { value: 'refreshed', label: t('成功') },
-    { value: 'skipped', label: t('跳过') },
-  ];
-
-  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number): void => {
-    let nextIndex = -1;
-    if (event.key === 'ArrowRight') nextIndex = (index + 1) % filterOptions.length;
-    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + filterOptions.length) % filterOptions.length;
-    else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = filterOptions.length - 1;
-    if (nextIndex < 0) return;
-    event.preventDefault();
-    setFilter(filterOptions[nextIndex].value);
-    setPage(1);
-    tabRefs.current[nextIndex]?.focus();
+  /** 「账号 / 版本 / 来源」列：插件检查用版本摘要，账号类用账号名（与 A2A 同口径）。 */
+  const showsVersion = taskId === 'pluginCatalogCheck' || taskId === 'installedScriptCheck' || taskId === 'magpiePluginCheck';
+  const scopeText = (item: MaintenanceItemView): string => {
+    const version = showsVersion ? versionSummary(item, taskId) : '';
+    if (version) return version;
+    return item.accountName || item.accountId || emptyScope;
   };
 
   return (
@@ -124,24 +114,7 @@ export default function MaintenanceDetailDialog({
           <>
             {detail.error ? <div className="mm-alert mm-alert-warn" role="alert">{detail.error}</div> : null}
             <div className="mm-detail-filters">
-              <div className="mm-seg" role="tablist" aria-label={t('明细状态筛选')}>
-                {filterOptions.map((option, index) => (
-                  <button
-                    key={option.value}
-                    ref={(el) => { tabRefs.current[index] = el; }}
-                    type="button"
-                    role="tab"
-                    tabIndex={filter === option.value ? 0 : -1}
-                    aria-selected={filter === option.value}
-                    className={`mm-seg-btn ${filter === option.value ? 'is-active' : ''}`}
-                    onClick={() => { setFilter(option.value); setPage(1); }}
-                    onKeyDown={(event) => handleTabKeyDown(event, index)}
-                  >
-                    {option.label}
-                    <span className="mm-seg-count">{statusCount(option.value)}</span>
-                  </button>
-                ))}
-              </div>
+              <StatusFilter t={t} value={filter} counts={counts} onChange={(next) => { setFilter(next); setPage(1); }} />
               {providers.length > 1 ? (
                 <select
                   className="form-input mm-provider-select"
@@ -165,7 +138,7 @@ export default function MaintenanceDetailDialog({
                         <ItemStatus t={t} item={item} />
                       </div>
                       <p className="mm-muted">
-                        <span title={item.accountId ?? undefined}>{item.accountName || item.accountId || emptyScope}</span>
+                        <span title={item.accountId ?? undefined}>{scopeText(item)}</span>
                         {' · '}
                         <span>{changeText}</span>
                       </p>
@@ -199,7 +172,8 @@ export default function MaintenanceDetailDialog({
                           <td className="mm-cell-wrap">{item.providerLabel || item.provider || '—'}</td>
                           <td className="mm-cell-wrap">
                             <div className="mm-cell-stack">
-                              <span title={item.accountId ?? undefined}>{item.accountName || item.accountId || emptyScope}</span>
+                              <span title={item.accountId ?? item.accountName ?? undefined}>{item.providerLabel || item.provider || '—'}</span>
+                              {scopeText(item) !== emptyScope ? <span className="mm-muted">{scopeText(item)}</span> : null}
                             </div>
                           </td>
                           <td><ItemStatus t={t} item={item} /></td>
@@ -273,10 +247,14 @@ export function MaintenanceItemDialog({
 }): JSX.Element {
   const model = detail.taskId === 'modelRefresh';
   const scopeTitle = scopeColumnTitle(t, detail.taskId);
+  const showsVersion = detail.taskId === 'pluginCatalogCheck' || detail.taskId === 'installedScriptCheck' || detail.taskId === 'magpiePluginCheck';
+  const scopeValue = showsVersion
+    ? (versionSummary(item, detail.taskId) || item.accountName || item.accountId || '—')
+    : (item.accountName || item.accountId || (model ? t('未使用账号') : '—'));
   const facts: Array<[string, string]> = [
     [t('执行时间'), stamp(detail.startedAt)],
     [t('触发方式'), sourceLabel(t, detail.source)],
-    [scopeTitle, item.accountName || item.accountId || (model ? t('未使用账号') : '—')],
+    [scopeTitle, scopeValue],
     [t('耗时'), duration(t, item.durationMs)],
     ...(model
       ? [[t('模型目录'), itemChange(t, item, 'modelRefresh')] as [string, string],
