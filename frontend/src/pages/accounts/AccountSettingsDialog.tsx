@@ -8,11 +8,16 @@ import { credentialView, displayName, formatDateTime, sourceLabel } from './mapp
 import type { Account } from './types';
 import AccountRpmPolicy from './AccountRpmPolicy';
 import AccountUsageDetail from './AccountUsageDetail';
+import AccountLimiterPane, { AccountExportPane, AccountProxyPane, AccountUsageWindowPane } from './AccountSettingsPanes';
+import { getAccountDetailReadings } from './api';
 import './accounts.css';
 
 /**
  * 账号「设置」弹窗（对应 A2A accounts-settings-dialog）：改备注名、启停、
  * 撤销、创建模型目录与完整身份信息。只暴露 AIGX 后端真实支持的动作。
+ *
+ * 标签页对照 A2A 的 代理 / 限流 / 用量窗口 / 导出 四组：AIGX 没有对应后端能力的页
+ * 一律只读说明（AccountSettingsPanes），不摆点了没反应的表单。
  */
 export default function AccountSettingsDialog({ account, pending, groups = [], onClose, onSaveMeta, onLogin, onRenew, onRevoke, onLinkCatalog }: {
   account: Account | null;
@@ -29,18 +34,33 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
   const { t, i18n } = useTranslation();
   const [label, setLabel] = useState('');
   const [group, setGroup] = useState('');
-  const labels = ['概览','凭据','查询','提供商'] as const;
+  const labels = ['概览','凭据','查询','提供商','代理','限流','用量窗口','导出'] as const;
   const [pane, setPane] = useState(0);
   const [rpmSaving, setRpmSaving] = useState(false);
   const tabRefs = useRef<Array<HTMLButtonElement|null>>([]);
   const id = useId();
   const groupListId = `${id}-group-options`;
   const [discard, setDiscard] = useState(false);
+  const [usageFields, setUsageFields] = useState<{ key: string; fields: Record<string, unknown> | null } | null>(null);
   useEffect(() => { setPane(0); setDiscard(false); }, [account?.id]);
   useEffect(() => {
     setLabel(account?.label ?? '');
     setGroup(account?.group ?? '');
   }, [account?.id, account?.label, account?.group]);
+  // 「用量窗口」页只读展示该账号最近一次保存的读数；只在打开这个页时读一次，不改写。
+  const usageScope = account ? JSON.stringify([account.id, account.provider, account.generation, account.revision]) : '';
+  useEffect(() => {
+    if (!account || pane !== 6) return;
+    let live = true;
+    const controller = new AbortController();
+    void getAccountDetailReadings(controller.signal, account).then(readings => {
+      if (live && !controller.signal.aborted) setUsageFields({ key: usageScope, fields: readings.usageFields });
+    }).catch(() => {
+      if (live && !controller.signal.aborted) setUsageFields({ key: usageScope, fields: null });
+    });
+    return () => { live = false; controller.abort(); };
+    // pane 切换时才重读；账号标识变化由 usageScope 带入
+  }, [pane, usageScope]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!account) return null;
   const view = credentialView(account.credential, Date.now());
   const locale = i18n.language || 'zh';
@@ -75,8 +95,9 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
             ref={element=>{tabRefs.current[index]=element;}} tabIndex={pane===index?0:-1}
             className={'btn btn-sm '+(pane===index?'btn-primary':'btn-ghost')} onClick={()=>setPane(index)}
             onKeyDown={e=>{
-              const next=e.key==='ArrowRight'?(index+1)%4:e.key==='ArrowLeft'?(index+3)%4:
-                e.key==='Home'?0:e.key==='End'?3:null;
+              const last=labels.length-1;
+              const next=e.key==='ArrowRight'?(index+1)%labels.length:e.key==='ArrowLeft'?(index+last)%labels.length:
+                e.key==='Home'?0:e.key==='End'?last:null;
               if(next===null)return; e.preventDefault(); setPane(next); tabRefs.current[next]?.focus();
             }}>{t(item)}</button>)}
         </div>
@@ -164,6 +185,19 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
             </Button>
           )}
         </div>
+        </section>
+        <section role="tabpanel" id={id+'-panel-4'} aria-labelledby={id+'-tab-4'} hidden={pane!==4}>
+          <AccountProxyPane account={account} />
+        </section>
+        <section role="tabpanel" id={id+'-panel-5'} aria-labelledby={id+'-tab-5'} hidden={pane!==5}>
+          <AccountLimiterPane />
+        </section>
+        <section role="tabpanel" id={id+'-panel-6'} aria-labelledby={id+'-tab-6'} hidden={pane!==6}>
+          <AccountUsageWindowPane account={account}
+            usage={usageFields?.key === usageScope ? usageFields.fields ?? undefined : undefined} />
+        </section>
+        <section role="tabpanel" id={id+'-panel-7'} aria-labelledby={id+'-tab-7'} hidden={pane!==7}>
+          <AccountExportPane />
         </section>
       </div>
     </Modal>

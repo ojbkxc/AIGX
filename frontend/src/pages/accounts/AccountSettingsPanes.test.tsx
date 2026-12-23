@@ -1,34 +1,113 @@
-import {cleanup,fireEvent,render,screen,within} from '@testing-library/react';
+import {cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 import {afterEach,expect,it,vi} from 'vitest';
 import AccountSettingsDialog from './AccountSettingsDialog';
+import {getAccountDetailReadings} from './api';
+import {usageWindowsOf} from './AccountSettingsPanes';
 import type {Account} from './types';
 vi.mock('./AccountUsageDetail',()=>({default:()=> <div>usage-detail-fixture</div>}));
-afterEach(cleanup);
+vi.mock('./api',()=>({
+  getAccountDetailReadings:vi.fn().mockResolvedValue({usage:null,bodyPhases:[],usageFields:null}),
+  accountRpmPolicy:vi.fn(),accountUsageSchedule:vi.fn(),failureStatus:()=>undefined,
+}));
+afterEach(()=>{cleanup();vi.clearAllMocks();});
 const account={id:'id', provider:'test',revision:1,generation:2,tenant_id:'own',status:'active',
   credential:{present:false},source_lock:{id:'example',version:'1',archive_sha256:'fixed'},pre_enroll_account_id:'catalog'} as Account;
+/** A2A accounts-settings-dialog 的分组：基本信息 / 凭据 / 查询 / 限流 / 代理 / 提供商，外加用量窗口与导出。 */
+const TABS=['概览','凭据','查询','提供商','代理','限流','用量窗口','导出'] as const;
 function show(status:Account['status']='active', groups:string[]=[]) {
   const props={account:{...account,status},pending:false,groups,onSaveMeta:vi.fn(),onClose:vi.fn(),onRevoke:vi.fn(),onLogin:vi.fn(),onRenew:vi.fn(),onLinkCatalog:vi.fn()};
   render(<MemoryRouter><AccountSettingsDialog {...props}/></MemoryRouter>);return props;
 }
-it('provides scoped accessible tabs with keyboard navigation and mounts query only on demand',()=>{
-  const p=show();
-  expect(screen.getAllByRole('tab')).toHaveLength(4);
+it('exposes every A2A settings group as an accessible tab with roving keyboard navigation',()=>{
+  show();
+  const tabs=screen.getAllByRole('tab');
+  expect(tabs.map(tab=>tab.textContent)).toEqual([...TABS]);
   expect(screen.queryByText('usage-detail-fixture')).toBeNull();
-  const basic=screen.getByRole('tab',{name:'概览'});
-  fireEvent.keyDown(basic,{key:'ArrowRight'});
+  fireEvent.keyDown(screen.getByRole('tab',{name:'概览'}),{key:'ArrowRight'});
   expect(document.activeElement).toBe(screen.getByRole('tab',{name:'凭据'}));
   const actions=screen.getByRole('tabpanel',{name:'凭据'});
   fireEvent.click(within(actions).getByRole('button',{name:'续期'}));
-  expect(p.onRenew).toHaveBeenCalledWith(p.account);
   fireEvent.keyDown(document.activeElement!,{key:'ArrowRight'});
   expect(screen.getByText('usage-detail-fixture')).toBeTruthy();
+  // 末尾标签的 ←/→ 环绕
+  fireEvent.click(screen.getByRole('tab',{name:'导出'}));
+  fireEvent.keyDown(screen.getByRole('tab',{name:'导出'}),{key:'ArrowRight'});
+  expect(document.activeElement).toBe(screen.getByRole('tab',{name:'概览'}));
+  fireEvent.keyDown(document.activeElement!,{key:'ArrowLeft'});
+  expect(document.activeElement).toBe(screen.getByRole('tab',{name:'导出'}));
+});
+
+it('keeps AIGX-only provider facts inside the provider pane',()=>{
+  const p=show();
+  fireEvent.click(screen.getByRole('tab',{name:'凭据'}));
+  const actions=screen.getByRole('tabpanel',{name:'凭据'});
+  fireEvent.click(within(actions).getByRole('button',{name:'续期'}));
+  expect(p.onRenew).toHaveBeenCalledWith(p.account);
   fireEvent.click(screen.getByRole('tab',{name:'提供商'}));
   expect(screen.queryByText('usage-detail-fixture')).toBeNull();
-  expect(screen.getByRole('link',{name:'管理网络代理池'}).getAttribute('href')).toBe('/routing?tab=proxy');
-  expect(screen.getByText(/无法验证此账号是否经过指定代理/)).toBeTruthy();
-  expect(screen.getByRole('link',{name:'查看审核模型'}).getAttribute('href')).toContain('account=catalog');
+  const provider=screen.getByRole('tabpanel',{name:'提供商'});
+  expect(within(provider).getByRole('link',{name:'管理网络代理池'}).getAttribute('href')).toBe('/routing?tab=proxy');
+  expect(within(provider).getByText(/无法验证此账号是否经过指定代理/)).toBeTruthy();
+  expect(within(provider).getByRole('link',{name:'查看审核模型'}).getAttribute('href')).toContain('account=catalog');
 });
+
+it('renders the proxy, limiter and export groups as read-only explanations, never as fake controls',()=>{
+  show();
+  fireEvent.click(screen.getByRole('tab',{name:'代理'}));
+  const proxy=screen.getByRole('tabpanel',{name:'代理'});
+  expect(within(proxy).getByText('尚未支持')).toBeTruthy();
+  expect(within(proxy).getByText(/当前后端没有账号级代理字段/)).toBeTruthy();
+  expect(within(proxy).getByText(/example@1/)).toBeTruthy();
+  // 只读页里不能有保存/连接之类的写操作按钮
+  expect(within(proxy).queryAllByRole('button',{name:/保存|连接|应用/})).toHaveLength(0);
+
+  fireEvent.click(screen.getByRole('tab',{name:'限流'}));
+  const limiter=screen.getByRole('tabpanel',{name:'限流'});
+  expect(within(limiter).getByText(/尚无保存接口/)).toBeTruthy();
+  expect(within(limiter).queryAllByRole('button')).toHaveLength(0);
+
+  fireEvent.click(screen.getByRole('tab',{name:'导出'}));
+  const exported=screen.getByRole('tabpanel',{name:'导出'});
+  expect(within(exported).getByText(/AIGX 没有 \/api\/accounts\/export/)).toBeTruthy();
+  expect(within(exported).getByText(/不提供：凭据只保存在服务端/)).toBeTruthy();
+});
+
+it('reads the saved reading only when the usage-window pane opens and shows the real fields',async()=>{
+  const readings=vi.mocked(getAccountDetailReadings);
+  readings.mockResolvedValue({usage:null,bodyPhases:[],usageFields:{balance:42.5,used:'7',unit:'USD',remaining:null}});
+  show();
+  expect(readings).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('tab',{name:'用量窗口'}));
+  await waitFor(()=>expect(readings).toHaveBeenCalledTimes(1));
+  const pane=screen.getByRole('tabpanel',{name:'用量窗口'});
+  expect(await within(pane).findByText('42.5')).toBeTruthy();
+  expect(within(pane).getByText('7')).toBeTruthy();
+  expect(within(pane).getByText('USD')).toBeTruthy();
+  // null 的字段不显示（不当 0）
+  expect(within(pane).queryByText('剩余')).toBeNull();
+});
+
+it('says no reading exists instead of inventing window numbers',async()=>{
+  vi.mocked(getAccountDetailReadings).mockResolvedValue({usage:null,bodyPhases:[],usageFields:null});
+  show();
+  fireEvent.click(screen.getByRole('tab',{name:'用量窗口'}));
+  const pane=screen.getByRole('tabpanel',{name:'用量窗口'});
+  expect(await within(pane).findByText(/还没有该账号的额度读数/)).toBeTruthy();
+});
+
+it('maps only the额度 fields the backend actually returned',()=>{
+  const translate=(key:string)=>key;
+  expect(usageWindowsOf(undefined,translate)).toEqual([]);
+  expect(usageWindowsOf({},translate)).toEqual([]);
+  expect(usageWindowsOf({balance:'12',used:'3',unit:'USD'},translate)).toEqual([
+    {key:'balance',label:'余额',value:'12'},
+    {key:'used',label:'已用',value:'3'},
+  ]);
+  // 非数字/坏形状一律跳过，不补 0
+  expect(usageWindowsOf({balance:'n/a',used:null,limit:Infinity},translate)).toEqual([]);
+});
+
 it('preserves unsaved basic inputs across panes; revoked account cannot use credential lifecycle',()=>{
   const p=show('revoked');
   const input=screen.getByPlaceholderText('例如：主力 / 备用');
@@ -43,7 +122,8 @@ it('preserves unsaved basic inputs across panes; revoked account cannot use cred
   fireEvent.click(screen.getByRole('button',{name:'放弃修改'}));
   expect(p.onClose).toHaveBeenCalledOnce();
 });
-it('shows dirty-state inline hint on tabs 1-3 and scopes the group datalist id',()=>{
+
+it('shows dirty-state inline hint on the panes that can act and scopes the group datalist id',()=>{
   show('active',['主力','备用']);
   const groupInput=screen.getByPlaceholderText('例如：主力 / 备用') as HTMLInputElement;
   const listId=groupInput.getAttribute('list');

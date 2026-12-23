@@ -267,9 +267,16 @@ export async function getAccountDetailReadings(signal:AbortSignal, expected:Pick
   const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(expected.id)}`);
   if (!isAccount(data.account) || data.account.id !== expected.id || data.account.provider !== expected.provider
       || data.account.tenant_id !== expected.tenant_id || data.account.generation !== expected.generation) {
-    return { usage:null, bodyPhases:[] };
+    return { usage:null, bodyPhases:[], usageFields:null as Record<string, unknown> | null };
   }
-  return { usage:readUsageSnapshot(data.usage_snapshot, expected.generation), bodyPhases:readLocalBodyPhases(data) };
+  // 最近一次保存的读数结构（只取标量字段供「用量窗口」页只读展示）；形状不对就当没有。
+  const snapshot = object(data.usage_snapshot);
+  const fields = object(snapshot?.usage);
+  return {
+    usage: readUsageSnapshot(data.usage_snapshot, expected.generation),
+    bodyPhases: readLocalBodyPhases(data),
+    usageFields: fields ?? null,
+  };
 }
 /** 设置/清空管理员备注名与自定义分组（PATCH /:id；空串与 null 等价于清空）。 */
 export async function updateAccountMeta(
