@@ -3195,6 +3195,130 @@ mod tests {
         assert_eq!(host.claims.load(Ordering::SeqCst), 1);
     }
 
+    #[test]
+    fn participation_toggle_blocks_bulk_preview_and_auto_but_keeps_manual_single() {
+        let dir = tempfile::tempdir().unwrap();
+        let authority = authority();
+        let store = enabled_store(dir.path(), &authority);
+        let now = 1_800_000_000_000;
+        // Default: participating, preview is eligible, auto plan can be enabled.
+        let view = account_view(&store, &authority).unwrap();
+        assert!(view.checkin_enabled);
+        let (outcome, _) = manual_preview(&store, &authority, now).unwrap();
+        assert_eq!(outcome, "eligible");
+        let enabled = set_schedule(
+            &store,
+            &authority,
+            ScheduleInput {
+                expected_plan_revision: 0,
+                cron: "0 8 * * *".to_owned(),
+                timezone: "Asia/Shanghai".to_owned(),
+                auto_enabled: true,
+            },
+            None,
+            now,
+        )
+        .unwrap();
+        assert!(enabled.plan.auto_enabled);
+
+        // Opt out: view reflects it, auto plan can no longer be enabled, and
+        // the reviewed-batch preview refuses the account.
+        let paused = set_participation(&store, &authority, false, None, now + 1).unwrap();
+        assert!(!paused.checkin_enabled);
+        assert_eq!(paused.history_count, 1);
+        let (outcome, fence) = manual_preview(&store, &authority, now + 2).unwrap();
+        assert_eq!(outcome, "excluded");
+        assert!(fence.is_none());
+        let refused = set_schedule(
+            &store,
+            &authority,
+            ScheduleInput {
+                expected_plan_revision: paused.plan.revision,
+                cron: "0 8 * * *".to_owned(),
+                timezone: "Asia/Shanghai".to_owned(),
+                auto_enabled: true,
+            },
+            None,
+            now + 3,
+        );
+        assert!(refused.is_err());
+
+        // Turning participation back on re-enables preview.
+        let resumed = set_participation(&store, &authority, true, None, now + 4).unwrap();
+        assert!(resumed.checkin_enabled);
+        let (outcome, _) = manual_preview(&store, &authority, now + 5).unwrap();
+        assert_eq!(outcome, "eligible");
+    }
+
+    #[tokio::test]
+    async fn manual_single_run_still_executes_after_participation_opt_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let authority = authority();
+        let store = Arc::new(enabled_store(dir.path(), &authority));
+        let host = Arc::new(FakeHost::new(
+            UpstreamOutcome::Confirmed,
+            VerificationOutcome::CheckedIn,
+        ));
+        let now = 1_800_000_000_000i64;
+        set_participation(&store, &authority, false, None, now).unwrap();
+        let result = run_checkin(
+            store.clone(),
+            host.clone(),
+            authority.clone(),
+            Trigger::Manual,
+            Some("admin".to_owned()),
+            now + MINUTE_MS,
+        )
+        .await
+        .unwrap();
+        // Manual single is intentionally not gated by the participation
+        // preference; the account still checks in when an admin asks directly.
+        assert_eq!(result.outcome, "confirmed");
+        assert!(result.checked_in);
+        // The scheduled worker skips an opted-out account, so no second claim.
+        assert_eq!(
+            process_worker_ledger(
+                store.clone(),
+                dir.path(),
+                host.clone(),
+                &ledger_key(&authority.account_id),
+                now + 2 * MINUTE_MS,
+                &|_, _, _, _| unreachable!("opted-out account must not reach authority"),
+            )
+            .await
+            .unwrap(),
+            false
+        );
+        assert_eq!(host.claims.load(Ordering::SeqCst), 1);
+    }
+
+    fn checkin_events(store: &FileStore, account_id: &str, outcome: &str) -> usize {
+        history(store, account_id, MAX_HISTORY)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.outcome == outcome)
+            .count()
+    }
+
+    #[test]
+    fn clear_history_removes_retained_events_and_keeps_occurrences() {
+        let dir = tempfile::tempdir().unwrap();
+        let authority = authority();
+        let store = enabled_store(dir.path(), &authority);
+        let now = 1_800_000_000_000;
+        assert!(!history(&store, &authority.account_id, MAX_HISTORY)
+            .unwrap()
+            .is_empty());
+        let cleared = clear_history(&store).unwrap();
+        assert_eq!(cleared, 1);
+        assert!(history(&store, &authority.account_id, MAX_HISTORY)
+            .unwrap()
+            .is_empty());
+        // A second clear is a no-op; the ledger still validates.
+        assert_eq!(clear_history(&store).unwrap(), 0);
+        assert!(account_view(&store, &authority).is_ok());
+    }
+
     #[tokio::test]
     async fn manual_and_scheduled_share_daily_dedup_across_restart() {
         let dir = tempfile::tempdir().unwrap();

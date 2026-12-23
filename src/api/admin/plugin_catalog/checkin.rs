@@ -393,18 +393,24 @@ pub(crate) async fn platform_schedule_results(
 pub(crate) async fn platform_schedule_delete(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    request: Request,
+    Query(query): Query<DeleteQuery>,
+    headers: HeaderMap,
 ) -> Reply {
-    let actor = authorized(&state, request.headers()).await?;
+    let _actor = authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        enabled::platform_schedule_delete(state, id, request, actor).await
+        enabled::platform_schedule_delete(&state, id, query.expected_revision)
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = (state, id, request, actor);
+        let _ = (state, id, query);
         Err(unavailable())
     }
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct DeleteQuery {
+    expected_revision: u64,
 }
 
 pub(crate) async fn settings(State(state): State<AppState>, headers: HeaderMap) -> Reply {
@@ -1525,7 +1531,12 @@ mod enabled {
     /// Delete a platform plan. Every account of the plugin that the plan had
     /// enabled is disabled first, so removing the plan never leaves orphaned
     /// auto plans that the worker would keep firing without a platform owner.
-    pub(super) fn platform_schedule_delete(state: &AppState, plugin_id: &str) -> Reply {
+    pub(super) fn platform_schedule_delete(
+        state: &AppState,
+        plugin_id: &str,
+        expected_revision: u64,
+    ) -> Reply {
+        anyhow::ensure!(expected_revision >= 1, Refusal::Input);
         let store = state.alert_store.as_ref();
         let schedule = checkin_platform::get(store, plugin_id)
             .map_err(|error| map_error(&error))?
@@ -1564,7 +1575,7 @@ mod enabled {
                 disabled.push(authority.account_id.clone());
             }
         }
-        checkin_platform::delete(store, plugin_id, schedule.revision)
+        checkin_platform::delete(store, plugin_id, expected_revision)
             .map_err(|error| map_error(&error))?;
         Ok(no_store(serde_json::json!({
             "mode": "admin_upstream_checkin_platform_schedule_delete",

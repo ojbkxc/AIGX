@@ -179,14 +179,16 @@ pub(crate) fn delete(
         Refusal::Input
     );
     let item_key = key(plugin_id);
-    let prior = store
-        .get::<PlatformSchedule>(&item_key)?
-        .ok_or(Refusal::NotFound)?;
-    prior.validate()?;
-    anyhow::ensure!(
-        prior.plugin_id == plugin_id && prior.revision == expected_revision,
-        Refusal::Conflict
-    );
+    let owned_plugin_id = plugin_id.to_owned();
+    let prior = store.mutate::<PlatformSchedule, _>(&item_key, move |prior| {
+        let prior = prior.ok_or(Refusal::NotFound)?;
+        prior.validate()?;
+        anyhow::ensure!(
+            prior.plugin_id == owned_plugin_id && prior.revision == expected_revision,
+            Refusal::Conflict
+        );
+        Ok(prior.clone())
+    })?;
     store.delete(&item_key)?;
     Ok(prior)
 }
@@ -251,5 +253,7 @@ mod tests {
         assert_eq!(removed.plugin_id, "demo");
         assert!(list(&store).unwrap().is_empty());
         assert!(get(&store, "demo").unwrap().is_none());
+        // deleting a plan that is already gone is not-found, not success
+        assert!(delete(&store, "demo", 1).is_err());
     }
 }
