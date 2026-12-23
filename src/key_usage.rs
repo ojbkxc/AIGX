@@ -784,7 +784,7 @@ pub fn record_request_logs_batch(events: &[(String, String, i64, u64, u16)]) {
     #[cfg(feature = "sqlite-kv")]
     {
         if let Some(store) = current_store() {
-            if let Some(result) = store.with_sqlite(|conn| {
+            if let Some(Ok(inserted)) = store.with_sqlite(|conn| {
                 conn.execute("BEGIN IMMEDIATE", [])?;
                 let mut inserted = Vec::new();
                 let res: anyhow::Result<()> = (|| {
@@ -816,8 +816,7 @@ pub fn record_request_logs_batch(events: &[(String, String, i64, u64, u16)]) {
                     }
                 }
             }) {
-                if let Ok(inserted) = result {
-                    if !inserted.is_empty() {
+                if !inserted.is_empty() {
                         let bounds = PeriodBounds::for_now(now_ms());
                         let mut state = lock_cache();
                         state.generation = state.generation.wrapping_add(1);

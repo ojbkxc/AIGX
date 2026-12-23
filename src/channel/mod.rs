@@ -2765,7 +2765,7 @@ impl ChannelStore {
                         latency_ms: start.elapsed().as_millis() as u64,
                     };
                 }
-                let token = match crate::bridge::vertex_auth::access_token(&creds, &client).await {
+                let token = match crate::bridge::vertex_auth::access_token(&creds, client).await {
                     Ok(t) => t,
                     Err(e) => {
                         return ChannelTestResult {
