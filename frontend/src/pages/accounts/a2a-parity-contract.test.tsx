@@ -6,6 +6,7 @@ import AccountTable, { ACCOUNT_TABLE_COLUMNS, type RowActionHandlers } from './A
 import type { Account } from './types';
 import page from './PluginAccountsPage.tsx?raw';
 import table from './AccountTable.tsx?raw';
+import columnsSource from './AccountColumns.ts?raw';
 
 /**
  * A2A 1:1 账号页对照：AIGX 的账号模块必须覆盖 A2A accounts 页的每个可见区块。
@@ -63,7 +64,6 @@ describe('accounts page 1:1 with A2A', () => {
     const keys = ACCOUNT_TABLE_COLUMNS.map(column => column.key);
     for (const col of a2aOrder) expect(keys, col).toContain(col);
     expect(keys.filter(key => a2aOrder.includes(key))).toEqual(a2aOrder);
-    const columnsSource = readFileSync(join(repo, 'frontend/src/pages/accounts/AccountColumns.ts'), 'utf8');
     for (const col of a2aOrder) expect(columnsSource, col).toContain(`key: '${col}'`);
   });
 

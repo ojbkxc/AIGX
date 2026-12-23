@@ -1122,7 +1122,16 @@ impl UsageReceipt {
                 balance.is_some()
                     && matches!(
                         *u,
-                        "积分" | "credits" | "tokens" | "points" | "USD" | "CNY" | "EUR" | "$" | "¥" | "元"
+                        "积分"
+                            | "credits"
+                            | "tokens"
+                            | "points"
+                            | "USD"
+                            | "CNY"
+                            | "EUR"
+                            | "$"
+                            | "¥"
+                            | "元"
                     )
             })
             .map(str::to_owned);
