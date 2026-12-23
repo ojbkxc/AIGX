@@ -11,15 +11,17 @@
 .ch-paged-browse header p { margin: 5px 0; }
 .ch-paged-browse form { margin-block: 12px; align-items: end; }
 .ch-paged-browse label { display: grid; gap: 4px; }
-.ch-paged-scroll { overflow: auto; margin-block: 8px; }
-.ch-paged-scroll table { width: 100%; border-collapse: collapse; }
+.ch-paged-scroll { overflow: auto; margin-block: 8px; scrollbar-width: thin; }
+.ch-paged-scroll table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .ch-paged-scroll :is(td, th) {
   padding: 8px;
   text-align: start;
   border-bottom: 1px solid var(--border-color);
   overflow-wrap: anywhere;
 }
-.ch-paged-scroll a, .ch-paged-browse nav a { text-decoration: underline; }
+.ch-paged-scroll tbody tr:hover { background: var(--hover-bg); }
+.ch-paged-scroll a, .ch-paged-browse nav a { text-decoration: underline; text-underline-offset: 2px; }
+.ch-paged-scroll a:focus-visible, .ch-paged-browse nav a:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; border-radius: 3px; }
 
 .ch-paged-browse form > .filter-disclosure { width: 100%; }
 .ch-paged-browse .filter-disclosure-bar { align-items: end; }

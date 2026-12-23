@@ -15,10 +15,16 @@
   color: var(--text-main);
   font-size: 12.5px;
   outline: none;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.cb-input:hover:not(:disabled):not(:focus) {
+  border-color: color-mix(in srgb, var(--text-muted) 42%, var(--border-color));
 }
 
 .cb-input:focus {
-  border-color: var(--accent-color, #2f6fed);
+  border-color: var(--workspace-focus, var(--accent-color, #2f6fed));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--workspace-focus, var(--accent-color, #2f6fed)) 17%, transparent);
 }
 
 .cb-input:disabled {
@@ -36,11 +42,22 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--card-bg, #fff);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  border: 1px solid color-mix(in srgb, var(--border-color) 90%, transparent);
+  border-radius: var(--r-md, 10px);
+  background: color-mix(in srgb, var(--card-bg, #fff) 96%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow:
+    0 12px 32px rgb(0 0 0 / 14%),
+    0 2px 6px rgb(0 0 0 / 6%);
   padding: 4px;
+}
+
+[data-theme="dark"] .cb-list {
+  box-shadow:
+    0 14px 36px rgb(0 0 0 / 44%),
+    0 2px 8px rgb(0 0 0 / 24%),
+    inset 0 1px 0 rgb(255 255 255 / 5%);
 }
 
 .cb-item {
@@ -51,7 +68,7 @@
   width: 100%;
   padding: 6px 10px;
   border: none;
-  border-radius: 10px;
+  border-radius: 7px;
   background: transparent;
   color: var(--text-main);
   font-size: 12.5px;
@@ -60,6 +77,7 @@
   overflow-wrap: anywhere;
   line-height: 1.5;
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
 .cb-item.hover {
@@ -67,8 +85,14 @@
 }
 
 .cb-item.active {
-  color: var(--accent-color, #2f6fed);
+  color: var(--workspace-ink, var(--accent-color, #2f6fed));
+  background: var(--workspace-tint, var(--accent-soft));
   font-weight: 600;
+}
+
+.cb-item:focus-visible {
+  outline: 2px solid var(--workspace-focus, var(--accent-color));
+  outline-offset: -2px;
 }
 
 .cb-item:disabled {
@@ -78,6 +102,7 @@
 
 .cb-item-tag {
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   flex-shrink: 0;
 }
@@ -92,4 +117,11 @@
 @media (max-width: 767px) {
   .cb-wrap input { min-height: 44px; font-size: 16px; }
   .cb-item { min-height: 44px; font-size: 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cb-input,
+  .cb-item {
+    transition: none;
+  }
 }

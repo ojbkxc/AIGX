@@ -41,7 +41,7 @@
 
 .tvp-hint-error {
   font-size: 11px;
-  color: var(--danger-color);
+  color: var(--danger-text);
 }
 
 .tvp-actions {
@@ -60,6 +60,7 @@
   padding: 8px 10px;
   border: 1px dashed var(--border-color);
   border-radius: 8px;
+  background: var(--surface-2);
   font-size: 12px;
 }
 
@@ -68,7 +69,7 @@
 }
 
 .tvp-current-key {
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);
 }
@@ -79,16 +80,16 @@
 }
 
 .tvp-test.is-ok {
-  color: var(--success-color, #2e9e5b);
+  color: var(--success-text);
 }
 
 .tvp-test.is-fail {
-  color: var(--danger-color);
+  color: var(--danger-text);
 }
 
 .tvp-test-reply {
   margin-top: 4px;
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);
   white-space: pre-wrap;
@@ -101,4 +102,10 @@
 
 @keyframes tvp-spin {
   to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tvp-spin {
+    animation: none;
+  }
 }

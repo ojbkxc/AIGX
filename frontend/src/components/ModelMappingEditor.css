@@ -19,7 +19,7 @@
   padding: 3px;
   border: 1px solid var(--border-color);
   border-radius: 8px;
-  background: var(--hover-bg, rgba(0, 0, 0, 0.03));
+  background: var(--surface-2);
 }
 
 .mme-mode-tabs button {
@@ -33,22 +33,37 @@
   color: var(--text-muted);
   font-size: 12px;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.mme-mode-tabs button:focus-visible,
+.mme-template-btn:focus-visible,
+.mme-row-action button:focus-visible,
+.mme-add-btn:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .mme-mode-tabs button.active {
-  background: var(--card-bg, #fff);
+  background: var(--card-bg);
   color: var(--text-main);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
 }
 
 .mme-template-btn {
   border: none;
   background: transparent;
-  color: var(--accent-color, #2f6fed);
+  color: var(--accent-color);
   font-size: 12px;
   cursor: pointer;
   padding: 2px 6px;
+  border-radius: var(--r-xs);
+}
+
+.mme-template-btn:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .mme-template-btn:disabled {
@@ -64,13 +79,13 @@
 }
 
 .mme-error {
-  color: var(--danger, #dc2626);
-  background: var(--danger-soft, rgba(220, 38, 38, 0.1));
+  color: var(--danger-text, #dc2626);
+  background: var(--danger-soft);
 }
 
 .mme-warn {
-  color: var(--warning, #b45309);
-  background: rgba(180, 83, 9, 0.1);
+  color: var(--warning-text, #b45309);
+  background: var(--warning-bg);
 }
 
 .mme-visual {
@@ -96,16 +111,18 @@
 .mme-row input {
   width: 100%;
   padding: 6px 10px;
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--control-border, var(--border-color));
   border-radius: 6px;
-  background: var(--card-bg, #fff);
+  background: var(--control-bg, var(--card-bg));
   color: var(--text-main);
   font-size: 12.5px;
   outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .mme-row input:focus {
-  border-color: var(--accent-color, #2f6fed);
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .mme-row-action {
@@ -126,11 +143,12 @@
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .mme-row-action button:hover {
-  background: var(--danger-soft, rgba(220, 38, 38, 0.1));
-  color: var(--danger, #dc2626);
+  background: var(--danger-soft);
+  color: var(--danger-text, #dc2626);
 }
 
 .mme-row-action button:disabled {
@@ -175,17 +193,29 @@
 .mme-json-textarea {
   width: 100%;
   padding: 10px 12px;
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--code-border, var(--border-color));
   border-radius: 8px;
-  background: var(--code-bg, #0f1117);
-  color: var(--code-fg, #e6e6e6);
-  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  background: var(--code-bg);
+  color: var(--code-fg);
+  font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.55;
   resize: vertical;
   outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .mme-json-textarea:focus {
-  border-color: var(--accent-color, #2f6fed);
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mme-mode-tabs button,
+  .mme-row input,
+  .mme-row-action button,
+  .mme-add-btn,
+  .mme-json-textarea {
+    transition: none;
+  }
 }

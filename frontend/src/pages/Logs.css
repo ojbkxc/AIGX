@@ -15,6 +15,7 @@
   max-width: 100%;
   padding: 2px;
   gap: 2px;
+  border: 1px solid var(--border-color);
   border-radius: 16px;
   background: var(--surface-bg);
 }
@@ -28,7 +29,7 @@
   border-radius: var(--r-pill);
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.12s, color 0.12s;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .lg-seg-btn:hover {
@@ -36,7 +37,7 @@
 }
 
 .lg-seg-btn:focus-visible {
-  outline: 2px solid var(--text-muted);
+  outline: 2px solid var(--accent-color);
   outline-offset: -2px;
 }
 
@@ -44,7 +45,7 @@
   background: var(--card-bg);
   color: var(--text-main);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-sm);
 }
 
 .lg-filters .form-input {
@@ -63,11 +64,13 @@
   width: 100%;
   border-radius: var(--r-pill);
   background-color: var(--surface-bg);
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .lg-search .form-input:focus {
-  border-color: var(--text-muted);
+  border-color: var(--accent-color);
   background-color: var(--card-bg);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .lg-search-icon {
@@ -177,6 +180,7 @@
 
 .lg-clear-btn {
   color: var(--text-muted);
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
 
 .lg-clear-btn:hover:not(:disabled) {
@@ -321,7 +325,11 @@
 
 /* 审计操作名 code 片 */
 .lg-code-chip {
-  background: var(--card-bg);
+  background: var(--code-bg);
+  color: var(--code-color);
+  border: 1px solid var(--code-border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
   padding: 2px 6px;
   border-radius: 4px;
 }
@@ -338,7 +346,7 @@
 }
 
 .lg-legend-fail {
-  background: rgba(239, 68, 68, 0.8);
+  background: color-mix(in srgb, var(--danger-color) 85%, transparent);
 }
 
 /* 速度语义色档（tone: good/info/warn/bad → 语义令牌；
@@ -411,7 +419,7 @@
   border: 1px solid var(--border-color);
   border-radius: 10px;
   background: var(--card-bg);
-  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.2), 0 4px 12px -4px rgba(0, 0, 0, 0.1);
+  box-shadow: var(--shadow-md);
   animation: fadeIn 0.12s ease;
 }
 
@@ -429,10 +437,16 @@
   color: var(--text-main);
   text-align: left;
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .lg-more-menu button:hover:not(:disabled) {
   background: var(--hover-bg);
+}
+
+.lg-more-menu button:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
 }
 
 .lg-more-menu button:disabled {
@@ -600,5 +614,16 @@
   .table-wrapper table.lg-logs-table td[data-log-col='target'],
   .table-wrapper table.lg-logs-table td[data-log-col='change'] {
     display: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lg-seg-btn,
+  .lg-search .form-input,
+  .lg-clear-btn,
+  .lg-more-menu,
+  .lg-more-menu button {
+    transition: none;
+    animation: none;
   }
 }

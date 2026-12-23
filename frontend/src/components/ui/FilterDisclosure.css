@@ -21,11 +21,16 @@
   align-items: center;
   gap: 6px;
   white-space: nowrap;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .filter-disclosure-toggle:focus-visible {
-  outline: 2px solid var(--accent-color);
+  outline: 2px solid var(--workspace-focus, var(--accent-color));
   outline-offset: 2px;
+}
+
+.filter-disclosure-chevron {
+  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .filter-disclosure-toggle[aria-expanded='true'] .filter-disclosure-chevron {
@@ -34,11 +39,15 @@
 
 .filter-disclosure-count {
   min-width: 18px;
-  padding: 1px 4px;
+  padding: 1px 6px;
   border-radius: 999px;
   text-align: center;
-  color: var(--accent-color);
-  background: color-mix(in srgb, var(--accent-color) 12%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  color: var(--workspace-ink, var(--accent-color));
+  background: var(--workspace-tint, color-mix(in srgb, var(--accent-color) 12%, transparent));
 }
 
 /* Some page-specific panels explicitly set display:flex or grid. */
@@ -61,16 +70,18 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--accent-color);
+  color: var(--workspace-ink, var(--accent-color));
   min-height: 36px;
+  border-radius: var(--r-sm, 6px);
   background: transparent;
+  transition: background-color 150ms ease, color 150ms ease;
 }
 .filter-disclosure .filter-disclosure-reset:is(:hover, :focus-visible),
 .filter-disclosure-toggle[aria-describedby] {
-  background: color-mix(in srgb, var(--accent-color) 8%, transparent);
+  background: color-mix(in srgb, var(--workspace-focus, var(--accent-color)) 10%, transparent);
 }
 .filter-disclosure-reset:focus-visible {
-  outline: 2px solid var(--accent-color);
+  outline: 2px solid var(--workspace-focus, var(--accent-color));
   outline-offset: 2px;
 }
 @media (max-width: 640px) {
@@ -104,5 +115,13 @@
   .filter-disclosure .filter-disclosure-panel:not([hidden]) input.form-input,
   .filter-disclosure .filter-disclosure-panel:not([hidden]) select.form-input {
     font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .filter-disclosure .filter-disclosure-toggle,
+  .filter-disclosure-chevron,
+  .filter-disclosure .filter-disclosure-reset {
+    transition: none;
   }
 }

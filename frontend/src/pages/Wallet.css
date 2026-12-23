@@ -32,17 +32,25 @@
   color: var(--text-2);
   text-decoration: none;
   border-bottom: 2px solid transparent;
+  font-weight: 500;
+  transition: color var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast);
 }
 
-.wallet-workspace-nav a:hover,
-.wallet-workspace-nav a[aria-current="page"] {
+.wallet-workspace-nav a:hover {
   color: var(--text-main);
-  border-bottom-color: var(--accent-color);
+  border-bottom-color: color-mix(in srgb, var(--workspace-focus) 45%, transparent);
+}
+
+.wallet-workspace-nav a[aria-current="page"] {
+  color: var(--workspace-ink);
+  font-weight: 600;
+  border-bottom-color: var(--workspace-focus);
 }
 
 .wallet-workspace-nav a:focus-visible {
-  outline: 2px solid var(--accent-color);
+  outline: 2px solid var(--workspace-focus);
   outline-offset: -2px;
+  border-radius: var(--r-xs);
 }
 
 .wallet-plan-policy {
@@ -64,7 +72,9 @@
 .wallet-summary-row .wallet-value-22 {
   font-size: clamp(24px, 4cqi, 32px);
   line-height: 1.25;
+  letter-spacing: -0.02em;
   color: var(--text-main);
+  font-variant-numeric: tabular-nums;
 }
 .wallet-summary-row {
   display: grid;
@@ -162,21 +172,26 @@
 .wallet-value-18 {
   font-size: 18px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .wallet-value-16 {
   font-size: 16px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .wallet-value-15 {
   font-size: 15px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .wallet-value-22 {
   font-size: 22px;
   font-weight: 700;
+  letter-spacing: -0.015em;
+  font-variant-numeric: tabular-nums;
 }
 
 .wallet-accent {
@@ -240,15 +255,22 @@
 .wallet-topup :is(.wallet-amount-preset, .wallet-method) {
   min-height: 44px;
   border-radius: 14px;
+  font-variant-numeric: tabular-nums;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast), color var(--transition-fast);
+}
+.wallet-topup :is(.wallet-amount-preset, .wallet-method):hover:not(.active) {
+  border-color: color-mix(in srgb, var(--workspace-focus) 45%, var(--border-color));
+  background: color-mix(in srgb, var(--workspace-tint) 35%, var(--card-bg));
 }
 .wallet-topup :is(.wallet-amount-preset, .wallet-method):focus-visible {
-  outline: 2px solid var(--accent-color);
+  outline: 2px solid var(--workspace-focus);
   outline-offset: 2px;
 }
 .wallet-topup .wallet-amount-preset.active, .wallet-topup .wallet-method.active {
-  background: var(--surface-bg);
-  border-color: var(--text-main);
-  box-shadow: inset 0 0 0 1px var(--text-main);
+  background: var(--workspace-tint);
+  color: var(--workspace-ink);
+  border-color: var(--workspace-focus);
+  box-shadow: inset 0 0 0 1px var(--workspace-focus);
 }
 .wallet-topup .wallet-pay-summary {
   display: grid;
@@ -256,6 +278,8 @@
   gap: 6px 12px;
   padding: 14px 16px;
   border-radius: 14px;
+  background: var(--surface-2);
+  border: 1px solid color-mix(in srgb, var(--border-color) 85%, transparent);
   font-variant-numeric: tabular-nums;
 }
 .wallet-topup .wallet-pay-arrow { display: none; }
@@ -299,12 +323,20 @@
   border-radius: var(--r-lg, 12px);
   padding: 16px;
   background: var(--card-bg, var(--bg-color, #f7f8fa));
+  box-shadow: var(--shadow-sm);
   /* 卡片内的说明行很多，用 flex 纵向排布 + 12px 间距，价格块与购买按钮
      才不会被说明文字挤成一片（此前所有说明行零间距堆在按钮上方）。 */
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.plan-card.wallet-plan-card:hover {
+  border-color: color-mix(in srgb, var(--workspace-focus) 55%, var(--border-color));
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
 }
 
 /* 说明行：统一小号次要色 + 行首圆点，避免多段“政策说明”连成一段长文 */
@@ -344,7 +376,9 @@
 
 .wallet-plan-price {
   font-weight: 700;
-  color: var(--accent-color);
+  color: var(--workspace-ink);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
 }
 
 .wallet-plan-body {
@@ -354,6 +388,7 @@
   font-size: 12.5px;
   padding-block: 10px;
   border-block: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
+  font-variant-numeric: tabular-nums;
 }
 
 .wallet-plan-meta {
@@ -411,6 +446,7 @@
   margin: 4px 0 0;
   font-size: 16px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
@@ -425,7 +461,12 @@
 .wallet-referral-url {
   flex: 1 1 18rem;
   min-width: 0;
-  padding: 8px 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
   overflow-wrap: anywhere;
   user-select: all;
 }
@@ -471,8 +512,9 @@
   padding: 14px 16px;
   margin-bottom: 16px;
   background: var(--card-bg);
-  border: 1px solid var(--border-color);
+  border: 1px solid color-mix(in srgb, var(--workspace-focus) 28%, var(--border-color));
   border-radius: 12px;
+  box-shadow: var(--shadow-sm);
 }
 
 .wallet-payment-return p { margin: 0 0 10px; }
@@ -504,8 +546,14 @@
 .wallet-auto-renew-confirm {
   display: grid; gap: 0.65rem; border: 1px solid var(--border-color);
   border-radius: 12px; padding: 0.85rem;
+  background: var(--surface-2);
 }
 #wallet-topup { scroll-margin-top: 4rem; }
+
+.wallet-pack-table,
+.wallet-ledger-table {
+  font-variant-numeric: tabular-nums;
+}
 
 .wallet-pack-table .wallet-unit-sub {
   display: block;
@@ -682,4 +730,15 @@
   .wallet-topup-form .form-input,
   .wallet-form-stack .form-input { min-height: 44px; font-size: 16px; }
   .wallet-workspace-nav a { padding: 0 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wallet-workspace-nav a,
+  .wallet-topup :is(.wallet-amount-preset, .wallet-method),
+  .plan-card.wallet-plan-card {
+    transition: none;
+  }
+  .plan-card.wallet-plan-card:hover {
+    transform: none;
+  }
 }

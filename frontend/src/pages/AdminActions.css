@@ -20,19 +20,21 @@
   color: var(--text-muted);
   font-size: 13px;
   padding: 10px 8px;
+  border-radius: var(--r-pill);
+  transition: color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .admin-actions summary:hover,
 .admin-actions summary:focus-visible,
 .admin-actions .admin-log-link {
-  color: var(--accent-color);
-  background: var(--accent-soft);
+  color: var(--workspace-ink);
+  background: var(--workspace-tint);
   border-radius: var(--r-pill);
 }
 
 .admin-actions a:focus-visible,
 .admin-actions summary:focus-visible {
-  outline: 2px solid var(--accent-color);
+  outline: 2px solid var(--workspace-focus);
   outline-offset: 2px;
 }
 
@@ -72,4 +74,10 @@
   }
 
   .admin-actions svg { flex-shrink: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-actions summary {
+    transition: none;
+  }
 }

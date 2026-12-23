@@ -62,8 +62,10 @@
 
 .md-body blockquote {
   margin: 16px 0;
-  padding: 0 0 0 14px;
-  border-left: 2px solid var(--border-color, rgba(0, 0, 0, 0.12));
+  padding: 4px 12px 4px 14px;
+  border-left: 2px solid var(--line-strong, var(--border-color));
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  background: color-mix(in srgb, var(--surface-2) 55%, transparent);
   color: var(--text-muted);
 }
 
@@ -75,10 +77,14 @@
 
 .md-body a {
   color: var(--accent-color, #2563eb);
-  text-decoration: none;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 0.15s ease;
 }
 .md-body a:hover,
-.md-body a:focus-visible { text-decoration: underline; }
+.md-body a:focus-visible { text-decoration-color: currentColor; }
+.md-body a:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; border-radius: 3px; }
 
 .md-body img { max-width: 100%; }
 
@@ -116,6 +122,7 @@
   max-width: 100%;
   font-size: 15px;
   line-height: 25px;
+  font-variant-numeric: tabular-nums;
 }
 .md-body th {
   padding: 10px 16px;

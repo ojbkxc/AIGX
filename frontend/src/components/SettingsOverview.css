@@ -47,6 +47,11 @@
   background: var(--btn-secondary-hover);
 }
 
+.config-overview-row:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
+}
+
 .config-overview-name {
   flex-shrink: 0;
   min-width: 132px;
@@ -92,5 +97,12 @@
   .config-overview-where {
     flex-basis: 100%;
     white-space: normal;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .config-overview-row,
+  .config-overview-go {
+    transition: none;
   }
 }

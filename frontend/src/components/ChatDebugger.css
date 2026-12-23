@@ -75,8 +75,13 @@
 }
 
 .chat-debugger-model-btn:hover {
-  border-color: var(--text-faint, #b0b0b0);
-  background: var(--hover-bg, rgba(0, 0, 0, 0.04));
+  border-color: var(--line-strong);
+  background: var(--hover-bg);
+}
+
+.chat-debugger-model-btn:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .chat-debugger-model-name {
@@ -96,7 +101,7 @@
   background: var(--card-bg);
   border: 1px solid var(--border-color);
   border-radius: 16px;
-  box-shadow: 0 16px 40px -12px rgba(0, 0, 0, 0.25), 0 4px 12px -6px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--shadow);
   overflow: hidden;
   animation: chat-debugger-pop 0.16s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -157,14 +162,20 @@
 
 .chat-debugger-picker-item:hover,
 .chat-debugger-picker-item.hover {
-  background: var(--hover-bg, rgba(0, 0, 0, 0.05));
+  background: var(--hover-bg);
+}
+
+.chat-debugger-picker-item:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
 }
 
 .chat-debugger-picker-count {
   flex-shrink: 0;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
-  background: var(--hover-bg, rgba(0, 0, 0, 0.05));
+  background: var(--hover-bg);
   padding: 1px 8px;
   border-radius: 9999px;
 }
@@ -610,14 +621,22 @@
   border: 1px solid var(--border-color);
   border-radius: 24px;
   padding: 8px 12px;
-  box-shadow: 0 12px 32px -14px rgba(0, 0, 0, 0.18), 0 2px 8px -4px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-sm), 0 8px 28px -14px rgba(0, 0, 0, 0.16);
   backdrop-filter: blur(8px);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
 .chat-debugger-input-shell:focus-within {
-  border-color: var(--text-faint, #b0b0b0);
-  box-shadow: 0 16px 40px -14px rgba(0, 0, 0, 0.18), 0 2px 8px -4px rgba(0, 0, 0, 0.18);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-md), 0 0 0 1px color-mix(in srgb, var(--line-strong) 45%, transparent);
+}
+
+:root[data-theme='dark'] .chat-debugger-input-shell {
+  box-shadow: 0 8px 28px -10px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+:root[data-theme='dark'] .chat-debugger-input-shell:focus-within {
+  box-shadow: 0 12px 36px -10px rgba(0, 0, 0, 0.55), 0 0 0 1px color-mix(in srgb, var(--line-strong) 55%, transparent);
 }
 
 .chat-debugger-input-shell textarea {
@@ -662,6 +681,7 @@
 
 .chat-debugger-context {
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   opacity: 0.8;
   white-space: nowrap;
@@ -782,15 +802,24 @@
   padding: 0;
   border: none;
   border-radius: 9999px;
-  background: var(--accent-color, #2f6fed);
-  color: var(--accent-contrast, #fff);
+  background: var(--accent-color);
+  color: var(--accent-contrast);
   cursor: pointer;
-  transition: background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
-  box-shadow: 0 2px 8px -2px rgba(47, 111, 237, 0.5);
+  transition: background-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+  box-shadow: var(--shadow-sm);
 }
 
 .chat-debugger-send-fab:hover:not(:disabled) {
-  transform: scale(1.06);
+  transform: scale(1.05);
+  opacity: 0.92;
+}
+
+.chat-debugger-send-fab:focus-visible,
+.chat-debugger-icon-btn:focus-visible,
+.chat-debugger-action-btn:focus-visible,
+.chat-debugger-copy-btn:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .chat-debugger-send-fab:disabled {
@@ -1006,26 +1035,7 @@
   height: 24px;
   padding: 0 4px;
   font-size: 11px;
-}
-
-.chat-debugger-slider input[type="checkbox"] {
-  width: 13px;
-  height: 13px;
-  cursor: pointer;
-  accent-color: var(--accent-color);
-  margin: 0;
-}
-
-.chat-debugger-slider input[type="range"]:disabled,
-.chat-debugger-slider input[type="number"]:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.chat-debugger-slider input[type="number"] {
-  height: 24px;
-  padding: 0 4px;
-  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ── B7: 消息元数据（时间 + 响应时长）── */
@@ -1065,8 +1075,8 @@
   margin-left: 6px;
   padding: 1px 6px;
   border-radius: 9999px;
-  background: rgba(245, 158, 11, 0.15);
-  color: var(--amber);
+  background: var(--warning-bg);
+  color: var(--warning-text);
   font-size: 10px;
   font-weight: 500;
   vertical-align: middle;
@@ -1178,5 +1188,37 @@
 
   .chat-debugger-msg-actions {
     opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-debugger-picker,
+  .chat-debugger-suggestion,
+  .chat-debugger-send-fab.recording,
+  .chat-debugger-spin,
+  .chat-debugger-phase-dots i,
+  .chat-debugger-more-menu {
+    animation: none;
+  }
+
+  .chat-debugger-suggestion {
+    opacity: 1;
+  }
+
+  .chat-debugger-model-btn,
+  .chat-debugger-picker-item,
+  .chat-debugger-copy-btn,
+  .chat-debugger-msg-actions,
+  .chat-debugger-action-btn,
+  .chat-debugger-input-shell,
+  .chat-debugger-icon-btn,
+  .chat-debugger-send-fab,
+  .chat-debugger-msg-meta {
+    transition: none;
+  }
+
+  .chat-debugger-send-fab:hover:not(:disabled),
+  .chat-debugger-copy-btn:hover {
+    transform: none;
   }
 }

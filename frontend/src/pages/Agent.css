@@ -140,6 +140,7 @@
 .agent-drawer-item-meta {
   font-size: 11px;
   color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .agent-drawer-item-del {
@@ -165,8 +166,8 @@
 }
 
 .agent-drawer-item-del:hover {
-  color: var(--danger-color, #ef4444);
-  background: rgba(239, 68, 68, 0.08);
+  color: var(--danger-text, var(--danger-color));
+  background: var(--danger-soft);
 }
 
 .agent-drawer-mask {
@@ -541,9 +542,9 @@
   align-self: center;
   margin: 0 16px 8px;
   padding: 8px 12px;
-  border: 1px solid rgba(239, 68, 68, 0.35);
-  background: rgba(239, 68, 68, 0.08);
-  color: var(--danger-color, #ef4444);
+  border: 1px solid color-mix(in srgb, var(--danger-color) 35%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger-text, var(--danger-color));
   border-radius: 12px;
   font-size: 13px;
 }
@@ -580,14 +581,22 @@
   border: 1px solid var(--border-color);
   border-radius: 24px;
   padding: 8px 12px;
-  box-shadow: 0 12px 32px -14px rgba(0, 0, 0, 0.18), 0 2px 8px -4px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-sm), 0 8px 28px -14px rgba(0, 0, 0, 0.16);
   backdrop-filter: blur(8px);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
 .agent-input-shell:focus-within {
-  border-color: var(--text-faint, #b0b0b0);
-  box-shadow: 0 16px 40px -14px rgba(0, 0, 0, 0.18), 0 2px 8px -4px rgba(0, 0, 0, 0.18);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-md), 0 0 0 1px color-mix(in srgb, var(--line-strong) 45%, transparent);
+}
+
+:root[data-theme='dark'] .agent-input-shell {
+  box-shadow: 0 8px 28px -10px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+:root[data-theme='dark'] .agent-input-shell:focus-within {
+  box-shadow: 0 12px 36px -10px rgba(0, 0, 0, 0.55), 0 0 0 1px color-mix(in srgb, var(--line-strong) 55%, transparent);
 }
 
 .agent-input {
@@ -651,20 +660,29 @@
 
 .agent-role-pill:hover:not(:disabled) {
   color: var(--text-main);
-  border-color: var(--text-faint, #b0b0b0);
+  border-color: var(--line-strong);
+}
+
+.agent-role-pill:focus-visible,
+.agent-icon-btn:focus-visible,
+.agent-send-fab:focus-visible,
+.agent-workspace-nav button:focus-visible,
+.agent-ops-icon-btn:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .agent-role-pill.operator {
-  color: var(--warning-text, #d97706);
-  border-color: rgba(217, 119, 6, 0.45);
-  background: rgba(217, 119, 6, 0.08);
+  color: var(--warning-text);
+  border-color: var(--warning-border);
+  background: var(--warning-bg);
 }
 
 /* 思考强度已开启（低/中/高）：强调色描边，关闭态保持中性 */
 .agent-role-pill.effort-on {
   color: var(--text-main);
-  border-color: var(--accent-color, #2f6fed);
-  background: var(--hover-bg, rgba(0, 0, 0, 0.05));
+  border-color: var(--accent-color);
+  background: var(--hover-bg);
 }
 
 .agent-role-pill:disabled {
@@ -714,15 +732,16 @@
   padding: 0;
   border: none;
   border-radius: 9999px;
-  background: var(--accent-color, #2f6fed);
-  color: var(--accent-contrast, #fff);
+  background: var(--accent-color);
+  color: var(--accent-contrast);
   cursor: pointer;
-  transition: transform 0.15s ease, opacity 0.15s ease, background 0.15s ease;
-  box-shadow: 0 2px 8px -2px rgba(47, 111, 237, 0.5);
+  transition: transform 0.15s ease, opacity 0.15s ease, background-color 0.15s ease;
+  box-shadow: var(--shadow-sm);
 }
 
 .agent-send-fab:hover:not(:disabled) {
-  transform: scale(1.06);
+  transform: scale(1.05);
+  opacity: 0.92;
 }
 
 .agent-send-fab:disabled {
@@ -830,15 +849,15 @@
 }
 
 .agent-risk-badge.low {
-  color: var(--warning-text, #d97706);
-  border-color: rgba(217, 119, 6, 0.4);
-  background: rgba(217, 119, 6, 0.08);
+  color: var(--warning-text);
+  border-color: var(--warning-border);
+  background: var(--warning-bg);
 }
 
 .agent-risk-badge.high {
-  color: var(--danger-color, #ef4444);
-  border-color: rgba(239, 68, 68, 0.4);
-  background: rgba(239, 68, 68, 0.08);
+  color: var(--danger-text);
+  border-color: color-mix(in srgb, var(--danger-color) 40%, transparent);
+  background: var(--danger-soft);
 }
 
 /* 遮罩误触提示：点遮罩不自动拒绝，显式提醒选择 */
@@ -860,9 +879,9 @@
   padding: 3px 9px;
   border-radius: 9999px;
   font-size: 11.5px;
-  color: var(--warning-text, #d97706);
-  border: 1px solid rgba(217, 119, 6, 0.45);
-  background: rgba(217, 119, 6, 0.08);
+  color: var(--warning-text);
+  border: 1px solid var(--warning-border);
+  background: var(--warning-bg);
   max-width: 160px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1526,4 +1545,33 @@
 
 .agent-ops-replay-link {
   overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-drawer-mask,
+  .agent-phase-dots i,
+  .agent-spin,
+  .agent-approval-mask,
+  .agent-ops-icon-btn .is-spinning {
+    animation: none;
+  }
+
+  .agent-drawer,
+  .agent-drawer-new,
+  .agent-drawer-item-del,
+  .agent-empty-prompt,
+  .agent-input-shell,
+  .agent-role-pill,
+  .agent-icon-btn,
+  .agent-send-fab,
+  .agent-approval-deny,
+  .agent-approval-remember,
+  .agent-approval-once {
+    transition: none;
+  }
+
+  .agent-send-fab:hover:not(:disabled),
+  .agent-approval-once:hover {
+    transform: none;
+  }
 }

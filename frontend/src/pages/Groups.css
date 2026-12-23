@@ -22,31 +22,43 @@
 .default-tag {
   display: inline-block;
   margin-left: 8px;
-  padding: 4px 10px;
+  padding: 2px 10px;
+  border: 1px solid color-mix(in srgb, var(--info-color) 28%, transparent);
   border-radius: 9999px;
   font-size: 12px;
   font-weight: 500;
-  background: rgba(59, 130, 246, 0.15);
-  color: var(--cyan);
+  line-height: 1.4;
+  background: color-mix(in srgb, var(--info-color) 14%, transparent);
+  color: var(--info-text);
   vertical-align: middle;
 }
 
 /* 倍率徽章 — 高倍率(>1)用警告色，低倍率用成功色 */
 .ratio-badge {
   display: inline-block;
-  padding: 4px 10px;
+  padding: 2px 10px;
+  border: 1px solid transparent;
   border-radius: 9999px;
   font-size: 12px;
   font-weight: 500;
+  line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
 
 .ratio-badge[data-high="true"] {
-  background: rgba(245, 158, 11, 0.15);
-  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 15%, transparent);
+  border-color: color-mix(in srgb, var(--warning-color) 32%, transparent);
+  color: var(--warning-text);
 }
 
 .ratio-badge[data-high="false"] {
-  background: rgba(16, 185, 129, 0.15);
-  color: var(--success-color);
+  background: color-mix(in srgb, var(--success-color) 14%, transparent);
+  border-color: color-mix(in srgb, var(--success-color) 28%, transparent);
+  color: var(--success-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .groups-content {
+    animation: none;
+  }
 }

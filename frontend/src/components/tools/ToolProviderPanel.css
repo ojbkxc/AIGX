@@ -29,6 +29,12 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.tpp-row:hover {
+  border-color: color-mix(in srgb, var(--text-main) 20%, var(--border-color));
+  box-shadow: var(--shadow-sm);
 }
 
 .tpp-row.is-off {
@@ -61,12 +67,23 @@
 
 .tpp-row-meta code {
   font-size: 11px;
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono);
 }
 
 .tpp-row-meta a {
   color: var(--primary-color);
   text-decoration: none;
+}
+
+.tpp-row-meta a:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.tpp-row-meta a:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 
 .tpp-row-edit {
@@ -89,11 +106,11 @@
 }
 
 .tpp-test.is-ok {
-  color: var(--success-color, #2e9e5b);
+  color: var(--success-text);
 }
 
 .tpp-test.is-fail {
-  color: var(--danger-color);
+  color: var(--danger-text);
 }
 
 .tpp-selection {
@@ -137,6 +154,17 @@
   background: transparent;
   color: var(--text-main);
   cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.tpp-chip:hover:not(.is-on) {
+  background: var(--hover-bg);
+  border-color: color-mix(in srgb, var(--text-main) 22%, var(--border-color));
+}
+
+.tpp-chip:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .tpp-chip.is-on {
@@ -187,7 +215,12 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  background: var(--surface-bg, rgba(127, 127, 127, 0.04));
+  background: var(--card-bg);
+  transition: border-color 0.15s ease;
+}
+
+.tpp-key-row:hover {
+  border-color: color-mix(in srgb, var(--text-main) 20%, var(--border-color));
 }
 
 .tpp-key-row-head {
@@ -199,7 +232,7 @@
 }
 
 .tpp-key-hint {
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
   word-break: break-all;
   color: var(--text-main);
@@ -217,7 +250,7 @@
 }
 
 .tpp-key-status.is-warn {
-  color: var(--warning-color, #c98a00);
+  color: var(--warning-text);
 }
 
 .tpp-key-recovery {
@@ -242,7 +275,7 @@
 
 /* 不可用原因独占一行（长文本不挤进 meta 行，读起来仍靠这一档灰字） */
 .tpp-key-help.is-warn {
-  color: var(--danger-color);
+  color: var(--danger-text);
 }
 
 .tpp-key-draft {
@@ -252,6 +285,7 @@
   border: 1px solid var(--border-color);
   border-radius: 8px;
   padding: 9px 10px;
+  background: var(--card-bg);
 }
 
 .tpp-key-draft-head {
@@ -283,4 +317,16 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tpp-spin {
+    animation: none;
+  }
+
+  .tpp-row,
+  .tpp-chip,
+  .tpp-key-row {
+    transition: none;
+  }
 }

@@ -15,6 +15,11 @@
   background: var(--card-bg);
   border: 1px solid var(--border-color);
   border-radius: 12px;
+  transition: border-color 0.15s ease;
+}
+
+.prompts-stat:hover {
+  border-color: var(--line-strong);
 }
 
 .prompts-stat-icon {
@@ -35,6 +40,7 @@
   font-weight: 700;
   line-height: 1.2;
   color: var(--text-main);
+  font-variant-numeric: tabular-nums;
 }
 
 .prompts-stat-label {
@@ -74,6 +80,7 @@
   font-size: 12px;
   color: var(--text-muted);
   margin-left: auto;
+  font-variant-numeric: tabular-nums;
 }
 
 .prompts-grid {
@@ -94,8 +101,8 @@
 }
 
 .prompt-card:hover {
-  border-color: var(--primary-hover);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-sm);
 }
 
 .prompt-card-head {
@@ -135,16 +142,22 @@
   padding: 2px 8px;
   font-size: 11px;
   border-radius: 9999px;
-  background: rgba(130, 130, 130, 0.12);
+  background: var(--chip-bg);
   color: var(--text-muted);
-  border: none;
+  border: 1px solid transparent;
   cursor: pointer;
-  transition: background 120ms ease-out, color 120ms ease-out;
+  transition: background-color 120ms ease-out, color 120ms ease-out, border-color 120ms ease-out;
 }
 
 .prompt-tag:hover {
-  background: rgba(59, 130, 246, 0.15);
-  color: var(--cyan);
+  background: color-mix(in srgb, var(--accent-color) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent-color) 28%, transparent);
+  color: var(--text-main);
+}
+
+.prompt-tag:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .prompt-card-actions {
@@ -244,6 +257,14 @@
 .prompts-source-info small {
   font-size: 11px;
   color: var(--text-muted);
-  opacity: 0.7;
-  font-family: monospace;
+  opacity: 0.78;
+  font-family: var(--font-mono);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prompts-stat,
+  .prompt-card,
+  .prompt-tag {
+    transition: none;
+  }
 }

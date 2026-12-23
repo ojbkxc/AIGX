@@ -28,14 +28,21 @@
   background: var(--card-bg);
   color: var(--text-2);
   font-size: 12.5px;
+  font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
 }
-.profile-quicknav a:hover,
+.profile-quicknav a:hover {
+  color: var(--workspace-ink, var(--text-main));
+  background: var(--workspace-tint, var(--hover-bg));
+  border-color: color-mix(in srgb, var(--workspace-focus, var(--accent-color)) 40%, var(--border-color));
+}
 .profile-quicknav a:focus-visible {
-  color: var(--text-main);
-  border-color: var(--accent-color);
-  outline: none;
+  color: var(--workspace-ink, var(--text-main));
+  border-color: var(--workspace-focus, var(--accent-color));
+  outline: 2px solid var(--workspace-focus, var(--accent-color));
+  outline-offset: 2px;
 }
 #profile-account,
 #profile-wallet,
@@ -75,9 +82,12 @@
   place-items: center;
   flex: 0 0 50px;
   height: 50px;
+  border: 1px solid color-mix(in srgb, var(--border-color) 85%, transparent);
   border-radius: 16px;
   background: var(--bg-subtle);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
   color: var(--text-main);
+  font-weight: 650;
 }
 .profile-identity-text {
   flex: 1 1 190px;
@@ -100,6 +110,7 @@
 .profile-badge,
 .profile-notice {
   background: var(--bg-subtle);
+  border: 1px solid color-mix(in srgb, var(--border-color) 75%, transparent);
   color: var(--text-main);
   border-radius: 8px;
   padding: 3px 8px;
@@ -107,9 +118,11 @@
 .profile-badge {
   font-size: .75rem;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .profile-notice {
   padding: 10px 14px;
+  line-height: 1.5;
 }
 .profile-name-form {
   display: grid;
@@ -135,11 +148,17 @@
   display: inline-flex;
   align-items: center;
   min-height: 32px;
+  border-radius: 4px;
   color: var(--text-2);
   font-size: 12.5px;
   cursor: pointer;
+  transition: color 150ms ease;
 }
 .profile-identity-edit > summary:hover { color: var(--text-main); }
+.profile-identity-edit > summary:focus-visible {
+  outline: 2px solid var(--workspace-focus, var(--accent-color));
+  outline-offset: 2px;
+}
 .profile-identity-edit[open] > summary { color: var(--text-main); margin-bottom: 8px; }
 .profile-identity-edit .profile-name-form {
   flex: 1 1 auto;
@@ -173,6 +192,7 @@
 }
 .profile-wallet-metrics .profile-wallet-primary dd {
   font-size: 1.55rem;
+  letter-spacing: -0.025em;
 }
 .profile-security > h2 {
   margin: 22px 0 10px;
@@ -198,7 +218,7 @@
   flex-wrap: wrap;
   gap: 8px 12px;
   padding: 10px 0;
-  border-top: 1px solid var(--border-color);
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 80%, transparent);
 }
 .profile-provider strong {
   display: block;
@@ -232,6 +252,7 @@
   background: white;
   border: 1px solid var(--border-color);
   border-radius: 12px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 6%);
 }
 .profile-qr svg { max-width: 100%; height: auto; }
 .profile-wallet-metrics > div, .profile-provider > div, .profile-home .error-message {
@@ -279,4 +300,11 @@
   gap: 0.4rem 0.65rem;
   margin: 0.3rem 0;
   font-size: 0.82rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .profile-quicknav a,
+  .profile-identity-edit > summary {
+    transition: none;
+  }
 }

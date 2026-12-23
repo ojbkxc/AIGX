@@ -4,7 +4,8 @@
   position: fixed;
   inset: 0;
   z-index: 1300;
-  background: rgba(0, 0, 0, 0.45);
+  background: var(--modal-overlay-bg);
+  backdrop-filter: blur(2px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -17,10 +18,10 @@
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border-color);
-  border-radius: 12px;
+  border-radius: var(--r-lg);
   background: var(--card-bg, var(--bg-color));
   overflow: hidden;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--shadow);
 }
 
 .tid-head {
@@ -81,14 +82,17 @@
 
 .tid-count {
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
 .tid-alert {
   padding: 7px 10px;
-  border: 1px solid var(--warning-color, #b8860b);
+  border: 1px solid color-mix(in srgb, var(--warning-color) 42%, var(--border-color));
+  border-left: 3px solid var(--warning-color);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--warning-color, #b8860b) 12%, transparent);
+  background: color-mix(in srgb, var(--warning-color) 9%, var(--surface-3));
+  color: var(--text-main);
   font-size: 11.5px;
   line-height: 1.6;
 }
@@ -105,10 +109,11 @@
   max-height: 220px;
   overflow: auto;
   padding: 10px 12px;
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--code-border);
   border-radius: 8px;
-  background: var(--surface-bg, rgba(127, 127, 127, 0.08));
-  font-family: ui-monospace, monospace;
+  background: var(--code-bg);
+  color: var(--code-fg);
+  font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1.55;
   white-space: pre;
@@ -140,6 +145,17 @@
   border-radius: 8px;
   background: transparent;
   cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.tid-target:hover:not(.is-disabled) {
+  border-color: color-mix(in srgb, var(--text-main) 22%, var(--border-color));
+  background: var(--hover-bg);
+}
+
+.tid-target:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .tid-target.is-on {
@@ -167,7 +183,7 @@
 
 .tid-target-path {
   font-size: 10.5px;
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono);
   color: var(--text-muted);
   word-break: break-all;
 }
@@ -201,14 +217,14 @@
 }
 
 .tid-outcome code {
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--text-muted);
   word-break: break-all;
 }
 
 .tid-outcome.is-fail .tid-err {
-  color: var(--danger-color);
+  color: var(--danger-text);
 }
 
 .tid-foot {
@@ -225,4 +241,20 @@
 
 @keyframes tid-spin {
   to { transform: rotate(360deg); }
+}
+
+@media (max-width: 640px) {
+  .tid-overlay {
+    padding: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tid-spin {
+    animation: none;
+  }
+
+  .tid-target {
+    transition: none;
+  }
 }

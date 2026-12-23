@@ -10,7 +10,8 @@
 }
 
 .customer-home .customer-wallet {
-  background: linear-gradient(135deg, color-mix(in srgb, var(--text-main) 5%, transparent), transparent 75%), var(--card-bg);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent-color) 4.5%, transparent), transparent 72%), var(--card-bg);
+  box-shadow: var(--shadow-sm);
 }
 
 .customer-wallet .customer-home-actions {
@@ -23,12 +24,19 @@
   padding: 8px 10px;
   border: 1px solid var(--border-color);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--text-main) 4%, transparent);
+  background: color-mix(in srgb, var(--text-main) 3.5%, transparent);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.customer-home .customer-api-address:hover {
+  border-color: color-mix(in srgb, var(--text-main) 22%, var(--border-color));
 }
 
 .customer-home .customer-api-address code {
   flex: 1 1 14em;
   min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
 }
 
 .customer-home .customer-usage-summary > div + div {
@@ -43,12 +51,6 @@
 /* 窄屏（手机）用量摘要：三列指标改成「标签左 / 数值右」的行式列表，
    中间不再有竖分隔线 —— 竖线在单列堆叠下只会切出一条多余的边。 */
 @container (max-width: 480px) {
-  .customer-home .customer-usage-summary > div + div {
-    padding-inline-start: 0;
-    border-inline-start: 0;
-    border-block-start: 1px solid var(--border-color);
-    padding-block-start: 6px;
-  }
   .customer-home .customer-api-address button { width: 100%; min-height: 42px; }
   .customer-home .customer-usage-summary { grid-template-columns: minmax(0, 1fr); }
   .customer-home .customer-usage-summary > div {
@@ -71,4 +73,10 @@
 @container (max-width: 660px) {
   .customer-home .customer-home-card { gap: 8px; }
   .customer-home .customer-home-card h2 { font-size: 15px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .customer-home .customer-api-address {
+    transition: none;
+  }
 }

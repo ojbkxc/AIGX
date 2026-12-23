@@ -25,11 +25,17 @@
   gap: 3px;
   color: var(--text-main);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .us-icon-btn:hover:not(:disabled) {
   color: var(--text-main);
   background: var(--hover-bg, rgba(0, 0, 0, 0.06));
+}
+
+.us-icon-btn:focus-visible {
+  outline: 2px solid var(--workspace-focus);
+  outline-offset: -2px;
 }
 
 .us-icon-btn:disabled {
@@ -38,8 +44,8 @@
 }
 
 .us-icon-btn.us-danger-hover:hover {
-  color: var(--danger-color, #ef4444);
-  background: var(--danger-soft, rgba(239, 68, 68, 0.1));
+  color: var(--danger-text);
+  background: color-mix(in srgb, var(--danger-color) 13%, transparent);
 }
 
 .us-row-menu {
@@ -49,10 +55,10 @@
 .us-row-menu-panel {
   min-width: 160px;
   padding: 4px;
-  border: 1px solid var(--border-color);
+  border: 1px solid color-mix(in srgb, var(--border-color) 85%, var(--line-strong));
   border-radius: 10px;
   background: var(--card-bg);
-  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.2), 0 4px 12px -4px rgba(0, 0, 0, 0.1);
+  box-shadow: var(--shadow-md);
   animation: fadeIn 0.12s ease;
 }
 
@@ -89,21 +95,26 @@
   background: var(--hover-bg, rgba(0, 0, 0, 0.05));
 }
 
+.us-row-menu-panel :is(button, a):focus-visible {
+  outline: 2px solid var(--workspace-focus);
+  outline-offset: -2px;
+}
+
 .us-row-menu-panel :is(button, a) svg {
   color: var(--text-muted);
   flex-shrink: 0;
 }
 
 .us-row-menu-panel .us-row-menu-danger {
-  color: var(--danger-color, #ef4444);
+  color: var(--danger-text);
 }
 
 .us-row-menu-panel .us-row-menu-danger:hover {
-  background: var(--danger-soft, rgba(239, 68, 68, 0.1));
+  background: color-mix(in srgb, var(--danger-color) 13%, transparent);
 }
 
 .us-row-menu-panel .us-row-menu-danger svg {
-  color: var(--danger-color, #ef4444);
+  color: var(--danger-text);
 }
 
 .us-row-menu-sep {
@@ -120,7 +131,11 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
   gap: 0.5rem 0.75rem;
-  padding: 0.7rem 0;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid color-mix(in srgb, var(--border-color) 80%, transparent);
+  font-variant-numeric: tabular-nums;
 }
 
 .us-quota-preview dt {
@@ -174,7 +189,7 @@
   cursor: pointer;
 }
 .us-search button:hover { background: var(--hover-bg); }
-.us-search button:focus-visible { outline: 2px solid var(--accent-color); }
+.us-search button:focus-visible { outline: 2px solid var(--workspace-focus); outline-offset: -2px; }
 
 @media (max-width: 767px) {
   .us-toolbar { width: 100%; }
@@ -190,4 +205,12 @@
 @media (max-width: 767px) {
   .us-current-account > div > div:first-child { flex-basis: 100%; }
   .us-toolbar .us-scope { flex: 1 1 40%; max-width: 100%; min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .us-icon-btn,
+  .us-row-menu-panel {
+    transition: none;
+    animation: none;
+  }
 }

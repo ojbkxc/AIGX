@@ -60,6 +60,11 @@
   background: var(--btn-secondary-hover);
 }
 
+.settings-nav-item:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
+}
+
 .settings-nav-item.active {
   color: var(--accent-color);
   background: var(--accent-soft);
@@ -367,12 +372,13 @@
   background: var(--card-bg);
   border: 1px solid var(--border-color);
   border-radius: var(--r-md);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--shadow);
 }
 
 .settings-search-count {
   padding: 4px 8px 6px;
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
@@ -442,7 +448,7 @@
 @keyframes settings-search-flash {
   0% {
     box-shadow: 0 0 0 2px var(--accent-color);
-    background: rgba(47, 111, 237, 0.08);
+    background: color-mix(in srgb, var(--accent-color) 10%, transparent);
   }
   100% {
     box-shadow: 0 0 0 0 transparent;
@@ -481,11 +487,13 @@
   list-style: none;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 0.15s ease;
 }
 
 .settings-disclosure > summary::-webkit-details-marker { display: none; }
 .settings-disclosure > summary:hover { background: var(--btn-secondary-hover); }
-.settings-disclosure > summary:focus-visible { outline: 2px solid var(--accent-color); }
+.settings-disclosure > summary:focus-visible { outline: 2px solid var(--accent-color); outline-offset: -2px; }
+.settings-disclosure > summary svg { transition: transform 0.16s ease; }
 .settings-disclosure[open] > summary svg { transform: rotate(180deg); }
 
 .settings-disclosure-body {
@@ -502,5 +510,19 @@
   .settings-search-item-desc { font-size: 13px; }
   .settings-search-results {
     max-height: min(320px, 40dvh);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-search-flash {
+    animation: none;
+  }
+
+  .settings-nav-item,
+  .theme-option,
+  .settings-search-item,
+  .settings-disclosure > summary,
+  .settings-disclosure > summary svg {
+    transition: none;
   }
 }

@@ -2,6 +2,11 @@
 
 .epay-note {
   margin-bottom: 16px;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid color-mix(in srgb, var(--border-color) 85%, transparent);
+  color: var(--text-2);
   font-size: 12.5px;
   line-height: 1.7;
 }
@@ -36,15 +41,30 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-height: 40px;
   padding: 8px 14px;
   border-radius: 10px;
   cursor: pointer;
+  background: var(--card-bg);
   border: 1px solid var(--border-color);
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), box-shadow var(--transition-fast), color var(--transition-fast);
+}
+
+.epay-method:hover:not(.is-on) {
+  border-color: color-mix(in srgb, var(--workspace-focus) 45%, var(--border-color));
+  background: color-mix(in srgb, var(--workspace-tint) 35%, var(--card-bg));
+}
+
+.epay-method:focus-within {
+  outline: 2px solid var(--workspace-focus);
+  outline-offset: 2px;
 }
 
 .epay-method.is-on {
-  border-color: var(--accent-color);
-  background: rgba(99, 102, 241, 0.12);
+  border-color: var(--workspace-focus);
+  background: var(--workspace-tint);
+  color: var(--workspace-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--workspace-focus) 35%, transparent);
 }
 
 .epay-two-col {
@@ -67,6 +87,7 @@
 
 .epay-tier-input {
   flex: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .epay-tier-arrow {
@@ -86,4 +107,22 @@
 
 .epay-retry {
   margin-top: 12px;
+}
+
+@media (max-width: 767px) {
+  .epay-two-col {
+    grid-template-columns: 1fr;
+  }
+  .epay-method {
+    min-height: 44px;
+  }
+  .epay-tier-row {
+    flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .epay-method {
+    transition: none;
+  }
 }

@@ -63,7 +63,8 @@
   margin-bottom: 12px;
   line-height: 1.6;
   padding: 8px 12px;
-  background: var(--card-bg);
+  background: var(--surface-subtle, var(--surface-2));
+  border: 1px solid var(--border-color);
   border-radius: 8px;
   border-left: 3px solid var(--warning-color);
 }
@@ -113,12 +114,13 @@
   padding: 14px;
   border: 1px solid var(--border-color);
   border-radius: 12px;
-  background: var(--bg-color);
-  transition: border-color 0.2s ease, opacity 0.2s ease;
+  background: var(--card-bg);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
 }
 
 .alert-rule-card:hover {
-  border-color: var(--accent-color);
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-sm);
 }
 
 .alert-rule-card.is-off {
@@ -189,8 +191,13 @@
   width: 34px;
   height: 18px;
   border-radius: 9999px;
-  background: var(--border-color);
-  transition: background 0.2s ease;
+  background: var(--control-border, var(--border-color));
+  transition: background-color 0.2s ease;
+}
+
+.alert-rule-switch input:focus-visible + .alert-rule-switch-track {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .alert-rule-switch-track::after {
@@ -201,8 +208,9 @@
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: white;
-  transition: transform 0.2s ease;
+  background: var(--card-bg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.2s ease, background-color 0.2s ease;
 }
 
 .alert-rule-switch input:checked + .alert-rule-switch-track {
@@ -211,4 +219,17 @@
 
 .alert-rule-switch input:checked + .alert-rule-switch-track::after {
   transform: translateX(16px);
+  background: var(--accent-contrast);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notify-content {
+    animation: none;
+  }
+
+  .alert-rule-card,
+  .alert-rule-switch-track,
+  .alert-rule-switch-track::after {
+    transition: none;
+  }
 }

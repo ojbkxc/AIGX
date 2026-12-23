@@ -19,6 +19,8 @@
 .ratio-panel-table {
   max-height: 360px;
   overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: var(--r-md);
 }
 
 .ratio-panel-err {
@@ -40,11 +42,18 @@
 }
 
 .ratio-textarea {
-  font-family: 'JetBrainsMono', 'SF Mono', 'Consolas', monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   resize: vertical;
   min-height: 180px;
   line-height: 1.5;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.ratio-textarea:focus {
+  outline: none;
+  border-color: var(--workspace-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--workspace-focus) 17%, transparent);
 }
 
 /* ── 分区（每张表一个 card 视觉单元，尺寸对齐 ModelManage 筛选行） ── */
@@ -88,6 +97,13 @@
   padding-left: 28px;
   height: 30px;
   font-size: 12px;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.ratio-search .form-input:focus {
+  outline: none;
+  border-color: var(--workspace-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--workspace-focus) 17%, transparent);
 }
 
 /* 分段控件（对齐 ModelManage .mm-seg） */
@@ -116,11 +132,16 @@
   color: var(--text-main);
 }
 
+.ratio-seg-btn:focus-visible {
+  outline: 2px solid var(--workspace-focus);
+  outline-offset: -2px;
+}
+
 .ratio-seg-btn.active {
   background: var(--card-bg);
-  color: var(--text-main);
+  color: var(--workspace-ink);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--workspace-focus) 38%, transparent), var(--shadow-sm);
 }
 
 .ratio-count {
@@ -147,6 +168,9 @@
   padding: 8px 10px;
   border-bottom: 1px solid var(--border-color);
   white-space: nowrap;
+  position: sticky;
+  top: 0;
+  z-index: 1;
 }
 
 .ratio-table td {
@@ -163,6 +187,14 @@
 .ratio-value-input {
   height: 30px;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.ratio-value-input:focus {
+  outline: none;
+  border-color: var(--workspace-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--workspace-focus) 17%, transparent);
 }
 
 /* 只读上下文列（计费类型 / 单价） */
@@ -190,5 +222,26 @@
 @media (max-width: 900px) {
   .ratio-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 767px) {
+  .ratio-seg-btn {
+    min-height: 44px;
+    padding-inline: 10px;
+  }
+  .ratio-search .form-input,
+  .ratio-value-input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ratio-textarea,
+  .ratio-search .form-input,
+  .ratio-seg-btn,
+  .ratio-value-input {
+    transition: none;
   }
 }

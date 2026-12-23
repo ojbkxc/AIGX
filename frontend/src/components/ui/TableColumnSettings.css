@@ -18,10 +18,21 @@
   width: min(360px, calc(100vw - 24px));
   display: flex;
   flex-direction: column;
-  background: var(--card-bg);
-  border: 1px solid var(--border-color);
+  background: color-mix(in srgb, var(--card-bg) 96%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border: 1px solid color-mix(in srgb, var(--border-color) 90%, transparent);
   border-radius: var(--r-md);
-  box-shadow: var(--shadow-md, 0 8px 28px rgba(0, 0, 0, 0.14));
+  box-shadow:
+    0 14px 36px rgb(0 0 0 / 16%),
+    0 2px 8px rgb(0 0 0 / 6%);
+}
+
+[data-theme="dark"] .tbl-colset {
+  box-shadow:
+    0 18px 44px rgb(0 0 0 / 48%),
+    0 2px 10px rgb(0 0 0 / 26%),
+    inset 0 1px 0 rgb(255 255 255 / 5%);
 }
 
 .tbl-colset-backdrop {
@@ -45,6 +56,7 @@
     box-shadow: var(--shadow-md, var(--shadow));
     z-index: 950;
     padding-bottom: env(safe-area-inset-bottom);
+    animation: tbl-colset-sheet-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .tbl-colset-grid {
@@ -102,7 +114,7 @@
 
 .tbl-colset-head {
   padding: 9px 12px 7px;
-  border-bottom: 1px solid var(--border-color);
+  border-bottom: 1px solid color-mix(in srgb, var(--border-color) 80%, transparent);
   font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -127,7 +139,8 @@
 
 .tbl-colset-row {
   padding: 5px 0;
-  border-radius: 4px;
+  border-radius: 6px;
+  transition: background-color 140ms ease;
 }
 
 .tbl-colset-row:hover {
@@ -147,6 +160,7 @@
   opacity: 0.5;
   cursor: grab;
   touch-action: none;
+  transition: opacity 140ms ease, color 140ms ease;
 }
 
 .tbl-colset-grip:hover {
@@ -155,7 +169,7 @@
 
 .tbl-colset-grip:focus-visible {
   opacity: 1;
-  outline: 2px solid var(--primary-color, #6366f1);
+  outline: 2px solid var(--workspace-focus, var(--primary-color, #6366f1));
   outline-offset: 1px;
   border-radius: 3px;
 }
@@ -209,6 +223,7 @@
   color: var(--text-muted);
   cursor: pointer;
   border-radius: 4px;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
 .tbl-colset-align button:first-child {
@@ -230,8 +245,9 @@
 }
 
 .tbl-colset-align button.active {
-  background: var(--btn-secondary-bg, var(--hover-bg));
-  color: var(--text-main);
+  background: var(--workspace-tint, var(--btn-secondary-bg, var(--hover-bg)));
+  color: var(--workspace-ink, var(--text-main));
+  border-color: color-mix(in srgb, var(--workspace-focus, var(--border-color)) 38%, var(--border-color));
   font-weight: 600;
 }
 
@@ -239,7 +255,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  border-top: 1px solid var(--border-color);
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 80%, transparent);
   padding: 6px 12px 8px;
 }
 
@@ -257,11 +273,13 @@
   padding: 4px 10px;
   cursor: pointer;
   border-radius: 7px;
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
 }
 
 .tbl-colset-reset:hover {
-  color: var(--accent-color);
-  border-color: var(--accent-color);
+  color: var(--workspace-ink, var(--accent-color));
+  border-color: color-mix(in srgb, var(--workspace-focus, var(--accent-color)) 50%, var(--border-color));
+  background: color-mix(in srgb, var(--workspace-tint) 50%, transparent);
 }
 
 @keyframes tbl-colset-sheet-in {
@@ -286,12 +304,13 @@ body.tbl-colset-dragging {
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
 }
 
-.tbl-colset-close:hover { background: var(--hover-bg); }
+.tbl-colset-close:hover { background: var(--hover-bg); color: var(--text-main); }
 
 .tbl-colset :is(button, input):focus-visible {
-  outline: 2px solid var(--accent-color);
+  outline: 2px solid var(--workspace-focus, var(--accent-color));
   outline-offset: 1px;
 }
 
@@ -313,4 +332,18 @@ body.tbl-colset-dragging {
   .tbl-colset-reset { min-height: 44px; }
   .tbl-colset-close { width: 44px; height: 44px; }
   .tbl-colset-reset { max-width: 42%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tbl-colset {
+    animation: none;
+  }
+
+  .tbl-colset-row,
+  .tbl-colset-grip,
+  .tbl-colset-align button,
+  .tbl-colset-reset,
+  .tbl-colset-close {
+    transition: none;
+  }
 }

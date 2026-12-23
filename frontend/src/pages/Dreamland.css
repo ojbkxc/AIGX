@@ -36,6 +36,7 @@
   padding: 12px;
   border: 1px solid var(--border-color);
   border-radius: 12px;
+  background: var(--card-bg);
 }
 
 .dreamland-search {
@@ -79,6 +80,18 @@
 .dreamland-tag:hover {
   color: var(--text-main);
   border-color: var(--accent-color);
+}
+
+.dreamland-tag:focus-visible,
+.dreamland-fav-toggle:focus-visible,
+.dreamland-icon-btn:focus-visible,
+.dreamland-lore-summary:focus-visible,
+.dreamland-lore-remove:focus-visible,
+.dreamland-greeting-option:focus-visible,
+.dreamland-history-list a:focus-visible,
+.dreamland-extra-actions > summary:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .dreamland-tag.is-active {
@@ -383,11 +396,13 @@
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .dreamland-icon-btn:is(:hover, [aria-expanded="true"]) {
   color: var(--text-main);
   background: var(--hover-bg);
+  border-color: var(--line-strong);
 }
 
 .dreamland-card:has(.dreamland-card-menu) { z-index: 2; }
@@ -415,7 +430,7 @@
   white-space: normal;
 }
 
-.dreamland-card-menu .btn.is-danger { color: var(--danger-color); }
+.dreamland-card-menu .btn.is-danger { color: var(--danger-text, var(--danger-color)); }
 .dreamland-card-menu .btn.is-danger:hover { background: var(--danger-soft); }
 
 /* A plain list makes returning to a conversation as direct as opening a card. */
@@ -509,6 +524,7 @@
   margin-left: auto;
   font-size: 12px;
   font-weight: 400;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
@@ -561,8 +577,9 @@
 }
 
 .dreamland-lore-remove:hover {
-  color: var(--danger-color, #e5484d);
-  border-color: var(--danger-color, #e5484d);
+  color: var(--danger-text, #e5484d);
+  border-color: color-mix(in srgb, var(--danger-color) 45%, transparent);
+  background: var(--danger-soft);
 }
 
 .dreamland-lore-flags {
@@ -904,6 +921,12 @@
   color: #f5b301;
   background: rgb(13 18 33 / 92%);
   transform: scale(1.08);
+}
+
+.dreamland-star:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgb(17 24 39 / 85%);
 }
 
 .dreamland-star.is-on {

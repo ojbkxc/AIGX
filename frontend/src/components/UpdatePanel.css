@@ -43,7 +43,8 @@
   font-size: 16px;
   font-weight: 650;
   color: var(--text-main);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .update-hero .btn {
@@ -69,21 +70,21 @@
 }
 
 .update-banner.ok {
-  border-color: rgba(16, 185, 129, 0.35);
-  background: rgba(16, 185, 129, 0.08);
-  color: var(--success-text, #047857);
+  border-color: var(--success-border);
+  background: var(--success-bg);
+  color: var(--success-text);
 }
 
 .update-banner.warn {
-  border-color: rgba(245, 158, 11, 0.35);
-  background: rgba(245, 158, 11, 0.1);
-  color: var(--warning-text, #b45309);
+  border-color: var(--warning-border);
+  background: var(--warning-bg);
+  color: var(--warning-text);
 }
 
 .update-banner.error {
-  border-color: rgba(239, 68, 68, 0.35);
-  background: rgba(239, 68, 68, 0.08);
-  color: var(--danger-text, #b91c1c);
+  border-color: color-mix(in srgb, var(--danger-color) 38%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger-text);
 }
 
 .update-notes {
@@ -122,20 +123,21 @@
   justify-content: space-between;
   gap: 12px;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
 .update-progress-track {
   height: 8px;
   border-radius: 9999px;
-  background: var(--hover-bg, rgba(0, 0, 0, 0.08));
+  background: var(--surface-2);
   overflow: hidden;
 }
 
 .update-progress-fill {
   height: 100%;
   border-radius: 9999px;
-  background: var(--accent-color, #2f6fed);
+  background: var(--accent-color);
   transition: width 0.2s ease;
 }
 
@@ -151,12 +153,19 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--accent-color, #2f6fed);
+  color: var(--accent-color);
   text-decoration: none;
+  border-radius: var(--r-xs);
 }
 
 .update-meta a:hover {
   text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.update-meta a:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .update-actions {
@@ -199,14 +208,25 @@
 
 /* 信息态（重启进行中等中性提示） */
 .update-banner.info {
-  background: rgba(59, 130, 246, 0.1);
-  border-color: rgba(59, 130, 246, 0.3);
-  color: #1d4ed8;
+  background: var(--info-bg);
+  border-color: var(--info-border);
+  color: var(--info-text);
 }
 
 /* 检查更新冷却倒计时提示 */
 .update-cooldown {
   font-size: 12px;
-  color: var(--text-muted, #6b7280);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
   align-self: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update-spin {
+    animation: none;
+  }
+
+  .update-progress-fill {
+    transition: none;
+  }
 }

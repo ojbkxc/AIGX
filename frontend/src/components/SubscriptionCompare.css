@@ -6,10 +6,11 @@
 
 .sub-compare-body {
   margin-top: 10px;
-  padding: 12px 14px;
+  padding: 14px 16px;
   border: 1px solid var(--border-color);
-  border-radius: var(--r-md);
-  background: var(--surface-3);
+  border-radius: var(--r-lg);
+  background: var(--card-bg);
+  box-shadow: var(--shadow-sm);
 }
 
 .sub-compare-picker {
@@ -24,13 +25,25 @@
   align-items: center;
   gap: 6px;
   min-height: 32px;
+  padding: 4px 8px;
+  border-radius: var(--r-sm);
   font-size: 13px;
   color: var(--text-1);
   cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.sub-compare-option:hover {
+  background: var(--hover-bg);
+}
+
+.sub-compare-option:has(input:focus-visible) {
+  outline: 2px solid var(--workspace-focus);
+  outline-offset: 1px;
 }
 
 .sub-compare-option input {
-  accent-color: var(--accent-color);
+  accent-color: var(--workspace-focus);
 }
 
 .sub-compare-hint {
@@ -41,8 +54,16 @@
 
 .sub-compare-warn {
   margin: 0 0 8px;
+  padding: 8px 12px;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--warning-color) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warning-color) 28%, transparent);
   font-size: 13px;
   color: var(--warning-text);
+}
+
+.sub-compare-table {
+  font-variant-numeric: tabular-nums;
 }
 
 .sub-compare-table th,
@@ -58,5 +79,11 @@
 @media (max-width: 767px) {
   .sub-compare-option {
     min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sub-compare-option {
+    transition: none;
   }
 }

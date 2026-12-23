@@ -7,13 +7,13 @@
   padding: 20px;
   height: 100%;
   overflow-y: auto;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  box-shadow: var(--shadow-sm);
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .system-monitor-panel:hover {
-  border-color: var(--border-color);
-  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+  border-color: color-mix(in srgb, var(--text-main) 18%, var(--border-color));
+  box-shadow: var(--shadow-md);
 }
 
 /* 悬浮动画 */
@@ -54,7 +54,7 @@
 .skeleton-spinner {
   grid-column: span 3;
   height: 40px;
-  background: linear-gradient(90deg, rgba(115, 115, 115, 0.15) 25%, rgba(115, 115, 115, 0.25) 50%, rgba(115, 115, 115, 0.15) 75%);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--text-muted) 12%, transparent) 25%, color-mix(in srgb, var(--text-muted) 22%, transparent) 50%, color-mix(in srgb, var(--text-muted) 12%, transparent) 75%);
   background-size: 200% 100%;
   border-radius: 8px;
   animation: skeleton-loading 1.5s infinite;
@@ -71,7 +71,7 @@
 
 .skeleton-bar {
   height: 24px;
-  background: linear-gradient(90deg, rgba(115, 115, 115, 0.15) 25%, rgba(115, 115, 115, 0.25) 50%, rgba(115, 115, 115, 0.15) 75%);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--text-muted) 12%, transparent) 25%, color-mix(in srgb, var(--text-muted) 22%, transparent) 50%, color-mix(in srgb, var(--text-muted) 12%, transparent) 75%);
   border-radius: 8px;
 }
 
@@ -117,7 +117,7 @@
 }
 
 .refresh-button {
-  background: var(--bg-color);
+  background: var(--surface-2);
   border: 1px solid var(--border-color);
   border-radius: 8px;
   width: 36px;
@@ -126,13 +126,19 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 0.2s ease, color 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
   color: var(--text-muted);
 }
 
 .refresh-button:hover:not(:disabled) {
-  background: var(--hover-bg, rgba(0, 0, 0, 0.05));
+  background: var(--control-hover);
+  border-color: color-mix(in srgb, var(--text-main) 20%, var(--border-color));
   color: var(--text-main);
+}
+
+.refresh-button:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .refresh-button:disabled {
@@ -191,18 +197,19 @@
 
 /* 指标卡片 */
 .metric-card {
-  background: var(--bg-color);
+  background: var(--surface-2);
   border-radius: 12px;
   padding: 12px;
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  transition: background-color 0.2s ease, border-color 0.2s ease;
-  border: 1px solid transparent;
+  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  border: 1px solid var(--border-color);
 }
 
 .metric-card:hover {
-  border-color: var(--border-color);
+  border-color: color-mix(in srgb, var(--text-main) 22%, var(--border-color));
+  box-shadow: var(--shadow-sm);
 }
 
 .metric-icon {
@@ -227,11 +234,12 @@
   color: var(--text-main);
   font-size: 18px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   line-height: 1.2;
 }
 
 .metric-extra {
-  color: var(--warning-color);
+  color: var(--warning-text);
   font-size: 12px;
   margin-top: 4px;
 }
@@ -281,6 +289,7 @@
   color: var(--text-main);
   font-size: 12px;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
   width: 40px;
   text-align: right;
 }
@@ -293,7 +302,8 @@
 
 /* 性能指标部分 */
 .metric-section {
-  background: var(--bg-color);
+  background: var(--surface-2);
+  border: 1px solid var(--border-color);
   border-radius: 12px;
   padding: 16px;
 }
@@ -333,6 +343,11 @@
   background: var(--card-bg);
   border: 1px solid var(--border-color);
   border-radius: 8px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.metric-item:hover {
+  border-color: color-mix(in srgb, var(--text-main) 20%, var(--border-color));
 }
 
 .metric-with-trend {
@@ -362,6 +377,7 @@
   color: var(--text-main);
   font-size: 16px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .metric-details .metric-trend {
@@ -396,6 +412,7 @@
   color: var(--text-main);
   font-size: 12px;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .metric-info {
@@ -414,6 +431,7 @@
   color: var(--text-main);
   font-size: 12px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 节点卡片 */
@@ -424,15 +442,16 @@
 }
 
 .node-card {
-  background: var(--bg-color);
+  background: var(--surface-2);
   border: 1px solid var(--border-color);
   border-radius: 12px;
   padding: 12px;
-  transition: background-color 0.2s ease, border-color 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .node-card:hover {
-  border-color: var(--accent-color);
+  border-color: color-mix(in srgb, var(--accent-color) 40%, var(--border-color));
+  box-shadow: var(--shadow-sm);
 }
 
 .node-header {
@@ -488,7 +507,7 @@
   align-items: center;
   gap: 16px;
   padding: 16px;
-  background: var(--bg-color);
+  background: var(--surface-2);
   border: 1px solid var(--border-color);
   border-radius: 12px;
 }
@@ -500,8 +519,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--success-color);
-  color: white;
+  background: var(--success-bg);
+  color: var(--success-text);
+  border: 1px solid var(--success-border);
   flex-shrink: 0;
 }
 
@@ -524,16 +544,18 @@
 }
 
 .scaling-status-badge {
-  padding: 4px 10px;
+  padding: 3px 10px;
   border-radius: 9999px;
   font-size: 12px;
-  font-weight: 500;
-  background: var(--success-color);
-  color: white;
+  font-weight: 600;
+  background: var(--success-bg);
+  color: var(--success-text);
+  border: 1px solid var(--success-border);
 }
 
 .scaling-status-badge.primary {
-  background: var(--success-color);
+  background: var(--success-bg);
+  color: var(--success-text);
 }
 
 .scaling-stats {
@@ -554,11 +576,12 @@
 .scaling-stat .stat-value {
   color: var(--text-main);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .scaling-stat .stat-value.primary {
-  color: var(--success-color);
+  color: var(--success-text);
 }
 
 .scaling-bar-background {
@@ -646,4 +669,23 @@
 /* 消除高亮 */
 * {
   box-sizing: border-box;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-green,
+  .pulse-yellow,
+  .skeleton-spinner {
+    animation: none;
+  }
+
+  .system-monitor-panel,
+  .refresh-button,
+  .metric-card,
+  .metric-bar,
+  .metric-item,
+  .bar-vertical,
+  .node-card,
+  .scaling-bar-indicator {
+    transition: none;
+  }
 }

@@ -30,6 +30,7 @@
   border: 1px solid var(--border-color);
   border-radius: 10px;
   background: var(--card-bg);
+  box-shadow: var(--shadow-sm);
   padding: 12px;
   max-height: calc(100vh - 140px);
   display: flex;
@@ -85,11 +86,12 @@
   border: 1px solid var(--input-border);
   border-radius: 6px;
   outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .docs-api-search input:focus-visible {
   border-color: var(--accent-color);
-  box-shadow: 0 0 0 2px var(--hover-bg);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .docs-api-search-clear {
@@ -106,11 +108,17 @@
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .docs-api-search-clear:hover {
   background: var(--hover-bg);
   color: var(--text-main);
+}
+
+.docs-api-search-clear:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 1px;
 }
 
 /* 目录列表 */
@@ -159,14 +167,21 @@
   font-size: 12.5px;
   line-height: 1.4;
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .docs-api-nav-item:hover {
   background: var(--hover-bg);
 }
 
+.docs-api-nav-item:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
+}
+
 .docs-api-nav-item-active {
-  background: var(--hover-bg);
+  background: var(--accent-soft);
+  color: var(--text-main);
   font-weight: 600;
   box-shadow: inset 2px 0 0 var(--accent-color);
 }
@@ -192,6 +207,7 @@
   border: 1px solid var(--border-color);
   border-radius: 10px;
   background: var(--card-bg);
+  box-shadow: var(--shadow-sm);
   min-width: 0;
   max-height: calc(100vh - 140px);
   overflow-y: auto;
@@ -305,6 +321,14 @@
   white-space: nowrap;
 }
 
+.docs-api-table tbody tr {
+  transition: background-color 0.12s ease;
+}
+
+.docs-api-table tbody tr:hover {
+  background: var(--hover-bg);
+}
+
 .docs-api-table tbody tr:last-child td {
   border-bottom: none;
 }
@@ -327,10 +351,10 @@
   align-items: flex-start;
   margin: 12px 0;
   padding: 8px 10px;
-  border: 1px solid var(--warning-color);
-  border-left-width: 3px;
+  border: 1px solid color-mix(in srgb, var(--warning-color) 42%, var(--border-color));
+  border-left: 3px solid var(--warning-color);
   border-radius: 6px;
-  background: var(--section-item-bg);
+  background: color-mix(in srgb, var(--warning-color) 8%, var(--surface-3));
   font-size: 12.5px;
   line-height: 1.6;
 }
@@ -387,10 +411,17 @@
   font-size: 11.5px;
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .docs-api-copy:hover {
   background: var(--hover-bg);
+  border-color: color-mix(in srgb, var(--text-main) 22%, var(--border-color));
+}
+
+.docs-api-copy:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .docs-api-copy-icon {
@@ -484,10 +515,10 @@
 
 /* 搜索高亮 */
 .docs-api-mark {
-  background: var(--danger-soft);
+  background: color-mix(in srgb, var(--warning-color) 28%, transparent);
   color: inherit;
-  border-radius: 2px;
-  padding: 0 1px;
+  border-radius: 3px;
+  padding: 0 2px;
 }
 
 /* 上一章 / 下一章 */
@@ -522,10 +553,18 @@
   background: var(--card-bg);
   color: var(--text-main);
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .docs-api-pager-btn:hover {
   background: var(--hover-bg);
+  border-color: color-mix(in srgb, var(--text-main) 22%, var(--border-color));
+  box-shadow: var(--shadow-sm);
+}
+
+.docs-api-pager-btn:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .docs-api-pager-text {
@@ -558,4 +597,15 @@
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .docs-api-search input,
+  .docs-api-search-clear,
+  .docs-api-nav-item,
+  .docs-api-table tbody tr,
+  .docs-api-copy,
+  .docs-api-pager-btn {
+    transition: none;
+  }
 }

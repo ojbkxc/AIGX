@@ -24,7 +24,13 @@
 
 .getting-started-count {
   font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   color: var(--text-2);
+  padding: 2px 9px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--border-color);
 }
 
 .getting-started-list {
@@ -44,6 +50,12 @@
   border: 1px solid var(--border-color);
   border-radius: 10px;
   background: var(--surface-3);
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.getting-started-item:not(.is-done):hover {
+  border-color: color-mix(in srgb, var(--accent-color) 26%, var(--border-color));
+  box-shadow: var(--shadow-sm);
 }
 
 .getting-started-item.is-done {
@@ -91,7 +103,21 @@
   font-size: 13px;
   font-weight: 600;
   color: var(--accent-color);
+  text-decoration: none;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
   white-space: nowrap;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.getting-started-link:hover,
+.getting-started-link:focus-visible {
+  background: var(--accent-soft);
+}
+
+.getting-started-link:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .getting-started-note {
@@ -107,5 +133,12 @@
 
   .getting-started-link {
     margin-left: 26px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .getting-started-item,
+  .getting-started-link {
+    transition: none;
   }
 }

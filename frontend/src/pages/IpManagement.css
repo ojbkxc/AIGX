@@ -49,10 +49,15 @@
 .ipm-toggle-slider {
   position: absolute;
   inset: 0;
-  background: var(--card-bg);
-  border: 1px solid var(--border-color);
+  background: var(--surface-2, var(--card-bg));
+  border: 1px solid var(--control-border, var(--border-color));
   border-radius: 9999px;
-  transition: all 0.25s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.ipm-toggle input:focus-visible + .ipm-toggle-slider {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 .ipm-toggle-slider::before {
@@ -65,7 +70,7 @@
   transform: translateY(-50%);
   background: var(--text-muted);
   border-radius: 50%;
-  transition: all 0.25s ease;
+  transition: left 0.2s ease, background-color 0.2s ease;
 }
 
 .ipm-toggle input:checked + .ipm-toggle-slider {
@@ -97,7 +102,7 @@
   gap: 12px;
   align-items: end;
   padding: 12px;
-  background: var(--bg-color);
+  background: var(--surface-subtle, var(--surface-2));
   border: 1px solid var(--border-color);
   border-radius: 12px;
   margin-bottom: 16px;
@@ -112,4 +117,11 @@
 .ipm-add-action {
   display: flex;
   align-items: flex-end;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ipm-toggle-slider,
+  .ipm-toggle-slider::before {
+    transition: none;
+  }
 }

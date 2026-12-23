@@ -44,9 +44,15 @@
   font-weight: 500;
   border-radius: 9px;
   color: var(--text-2);
+  cursor: pointer;
+  transition: color 150ms ease, background-color 150ms ease;
 }
 
 .login-tool-btn:hover { color: var(--text-1); background: var(--surface-2); }
+.login-tool-btn:focus-visible {
+  outline: 2px solid var(--workspace-focus);
+  outline-offset: 2px;
+}
 
 .login-card {
   margin: 68px auto 48px;
@@ -62,7 +68,12 @@
   font-weight: 700;
 }
 .login-form .form-group { margin-bottom: 18px; }
-.login-form .form-input { height: 46px; border-radius: 10px; min-width: 0; }
+.login-form .form-input {
+  height: 46px;
+  border-radius: 10px;
+  min-width: 0;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
 .login-form .form-group label { margin-bottom: 8px; font-weight: 550; }
 .login-form .password-input-toggle { width: 40px; height: 40px; }
 .login-form .password-input-toggle svg { width: 17px; height: 17px; }
@@ -74,6 +85,7 @@
   font-weight: 600;
   border-radius: 10px;
   margin-top: 6px;
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
 }
 .login-register-row { margin-top: 24px; text-align: center; }
 .login-register-link { color: var(--accent-color); font-size: 14px; }
@@ -96,6 +108,8 @@
     right: 26px;
     top: 27px;
     background: color-mix(in srgb, var(--surface-3) 88%, transparent);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
     border-radius: 10px;
     gap: 0;
   }
@@ -226,6 +240,7 @@
   color: inherit;
   text-decoration: underline;
   text-underline-offset: 3px;
+  transition: color 150ms ease;
 }
 
 .access-footer .access-legal-retry {
@@ -259,4 +274,14 @@
   }
   .login-page--minimal .login-card { margin-block: 4px; }
   .login-page--minimal .login-brand { margin-bottom: 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-tool-btn,
+  .login-form .form-input,
+  .login-form .btn.login-submit,
+  .access-footer a,
+  .access-footer .access-legal-retry {
+    transition: none;
+  }
 }

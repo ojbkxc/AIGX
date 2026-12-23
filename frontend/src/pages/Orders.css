@@ -46,11 +46,16 @@
   color: var(--text-main);
 }
 
+.ord-seg-btn:focus-visible {
+  outline: 2px solid var(--workspace-focus);
+  outline-offset: -2px;
+}
+
 .ord-seg-btn.active {
   background: var(--card-bg);
-  color: var(--text-main);
+  color: var(--workspace-ink);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--workspace-focus) 38%, transparent), var(--shadow-sm);
 }
 
 /* 搜索框（h30 / 12px，对齐 .mm-search） */
@@ -75,6 +80,7 @@
   padding-left: 28px;
   height: 30px;
   font-size: 12px;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 /* 筛选行内小号下拉（h30 / 12px） */
@@ -84,6 +90,14 @@
   padding: 0 6px;
   max-width: 140px;
   flex-shrink: 0;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.ord-search .form-input:focus,
+.ord-mini-select:focus {
+  outline: none;
+  border-color: var(--workspace-focus);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--workspace-focus) 17%, transparent);
 }
 
 .ord-count {
@@ -101,16 +115,18 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--primary-color);
+  color: var(--workspace-ink);
   font-weight: 650;
   font-size: 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   vertical-align: middle;
   cursor: pointer;
+  transition: color var(--transition-fast);
 }
 
 .ord-no:hover {
@@ -118,7 +134,7 @@
 }
 
 .ord-no:focus-visible {
-  outline: 2px solid var(--primary-color);
+  outline: 2px solid var(--workspace-focus);
   outline-offset: 2px;
   border-radius: 4px;
 }
@@ -138,8 +154,14 @@
 }
 
 .ord-mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ord-table .ord-cell-amount,
+.ord-table .ord-cell-time {
+  font-variant-numeric: tabular-nums;
 }
 
 /* 骨架 / 空态留白 */
@@ -172,6 +194,7 @@
 .ord-detail-grid dd {
   margin: 0;
   color: var(--text-main);
+  font-variant-numeric: tabular-nums;
   word-break: break-all;
 }
 
@@ -191,7 +214,13 @@
   border: 1px solid var(--border-color);
   border-radius: 10px;
   background: var(--card-bg);
+  box-shadow: var(--shadow-sm);
   font-size: 12px;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.ord-overview-chip:hover {
+  border-color: color-mix(in srgb, var(--workspace-focus) 40%, var(--border-color));
 }
 
 .ord-overview-name {
@@ -245,7 +274,18 @@
   overflow-wrap: anywhere;
 }
 
-.ord-dialog-evidence summary { cursor: pointer; }
+.ord-dialog-evidence summary {
+  cursor: pointer;
+  border-radius: var(--r-xs);
+  transition: color var(--transition-fast);
+}
+.ord-dialog-evidence summary:hover {
+  color: var(--text-main);
+}
+.ord-dialog-evidence summary:focus-visible {
+  outline: 2px solid var(--workspace-focus);
+  outline-offset: 2px;
+}
 .ord-dialog-evidence > .ord-dialog-form { margin-top: 8px; }
 
 .ord-account {
@@ -361,4 +401,15 @@
     align-items: stretch;
   }
   .ord-dialog-actions .btn { width: 100%; min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ord-seg-btn,
+  .ord-search .form-input,
+  .ord-mini-select,
+  .ord-no,
+  .ord-overview-chip,
+  .ord-dialog-evidence summary {
+    transition: none;
+  }
 }

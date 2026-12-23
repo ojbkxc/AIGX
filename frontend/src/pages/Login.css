@@ -25,6 +25,11 @@
   color: var(--access-muted);
   text-decoration: underline;
   text-underline-offset: 3px;
+  transition: color 150ms ease;
+}
+
+.login-link-btn:hover {
+  color: var(--access-ink);
 }
 
 /* Turnstile 校验失败重试（红色、独立内边距） */
@@ -56,6 +61,7 @@
 .login-send-btn {
   white-space: nowrap;
   flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .login-password-group {
@@ -131,6 +137,7 @@
   border-radius: 999px;
   white-space: normal;
   color: var(--access-muted);
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
 }
 
 .login-page--minimal .login-tabs .ui-tab:is(:hover, .active) {
@@ -141,7 +148,9 @@
 .login-page--minimal .login-tabs .ui-tab.active {
   background: var(--access-bg);
   font-weight: 600;
-  box-shadow: 0 1px 4px rgb(0 0 0 / 12%);
+  box-shadow:
+    0 1px 4px rgb(0 0 0 / 12%),
+    0 0 0 1px color-mix(in srgb, var(--access-stroke) 45%, transparent);
 }
 
 .login-page--minimal .login-form .form-input {
@@ -152,6 +161,11 @@
   font-size: 16px;
   color: var(--access-ink);
   background: var(--access-bg);
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.login-page--minimal .login-form .form-input:hover:not(:focus):not(:disabled) {
+  border-color: color-mix(in srgb, var(--access-ink) 35%, var(--access-stroke));
 }
 
 .login-page--minimal .login-form .form-input::placeholder {
@@ -160,9 +174,8 @@
 
 .login-page--minimal .login-form .form-input:focus {
   border-color: var(--access-focus);
-  outline: 2px solid var(--access-focus);
-  outline-offset: -1px;
-  box-shadow: none;
+  outline: 2px solid transparent;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--access-focus) 20%, transparent);
 }
 
 .login-page--minimal .login-form .password-input {
@@ -247,10 +260,14 @@
   border-radius: 50%;
   color: var(--access-ink);
   background: var(--access-bg);
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
 }
 
 .login-page--minimal .btn.login-oauth-btn:hover:not(:disabled) {
   background: var(--access-soft);
+  border-color: color-mix(in srgb, var(--access-ink) 32%, var(--access-stroke));
+  transform: translateY(-1px);
+  box-shadow: 0 3px 8px rgb(0 0 0 / 8%);
 }
 
 .login-page--minimal .login-oauth-icon,
@@ -267,6 +284,11 @@
   padding: 4px;
   border: 1px solid var(--access-stroke);
   border-radius: 12px;
+  transition: border-color 150ms ease;
+}
+
+.login-last-account:hover {
+  border-color: color-mix(in srgb, var(--access-ink) 30%, var(--access-stroke));
 }
 
 .login-last-account button {
@@ -277,6 +299,7 @@
   color: var(--access-ink);
   background: transparent;
   cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
 }
 
 .login-last-account button:hover { background: var(--access-soft); }
@@ -322,8 +345,12 @@
   border-radius: 999px;
   text-decoration: none;
   cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
 }
-.login-picker-option:hover { background: var(--access-soft); }
+.login-picker-option:hover {
+  background: var(--access-soft);
+  border-color: color-mix(in srgb, var(--access-ink) 30%, var(--access-stroke));
+}
 .login-picker-back {
   display: inline-flex;
   align-items: center;
@@ -335,7 +362,9 @@
   text-decoration: underline;
   text-underline-offset: 3px;
   cursor: pointer;
+  transition: color 150ms ease;
 }
+.login-picker-back:hover { color: var(--access-ink); }
 
 /* Short desktop windows keep the full sign-in path in view without hiding
    controls. Extra content can still scroll at high zoom or smaller heights. */
@@ -361,4 +390,21 @@
   .login-page--compact .login-register-link,
   .login-page--compact .access-footer a,
   .login-page--compact .access-legal-retry { min-height: 36px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-link-btn,
+  .login-page--minimal .login-tabs .ui-tab,
+  .login-page--minimal .login-form .form-input,
+  .login-page--minimal .btn.login-oauth-btn,
+  .login-last-account,
+  .login-last-account button,
+  .login-picker-option,
+  .login-picker-back {
+    transition: none;
+  }
+
+  .login-page--minimal .btn.login-oauth-btn:hover:not(:disabled) {
+    transform: none;
+  }
 }

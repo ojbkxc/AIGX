@@ -10,7 +10,9 @@
   justify-content: flex-end;
   max-height: 100dvh;
   background: var(--modal-overlay-bg);
-  animation: fadeIn 0.18s ease;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  animation: fadeIn 160ms ease;
 }
 
 .ui-drawer-panel {
@@ -21,11 +23,20 @@
   padding: env(safe-area-inset-top) env(safe-area-inset-right)
            max(env(safe-area-inset-bottom), env(keyboard-inset-height, 0px))
            env(safe-area-inset-left);
-  border-left: 1px solid var(--border-color);
+  border-left: 1px solid color-mix(in srgb, var(--border-color) 85%, transparent);
   background: var(--card-bg);
-  box-shadow: var(--shadow-md, var(--shadow));
+  box-shadow:
+    -8px 0 32px rgb(0 0 0 / 14%),
+    -2px 0 8px rgb(0 0 0 / 6%);
   outline: none;
-  animation: drawer-slide-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: drawer-slide-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+[data-theme="dark"] .ui-drawer-panel {
+  box-shadow:
+    -12px 0 40px rgb(0 0 0 / 44%),
+    -2px 0 10px rgb(0 0 0 / 24%),
+    inset 1px 0 0 rgb(255 255 255 / 5%);
 }
 
 @keyframes drawer-slide-in {
@@ -95,7 +106,7 @@
   justify-content: space-between;
   gap: 12px;
   padding: 16px 18px;
-  border-bottom: 1px solid var(--border-color);
+  border-bottom: 1px solid color-mix(in srgb, var(--border-color) 80%, transparent);
   flex-shrink: 0;
 }
 
@@ -131,7 +142,7 @@
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
-  transition: background-color var(--transition-fast), color var(--transition-fast);
+  transition: background-color 150ms ease, color 150ms ease;
 }
 
 .ui-drawer-close:hover:not(:disabled) {
@@ -140,7 +151,7 @@
 }
 
 .ui-drawer-close:focus-visible {
-  outline: 2px solid var(--accent-color);
+  outline: 2px solid var(--workspace-focus, var(--accent-color));
   outline-offset: 2px;
 }
 
@@ -167,7 +178,7 @@
   justify-content: flex-end;
   gap: 8px;
   padding: 12px 18px;
-  border-top: 1px solid var(--border-color);
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 80%, transparent);
   background: var(--surface-2);
   flex-shrink: 0;
 }
@@ -190,4 +201,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ui-drawer-overlay, .ui-drawer-panel { animation: none; }
+  .ui-drawer-close { transition: none; }
 }

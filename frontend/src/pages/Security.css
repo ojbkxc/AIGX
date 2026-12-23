@@ -21,6 +21,7 @@
 .security-stat-card {
   position: relative;
   overflow: hidden;
+  transition: border-color 0.15s ease;
 }
 
 .security-stat-card .card-body {
@@ -39,6 +40,7 @@
   font-weight: 600;
   color: var(--text-main);
   line-height: 1.2;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 严重事件卡片：左侧强调色条 */
@@ -48,7 +50,7 @@
 
 /* 近 24h 卡片：左侧蓝色色条 */
 .security-stat-recent {
-  border-left: 3px solid rgb(59, 130, 246);
+  border-left: 3px solid var(--info-color);
 }
 
 /* 筛选行 */

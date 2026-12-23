@@ -2,14 +2,14 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   margin: 0 0 10px;
   width: fit-content;
   max-width: 100%;
   padding: 3px;
   border: 1px solid var(--border-color);
   border-radius: 10px;
-  background: var(--hover-bg);
+  background: var(--surface-2);
 }
 
 .ops-workspace-tabs a {
@@ -22,6 +22,12 @@
   text-decoration: none;
   font-size: var(--nav-label-size);
   overflow-wrap: anywhere;
+  transition: color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.ops-workspace-tabs a:hover:not([aria-current="page"]) {
+  color: var(--text-main);
+  background: var(--hover-bg);
 }
 
 @media (max-width: 768px) {
@@ -35,9 +41,16 @@
   color: var(--text-main);
   background: var(--card-bg);
   font-weight: 600;
+  box-shadow: var(--shadow-sm);
 }
 
 .ops-workspace-tabs a:focus-visible {
   outline: 2px solid var(--accent-color);
   outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ops-workspace-tabs a {
+    transition: none;
+  }
 }

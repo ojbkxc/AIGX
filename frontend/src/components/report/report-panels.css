@@ -11,7 +11,7 @@
   display: inline-flex;
   gap: 2px;
   padding: 2px;
-  background: var(--bg-color);
+  background: var(--surface-2);
   border: 1px solid var(--border-color);
   border-radius: 8px;
 }
@@ -27,12 +27,17 @@
   border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .seg-btn:hover:not(.is-active) {
   color: var(--text-main);
-  background: rgba(47, 111, 237, 0.06);
+  background: var(--hover-bg);
+}
+
+.seg-btn:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 1px;
 }
 
 .seg-btn.is-active {
@@ -92,8 +97,16 @@
   border-radius: 6px;
   color: var(--text-main);
   font-size: 11.5px;
-  padding: 3px 6px;
+  padding: 3px 8px;
   min-width: 64px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.donut-settings-select:focus-visible {
+  outline: none;
+  border-color: var(--accent-color);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .donut-settings-select:disabled {
@@ -121,10 +134,11 @@
 /* 可点行（客户端统计 → 请求日志）：整行可点，但键盘走行内的链接按钮 */
 .clickable-row {
   cursor: pointer;
+  transition: background-color 0.12s ease;
 }
 
 .clickable-row:hover {
-  background: rgba(47, 111, 237, 0.06);
+  background: var(--hover-bg);
 }
 
 .row-link {
@@ -144,4 +158,19 @@
 
 .row-link:hover {
   text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.row-link:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seg-btn,
+  .donut-settings-select,
+  .clickable-row {
+    transition: none;
+  }
 }

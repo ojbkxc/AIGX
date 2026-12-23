@@ -22,9 +22,9 @@
 .asst-flow .asst-bubble {
   max-width: calc(100% - 88px);
   padding: 10px 16px;
-  border: 1px solid var(--chat-bubble-border, var(--border-color));
+  border: 1px solid var(--chat-bubble-border, color-mix(in srgb, var(--border-color) 85%, transparent));
   border-radius: 22px;
-  background: var(--chat-bubble-bg, var(--surface-2));
+  background: var(--chat-bubble-bg, var(--user-bubble-bg, var(--surface-2)));
   color: var(--text-main);
   font-size: 16px;
   line-height: 24px;
@@ -32,6 +32,7 @@
   overflow-wrap: anywhere;
   /* 保留用户输入里的换行 */
   white-space: pre-wrap;
+  box-shadow: var(--shadow-sm);
 }
 .asst-flow .asst-bubble p { margin: 0; white-space: pre-wrap; }
 @media (max-width: 440px) {
@@ -121,7 +122,7 @@
 }
 .asst-flow .asst-msg-flag { font-style: normal; font-size: 10.5px; }
 .asst-flow .asst-msg-flag.stop { color: var(--text-faint); }
-.asst-flow .asst-msg-flag.bad { color: var(--danger-color); }
+.asst-flow .asst-msg-flag.bad { color: var(--danger-text, var(--danger-color)); }
 
 /* 流式光标 */
 .asst-flow .asst-caret {
@@ -181,7 +182,7 @@
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 6px;
-  color: var(--danger-color, #dc2626);
+  color: var(--danger-text, var(--danger-color));
   font-size: 13px;
   line-height: 20px;
 }
@@ -191,15 +192,17 @@
   align-items: center;
   min-height: 32px;
   gap: 4px;
-  padding: 2px 8px;
+  padding: 2px 10px;
   border: 1px solid var(--border-color);
   border-radius: 999px;
   background: transparent;
   color: var(--text-main);
   font-size: 12px;
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
-.asst-flow .asst-msg-retry:hover { background: var(--hover-bg); }
+.asst-flow .asst-msg-retry:hover { background: var(--hover-bg); border-color: var(--line-strong); }
+.asst-flow .asst-msg-retry:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
 
 /* 长对话窗口化：只渲染最近若干条，更早的消息点按钮再放进 DOM */
 .asst-msg-earlier {
@@ -210,20 +213,31 @@
   padding: 8px 0;
   font-size: 12px;
   color: var(--text-3);
+  font-variant-numeric: tabular-nums;
 }
 .asst-msg-earlier-btn {
-  padding: 6px 12px;
+  padding: 6px 14px;
   border: 1px solid var(--border-color);
   border-radius: 999px;
   background: var(--surface-3);
   color: var(--text-2);
   font-size: 12px;
   cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 }
-.asst-msg-earlier-btn:hover { border-color: var(--line-strong); }
+.asst-msg-earlier-btn:hover { border-color: var(--line-strong); color: var(--text-main); background: var(--hover-bg); }
+.asst-msg-earlier-btn:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
 
 /* 窄屏：用户气泡占满可用宽 */
 @media (max-width: 900px) {
   .asst-flow .asst-msg-usercol { width: 100%; }
   .asst-flow .asst-msg-retry { min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .asst-flow .asst-caret { animation: none; }
+  .asst-flow .asst-msg-acts,
+  .asst-flow .asst-msg-act,
+  .asst-flow .asst-msg-retry,
+  .asst-msg-earlier-btn { transition: none; }
 }

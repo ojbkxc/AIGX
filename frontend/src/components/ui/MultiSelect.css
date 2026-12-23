@@ -18,10 +18,16 @@
   border-radius: 10px;
   background: var(--card-bg, #fff);
   cursor: text;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.ms-box:hover:not(.disabled):not(:focus-within) {
+  border-color: color-mix(in srgb, var(--text-muted) 42%, var(--border-color));
 }
 
 .ms-box:focus-within {
-  border-color: var(--accent-color, #2f6fed);
+  border-color: var(--workspace-focus, var(--accent-color, #2f6fed));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--workspace-focus, var(--accent-color, #2f6fed)) 17%, transparent);
 }
 
 .ms-box.disabled {
@@ -34,12 +40,15 @@
   align-items: center;
   gap: 2px;
   padding: 2px 4px 2px 8px;
-  border-radius: 4px;
-  background: var(--accent-soft, rgba(47, 111, 237, 0.12));
-  color: var(--accent-color, #2f6fed);
+  border: 1px solid color-mix(in srgb, var(--workspace-focus, var(--accent-color)) 22%, transparent);
+  border-radius: 6px;
+  background: var(--workspace-tint, var(--accent-soft, rgba(47, 111, 237, 0.12)));
+  color: var(--workspace-ink, var(--accent-color, #2f6fed));
   font-size: 12px;
-  line-height: 1.6;
+  font-weight: 500;
+  line-height: 1.5;
   max-width: 100%;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 .ms-chip-label {
@@ -55,14 +64,23 @@
   justify-content: center;
   padding: 1px;
   border: 0;
+  border-radius: 4px;
   background: transparent;
   color: inherit;
   cursor: pointer;
-  opacity: 0.7;
+  opacity: 0.72;
+  transition: opacity 140ms ease, background-color 140ms ease;
 }
 
 .ms-chip-x:hover {
   opacity: 1;
+  background: color-mix(in srgb, var(--workspace-focus, var(--accent-color)) 14%, transparent);
+}
+
+.ms-chip-x:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--workspace-focus, var(--accent-color));
+  outline-offset: 1px;
 }
 
 .ms-input {
@@ -87,10 +105,21 @@
   overscroll-behavior: contain;
   scrollbar-width: thin;
   padding: 4px;
-  border: 1px solid var(--border-color);
+  border: 1px solid color-mix(in srgb, var(--border-color) 90%, transparent);
   border-radius: 10px;
-  background: var(--card-bg, #fff);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+  background: color-mix(in srgb, var(--card-bg, #fff) 96%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow:
+    0 12px 32px rgb(0 0 0 / 14%),
+    0 2px 6px rgb(0 0 0 / 6%);
+}
+
+[data-theme="dark"] .ms-list {
+  box-shadow:
+    0 14px 36px rgb(0 0 0 / 44%),
+    0 2px 8px rgb(0 0 0 / 24%),
+    inset 0 1px 0 rgb(255 255 255 / 5%);
 }
 
 .ms-item {
@@ -98,7 +127,7 @@
   width: 100%;
   padding: 5px 8px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-main);
   font-size: 12.5px;
@@ -107,11 +136,17 @@
   overflow-wrap: anywhere;
   line-height: 1.5;
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
 .ms-item.hover,
 .ms-item:hover {
-  background: var(--accent-soft, rgba(47, 111, 237, 0.12));
+  background: var(--workspace-tint, var(--accent-soft, rgba(47, 111, 237, 0.12)));
+}
+
+.ms-item:focus-visible {
+  outline: 2px solid var(--workspace-focus, var(--accent-color));
+  outline-offset: -2px;
 }
 
 .ms-item-checkable {
@@ -128,12 +163,20 @@
   width: 16px;
   height: 16px;
   place-items: center;
-  border: 1px solid currentColor;
-  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--text-muted) 65%, transparent);
+  border-radius: 4px;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
 .ms-option-check svg { visibility: hidden; }
-.ms-item-checkable[aria-selected='true'] .ms-option-check { color: var(--accent-color, #2f6fed); }
+.ms-item-checkable[aria-selected='true'] .ms-option-check {
+  background: var(--workspace-focus, var(--accent-color, #2f6fed));
+  border-color: var(--workspace-focus, var(--accent-color, #2f6fed));
+  color: #fff;
+}
+[data-theme="dark"] .ms-item-checkable[aria-selected='true'] .ms-option-check {
+  color: #111827;
+}
 .ms-item-checkable[aria-selected='true'] .ms-option-check svg { visibility: visible; }
 
 .ms-empty {
@@ -146,6 +189,16 @@
   .ms-box { min-height: 44px; }
   .ms-input { font-size: 16px; }
   .ms-item { min-height: 44px; font-size: 14px; }
-  .ms-chip-x { width: 32px; height: 32px; }
+  .ms-chip-x { width: 36px; height: 36px; }
   .ms-chip-label { white-space: normal; overflow-wrap: anywhere; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ms-box,
+  .ms-chip,
+  .ms-chip-x,
+  .ms-item,
+  .ms-option-check {
+    transition: none;
+  }
 }

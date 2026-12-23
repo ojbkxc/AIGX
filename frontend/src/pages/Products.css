@@ -10,12 +10,23 @@
   border: 1px solid var(--border-color);
   border-radius: 14px;
   background: var(--card-bg);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  transition: border-color var(--transition-fast);
 }
 .pd-ratios summary {
   cursor: pointer;
   padding: 12px 16px;
   font-weight: 600;
   color: var(--text-main);
+  transition: background-color var(--transition-fast);
+}
+.pd-ratios summary:hover {
+  background: var(--hover-bg);
+}
+.pd-ratios summary:focus-visible {
+  outline: 2px solid var(--workspace-focus);
+  outline-offset: -2px;
 }
 .pd-ratios details[open] summary {
   border-bottom: 1px solid var(--border-color);
@@ -61,6 +72,7 @@
   margin-bottom: 12px;
 }
 .rd-status-select { width: auto; }
+.rd-table td { font-variant-numeric: tabular-nums; }
 
 @media (max-width: 767px) {
   .rd-toolbar .btn,
@@ -76,4 +88,11 @@
   .table-wrapper .rd-table .rd-cell-actions { order: 3; grid-column: 1 / -1; }
   .table-wrapper .rd-table .rd-cell-actions .btn { width: 100%; }
   .table-wrapper .rd-table .key-value { white-space: normal; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pd-ratios,
+  .pd-ratios summary {
+    transition: none;
+  }
 }

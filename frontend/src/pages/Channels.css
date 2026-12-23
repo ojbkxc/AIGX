@@ -410,7 +410,7 @@
   border: 1px solid var(--border-color);
   border-radius: var(--r-md);
   background: var(--card-bg);
-  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.2), 0 4px 12px -4px rgba(0, 0, 0, 0.1);
+  box-shadow: var(--shadow);
   animation: fadeIn 0.12s ease;
 }
 
@@ -670,7 +670,7 @@
   background: var(--card-bg);
   border: 1px solid var(--border-color);
   border-radius: 8px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-md);
   min-width: 180px;
   z-index: 20;
   padding: 4px;
@@ -1510,7 +1510,7 @@ table tbody td input[type="checkbox"] {
   background: var(--card-bg);
   color: var(--text-main);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-sm);
 }
 
 /* 禁用行压淡（对齐 mm-off） */
@@ -1558,7 +1558,7 @@ table tbody td input[type="checkbox"] {
   background: var(--card-bg);
   border: 1px solid var(--border-color);
   border-radius: var(--r-md);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
+  box-shadow: var(--shadow);
 }
 
 /* 窄屏（<520px）：面板以视口为锚（fixed），宽度自适应。
@@ -2379,7 +2379,7 @@ button.ch-breaker-badge:hover .ch-breaker-reset {
   }
 }
 
-/* ������Ӧ�̷��项�������ͷ�У�ֻ�ڸ���ͼ����Ⱦ�������빴ѡ�� */
+/* 「按供应商分组」：分组表头行（只在该视图下渲染，不参与勾选） */
 .channels-table .ch-group-row td {
   position: sticky;
   top: 0;
@@ -2399,6 +2399,7 @@ button.ch-breaker-badge:hover .ch-breaker-reset {
 .ch-group-meta {
   margin-left: 8px;
   color: var(--text-3);
+  font-variant-numeric: tabular-nums;
 }
 
 .ch-group-toggle {
@@ -2410,13 +2411,30 @@ button.ch-breaker-badge:hover .ch-breaker-reset {
   color: var(--text-2);
   font-size: 12px;
   cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .ch-group-toggle:hover {
   color: var(--text-1);
   border-color: var(--line-strong);
+  background: var(--hover-bg);
+}
+
+.ch-group-toggle:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
 }
 
 @media (max-width: 767px) {
   .ch-group-toggle { min-height: 32px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ch-row-menu-panel {
+    animation: none;
+  }
+
+  .ch-group-toggle {
+    transition: none;
+  }
 }

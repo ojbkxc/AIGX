@@ -3,16 +3,17 @@
    视觉口径对齐 App.css（危险色用 --danger-text 令牌，spin 用全局 keyframes）。 */
 
 .ui-form-dialog-error {
-  background: var(--danger-soft);
-  border: 1px solid color-mix(in srgb, var(--danger-color) 25%, transparent);
+  background: color-mix(in srgb, var(--danger-color) 9%, var(--card-bg));
+  border: 1px solid color-mix(in srgb, var(--danger-color) 28%, transparent);
+  box-shadow: inset 3px 0 0 var(--danger-color);
   color: var(--danger-text, #f87171);
   padding: 10px 14px;
   border-radius: var(--r-md);
   font-size: 13px;
+  font-weight: 500;
   line-height: 1.5;
   overflow-wrap: anywhere;
   margin-bottom: 14px;
-  overflow-wrap: anywhere;
 }
 
 .ui-form-dialog-spin {
