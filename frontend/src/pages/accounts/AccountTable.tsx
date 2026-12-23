@@ -79,7 +79,8 @@ export type RowActionHandlers = {
   onLogin: (account: Account) => void;
   onRenew: (account: Account) => void;
   onRevoke: (account: Account) => void;
-  onDelete?: (account: Account) => void;
+  /** 物理删除（不可恢复）：由页面弹确认框后再调删除接口。 */
+  onDelete: (account: Account) => void;
   onCancelLogin: (account: Account) => void;
   onToggleStatus: (account: Account, nextEnabled: boolean) => void;
   onSettings: (account: Account) => void;
@@ -281,9 +282,10 @@ function AccountTableRow({
             {account.status !== 'revoked' && (
               <Button size="xs" variant="danger" disabled={pending} onClick={() => on.onRevoke(account)}>{t('撤销')}</Button>
             )}
-            {on.onDelete && (
-              <Button size="xs" variant="danger" disabled={pending} onClick={() => on.onDelete?.(account)}>{t('删除')}</Button>
-            )}
+            {/* 删除是比撤销更重的动作（物理删除账号记录、不可恢复），排在最末并保持危险色。 */}
+            <Button size="xs" variant="danger" disabled={pending}
+              title={t('物理删除账号记录：销毁服务端凭据、取消进行中的登录会话，不可恢复')}
+              onClick={() => on.onDelete(account)}>{t('删除')}</Button>
           </div>
     </>,
   };

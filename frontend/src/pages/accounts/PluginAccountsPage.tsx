@@ -20,6 +20,7 @@ import {
 import { AccountMobileFilters, useAccountMobile } from './AccountMobileView';
 import AccountTable, { type RowActionHandlers } from './AccountTable';
 import { canRenew, renewSelected } from './renewSelected';
+import { deleteSelected } from './deleteSelected';
 import { AccountProviderFilter } from './AccountListControls';
 import { downloadAccountMetadata } from './accountMetadataExport';
 import SelectedUsageQuery from './SelectedUsageQuery';
@@ -232,25 +233,35 @@ export default function PluginAccountsPage() {
     },
   });
 
+  /**
+   * 删除确认：物理删除账号记录、销毁服务端凭据、取消进行中的登录会话，**不可恢复**——
+   * 比撤销更重，所以确认文案要把这三件事都说全，并带上账号标识防误点。
+   */
   const confirmDelete = (account: Account) => setConfirm({
-    title: t('删除上游账号'),
+    title: t('删除账号'),
     message: (
       <>
-        <p>{t('删除后将销毁服务端凭据、清理待处理会话并永久移除记录，此操作不可恢复。')}</p>
+        <p>{t('删除后账号记录与凭据一并销毁，不可恢复；进行中的登录会话会被取消。')}</p>
+        <p>{t('此操作不能通过再次添加恢复原账号：重新添加会得到一个新的账号。')}</p>
         <strong>{displayName(account)}</strong><br />
         <strong>{[account.channel_id, account.provider].filter(Boolean).join(' · ')}</strong><br />
         <code>{account.id}</code>
       </>
     ),
-    confirmText: t('删除账号'),
+    confirmText: t('确认删除'),
     danger: true,
     onConfirm: () => {
       setConfirm(null);
       setSettingsFor(null);
       void mutate(async signal => {
         await deleteProviderAccount(signal, account);
-        setAllPicked([account.id], false);
-        return t('账号已永久删除。');
+        setSelected(previous => {
+          if (!previous.has(account.id)) return previous;
+          const nextSet = new Set(previous);
+          nextSet.delete(account.id);
+          return nextSet;
+        });
+        return t('账号已删除。');
       });
     },
   });
@@ -338,6 +349,55 @@ export default function PluginAccountsPage() {
           });
           if (result.stoppedAt) return t('已确认续期 {{n}} 个；账号 {{id}} 未确认，后续 {{left}} 个未执行。请先核对状态。', { n: result.confirmed, id: result.stoppedAt, left: result.unattempted });
           return t('已确认续期 {{n}} / {{total}} 个账号。', { n: result.confirmed, total: targets.length });
+        });
+      },
+    });
+  };
+
+  /**
+   * 批量删除：后端没有批量删除接口（batchAccounts 只支持 enable/disable/revoke），
+   * 所以逐个调单账号删除接口，任何一条失败就停。确认前快照名单与 revision，
+   * 确认后不再受筛选/列表变化影响。
+   */
+  const deleteTargets = visible.filter(a => selected.has(a.id));
+  const requestDeleteSelected = () => {
+    const targets = [...deleteTargets];
+    if (pending || !targets.length) return;
+    const skipped = hiddenSelected.length;
+    setConfirm({
+      title: t('批量删除'), confirmText: t('确认删除'),
+      message: (
+        <>
+          <p>{t('将删除下列 {{n}} 个账号：账号记录与凭据一并销毁，不可恢复；进行中的登录会话会被取消。', { n: targets.length })}</p>
+          <p>{t('逐个删除，遇到失败立即停止并如实报告已删数量。')}</p>
+          {skipped > 0 && (
+            <p role="status">{t('当前筛选隐藏了 {{n}} 个已选账号，它们不会参与本次批量删除。', { n: skipped })}</p>
+          )}
+          <ul>{targets.map(a => <li key={a.id}>{displayName(a)} · <code>{a.id}</code></li>)}</ul>
+        </>
+      ),
+      danger: true,
+      onConfirm: () => {
+        setConfirm(null);
+        void mutate(async signal => {
+          setLastBatch(null);
+          let done = 0;
+          const result = await deleteSelected(signal, targets, a => deleteProviderAccount(signal, a), id => {
+            done += 1;
+            setSelected(previous => {
+              if (!previous.has(id)) return previous;
+              const nextSet = new Set(previous);
+              nextSet.delete(id);
+              return nextSet;
+            });
+            setNotice(t('已删除 {{n}} / {{total}} 个账号。', { n: done, total: targets.length }));
+          });
+          if (result.stoppedAt) {
+            return t('已删除 {{n}} 个；账号 {{id}} 删除未确认，后续 {{left}} 个未执行。请先核对列表。', {
+              n: result.deleted, id: result.stoppedAt, left: result.unattempted,
+            });
+          }
+          return t('已删除 {{n}} / {{total}} 个账号。', { n: result.deleted, total: targets.length });
         });
       },
     });
@@ -724,6 +784,9 @@ export default function PluginAccountsPage() {
                   onClick={() => requestBatch('revoke')}>
                   {t('批量撤销')}
                 </Button>
+                <Button size="xs" variant="danger" disabled={pending || deleteTargets.length === 0}
+                  title={t('逐个删除已选账号：账号记录与凭据一并销毁，不可恢复')}
+                  onClick={requestDeleteSelected}>{t('批量删除')}</Button>
               </>
             )}
           </div>

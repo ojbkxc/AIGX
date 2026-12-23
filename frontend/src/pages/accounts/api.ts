@@ -252,17 +252,20 @@ export async function runAccountAction(
   return data.account;
 }
 
+/**
+ * 物理删除账号记录（销毁服务端凭据、取消进行中的登录会话、写审计）——**不可恢复**，
+ * 比 revoke 更重。`expected_revision` 是并发护栏：账号在别处被改过 → 409，不会误删。
+ * 成功回执是被删账号的删除前视图（`data.account`），校验 id 与入参一致。
+ */
 export async function deleteProviderAccount(
   signal: AbortSignal,
   account: Pick<Account, 'id' | 'revision'>,
-): Promise<void> {
-  const data = await call(
-    signal,
-    `${ACCOUNT_PATH}/${encodeURIComponent(account.id)}`,
-    { expected_revision: account.revision },
-    'DELETE',
-  );
-  if (data.removed !== true) throw new Error('Invalid account delete receipt');
+): Promise<Account> {
+  const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(account.id)}`, {
+    expected_revision: account.revision,
+  }, 'DELETE');
+  if (!isAccount(data.account) || data.account.id !== account.id) throw new Error('Invalid account delete receipt');
+  return data.account;
 }
 
 /** 读取单个账号的当前状态（失败重查：只重新读取服务端状态，不改写）。 */

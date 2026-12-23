@@ -45,7 +45,7 @@ const account = (over: Partial<Account>): Account => ({
 });
 
 const handlers = (): RowActionHandlers => ({
-  onLogin: vi.fn(), onRenew: vi.fn(), onRevoke: vi.fn(), onCancelLogin: vi.fn(),
+  onLogin: vi.fn(), onRenew: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(), onCancelLogin: vi.fn(),
   onToggleStatus: vi.fn(), onSettings: vi.fn(), onTogglePick: vi.fn(),
   onMove: vi.fn(), onToggleGroup: vi.fn(), onRequery: vi.fn(),
 });

@@ -108,6 +108,20 @@ it('maps only the额度 fields the backend actually returned',()=>{
   expect(usageWindowsOf({balance:'n/a',used:null,limit:Infinity},translate)).toEqual([]);
 });
 
+it('offers delete in the credential pane only when wired, next to revoke',()=>{
+  const onDelete=vi.fn();
+  const props={account:{...account,status:'revoked' as const},pending:false,groups:[],onSaveMeta:vi.fn(),onClose:vi.fn(),onRevoke:vi.fn(),onDelete,onLogin:vi.fn(),onRenew:vi.fn(),onLinkCatalog:vi.fn()};
+  render(<MemoryRouter><AccountSettingsDialog {...props}/></MemoryRouter>);
+  fireEvent.click(screen.getByRole('tab',{name:'凭据'}));
+  const panel=screen.getByRole('tabpanel',{name:'凭据'});
+  // 已撤销的账号没有「撤销上游账号」，但仍可物理删除（清理残留记录）
+  expect(within(panel).queryByRole('button',{name:'撤销上游账号'})).toBeNull();
+  const del=within(panel).getByRole('button',{name:'删除账号'});
+  expect(del.getAttribute('title')).toContain('不可恢复');
+  fireEvent.click(del);
+  expect(onDelete).toHaveBeenCalledWith(props.account);
+});
+
 it('preserves unsaved basic inputs across panes; revoked account cannot use credential lifecycle',()=>{
   const p=show('revoked');
   const input=screen.getByPlaceholderText('例如：主力 / 备用');

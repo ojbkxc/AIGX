@@ -27,7 +27,7 @@ const base = (over: Partial<Account>): Account => ({
 });
 
 const handlers = (): RowActionHandlers => ({
-  onLogin: vi.fn(), onRenew: vi.fn(), onRevoke: vi.fn(), onCancelLogin: vi.fn(),
+  onLogin: vi.fn(), onRenew: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(), onCancelLogin: vi.fn(),
   onToggleStatus: vi.fn(), onSettings: vi.fn(), onTogglePick: vi.fn(),
   onMove: vi.fn(), onToggleGroup: vi.fn(), onRequery: vi.fn(),
 });
@@ -84,6 +84,13 @@ describe('AccountTable', () => {
     expect(on.onSettings).toHaveBeenCalledWith(active);
     fireEvent.click(screen.getAllByRole('button', { name: '撤销' })[0]);
     expect(on.onRevoke).toHaveBeenCalledWith(active);
+    // 删除：两行都有入口（含已停用/已撤销），危险色，title 说明不可恢复
+    const deletes = screen.getAllByRole('button', { name: '删除' });
+    expect(deletes).toHaveLength(2);
+    expect(deletes[0].className).toContain('btn-danger');
+    expect(deletes[0].getAttribute('title')).toContain('不可恢复');
+    fireEvent.click(deletes[0]);
+    expect(on.onDelete).toHaveBeenCalledWith(active);
     // 顺序列：组内序号 + 上移/下移
     fireEvent.click(screen.getAllByRole('button', { name: /^下移 / })[0]);
     expect(on.onMove).toHaveBeenCalledWith('a1', 1);

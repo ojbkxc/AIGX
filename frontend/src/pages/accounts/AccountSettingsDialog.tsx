@@ -29,6 +29,7 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
   onLogin: (account: Account) => void;
   onRenew: (account: Account) => void;
   onRevoke: (account: Account) => void;
+  /** 物理删除账号（不可恢复）；不传就不渲染删除入口。 */
   onDelete?: (account: Account) => void;
   onLinkCatalog: (account: Account) => void;
 }) {
@@ -152,7 +153,9 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
             </Button>
           )}
           {onDelete && (
-            <Button size="sm" variant="danger" disabled={pending || dirty} onClick={() => onDelete(account)}>
+            <Button size="sm" variant="danger" disabled={pending || dirty}
+              title={t('物理删除账号记录：销毁服务端凭据、取消进行中的登录会话，不可恢复')}
+              onClick={() => onDelete(account)}>
               {t('删除账号')}
             </Button>
           )}
