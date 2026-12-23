@@ -2,8 +2,9 @@
  * 并发请求面板（`/routing` 左栏「并发请求」项）—— 对照 A2A v3.7.4 `RoutingParallelPanel`。
  *
  * 后端：`GET/PUT /api/routing/parallel`（配置保存 + 校验 + revision CAS）。
- * ⚠ 执行面：AIGX 数据面尚未接入并发多路发车（`executionWired: false`）——
- * 本面板如实提示「配置会保存，但当前不会改变实际请求行为」，不假称已生效。
+ * 执行面：数据面已接通（`src/api/openai/parallel_exec.rs`，视图回执 `executionWired: true`）。
+ * 旧版视图没有该字段（`undefined`）时，面板如实提示「本版本网关尚未执行并发」，
+ * 不假称已生效。
  */
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -11,8 +12,14 @@ import { Loader2, RefreshCw } from 'lucide-react';
 import { request } from '../../api/client';
 import { Button, Switch } from '../../components/ui';
 
-type SpreadMode = 'queue_order' | 'prefer_cross_provider' | 'cross_provider_only';
-type TriggerMode = 'immediate' | 'hedged';
+export type ParallelSpreadMode = 'queue_order' | 'prefer_cross_provider' | 'cross_provider_only';
+export type ParallelTriggerMode = 'immediate' | 'hedged';
+type SpreadMode = ParallelSpreadMode;
+// 组件与导出的类型使用同一份字符串集合；TriggerMode 同样导出
+
+/** 总览保存成功后派发：同页其他并发视图（按目标弹窗 / rail 徽标）据此同步。 */
+export const PARALLEL_CHANGED_EVENT = 'rt:parallel-changed';
+type TriggerMode = ParallelTriggerMode;
 
 export interface ParallelOverride {
   concurrency: number;
@@ -53,7 +60,7 @@ interface ParallelView {
   executionWired?: boolean;
 }
 
-const DEFAULT_SETTINGS: ParallelSettings = {
+export const DEFAULT_PARALLEL_SETTINGS: ParallelSettings = {
   enabled: false,
   concurrency: 2,
   refillAttempts: 4,
@@ -76,6 +83,83 @@ const TRIGGER_OPTIONS: Array<[TriggerMode, string]> = [
   ['immediate', '立即同时发起'],
   ['hedged', '首字超时后补发'],
 ];
+
+/** 目标键规范化（对齐 A2A `parallelTargetLookupKey`：model: 前缀内大小写不敏感）。 */
+export function parallelTargetLookupKey(key: string): string {
+  const trimmed = key.trim();
+  if (trimmed.startsWith('model:')) return `model:${trimmed.slice(6).trim().toLowerCase()}`;
+  return trimmed;
+}
+
+export function modelTargetId(model: string): string {
+  return `model:${model.trim()}`;
+}
+
+export function groupTargetId(groupId: string): string {
+  return `group:${groupId.trim()}`;
+}
+
+export function isTargetEnabled(settings: ParallelSettings, targetId: string): boolean {
+  const lookup = parallelTargetLookupKey(targetId);
+  return settings.enabledTargets.some((item) => parallelTargetLookupKey(item) === lookup);
+}
+
+export function findTargetOverride(settings: ParallelSettings, targetId: string): ParallelOverride | undefined {
+  const lookup = parallelTargetLookupKey(targetId);
+  for (const [key, value] of Object.entries(settings.overrides || {})) {
+    if (parallelTargetLookupKey(key) === lookup) return value;
+  }
+  return undefined;
+}
+
+/** 某目标的**生效**并发参数：只有「总开关开 && 已勾选」才算启用（与后端执行面同口径）。 */
+export function effectiveParallelFor(settings: ParallelSettings, targetId: string) {
+  const listed = isTargetEnabled(settings, targetId);
+  const override = findTargetOverride(settings, targetId);
+  return {
+    enabled: settings.enabled && listed,
+    listed,
+    isOverride: Boolean(override),
+    concurrency: override ? override.concurrency : settings.concurrency,
+    refillAttempts: override ? override.refillAttempts : settings.refillAttempts,
+    triggerMode: override ? override.triggerMode : settings.triggerMode,
+    hedgeDelaySeconds: override ? override.hedgeDelaySeconds : settings.hedgeDelaySeconds,
+  };
+}
+
+/** 只改某个目标（A2A `withTargetOverride`）：勾选状态与单目标参数一次性换新，其余不动。 */
+export function withTargetOverride(
+  settings: ParallelSettings,
+  targetId: string,
+  enabled: boolean,
+  override: ParallelOverride | null,
+): ParallelSettings {
+  const lookup = parallelTargetLookupKey(targetId);
+  const nextTargets = settings.enabledTargets.filter((item) => parallelTargetLookupKey(item) !== lookup);
+  if (enabled) nextTargets.push(targetId);
+  const nextOverrides: Record<string, ParallelOverride> = {};
+  for (const [key, value] of Object.entries(settings.overrides || {})) {
+    if (parallelTargetLookupKey(key) !== lookup) nextOverrides[key] = value;
+  }
+  if (enabled && override) nextOverrides[targetId] = override;
+  return { ...settings, enabledTargets: nextTargets, overrides: nextOverrides };
+}
+
+export interface ParallelTargetView {
+  id: string;
+  kind: 'model' | 'group';
+  label: string;
+  providerCount: number;
+  accountCount: number;
+  missing?: boolean;
+}
+
+/**
+ * 全局默认键：A2A 的全局视图用**空 targetId**（`''`）承接「所有路由共用总开关」，
+ * 不是某个 `model:` 键 —— 后端执行面按 `model:<name>` / `group:<id>` 匹配。
+ * 这里只作为前端区分「全局/模型」视图的哨兵，不落库。
+ */
+export const GLOBAL_PARALLEL_TARGET = '';
 
 function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -113,7 +197,7 @@ export default function ParallelRequestsPanel({ onDirtyChange }: { onDirtyChange
         if (!alive) return;
         if (!res?.success || !res.data) throw new Error('Invalid parallel policy response');
         setView(res.data);
-        setDraft(res.data.settings ?? DEFAULT_SETTINGS);
+        setDraft(res.data.settings ?? DEFAULT_PARALLEL_SETTINGS);
       })
       .catch((err) => { if (alive) setError(errText(err)); })
       .finally(() => { if (alive) setLoading(false); });
@@ -155,8 +239,10 @@ export default function ParallelRequestsPanel({ onDirtyChange }: { onDirtyChange
       });
       if (!res?.success || !res.data) throw new Error('Invalid parallel policy response');
       setView(res.data);
-      setDraft(res.data.settings ?? DEFAULT_SETTINGS);
-      setNotice(t('并发请求配置已保存（数据面尚未执行并发多路发车）。'));
+      setDraft(res.data.settings ?? DEFAULT_PARALLEL_SETTINGS);
+      setNotice(t('并发请求配置已保存。'));
+      // 同页其他挂载（Rail 徽标 / 按目标弹窗）立即同步（hook useParallelTargetConfig）。
+      window.dispatchEvent(new CustomEvent(PARALLEL_CHANGED_EVENT, { detail: res.data }));
     } catch (err) {
       setError(statusOf(err) === 409
         ? t('并发请求设置已在其他窗口修改，请重新读取后保存。')

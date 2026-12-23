@@ -72,6 +72,7 @@ const PluginRouting = lazy(() => import('../components/routing/PluginRouting'));
 const PluginsRoutingView = lazy(() => import('./routing/PluginsRoutingView'));
 const ProxyPool = lazy(() => import('./ProxyPool'));
 const ParallelRequestsPanel = lazy(() => import('./routing/ParallelRequestsPanel'));
+const GroupParallelDialog = lazy(() => import('./routing/GroupParallelDialog'));
 import {
   EMPTY_NEEDS,
   EMPTY_SCOPE,
@@ -314,6 +315,25 @@ export default function Routing(): JSX.Element {
   /** 错误处理、并发请求与特殊路由草稿状态；切页内区块保持已打开的编辑器。 */
   const [errorsDirty, setErrorsDirty] = useState(false);
   const [parallelDirty, setParallelDirty] = useState(false);
+
+
+  /** 打开组级并发弹窗（数据来自组件内 useParallelTargetConfig，保存经它 PUT 合并）。 */
+  const openParallelTarget = (target: {
+    id: string;
+    label: string;
+    providerCount: number;
+    accountCount: number;
+  }): void => {
+    setParallelTargetDialog({ kind: 'group', ...target });
+  };
+  /** 组卡片「并发请求 · 配置」的弹窗目标（A2A RoutingGroupPanel → RoutingParallelTargetDialog） */
+  const [parallelTargetDialog, setParallelTargetDialog] = useState<{
+    id: string;
+    kind: 'model' | 'group';
+    label: string;
+    providerCount: number;
+    accountCount: number;
+  } | null>(null);
   const [compactDirty, setCompactDirty] = useState(false);
   const [titleDirty, setTitleDirty] = useState(false);
   const [visionDirty, setVisionDirty] = useState(false);
@@ -1207,6 +1227,10 @@ export default function Routing(): JSX.Element {
       if (!profiles) return;
       setProfiles({ ...profiles, provider_balance_order: next });
     },
+    // 组层的「并发请求 · 配置」（A2A RoutingGroupPanel 的 RoutingParallelTargetDialog）
+    onConfigureGroupParallel: (target) => {
+      openParallelTarget(target);
+    },
   };
   const configView = <RoutingConfigView {...configViewProps} />;
   /**
@@ -1509,7 +1533,7 @@ export default function Routing(): JSX.Element {
               : panel === 'errors'
                 ? t('全局错误处理规则')
                 : panel === 'parallel'
-                  ? t('并发请求 · 配置可保存，数据面尚未执行并发多路发车')
+                  ? t('并发请求 · 按需为指定模型或路由组多路发车')
                   : canvasActive ? policyLine : t('仅影响对应类型的请求。')}
         </span>
 
@@ -1851,6 +1875,11 @@ export default function Routing(): JSX.Element {
       </RoutingConfigShell>
       )}
       </div>
+      {parallelTargetDialog ? (
+        <Suspense fallback={null}>
+          <GroupParallelDialog target={parallelTargetDialog} onClose={() => setParallelTargetDialog(null)} />
+        </Suspense>
+      ) : null}
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>
   );

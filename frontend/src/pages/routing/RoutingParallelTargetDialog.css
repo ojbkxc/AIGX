@@ -1,0 +1,114 @@
+/* RoutingParallelTargetDialog — 按目标快速开关并发（对齐 A2A rp-* 弹窗样式） */
+
+.rt-parall-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rt-parall-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 10px;
+  background: var(--surface-bg, var(--card-bg, #fff));
+}
+
+.rt-parall-row div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rt-parall-row b {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.rt-parall-row small {
+  font-size: 11.5px;
+  color: var(--text-secondary, #6b7280);
+}
+
+.rt-parall-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rt-parall-field > span {
+  font-size: 12px;
+  color: var(--text-secondary, #6b7280);
+}
+
+.rt-parall-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.rt-parall-seg button {
+  padding: 8px 10px;
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 8px;
+  background: var(--surface-bg, var(--card-bg, #fff));
+  color: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.rt-parall-seg button.is-on {
+  border-color: var(--primary, #2563eb);
+  background: var(--primary-soft, rgba(37, 99, 235, 0.07));
+  font-weight: 600;
+}
+
+.rt-parall-custom {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--hover-bg, rgba(128, 128, 128, 0.05));
+}
+
+.rt-parall-num {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  position: relative;
+}
+
+.rt-parall-num > span {
+  font-size: 12px;
+  color: var(--text-secondary, #6b7280);
+}
+
+.rt-parall-num em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--text-secondary, #6b7280);
+}
+
+.rt-parall-dialog-overview {
+  margin-right: auto;
+}
+
+@media (max-width: 640px) {
+  .rt-parall-custom {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rt-parall-seg {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rt-parall-dialog-overview {
+    margin-right: 0;
+  }
+}
