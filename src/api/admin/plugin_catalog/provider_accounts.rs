@@ -909,8 +909,12 @@ fn list_view(
     } else {
         query.offset.unwrap_or(0).min((total - 1) / size * size)
     };
-    let wanted: std::collections::HashSet<&str> =
-        matched_ids.iter().skip(offset).take(size).copied().collect();
+    let wanted: std::collections::HashSet<&str> = matched_ids
+        .iter()
+        .skip(offset)
+        .take(size)
+        .copied()
+        .collect();
     let page: Vec<&crate::plugin_package::provider_accounts::AccountView> = rows
         .iter()
         .filter(|row| wanted.contains(row.id()))
@@ -942,9 +946,7 @@ fn has_filter(query: &ListQuery) -> bool {
 }
 
 #[cfg(feature = "sqlite-kv")]
-fn status_label(
-    status: crate::plugin_package::provider_accounts::Status,
-) -> &'static str {
+fn status_label(status: crate::plugin_package::provider_accounts::Status) -> &'static str {
     use crate::plugin_package::provider_accounts::Status;
     match status {
         Status::Active => "active",
@@ -996,7 +998,10 @@ fn filter_accounts(
                     account.provider(),
                     status_label(account.status()),
                 ];
-                if !fields.iter().any(|field| field.to_lowercase().contains(keyword)) {
+                if !fields
+                    .iter()
+                    .any(|field| field.to_lowercase().contains(keyword))
+                {
                     return false;
                 }
             }
@@ -2661,8 +2666,14 @@ mod tests {
         assert_eq!(summary["total"], serde_json::json!(3));
         assert_eq!(summary["pending"], serde_json::json!(3));
         assert_eq!(summary["enabled"], serde_json::json!(0));
-        assert_eq!(summary["providers"]["provider-a"]["total"], serde_json::json!(2));
-        assert_eq!(summary["providers"]["provider-b"]["pending"], serde_json::json!(1));
+        assert_eq!(
+            summary["providers"]["provider-a"]["total"],
+            serde_json::json!(2)
+        );
+        assert_eq!(
+            summary["providers"]["provider-b"]["pending"],
+            serde_json::json!(1)
+        );
         // No fabricated balance: the field is explicitly null with a reason.
         assert!(summary["balance"].is_null());
         assert_eq!(

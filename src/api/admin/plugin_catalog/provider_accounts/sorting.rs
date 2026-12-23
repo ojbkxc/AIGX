@@ -535,4 +535,93 @@ mod tests {
             Status::PendingLogin
         );
     }
+    #[test]
+    fn remove_drops_account_clears_order_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let accounts = ProviderAccounts::new(store.as_ref(), dir.path().to_path_buf()).unwrap();
+        let a1 = create(&accounts, "provider-a", 1_000);
+        let b1 = create(&accounts, "provider-b", 1_001);
+        let a2 = create(&accounts, "provider-a", 1_002);
+        let removed = accounts
+            .remove("default", &a2, "fixture-admin".into(), 1_003)
+            .unwrap();
+        assert_eq!(removed.id(), a2);
+        let remaining: Vec<String> = accounts
+            .list(1_004)
+            .unwrap()
+            .iter()
+            .map(|a| a.id().to_owned())
+            .collect();
+        assert_eq!(remaining, vec![a1.clone(), b1.clone()]);
+        // The order slot is gone too: a full reorder of the survivors succeeds.
+        accounts.reorder(vec![b1, a1], 1_005).unwrap();
+        // Deleting again is NotFound, never a silent success.
+        assert!(matches!(
+            accounts
+                .remove("default", &a2, "fixture-admin".into(), 1_006)
+                .unwrap_err()
+                .downcast::<Refusal>(),
+            Ok(Refusal::NotFound)
+        ));
+        // Wrong tenant cannot delete.
+        assert!(accounts
+            .remove("other", &b1, "fixture-admin".into(), 1_007)
+            .is_err());
+    }
+
+    #[test]
+    fn planned_queue_orders_expiry_within_provider_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let accounts = ProviderAccounts::new(store.as_ref(), dir.path().to_path_buf()).unwrap();
+        let a1 = create(&accounts, "provider-a", 1_000);
+        let b1 = create(&accounts, "provider-b", 1_001);
+        let a2 = create(&accounts, "provider-a", 1_002);
+        let list = accounts.list(1_003).unwrap();
+        let refs: Vec<&AccountView> = list.iter().collect();
+        // With no rules the queue is the current order and nothing is applied.
+        let (queue, report) = planned_queue(store.as_ref(), &refs).unwrap();
+        let ids: Vec<&str> = queue.iter().map(String::as_str).collect();
+        assert_eq!(ids, vec![a1.as_str(), b1.as_str(), a2.as_str()]);
+        assert_eq!(report["applied"], json!({}));
+
+        save(
+            store.as_ref(),
+            &refs,
+            UpdateRulesRequest {
+                expected_revision: 0,
+                provider: "provider-a".into(),
+                rules: Some(vec![SortRule {
+                    key: RuleKey::Expiry,
+                    direction: RuleDirection::Asc,
+                    enabled: true,
+                }]),
+            },
+            1_004,
+        )
+        .unwrap();
+        let (queue, report) = planned_queue(store.as_ref(), &refs).unwrap();
+        // No expiry is observable on pending accounts, so order is unchanged
+        // but the rule is reported as applied for provider-a and never crosses
+        // into provider-b.
+        assert_eq!(queue.len(), 3);
+        assert_eq!(report["applied"]["provider-a"][0], json!("expiry"));
+        assert!(report["applied"].get("provider-b").is_none());
+    }
+
+    #[test]
+    fn ranks_number_providers_and_within_group_positions() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let accounts = ProviderAccounts::new(store.as_ref(), dir.path().to_path_buf()).unwrap();
+        let a1 = create(&accounts, "provider-a", 1_000);
+        let b1 = create(&accounts, "provider-b", 1_001);
+        let a2 = create(&accounts, "provider-a", 1_002);
+        let list = accounts.list(1_003).unwrap();
+        let ranked = ranks(&refs);
+        assert_eq!(ranked[&a1], (1, 1));
+        assert_eq!(ranked[&a2], (1, 2));
+        assert_eq!(ranked[&b1], (2, 1));
+    }
 }
