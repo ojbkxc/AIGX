@@ -16,7 +16,7 @@ AIGX 落点：`frontend/src/pages/plugins/**`。守卫测试：`frontend/src/pag
 | 批量管理（多选） | 有（`canBatch`） | — | ✅ |
 | 定时任务 pane（任务插件目录/已安装） | `panes/ScheduledPane.tsx`；时间缺失显示「—」 | 任务实例 CRUD 见 `a2a-scheduled-parity.md` | 🟡 |
 | 用量采集 pane（预览/增量扫描） | `panes/CollectorsPane.tsx` | — | ✅ |
-| 插件源管理（添加/刷新/目录） | 有；无「移除来源」「任意仓库/包直装」 | 来源删除接口、仓库直装 | ❌ |
+| 插件源管理（添加/刷新/移除/目录） | 有（`DELETE /api/plugins/sources/:id` 与 `PluginsDialogs.tsx` 移除流程已实现）；无「任意仓库/包直装」 | 仓库直装 | 🟡 |
 | 版本管理/升级/回滚/审批 | 有（`PluginsDialogs.tsx`） | — | ✅ |
 | 运行健康/启动异常的真实判定 | 仅用安装记录与启动失败状态，不由安装推断健康 | 运行健康接口 | ❌ |
 | 下载量/star/最近更新元数据 | 缺数据时显示「—」或禁用排序项 | 目录元数据 | ❌ |
@@ -29,4 +29,4 @@ AIGX 落点：`frontend/src/pages/plugins/**`。守卫测试：`frontend/src/pag
 
 ## 仍需后端
 
-来源移除与仓库直装、目录下载量/star/更新时间、运行健康接口、定时任务实例 CRUD（见 `a2a-scheduled-parity.md`）。
+仓库直装、目录下载量/star/更新时间、运行健康接口、定时任务实例 CRUD（见 `a2a-scheduled-parity.md`）。

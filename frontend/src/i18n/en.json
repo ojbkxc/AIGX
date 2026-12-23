@@ -6200,6 +6200,7 @@
   "检查搜索": "Test search",
   "检查文件": "Inspect file",
   "检查更新": "Check for updates",
+  "检查更新失败，请稍后重试。": "Failed to check for updates. Please try again later.",
   "检查测试结果": "Check test result",
   "检查渠道状态和这条请求的回放。": "Check channel health and this request’s replay.",
   "检查类型": "Inspection type",

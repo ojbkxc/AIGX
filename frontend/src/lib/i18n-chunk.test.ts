@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * i18n 资源的分模块装载（性能专项「i18n 按模块加载」）。
  *

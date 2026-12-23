@@ -64,8 +64,24 @@ export default function DurableUsageJob({accounts, disabled, onBusy}:{
   }
   useEffect(()=>{
     if(!viewed?.job || !activeJob(viewed.job) || viewed.uncertain || pending) return;
-    const timer=window.setTimeout(()=>{void request('read',viewed);},3000);
-    return ()=>window.clearTimeout(timer);
+    let timer: number | undefined;
+    const schedule = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (typeof document !== 'undefined' && document.hidden) return;
+      timer = window.setTimeout(() => {
+        if (typeof document === 'undefined' || !document.hidden) void request('read', viewed);
+      }, 3000);
+    };
+    const onVisibility = () => {
+      if (!document.hidden) void request('read', viewed);
+      else if (timer !== undefined) { window.clearTimeout(timer); timer = undefined; }
+    };
+    schedule();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
     // Only witnessed, matching running receipts trigger another read. Never repeat a mutation.
   },[viewed,pending]);
   const open=(read:boolean)=>{

@@ -181,7 +181,7 @@ export function PluginsPage(): JSX.Element {
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
-    setData(INITIAL);
+    // 刷新期间保留已加载的列表，避免每次启停/刷新整页闪回骨架屏
     Promise.all([
       settle(listPluginSources(controller.signal)),
       settle(listPluginInstalls(controller.signal)),
@@ -310,11 +310,21 @@ export function PluginsPage(): JSX.Element {
     if (checkingUpdates) return;
     setCheckingUpdates(true);
     setNotice(null);
-    Promise.resolve(magpie.refresh()).finally(() => {
-      setReload((n) => n + 1);
-      setChildReload((n) => n + 1);
-      setCheckingUpdates(false);
-      setNotice({ tone: 'status', text: t('已检查更新并重新读取目录与安装记录，不会自动安装新版本。') });
+    Promise.resolve(magpie.refresh()).then(
+      () => {
+        if (!mountedRef.current) return;
+        setReload((n) => n + 1);
+        setChildReload((n) => n + 1);
+        setNotice({ tone: 'status', text: t('已检查更新并重新读取目录与安装记录，不会自动安装新版本。') });
+      },
+      () => {
+        if (!mountedRef.current) return;
+        setReload((n) => n + 1);
+        setChildReload((n) => n + 1);
+        setNotice({ tone: 'alert', text: t('检查更新失败，请稍后重试。') });
+      },
+    ).finally(() => {
+      if (mountedRef.current) setCheckingUpdates(false);
     });
   };
 

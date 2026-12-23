@@ -25,12 +25,12 @@
 .prv-sub {
   margin: 4px 0 0;
   font-size: 12px;
-  color: var(--text-subtle, #6b7280);
+  color: var(--text-3, #6b7280);
 }
 
 .prv-warn { color: var(--warning-color, #b45309); }
 .prv-error { color: var(--danger-color, #dc2626); margin: 0; font-size: 13px; }
-.prv-note { color: var(--text-subtle, #6b7280); font-size: 12px; margin: 0; }
+.prv-note { color: var(--text-3, #6b7280); font-size: 12px; margin: 0; }
 
 .prv-layout {
   display: grid;
@@ -57,7 +57,7 @@
   border: 1px solid var(--border-color, #e5e7eb);
   border-radius: 6px;
   background: var(--card-bg, #fff);
-  color: var(--text-subtle, #6b7280);
+  color: var(--text-3, #6b7280);
 }
 
 .prv-search input {
@@ -110,7 +110,7 @@
 .prv-count {
   font-variant-numeric: tabular-nums;
   font-size: 12px;
-  color: var(--text-subtle, #6b7280);
+  color: var(--text-3, #6b7280);
 }
 
 .prv-count.is-zero { color: var(--danger-color, #dc2626); }

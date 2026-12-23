@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, test } from 'vitest';
 import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';

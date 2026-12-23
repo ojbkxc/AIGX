@@ -143,7 +143,7 @@
 
 .ck-provider-item[aria-pressed='true'] {
   background: var(--accent-soft, #eff6ff);
-  color: var(--accent-strong, #1d4ed8);
+  color: var(--info-text, var(--text-1, #1d4ed8));
   font-weight: 600;
 }
 
@@ -161,7 +161,7 @@
 }
 
 .ck-provider-count.pending {
-  color: var(--warning-strong, #b45309);
+  color: var(--warning-text, #b45309);
   opacity: 1;
 }
 
@@ -223,8 +223,8 @@
 .ck-warn {
   padding: 8px 12px;
   border-radius: 8px;
-  background: var(--warning-soft, #fef3c7);
-  color: var(--warning-strong, #92400e);
+  background: var(--warning-bg, #fef3c7);
+  color: var(--warning-text, #92400e);
   font-size: 0.85rem;
 }
 
@@ -246,7 +246,7 @@
 
 .ck-segmented button[aria-pressed='true'] {
   background: var(--accent-soft, #eff6ff);
-  color: var(--accent-strong, #1d4ed8);
+  color: var(--info-text, var(--text-1, #1d4ed8));
   font-weight: 600;
 }
 

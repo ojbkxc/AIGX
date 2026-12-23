@@ -137,8 +137,6 @@ export default defineConfig({
     // 代码分割：vendor 与业务代码分离，利于缓存（产物体积变化由 CI 验证）
     rollupOptions: {
       output: {
-        // 合并极小的共享碎片，减少按路由加载时的微型 HTTP 瀑布（仍保留按页懒加载隔离）
-        experimentalMinChunkSize: 8_192,
         // 用函数式分组把同一包的**所有子模块**归并到一个 vendor chunk。
         // 对象式只能匹配 `lucide-react` 入口，图标子路径（dist/esm/icons/*）
         // 仍会被 Rollup 拆成几十个 1-2KB 的小 chunk；函数式按路径前缀可整组收拢。
