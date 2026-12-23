@@ -22,15 +22,23 @@
 }
 .mr-filter select,
 .mr-filter input {
-  padding: 5px 8px;
+  padding: 6px 10px;
+  min-height: 36px;
   border: 1px solid var(--border-color, var(--border, rgb(0 0 0 / 15%)));
-  border-radius: 8px;
-  background: var(--bg-input, transparent);
+  border-radius: 10px;
+  background: var(--card-bg, var(--bg-input, transparent));
   color: inherit;
   font: inherit;
   font-size: 0.84rem;
   min-width: 150px;
   max-width: 280px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.mr-filter select:focus,
+.mr-filter input:focus {
+  outline: none;
+  border-color: var(--workspace-focus, var(--accent-color, #4f46e5));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--workspace-focus, #4f46e5) 16%, transparent);
 }
 .mr-filter input { min-width: 180px; }
 .mr-filter-actions { display: flex; gap: 8px; align-items: center; margin-left: auto; }
@@ -68,22 +76,30 @@
   max-width: 100%;
   overflow-x: auto;
   border: 1px solid var(--border-color, var(--border, rgb(0 0 0 / 10%)));
-  border-radius: 10px;
+  border-radius: 14px;
   background: var(--card-bg, transparent);
+  box-shadow: var(--workspace-elevation);
 }
 .mr-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
 .mr-table th,
 .mr-table td {
-  padding: 8px 10px;
+  padding: 9px 12px;
   text-align: left;
   border-bottom: 1px solid var(--border-color, var(--border, rgb(0 0 0 / 8%)));
   vertical-align: top;
   white-space: nowrap;
+  transition: background-color 120ms ease;
 }
-.mr-table thead th { font-size: 0.75rem; color: var(--text-muted, inherit); font-weight: 600; }
+.mr-table thead th {
+  font-size: 0.75rem;
+  color: var(--text-muted, inherit);
+  font-weight: 600;
+  background: var(--table-header-bg, var(--surface-bg));
+}
+.mr-table tbody tr:hover td { background: var(--hover-bg, transparent); }
 .mr-table tbody tr:last-child td { border-bottom: 0; }
-.mr-row:focus { outline: 2px solid var(--accent-color, var(--accent, #4f46e5)); outline-offset: -2px; }
-.mr-row-focused { background: var(--accent-soft, var(--bg-hover, transparent)); }
+.mr-row:focus { outline: 2px solid var(--workspace-focus, var(--accent-color, #4f46e5)); outline-offset: -2px; }
+.mr-row-focused { background: color-mix(in srgb, var(--workspace-tint) 42%, var(--card-bg)); }
 .mr-row td { white-space: normal; }
 .mr-row td:first-child,
 .mr-row td:nth-child(2),
