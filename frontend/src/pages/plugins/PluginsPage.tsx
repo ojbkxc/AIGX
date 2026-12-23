@@ -18,7 +18,7 @@
  * 降级（蓝图 §4.3 / §10）：Magpie 行安装/启用禁用 +「AIGX 当前无 Magpie 脚本宿主」；
  * 采集不显示远端 scope；「全部更新」改为「批量检查更新」（不绕过审批）。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { Button, SkeletonList } from '../../components/ui';
@@ -33,7 +33,13 @@ import {
 import { failedResource, type Resource } from './resourceTypes';
 import { useMagpieCatalog } from '../../components/plugins/useMagpieCatalog';
 import type { MagpieCatalog } from '../../api/magpieCatalog';
-import { isPluginRailKey, type PluginRailKey, type PluginSortKey, type PluginViewMode } from './docs';
+import {
+  PLUGIN_VIEW_MODE_STORAGE_KEY,
+  isPluginRailKey,
+  type PluginRailKey,
+  type PluginSortKey,
+  type PluginViewMode,
+} from './docs';
 import {
   buildPluginRows,
   countRows,
@@ -94,7 +100,7 @@ function rowsForRail(rows: readonly PluginRow[], rail: PluginRailKey): readonly 
     case 'updatable': return dedupeByEntryId(rows.filter((r) => r.installed === true && r.updatable));
     case 'error': return dedupeByEntryId(rows.filter((r) => r.installed === true && r.errored));
     case 'providers': return rows.filter(isProviderRow); // 只收 agent/web/provider（+ Magpie 659）
-    case 'collectors': return rows.filter((r) => r.family === 'local_collector');
+    case 'collectors': return dedupeByEntryId(rows.filter((r) => r.family === 'local_collector'));
     case 'scheduled':
     default: return []; // 定时任务 pane 自带列表；本页不渲染行
   }
@@ -148,11 +154,29 @@ export function PluginsPage(): JSX.Element {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<PluginSortKey>('default');
   const [view, setView] = useState<PluginViewMode>(() => {
-    try { return localStorage.getItem('aigx-plugins-view-mode') === 'list' ? 'list' : 'cards'; } catch { return 'cards'; }
+    try { return localStorage.getItem(PLUGIN_VIEW_MODE_STORAGE_KEY) === 'list' ? 'list' : 'cards'; } catch { return 'cards'; }
   });
   const [overviewType, setOverviewType] = useState<OverviewType>('all');
   const [filter, setFilter] = useState<ProvidersFilter>(DEFAULT_FILTER);
   const [dialog, setDialog] = useState<DialogsState>(null);
+  const actionControllersRef = useRef<Set<AbortController>>(new Set());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const controllers = actionControllersRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const controller of controllers) controller.abort();
+      controllers.clear();
+    };
+  }, []);
+
+  const startActionController = () => {
+    const controller = new AbortController();
+    actionControllersRef.current.add(controller);
+    return controller;
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -259,11 +283,21 @@ export function PluginsPage(): JSX.Element {
     setDialog(null);
     setSelecting(false);
     setSelectedIds(new Set());
+    const nextRows = rowsForRail(rows, next);
+    if (
+      next === 'scheduled'
+      || next === 'collectors'
+      || (sort === 'downloads' && !nextRows.some((r) => r.downloads !== null))
+      || (sort === 'stars' && !nextRows.some((r) => r.stars !== null))
+      || (sort === 'updated' && new Set(nextRows.map((r) => r.publishedAtMs).filter((v) => v > 0)).size < 2)
+    ) {
+      setSort('default');
+    }
   };
 
   const changeView = (next: PluginViewMode) => {
     setView(next);
-    try { localStorage.setItem('aigx-plugins-view-mode', next); } catch { /* keep session preference */ }
+    try { localStorage.setItem(PLUGIN_VIEW_MODE_STORAGE_KEY, next); } catch { /* keep session preference */ }
   };
 
   const handleRefresh = () => {
@@ -299,7 +333,7 @@ export function PluginsPage(): JSX.Element {
     }
     setActionBusyId(row.entryId);
     setNotice(null);
-    const controller = new AbortController();
+    const controller = startActionController();
     pluginInstallAction(
       row.entryId,
       'enable',
@@ -307,10 +341,12 @@ export function PluginsPage(): JSX.Element {
       controller.signal,
     ).then(
       () => {
+        if (!mountedRef.current || controller.signal.aborted) return;
         setNotice({ tone: 'status', text: t('已启用插件：{{name}}', { name: row.name }) });
         handleRefresh();
       },
       (error: unknown) => {
+        if (!mountedRef.current || controller.signal.aborted) return;
         setNotice({
           tone: 'alert',
           text: statusOfError(error) === 409
@@ -318,7 +354,10 @@ export function PluginsPage(): JSX.Element {
             : t('启用插件失败：{{name}}', { name: row.name }),
         });
       },
-    ).finally(() => setActionBusyId(null));
+    ).finally(() => {
+      actionControllersRef.current.delete(controller);
+      if (mountedRef.current) setActionBusyId(null);
+    });
   };
 
   const handleToggleEnable = (row: PluginRow, nextEnabled: boolean) => {
@@ -336,19 +375,22 @@ export function PluginsPage(): JSX.Element {
       onConfirm: async () => {
         setActionBusyId(row.entryId);
         setNotice(null);
-        const controller = new AbortController();
+        const controller = startActionController();
         try {
           await pluginInstallAction(row.entryId, 'disable', { expected_revision: revision }, controller.signal);
+          if (!mountedRef.current || controller.signal.aborted) return;
           setNotice({ tone: 'status', text: t('已停用插件：{{name}}', { name: row.name }) });
           handleRefresh();
         } catch (error) {
+          if (!mountedRef.current || controller.signal.aborted) return;
           const message = statusOfError(error) === 409
             ? t('插件安装状态已变化，请刷新页面后重试（未自动重试）。')
             : t('停用插件失败：{{name}}', { name: row.name });
           setNotice({ tone: 'alert', text: message });
           throw new Error(message);
         } finally {
-          setActionBusyId(null);
+          actionControllersRef.current.delete(controller);
+          if (mountedRef.current) setActionBusyId(null);
         }
       },
     });
@@ -361,6 +403,14 @@ export function PluginsPage(): JSX.Element {
   const selectedRows = useMemo(
     () => selectableRows.filter((r) => selectedIds.has(r.entryId)),
     [selectableRows, selectedIds],
+  );
+  const enableTargets = useMemo(
+    () => selectedRows.filter((r) => r.installState === 'disabled' || r.installState === 'approved'),
+    [selectedRows],
+  );
+  const disableTargets = useMemo(
+    () => selectedRows.filter((r) => r.installState === 'enabled'),
+    [selectedRows],
   );
 
   const toggleSelect = (entryId: string, checked: boolean) => {
@@ -398,7 +448,7 @@ export function PluginsPage(): JSX.Element {
             failedCount += 1;
             continue;
           }
-          const controller = new AbortController();
+          const controller = startActionController();
           try {
             await pluginInstallAction(
               row.entryId,
@@ -408,12 +458,17 @@ export function PluginsPage(): JSX.Element {
                 : { expected_revision: row.installRevision },
               controller.signal,
             );
+            if (!mountedRef.current || controller.signal.aborted) return;
             ok += 1;
           } catch (error) {
+            if (!mountedRef.current || controller.signal.aborted) return;
             if (statusOfError(error) === 409) conflict += 1;
             else failedCount += 1;
+          } finally {
+            actionControllersRef.current.delete(controller);
           }
         }
+        if (!mountedRef.current) return;
         setBatchBusy(false);
         setSelectedIds(new Set());
         setSelecting(false);
@@ -438,6 +493,20 @@ export function PluginsPage(): JSX.Element {
   );
   const showSortAndView = rail !== 'scheduled' && rail !== 'collectors';
   const canBatch = showSortAndView && selectableRows.length > 0;
+  const isFiltered = rail === 'providers'
+    ? query.trim() !== '' || filter.ecosystem !== 'all' || filter.tier !== 'all' || filter.installed !== 'all' || filter.officialOnly
+    : query.trim() !== '' || overviewType !== 'all';
+  const resetKey = `${rail}:${overviewType}:${filter.ecosystem}:${filter.tier}:${filter.installed}:${filter.officialOnly}:${query.trim()}`;
+  const handleResetFilters = () => {
+    setQuery('');
+    setOverviewType('all');
+    setFilter(DEFAULT_FILTER);
+  };
+  const activeDialog = useMemo<DialogsState>(() => {
+    if (!dialog || dialog.kind !== 'detail') return dialog;
+    const latest = rows.find((r) => r.key === dialog.row.key);
+    return latest ? { kind: 'detail', row: latest } : dialog;
+  }, [dialog, rows]);
 
   const loading = data.sources.kind === 'loading' || data.installs.kind === 'loading';
   const failed = data.sources.kind !== 'ready' && data.sources.kind !== 'loading'
@@ -457,7 +526,7 @@ export function PluginsPage(): JSX.Element {
       <div className="plugins-page-layout">
         <PluginRail entries={railEntries} rail={rail} countOf={railCount} onChange={changeRail} />
 
-        <section className="plugins-main" aria-live="polite">
+        <section className="plugins-main">
           <PluginsToolbar
             rail={rail}
             count={visible.length}
@@ -497,18 +566,20 @@ export function PluginsPage(): JSX.Element {
                 <Button size="xs" variant="ghost" onClick={() => setSelectedIds(new Set())}>
                   {t('取消选择')}
                 </Button>
-                <Button size="xs" variant="outline" loading={batchBusy} disabled={selectedRows.length === 0} onClick={() => runBatchAction('enable')}>
+                <Button size="xs" variant="outline" loading={batchBusy} disabled={enableTargets.length === 0} onClick={() => runBatchAction('enable')}>
                   {t('批量启用')}
+                  {enableTargets.length > 0 && <span className="plugins-seg-count" aria-hidden="true">{enableTargets.length}</span>}
                 </Button>
-                <Button size="xs" variant="danger" loading={batchBusy} disabled={selectedRows.length === 0} onClick={() => runBatchAction('disable')}>
+                <Button size="xs" variant="danger" loading={batchBusy} disabled={disableTargets.length === 0} onClick={() => runBatchAction('disable')}>
                   {t('批量停用')}
+                  {disableTargets.length > 0 && <span className="plugins-seg-count" aria-hidden="true">{disableTargets.length}</span>}
                 </Button>
               </div>
             </div>
           )}
 
           {notice && (
-            <p role={notice.tone} className={notice.tone === 'alert' ? 'plugins-detail-note' : 'form-hint'}>
+            <p role={notice.tone} aria-live="polite" className={notice.tone === 'alert' ? 'plugins-detail-note' : 'form-hint'}>
               {notice.text}
             </p>
           )}
@@ -549,13 +620,17 @@ export function PluginsPage(): JSX.Element {
               actionBusyId={actionBusyId}
               onToggleEnable={handleToggleEnable}
               onOpenDetail={(row) => setDialog({ kind: 'detail', row })}
+              isFiltered={isFiltered}
+              onResetFilters={handleResetFilters}
+              onClearQuery={() => setQuery('')}
+              resetKey={resetKey}
             />
           )}
         </section>
       </div>
 
       <PluginsDialogs
-        state={dialog}
+        state={activeDialog}
         onClose={() => setDialog(null)}
         sources={data.sources}
         installs={data.installs}

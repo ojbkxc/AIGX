@@ -43,11 +43,23 @@
 .scheduled-seg-count { font-size: 0.75rem; opacity: 0.72; }
 
 .scheduled-update-badge {
-  border: 0;
-  background: transparent;
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border: 1px solid var(--warning-color, #d97706);
+  border-radius: 999px;
+  background: var(--warning-soft, rgba(217, 119, 6, 0.12));
+  color: var(--warning-color, #d97706);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
   cursor: pointer;
+  transition: opacity 0.15s ease;
 }
+.scheduled-update-badge:hover { opacity: 0.86; }
 
 .scheduled-search,
 .scheduled-select {
@@ -132,6 +144,7 @@
 .scheduled-summary-badge { font-size: 0.72rem; font-weight: 400; }
 
 .scheduled-cell-stack { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.scheduled-last-row { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; }
 .scheduled-cron { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; }
 .scheduled-meta { font-size: 0.74rem; opacity: 0.75; }
 .scheduled-error { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--danger-color, #dc2626); font-size: 0.74rem; }
@@ -274,6 +287,92 @@
 .scheduled-plugin-desc { font-size: 0.8rem; opacity: 0.82; margin: 0; }
 .scheduled-plugin-meta { font-size: 0.74rem; opacity: 0.75; margin: 0; }
 .scheduled-plugin-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 2px; }
+
+/* 移动端卡片视图（<=767px，由 useScheduledMobile 切换） */
+.scheduled-job-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.scheduled-job-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.25));
+  border-radius: 12px;
+  background: var(--bg-card, transparent);
+  min-width: 0;
+}
+.scheduled-job-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.scheduled-job-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color, rgba(127, 127, 127, 0.16));
+}
+.scheduled-job-card-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.scheduled-job-card-row dt {
+  font-size: 0.74rem;
+  font-weight: 600;
+  opacity: 0.72;
+}
+.scheduled-job-card-row dd {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  font-size: 0.82rem;
+}
+.scheduled-job-card-row .scheduled-last-row { justify-content: flex-start; }
+.scheduled-job-card-row .scheduled-error { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.scheduled-job-card-row .form-group { width: 100%; }
+.scheduled-job-card-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color, rgba(127, 127, 127, 0.16));
+}
+
+@media (max-width: 767px) {
+  .scheduled-toolbar { flex-direction: column; align-items: stretch; }
+  .scheduled-toolbar-left,
+  .scheduled-toolbar-right { width: 100%; }
+  .scheduled-seg { width: 100%; }
+  .scheduled-seg-item { flex: 1 1 0; justify-content: center; min-height: 44px; padding: 8px 10px; }
+  .scheduled-search,
+  .scheduled-select {
+    width: 100%;
+    min-width: 0;
+    height: 44px;
+    min-height: 44px;
+    padding: 8px 12px;
+    font-size: 0.9rem;
+  }
+  .scheduled-toolbar-right .btn,
+  .scheduled-plugins-filter-actions .btn,
+  .scheduled-job-card-actions .btn,
+  .scheduled-empty-actions .btn { min-height: 44px; }
+  .scheduled-toolbar-right .btn { flex: 1 1 auto; }
+  .scheduled-plugins-filter { flex-direction: column; align-items: stretch; }
+  .scheduled-plugins-filter-actions { width: 100%; }
+  .scheduled-plugins-filter-actions .btn { flex: 1 1 0; }
+  .scheduled-update-badge { min-height: 36px; padding: 6px 12px; }
+  .scheduled-job-card-row .scheduled-proxy-select { min-height: 44px; height: 44px; }
+}
 
 @media (max-width: 760px) {
   .scheduled-dialog-grid { grid-template-columns: 1fr; }

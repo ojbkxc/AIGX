@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { Button } from './ui';
 import type { BatchMonitor, BatchReceipt } from '../api/checkinBatch';
 
 export type { BatchMonitor, BatchReceipt } from '../api/checkinBatch';
@@ -54,10 +55,10 @@ function Job({ monitor, batchId }: { monitor: BatchMonitor; batchId?: string }) 
     {r.total > 0 && <progress aria-label={t('批次进度')} value={r.done} max={r.total}/>}
     {r.phase === 'running' && monitor.stop && (sent === r.id
       ? <p role="status">{t(failed ? '停止结果未知，请核对批次状态。' : '已请求停止，等待批次确认。')}</p>
-      : confirmed === key ? <div><p>{t('停止后不再处理新账号，正在处理的账号可能继续完成。')}</p>
-        <button type="button" onClick={() => setConfirmed(null)}>{t('取消')}</button>
-        <button type="button" onClick={() => void stop()}>{t('确认停止')}</button></div>
-        : <button type="button" onClick={() => setConfirmed(key)}>{t('停止此批次')}</button>)}
+      : confirmed === key ? <div className="flex flex-wrap items-center gap-2"><p>{t('停止后不再处理新账号，正在处理的账号可能继续完成。')}</p>
+        <Button size="sm" variant="ghost" onClick={() => setConfirmed(null)}>{t('取消')}</Button>
+        <Button size="sm" variant="danger" onClick={() => void stop()}>{t('确认停止')}</Button></div>
+        : <Button size="sm" variant="outline" onClick={() => setConfirmed(key)}>{t('停止此批次')}</Button>)}
     {r.manualAccountIds.length > 0 && <><h3>{t('等待人工处理')}</h3><p>{t('结果待核对，需人工核对，不自动补签')}</p><ul>{[...new Set(r.manualAccountIds)].map(id =>
       <li key={id}><Link to={'/channels/checkins?account='+encodeURIComponent(id)+'&batch='+encodeURIComponent(r.id)}>{id}</Link></li>)}</ul></>}
   </div>;

@@ -11,7 +11,7 @@
  *   PUT  /api/models/title-routes       ← { config: { enabled, rules[] }, revision }
  * 不做路径回退：端点未注册 → 直接报错可见（见 api/index.ts）。
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../../api';
 import {
@@ -30,7 +30,7 @@ interface Editing {
   index: number;
 }
 
-export default function TitleRoutes({ active }: { active: boolean }): JSX.Element {
+export default function TitleRoutes({ active, onDirtyChange }: { active: boolean; onDirtyChange?: (dirty: boolean) => void }): JSX.Element {
   const { t } = useTranslation();
   const editor = useSpecialRouteEditor<TitleRoutesConfig, TitleRoutesView>(
     {
@@ -42,6 +42,9 @@ export default function TitleRoutes({ active }: { active: boolean }): JSX.Elemen
   );
   const { view, draft, saving } = editor;
   const [editing, setEditing] = useState<Editing | null>(null);
+  useEffect(() => {
+    onDirtyChange?.(editor.dirty);
+  }, [editor.dirty, onDirtyChange]);
 
   const clients = useMemo(
     () =>
@@ -74,6 +77,14 @@ export default function TitleRoutes({ active }: { active: boolean }): JSX.Elemen
           : current.rules.map((item, at) => (at === index ? rule : item)),
     }));
   };
+
+  const editingError = editing
+    ? editing.rule.clients.length === 0
+      ? t('请至少选择一个客户端。')
+      : !editing.rule.model.trim()
+        ? t('请选择标题模型。')
+        : null
+    : null;
 
   return (
     <RulePanel
@@ -140,8 +151,11 @@ export default function TitleRoutes({ active }: { active: boolean }): JSX.Elemen
           title={editing.index < 0 ? t('添加规则') : t('编辑规则')}
           subtitle={t('这条规则只改写被识别为标题生成的小请求，普通对话不受影响。')}
           saving={saving}
+          saveDisabled={Boolean(editingError)}
+          validationError={editingError}
           onClose={() => setEditing(null)}
           onApply={() => {
+            if (editingError) return;
             write(editing.index, editing.rule);
             setEditing(null);
           }}

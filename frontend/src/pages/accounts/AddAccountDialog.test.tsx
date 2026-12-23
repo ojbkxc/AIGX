@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
@@ -33,6 +34,7 @@ const account = (providerId: string): Account => ({
   login_session: null, created_at_ms: 1, updated_at_ms: 2,
 });
 
+const wrap = (ui: JSX.Element) => <MemoryRouter>{ui}</MemoryRouter>;
 afterEach(() => { vi.clearAllMocks(); });
 
 describe('AddAccountDialog (installed plugins picker)', () => {
@@ -42,7 +44,7 @@ describe('AddAccountDialog (installed plugins picker)', () => {
       provider({ provider: 'wb-web', label: 'WB Web', family: 'web', sourceLocks: [] }),
     ];
     vi.mocked(api.listCreateProviders).mockResolvedValue(providers);
-    render(<AddAccountDialog open accounts={[account('codearts')]} onClose={() => {}} onCreated={() => {}} />);
+    render(wrap(<AddAccountDialog open accounts={[account('codearts')]} onClose={() => {}} onCreated={() => {}} />));
     const codeArts = await screen.findByRole('button', { name: /CodeArts/ });
     // 卡片：30px 图标 + 名称 + provider id/版本 + 账号数 meta + 右侧 ›（照 A2A 卡片三行结构）
     expect(codeArts.querySelector('.pa-card-logo img')?.getAttribute('src')).toBe('/providers/codearts.png');
@@ -70,7 +72,7 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     vi.mocked(api.listCreateProviders).mockResolvedValue([
       provider({ provider: 'codearts', label: 'CodeArts' }), provider({ provider: 'web-p', label: 'Web P', family: 'web' }),
     ]);
-    render(<AddAccountDialog open accounts={[]} onClose={vi.fn()} onCreated={vi.fn()} />);
+    render(wrap(<AddAccountDialog open accounts={[]} onClose={vi.fn()} onCreated={vi.fn()} />));
     const picker = await screen.findByRole('region', { name: '选择提供商' });
     expect(picker.querySelectorAll('.pa-cards li')).toHaveLength(2);
     const native = screen.getByRole('link', { name: '已建 API：管理供应商' });
@@ -94,7 +96,7 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     vi.mocked(api.listCreateProviders).mockResolvedValue([provider({ provider: 'codearts', label: 'CodeArts', sourceLocks: [lockA] })]);
     vi.mocked(api.createProviderAccount).mockResolvedValue(account('codearts'));
     const onCreated = vi.fn();
-    render(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={onCreated} />);
+    render(wrap(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={onCreated} />));
     fireEvent.click(await screen.findByRole('button', { name: /CodeArts/ }));
     // 第二步头部：provider mark + 「添加 {name} 账号」标题；返回按钮对齐 A2A「更换提供商」
     const heading = screen.getByRole('heading', { name: /添加 \{\{name\}\} 账号/ });
@@ -118,15 +120,15 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     vi.mocked(api.createProviderAccount).mockResolvedValue(receipt);
     const onContinueLogin = vi.fn();
     const props = { open: true, accounts: [], onClose: vi.fn(), onCreated: vi.fn(), onContinueLogin };
-    const { rerender } = render(<AddAccountDialog {...props} />);
+    const { rerender } = render(wrap(<AddAccountDialog {...props} />));
     fireEvent.click(await screen.findByRole('button', { name: /codearts/ }));
     const create = screen.getByRole('button', { name: '创建账号' });
     fireEvent.click(create);
     fireEvent.click(create);
     await waitFor(() => expect(onContinueLogin).toHaveBeenCalledWith(receipt));
-    rerender(<AddAccountDialog {...props} authorization={{
+    rerender(wrap(<AddAccountDialog {...props} authorization={{
       accountId: receipt.id, busy: false, notice: '', panel: <p>fixture method picker</p>,
-    }} />);
+    }} />));
     expect(screen.getByText('fixture method picker')).toBeTruthy();
     expect(screen.getByText(receipt.id)).toBeTruthy();
     expect(screen.queryByRole('button', { name: '创建账号' })).toBeNull();
@@ -139,7 +141,7 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     vi.mocked(api.createProviderAccount).mockResolvedValue({ ...account('codearts'), source_lock: lock('other') });
     const onContinueLogin = vi.fn();
     const onClose = vi.fn();
-    render(<AddAccountDialog open accounts={[]} onCreated={vi.fn()} onContinueLogin={onContinueLogin} onClose={onClose} />);
+    render(wrap(<AddAccountDialog open accounts={[]} onCreated={vi.fn()} onContinueLogin={onContinueLogin} onClose={onClose} />));
     fireEvent.click(await screen.findByRole('button', { name: /codearts/ }));
     fireEvent.click(screen.getByRole('button', { name: '创建账号' }));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
@@ -151,7 +153,7 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     const match = pre(1, lockA);
     vi.mocked(api.listCreateProviders).mockResolvedValue([provider({ provider: 'codearts', sourceLocks: [lockA], preEnrollments: [match] })]);
     vi.mocked(api.createProviderAccount).mockResolvedValue(account('codearts'));
-    render(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={() => {}} />);
+    render(wrap(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={() => {}} />));
     fireEvent.click(await screen.findByRole('button', { name: /codearts/ }));
     fireEvent.change(screen.getByLabelText('模型目录预登记（可选）'), { target: { value: match.id } });
     // 修改租户不清空已选预登记（只在来源确实不匹配时才清）
@@ -177,7 +179,7 @@ describe('AddAccountDialog (installed plugins picker)', () => {
       provider({ provider: 'agent2api-wasm-unknown', label: 'Unknown' }),
       provider({ provider: 'agent2api-wasm-blank', label: '   ' }),
     ]);
-    render(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={() => {}} />);
+    render(wrap(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={() => {}} />));
     const unknown = await screen.findByRole('button', { name: /Unknown/ });
     expect(unknown.querySelector('.pa-card-logo')?.textContent).toBe('U');
     // 空/纯空白 label 回退 provider id：卡片主标题、首字母徽章、搜索与第二步标题都正常
@@ -210,12 +212,12 @@ describe('AddAccountDialog (installed plugins picker)', () => {
 
   it('explains when no provider plugins are installed and when loading fails', async () => {
     vi.mocked(api.listCreateProviders).mockResolvedValue([]);
-    const { unmount } = render(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={() => {}} />);
+    const { unmount } = render(wrap(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={() => {}} />));
     expect(await screen.findByText('暂无已安装的提供商插件。')).toBeTruthy();
     expect(screen.getByRole('link', { name: '前往插件页安装' }).getAttribute('href')).toBe('/plugins');
     unmount();
     vi.mocked(api.listCreateProviders).mockRejectedValue(new Error('boom'));
-    render(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={() => {}} />);
+    render(wrap(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={() => {}} />));
     expect(await screen.findByText('无法读取已安装的提供商插件。')).toBeTruthy();
     expect(screen.getByRole('link', {name:'已建 API：管理供应商'})).toBeTruthy();
   });

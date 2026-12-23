@@ -12,7 +12,7 @@
  *   冲突 409；模型不可用 400（保留「上次已保存但当前不可用」的旧规则）。
  * 不做路径回退：端点未注册 → 直接报错可见（见 api/index.ts）。
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../../api';
 import {
@@ -31,7 +31,7 @@ interface Editing {
   index: number;
 }
 
-export default function CompactRoutes({ active }: { active: boolean }): JSX.Element {
+export default function CompactRoutes({ active, onDirtyChange }: { active: boolean; onDirtyChange?: (dirty: boolean) => void }): JSX.Element {
   const { t } = useTranslation();
   const editor = useSpecialRouteEditor<CompactRoutesConfig, import('../../../types/routing-workspace').CompactRoutesView>(
     {
@@ -44,6 +44,9 @@ export default function CompactRoutes({ active }: { active: boolean }): JSX.Elem
   );
   const { view, draft, saving } = editor;
   const [editing, setEditing] = useState<Editing | null>(null);
+  useEffect(() => {
+    onDirtyChange?.(editor.dirty);
+  }, [editor.dirty, onDirtyChange]);
 
   const clients = useMemo(
     () =>
@@ -83,6 +86,18 @@ export default function CompactRoutes({ active }: { active: boolean }): JSX.Elem
     }));
     setEditing(null);
   };
+
+  const editingError = editing
+    ? !editing.rule.client
+      ? t('请选择触发客户端。')
+      : !editing.rule.source.trim()
+        ? t('请选择原模型。')
+        : !editing.rule.target.trim()
+          ? t('请选择压缩模型。')
+          : editing.rule.source.trim() === editing.rule.target.trim()
+            ? t('原模型和压缩模型不能相同。')
+            : null
+    : null;
 
   return (
     <RulePanel
@@ -141,8 +156,11 @@ export default function CompactRoutes({ active }: { active: boolean }): JSX.Elem
           title={editing.index < 0 ? t('添加规则') : t('编辑规则')}
           subtitle={t('命中这条规则的压缩请求会改用「压缩模型」重发一次；改写之后按新模型自己的路由挑账号。')}
           saving={saving}
+          saveDisabled={Boolean(editingError)}
+          validationError={editingError}
           onClose={() => setEditing(null)}
           onApply={() => {
+            if (editingError) return;
             write(editing.index, editing.rule);
             setEditing(null);
           }}

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
+import { useCheckinMobile } from '../pages/checkin/shared';
 import { Button, Input, Select } from './ui';
 
 type Trigger = 'manual'|'scheduled'|null;
@@ -51,9 +52,20 @@ async function query(q:URLSearchParams,signal:AbortSignal){
 function eventKey(r:Row){return r.account_id+':'+r.event.seq;}
 export default function CheckinRetainedHistory({plugins,accounts=[],visible=true,pluginContext=''}:{plugins:string[];accounts?:ReadonlyArray<{account_id:string;plugin_id:string}>;visible?:boolean;pluginContext?:string}){
   const {t}=useTranslation();
-  const [mobile]=useState(()=>!!window.matchMedia?.('(max-width: 767px)').matches);
-  const [plugin,setPlugin]=useState('');
+  const mobile=useCheckinMobile();
+  const validContext=pluginContext&&(plugins.length===0||plugins.includes(pluginContext))?pluginContext:'';
+  const [plugin,setPlugin]=useState(validContext);
   const [account,setAccount]=useState('');
+  const prevPluginContext=useRef(validContext);
+  useEffect(()=>{
+    if(prevPluginContext.current===validContext)return;
+    prevPluginContext.current=validContext;
+    setPlugin(validContext);
+    setAccount('');
+    setPage(null);
+    setFilters(null);
+    setError('');
+  },[validContext]);
   const accountOptions=accounts.filter(a=>UUID.test(a.account_id)&&(!plugin||a.plugin_id===plugin));
   const selectedAccount=accountOptions.some(a=>a.account_id===account)?account:'';
   const [source,setSource]=useState('');

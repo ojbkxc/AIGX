@@ -18,6 +18,8 @@ export default function RuleDialog({
   title,
   subtitle,
   saving,
+  saveDisabled,
+  validationError,
   onClose,
   onApply,
   applyLabel,
@@ -29,6 +31,8 @@ export default function RuleDialog({
   /** 弹窗顶部那句解释（A2A 每个弹窗都有一句「这条规则干什么」） */
   subtitle?: string;
   saving?: boolean;
+  saveDisabled?: boolean;
+  validationError?: string | null;
   onClose: () => void;
   onApply: () => void;
   applyLabel?: string;
@@ -38,18 +42,30 @@ export default function RuleDialog({
 }): JSX.Element {
   const { t } = useTranslation();
   const boxRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  const savingRef = useRef(Boolean(saving));
+  onCloseRef.current = onClose;
+  savingRef.current = Boolean(saving);
 
-  // Escape 关闭（保存中不关，避免把进行中的写入流程打断）；关闭后把焦点还给触发元素
+  // 打开时把焦点移入弹窗；Escape 关闭（保存中不关）；关闭后把焦点还给触发元素
   useEffect(() => {
     const restore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const raf = window.requestAnimationFrame(() => {
+      const box = boxRef.current;
+      if (!box || box.contains(document.activeElement)) return;
+      const initial = box.querySelector<HTMLElement>(
+        'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])',
+      );
+      (initial ?? box).focus();
+    });
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !saving) {
-        onClose();
+      if (e.key === 'Escape' && !savingRef.current) {
+        onCloseRef.current();
         return;
       }
       if (e.key === 'Tab' && boxRef.current) {
         const focusable = boxRef.current.querySelectorAll<HTMLElement>(
-          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
         );
         if (!focusable.length) return;
         const first = focusable[0];
@@ -65,10 +81,11 @@ export default function RuleDialog({
     };
     document.addEventListener('keydown', onKey);
     return () => {
+      window.cancelAnimationFrame(raf);
       document.removeEventListener('keydown', onKey);
       restore?.focus?.();
     };
-  }, [onClose, saving]);
+  }, []);
 
   return (
     <div
@@ -83,6 +100,7 @@ export default function RuleDialog({
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        tabIndex={-1}
         ref={boxRef}
         onMouseDown={(e) => e.stopPropagation()}
       >
@@ -101,6 +119,11 @@ export default function RuleDialog({
         <div className="modal-body">
           {subtitle ? <p className="form-hint" style={{ marginTop: 0 }}>{subtitle}</p> : null}
           {children}
+          {validationError ? (
+            <div className="rt-notice rt-notice-warn rt-mt10" role="alert">
+              {validationError}
+            </div>
+          ) : null}
         </div>
         <div className="modal-footer">
           {onDelete ? (
@@ -117,7 +140,7 @@ export default function RuleDialog({
           <Button variant="outline" size="sm" disabled={saving} onClick={onClose}>
             {t('取消')}
           </Button>
-          <Button variant="primary" size="sm" disabled={saving} onClick={onApply}>
+          <Button variant="primary" size="sm" disabled={saving || saveDisabled} onClick={onApply}>
             {saving ? <Loader2 size={13} className="spin" /> : null}
             {applyLabel ?? t('保存规则')}
           </Button>

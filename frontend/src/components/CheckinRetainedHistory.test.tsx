@@ -1,4 +1,4 @@
-import { cleanup,fireEvent,render,screen,waitFor } from '@testing-library/react';
+import { act,cleanup,fireEvent,render,screen,waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach,describe,expect,it,vi } from 'vitest';
 import CheckinRetainedHistory from './CheckinRetainedHistory';
@@ -45,5 +45,30 @@ describe('retained upstream history',()=>{
     fireEvent.change(screen.getByLabelText('结束日期（UTC）'),{target:{value:'2026-12-20'}});
     search();expect((await screen.findByRole('alert')).textContent).toBe('签到记录读取繁忙，请稍后重试。');
     expect(screen.queryByText('筛选范围内没有已保留的签到记录。')).toBeNull();expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it('syncs plugin filter from pluginContext changes while permitting manual override',()=>{
+    const {rerender}=render(<MemoryRouter initialEntries={['/channels/checkins']}><CheckinRetainedHistory plugins={['alpha','beta']} pluginContext="alpha" /></MemoryRouter>);
+    const select=()=>screen.getByLabelText('插件') as HTMLSelectElement;
+    expect(select().value).toBe('alpha');
+    fireEvent.change(select(),{target:{value:'beta'}});
+    expect(select().value).toBe('beta');
+    rerender(<MemoryRouter initialEntries={['/channels/checkins']}><CheckinRetainedHistory plugins={['alpha','beta']} pluginContext="" /></MemoryRouter>);
+    expect(select().value).toBe('');
+  });
+  it('reacts to viewport matchMedia changes via useSyncExternalStore',()=>{
+    let matches=false;
+    const listeners=new Set<()=>void>();
+    vi.stubGlobal('matchMedia',()=>({
+      get matches(){return matches;},
+      addEventListener:(_:string,cb:()=>void)=>listeners.add(cb),
+      removeEventListener:(_:string,cb:()=>void)=>listeners.delete(cb),
+    }));
+    render(<MemoryRouter initialEntries={['/channels/checkins']}><CheckinRetainedHistory plugins={['alpha']} /></MemoryRouter>);
+    expect(screen.queryByRole('button',{name:/筛选/})).toBeNull();
+    act(()=>{
+      matches=true;
+      listeners.forEach(cb=>cb());
+    });
+    expect(screen.getByRole('button',{name:/筛选/})).toBeTruthy();
   });
 });

@@ -11,7 +11,7 @@
  * ② 真凶不在 RouteSticky（堆栈只是 nearest fiber 名——其他组件同 render 提交）。
  */
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, cleanup, waitFor, fireEvent, act } from '@testing-library/react';
 import type { ReactElement } from 'react';
 
 // 拦 api 层：直接 mock 模块，隔离网络
@@ -137,5 +137,39 @@ describe('RouteSticky（404 降级路径复现）', () => {
     const { container } = render(<>{<RouteSticky />}</> as ReactElement);
     await waitFor(() => expect(apiMock.getRouteSticky).toHaveBeenCalledWith(''), { timeout: 3000 });
     expect(container.textContent).toContain('当前没有粘滞会话');
+  });
+
+  it('刷新按钮具备 type=button 与 aria-label，筛选空态支持「重置筛选」', async () => {
+    apiMock.getRouteSticky
+      .mockResolvedValueOnce({ success: true, data: { entries: [], sticky: 'auto' } })
+      .mockResolvedValueOnce({ success: true, data: { entries: [], sticky: 'auto' } })
+      .mockResolvedValueOnce({ success: true, data: { entries: [], sticky: 'auto' } });
+    render(<>{<RouteSticky />}</> as ReactElement);
+    const refreshBtn = await screen.findByRole('button', { name: '刷新' });
+    expect(refreshBtn.getAttribute('type')).toBe('button');
+    const search = screen.getByRole('textbox', { name: '搜索模型、账号或会话来源' }) as HTMLInputElement;
+    fireEvent.change(search, { target: { value: 'missing-model' } });
+    await waitFor(() => expect(apiMock.getRouteSticky).toHaveBeenCalledWith('missing-model'), { timeout: 1500 });
+    const resetBtn = await screen.findByRole('button', { name: '重置筛选' });
+    fireEvent.click(resetBtn);
+    await waitFor(() => expect(search.value).toBe(''));
+    await waitFor(() => expect(apiMock.getRouteSticky).toHaveBeenLastCalledWith(''));
+  });
+
+  it('卸载时清理去抖定时器，不再触发过期查询', async () => {
+    vi.useFakeTimers();
+    try {
+      apiMock.getRouteSticky.mockResolvedValue({ success: true, data: { entries: [], sticky: 'auto' } });
+      const { unmount } = render(<>{<RouteSticky />}</> as ReactElement);
+      await act(async () => {});
+      expect(apiMock.getRouteSticky).toHaveBeenCalledTimes(1);
+      const search = screen.getByRole('textbox', { name: '搜索模型、账号或会话来源' });
+      fireEvent.change(search, { target: { value: 'stale' } });
+      unmount();
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(apiMock.getRouteSticky).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

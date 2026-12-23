@@ -21,7 +21,7 @@ import MobileDrawer from './ui/MobileDrawer';
 import MobilePrimaryNav from './MobilePrimaryNav';
 import SidebarCheckin from './SidebarCheckin';
 import GlobalSearchEntry from './GlobalSearchEntry';
-import { activePluginWorkspaceTab } from './PluginWorkspaceTabs';
+import { PLUGIN_WORKSPACE_TABS, activePluginWorkspaceTab } from './PluginWorkspaceTabs';
 import { useSidebarLayout } from '../hooks/useSidebarLayout';
 import {
   SIDEBAR_GROUPS,
@@ -35,9 +35,19 @@ import {
 import { mobileMenuOrder } from '../lib/mobile-menu';
 import './Sidebar.css';
 
-const SEARCH_ITEMS = SIDEBAR_MENUS.map(({ key, labelKey, adminOnly, hideForAdmin }) => ({
-  path: key, labelKey, adminOnly, hideForAdmin,
-}));
+const SEARCH_ITEMS = [
+  ...SIDEBAR_MENUS.map(({ key, labelKey, adminOnly, hideForAdmin }) => ({
+    path: key, labelKey, adminOnly, hideForAdmin,
+  })),
+  ...PLUGIN_WORKSPACE_TABS
+    .filter((tab) => tab.key !== 'plugins')
+    .map((tab) => ({
+      path: tab.to,
+      labelKey: tab.labelKey,
+      adminOnly: true,
+      hideForAdmin: false,
+    })),
+];
 
 /** 恢复所有隐藏：清空逐项隐藏列表。 */
 function restoreHidden(layout: SidebarLayout): SidebarLayout {
@@ -77,7 +87,7 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
 
   React.useEffect(() => {
     navRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest' });
-  }, [location.pathname, collapsed, layout]);
+  }, [location.pathname, location.search, collapsed, layout]);
 
   // 点击外部关闭用户菜单
   React.useEffect(() => {
@@ -161,6 +171,12 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
       }
     };
     const contents = <><item.icon size={17} strokeWidth={1.8} /><span>{label}</span></>;
+    if (item.key === '/channels' && isPluginWorkspaceRoute) {
+      return (
+        <Link key={item.key} to={item.key} className="nav-item"
+          aria-label={label} title={label} onClick={onClick}>{contents}</Link>
+      );
+    }
     if ((item.key === '/agent' && location.pathname === '/tools') || (item.key === '/plugins' && isPluginWorkspaceRoute)) {
       return (
         <Link key={item.key} to={item.key} className="nav-item active" aria-current="page"
@@ -312,9 +328,13 @@ export default function Sidebar(): JSX.Element {
   const { t } = useTranslation();
   const brand = useBranding();
   const admin = isAdmin();
+  const activeWorkspaceTabKey = activePluginWorkspaceTab(location.pathname, location.search);
+  const activeWorkspaceTab = activeWorkspaceTabKey
+    ? PLUGIN_WORKSPACE_TABS.find((tab) => tab.key === activeWorkspaceTabKey) ?? null
+    : null;
   const activeRouteKey = location.pathname === '/tools'
     ? '/agent'
-    : activePluginWorkspaceTab(location.pathname, location.search) !== null
+    : activeWorkspaceTab !== null
       ? '/plugins'
       : location.pathname;
   const activeItem = roleFilter(SIDEBAR_MENUS, admin).find(({ key, end }) =>
@@ -356,7 +376,7 @@ export default function Sidebar(): JSX.Element {
   // 路由切换后自动收起移动端抽屉
   React.useEffect(() => {
     setMobileOpen(false);
-  }, [location.pathname]);
+  }, [location.pathname, location.search]);
 
   // Ctrl/Cmd+K 唤起全局搜索
   React.useEffect(() => {
@@ -381,7 +401,13 @@ export default function Sidebar(): JSX.Element {
         </button>
         <div className="mobile-brand">
           <img src={brand.logo_url} alt="" width={26} height={26} />
-          <span>{activeItem && activeItem.key !== '/' ? t(activeItem.labelKey) : brand.panel_name}</span>
+          <span>
+            {activeWorkspaceTab
+              ? t(activeWorkspaceTab.labelKey)
+              : activeItem && activeItem.key !== '/'
+                ? t(activeItem.labelKey)
+                : brand.panel_name}
+          </span>
         </div>
         <button type="button" onClick={() => setSearchOpen(true)} aria-label={t('搜索页面与配置项')}>
           <Search size={19} />

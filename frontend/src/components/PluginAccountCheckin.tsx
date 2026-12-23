@@ -378,8 +378,8 @@ export async function fetchCheckinIndex(signal: AbortSignal) {
   return { accounts: data.accounts.map(readAccount), hostAvailable: data.host_available };
 }
 
-export default function PluginAccountCheckin({ accountId, disabled = false, standalone = false, showPlan = false, showHistory = false, hostAvailable = true }: {
-  accountId: string; disabled?: boolean; standalone?: boolean; showPlan?: boolean; showHistory?: boolean; hostAvailable?: boolean;
+export default function PluginAccountCheckin({ accountId, disabled = false, standalone = false, showPlan = false, showHistory = false, hostAvailable = true, onChanged }: {
+  accountId: string; disabled?: boolean; standalone?: boolean; showPlan?: boolean; showHistory?: boolean; hostAvailable?: boolean; onChanged?: () => void;
 }): JSX.Element {
   const { t } = useTranslation();
   const [open, setOpen] = useState(standalone);
@@ -485,7 +485,10 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
       if (signal.aborted) return;
       setNotice(runMessage(result, t));
       const detail = await fetchDetail(signal);
-      if (!signal.aborted) applyDetail(detail);
+      if (!signal.aborted) {
+        applyDetail(detail);
+        onChanged?.();
+      }
     });
   };
 
@@ -501,7 +504,10 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
       if (signal.aborted) return;
       setNotice(verifyMessage(result, t));
       const detail = await fetchDetail(signal);
-      if (!signal.aborted) applyDetail(detail);
+      if (!signal.aborted) {
+        applyDetail(detail);
+        onChanged?.();
+      }
     });
   };
 
@@ -526,7 +532,10 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
       setAutoEnabled(next.plan.auto_enabled);
       setNotice(t('签到计划已保存。'));
       const detail = await fetchDetail(signal);
-      if (!signal.aborted) applyDetail(detail);
+      if (!signal.aborted) {
+        applyDetail(detail);
+        onChanged?.();
+      }
     });
   };
 
@@ -554,7 +563,7 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
       <p>{t('仅管理员管理上游账号的签到，与客户每日领额度签到完全分离。')}</p>
       {loading && !view && <SkeletonList rows={1} />}
       {failed && <p role="alert">{t('无法读取上游签到状态。')}</p>}
-      <p role="status" aria-live="polite">{notice}</p>
+      {notice && <p role="status" aria-live="polite">{notice}</p>}
       {view && <>
         {derived && <p role="status" data-checkin-status={derived}>
           <Badge>{checkinAccountStatusLabel(derived, t)}</Badge> <span>{checkinAccountStatusHint(derived, t)}</span>
@@ -591,7 +600,10 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
           planRevision={view.plan.revision} timezone={view.plan.timezone} legacyEnabled={view.plan.auto_enabled}
           mayEnable={active && supported} disabled={controlsDisabled} refreshAccount={() => {
             const signal = controller.current?.signal;
-            if (signal && !signal.aborted) void load(signal);
+            if (signal && !signal.aborted) {
+              void load(signal);
+              onChanged?.();
+            }
           }} />}
         <details open={showPlan || undefined} className="plugin-account-checkin-advanced">
           <summary>{t('高级设置')}</summary>

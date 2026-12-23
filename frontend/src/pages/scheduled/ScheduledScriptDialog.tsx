@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TaskPlugin } from '../../api/taskPlugins';
 import { Badge, Button, Modal } from '../../components/ui';
@@ -40,6 +41,7 @@ export default function ScheduledScriptDialog({
   onClose,
 }: ScheduledScriptDialogProps): JSX.Element {
   const { t } = useTranslation();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isEdit = editor?.mode === 'edit';
   const busy = saving || parsing;
 
@@ -70,20 +72,26 @@ export default function ScheduledScriptDialog({
       {editor ? (
         <div className="scheduled-script-dialog">
           <div className="scheduled-script-toolbar">
-            <label className="btn btn-outline btn-sm scheduled-file-label">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".js,.mjs,.txt,text/javascript,application/javascript"
+              className="scheduled-file-input"
+              aria-label={t('读取本地脚本文件')}
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = '';
+                if (file) onPickFile(file);
+              }}
+            />
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={saving}
+              onClick={() => fileInputRef.current?.click()}
+            >
               {t('读取本地脚本文件')}
-              <input
-                type="file"
-                accept=".js,.mjs,.txt,text/javascript,application/javascript"
-                className="scheduled-file-input"
-                aria-label={t('读取本地脚本文件')}
-                onChange={(event) => {
-                  const file = event.currentTarget.files?.[0];
-                  event.currentTarget.value = '';
-                  if (file) onPickFile(file);
-                }}
-              />
-            </label>
+            </Button>
             <span className="scheduled-meta">
               {isEdit && editor.id ? t('草稿标识：{{id}}', { id: editor.id }) : t('仅支持单文件脚本，不支持 ZIP 任务插件包')}
             </span>

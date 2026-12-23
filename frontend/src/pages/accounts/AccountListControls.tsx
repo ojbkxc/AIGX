@@ -22,14 +22,14 @@ export function AccountProviderFilter({ groups, value, onChange }: {
   return <div className="pa-provider-filter" ref={host} onKeyDown={event => {
     if (open && event.key === 'Escape') { event.stopPropagation(); setOpen(false); setQuery(''); trigger.current?.focus(); }
   }}>
-    <button className="pa-input" type="button" ref={trigger} aria-expanded={open}
+    <button className="pa-input pa-provider-trigger" type="button" ref={trigger} aria-expanded={open}
       aria-label={t('按提供商筛选')} onClick={() => { setOpen(!open); setQuery(''); }}>
       {t('按提供商筛选')} · {value.length || t('全部')}
     </button>
     {open && <fieldset className="pa-provider-options"><legend>{t('按提供商筛选')}</legend>
-      <input type="search" className="pa-input" aria-label={t('搜索提供商')} value={query}
+      <input type="search" className="form-input pa-input" aria-label={t('搜索提供商')} value={query}
         onChange={event => setQuery(event.target.value)} />
-      <button type="button" onClick={() => onChange([])} disabled={!value.length}>{t('清除筛选')}</button>
+      <button type="button" className="btn btn-xs btn-ghost" onClick={() => onChange([])} disabled={!value.length}>{t('清除筛选')}</button>
       {shown.map(group => <label key={group.provider}><input type="checkbox" aria-label={group.provider}
         checked={value.includes(group.provider)} onChange={event => onChange(event.target.checked
           ? [...value, group.provider] : value.filter(id => id !== group.provider))} /> {group.provider} ({group.total})</label>)}
@@ -75,13 +75,13 @@ export function AccountWindowControls({ win, total }: { win: ReturnType<typeof u
     return () => observer.disconnect();
   }, [total, win.continuous, win.end]);
   return <nav aria-label={t('分页导航')} className="pa-local-pager">
-    <label>{t('每页条数')} <select value={win.size} onChange={event => win.resize(Number(event.target.value))}>
+    <label>{t('每页条数')} <select className="form-input pa-pager-select" value={win.size} onChange={event => win.resize(Number(event.target.value))}>
       {[25, 50, 100, 200].map(size => <option key={size}>{size}</option>)}
     </select></label>
     <label><input type="checkbox" checked={win.continuous} onChange={win.switchMode} /> {t('连续显示已加载的账号')}</label>
     <output>{win.offset + 1}–{win.end} / {total}</output>
-    {win.continuous ? win.end < total && <button ref={sentinel} type="button" onClick={() => win.move(win.page + 1)}>{t('加载更多')}</button>
-      : <><button type="button" disabled={!win.page} onClick={() => win.move(win.page - 1)}>{t('上一页')}</button>
-        <button type="button" disabled={win.page + 1 >= win.pages} onClick={() => win.move(win.page + 1)}>{t('下一页')}</button></>}
+    {win.continuous ? win.end < total && <button ref={sentinel} type="button" className="btn btn-xs btn-outline" onClick={() => win.move(win.page + 1)}>{t('加载更多')}</button>
+      : <><button type="button" className="btn btn-xs btn-outline" disabled={!win.page} onClick={() => win.move(win.page - 1)}>{t('上一页')}</button>
+        <button type="button" className="btn btn-xs btn-outline" disabled={win.page + 1 >= win.pages} onClick={() => win.move(win.page + 1)}>{t('下一页')}</button></>}
   </nav>;
 }

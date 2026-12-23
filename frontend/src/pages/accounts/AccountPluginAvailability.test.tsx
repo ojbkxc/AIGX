@@ -36,8 +36,12 @@ it('fails open while loading or on errors, and restores accounts after re-enable
   expect(view.result.current.shown).toEqual(rows);
   await act(async () => { first([{ ...install, state: 'disabled' } as PluginInstall]); });
   expect(view.result.current.hidden).toHaveLength(1);
-  listed.mockResolvedValueOnce([install as PluginInstall]);
+  let second!: (value: PluginInstall[]) => void;
+  listed.mockImplementationOnce(() => new Promise(resolve => { second = resolve; }));
   act(() => window.dispatchEvent(new Event('focus')));
+  // Retains prior snapshot while revalidating (no flicker back to shown).
+  expect(view.result.current.hidden).toHaveLength(1);
+  await act(async () => { second([install as PluginInstall]); });
   await waitFor(() => expect(view.result.current.shown).toEqual(rows));
   listed.mockRejectedValueOnce(new Error('offline'));
   act(() => window.dispatchEvent(new Event('focus')));

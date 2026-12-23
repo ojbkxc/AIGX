@@ -45,12 +45,14 @@ export function useAccountPluginAvailability(accounts: readonly Account[]) {
       if (active || document.hidden) return;
       active = new AbortController();
       const request = active;
-      setSnapshot(null);
       void listPluginInstalls(request.signal).then(installs => {
         if (request.signal.aborted) return;
         const byId = new Map(installs.map(row => [row.plugin_id, row]));
-        if (byId.size === installs.length) setSnapshot({ accounts, installs: byId });
-      }).catch(() => { /* Unknown status must never hide an account. */ })
+        setSnapshot(byId.size === installs.length ? { accounts, installs: byId } : null);
+      }).catch(() => {
+        // Unknown status must never hide an account.
+        if (!request.signal.aborted) setSnapshot(null);
+      })
         .finally(() => { if (active === request) active = undefined; });
     };
     refresh();
@@ -67,7 +69,7 @@ export function useAccountPluginAvailability(accounts: readonly Account[]) {
   return useMemo(() => {
     const shown: Account[] = [], hidden: Hidden[] = [];
     for (const account of accounts) {
-      const reason = snapshot?.accounts === accounts ? hiddenReason(account, snapshot.installs) : null;
+      const reason = snapshot ? hiddenReason(account, snapshot.installs) : null;
       if (reason) hidden.push({ account, reason });
       else shown.push(account);
     }

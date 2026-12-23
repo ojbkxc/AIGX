@@ -3,6 +3,7 @@
  * （对齐 A2A `ui-shared/maintenance-records.tsx`）。
  */
 import { Loader2 } from 'lucide-react';
+import Button from '../../components/ui/Button';
 import Pagination from '../../components/ui/Pagination';
 import type { MaintenanceDetailView, MaintenanceQueryParams, MaintenanceRunView } from '../../types/a2a';
 import {
@@ -42,6 +43,10 @@ export default function MaintenanceRecords({
   onReloadDetail, retentionDays, maxRecords, onRetry,
 }: Props): JSX.Element {
   const filtered = Boolean(query.taskId || query.source || query.status || query.keyword);
+  const resetFilters = (): void => {
+    onSearch('');
+    onQuery({ taskId: '', source: '', status: '', keyword: '' });
+  };
 
   return (
     <div className="mm-card mm-records">
@@ -80,6 +85,9 @@ export default function MaintenanceRecords({
           placeholder={t('搜索账号、提供商或插件')}
           onChange={(event) => onSearch(event.target.value)}
         />
+        {filtered ? (
+          <Button variant="ghost" size="sm" onClick={resetFilters}>{t('重置筛选')}</Button>
+        ) : null}
       </div>
 
       {compact ? (
@@ -95,14 +103,28 @@ export default function MaintenanceRecords({
               <button type="button" className="mm-link-btn" onClick={() => onToggle(run.id)}>{t('查看明细')}</button>
             </div>
           ))}
-          {!runs.length ? <div className="mm-empty-card">{filtered ? t('没有符合筛选条件的维护记录') : t('暂无维护记录，首次执行后会自动保存')}</div> : null}
+          {!runs.length ? (
+            <div className="mm-empty-card">
+              <span>{filtered ? t('没有符合筛选条件的维护记录') : t('暂无维护记录，首次执行后会自动保存')}</span>
+              {filtered ? (
+                <div className="mm-empty-actions">
+                  <Button variant="outline" size="sm" onClick={resetFilters}>{t('重置筛选')}</Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : (
         <div className="mm-table-wrap mm-scroll">
           <table id="maintenance-history-table" className="mm-table mm-history-table">
             <colgroup>
-              <col className="w-17" /><col className="w-15" /><col className="w-11" /><col className="w-11" />
-              <col className="w-25" /><col className="w-10" /><col className="w-11" />
+              <col className="mt-col-time" />
+              <col className="mt-col-task" />
+              <col className="mt-col-trigger" />
+              <col className="mt-col-status" />
+              <col className="mt-col-summary" />
+              <col className="mt-col-duration" />
+              <col className="mt-col-action" />
             </colgroup>
             <thead>
               <tr>
@@ -137,7 +159,12 @@ export default function MaintenanceRecords({
               {!runs.length ? (
                 <tr>
                   <td colSpan={7} className="mm-empty-cell">
-                    {filtered ? t('没有符合筛选条件的维护记录') : t('暂无维护记录，首次执行后会自动保存')}
+                    <span>{filtered ? t('没有符合筛选条件的维护记录') : t('暂无维护记录，首次执行后会自动保存')}</span>
+                    {filtered ? (
+                      <div className="mm-empty-actions">
+                        <Button variant="outline" size="sm" onClick={resetFilters}>{t('重置筛选')}</Button>
+                      </div>
+                    ) : null}
                   </td>
                 </tr>
               ) : null}
@@ -161,6 +188,7 @@ export default function MaintenanceRecords({
         <MaintenanceDetailDialog
           key={openId}
           t={t}
+          compact={compact}
           detail={detail}
           loading={detailLoading}
           error={detailError}

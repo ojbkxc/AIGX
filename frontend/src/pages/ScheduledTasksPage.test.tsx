@@ -403,7 +403,7 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     fireEvent.click(screen.getByRole('button', { name: '运行' }));
     await waitFor(() => expect(mocks.runTaskJob).toHaveBeenCalledWith('j1'));
 
-    fireEvent.click(screen.getByRole('switch', { name: '启用定时任务' }));
+    fireEvent.click(screen.getByRole('switch', { name: '启用定时任务：早间签到' }));
     await waitFor(() => expect(mocks.patchTaskJob).toHaveBeenCalledWith('j1', { enabled: false }));
 
     fireEvent.click(screen.getByRole('button', { name: '复制' }));
@@ -452,6 +452,9 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     expect(screen.getByText('boom')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '清空记录' }));
+    expect(await screen.findByText('清空运行记录')).toBeTruthy();
+    expect(mocks.clearTaskJobRuns).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '确认清空' }));
     await waitFor(() => expect(mocks.clearTaskJobRuns).toHaveBeenCalledWith('j1'));
   });
 
@@ -556,6 +559,9 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     fireEvent.click(within(rows[0]).getByRole('button', { name: '设为当前' }));
     await waitFor(() => expect(mocks.activateTaskPluginDraftVersion).toHaveBeenCalledWith('draft-a', '0.1.0'));
     fireEvent.click(within(rows[0]).getByRole('button', { name: '删除版本' }));
+    expect(await screen.findByText('删除草稿版本')).toBeTruthy();
+    expect(mocks.deleteTaskPluginDraftVersion).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
     await waitFor(() => expect(mocks.deleteTaskPluginDraftVersion).toHaveBeenCalledWith('draft-a', '0.1.0'));
 
     cleanup();
@@ -745,5 +751,207 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     expect(alert.textContent).toContain('插件已停用');
     // 插件不可用时只预填、不能保存（能存停用草稿不等于能运行）
     expect((screen.getByRole('button', { name: '保存配置' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('switch', { name: '启用定时调度' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('renders mobile job cards at <=767px with unique switch and proxy aria labels', async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(max-width: 767px)',
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      onchange: null,
+      dispatchEvent: vi.fn(),
+    }));
+    try {
+      mocks.getTaskJobsPayload.mockResolvedValue({
+        jobs: [
+          job({ id: 'j1', name: '早间签到' }),
+          job({ id: 'j2', name: '晚间巡检', enabled: false }),
+        ],
+        proxies: [],
+        proxySupported: false,
+      });
+      renderPage();
+      expect(await screen.findByTestId('scheduled-job-cards')).toBeTruthy();
+      expect(screen.queryByRole('table')).toBeNull();
+      expect(screen.getAllByTestId('scheduled-job-card')).toHaveLength(2);
+      expect(screen.getByRole('switch', { name: '启用定时任务：早间签到' })).toBeTruthy();
+      expect(screen.getByRole('switch', { name: '启用定时任务：晚间巡检' })).toBeTruthy();
+      expect(screen.getByRole('combobox', { name: '网络代理：早间签到' })).toBeTruthy();
+      expect(screen.getByRole('combobox', { name: '网络代理：晚间巡检' })).toBeTruthy();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it('filters jobs by status and resets filters in both jobs and plugins empty states', async () => {
+    mocks.getTaskJobsPayload.mockResolvedValue({
+      jobs: [
+        job({ id: 'j1', name: '正常任务', enabled: true, lastStatus: 'success' }),
+        job({ id: 'j2', name: '停用任务', enabled: false, lastStatus: null }),
+        job({ id: 'j3', name: '异常任务', enabled: true, lastStatus: 'failed', lastError: 'boom' }),
+      ],
+      proxies: [],
+      proxySupported: false,
+    });
+    renderPage('/scheduled-tasks');
+    await screen.findByText('正常任务');
+
+    const statusSelect = screen.getByRole('combobox', { name: '按状态筛选' });
+    fireEvent.change(statusSelect, { target: { value: 'error' } });
+    expect(screen.queryByText('正常任务')).toBeNull();
+    expect(screen.queryByText('停用任务')).toBeNull();
+    expect(screen.getByText('异常任务')).toBeTruthy();
+
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索任务名称或插件' }), { target: { value: 'no-match' } });
+    expect(await screen.findByTestId('scheduled-jobs-empty')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重置筛选' }));
+    expect(await screen.findByText('正常任务')).toBeTruthy();
+    expect(screen.getByText('停用任务')).toBeTruthy();
+    expect(screen.getByText('异常任务')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /任务插件/ }));
+    await screen.findByTestId('scheduled-plugins-tab');
+    // 无重复「刷新」「导入任务脚本」按钮
+    expect(screen.getAllByRole('button', { name: '刷新' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: '导入任务脚本' })).toHaveLength(1);
+
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索任务插件' }), { target: { value: 'zzz' } });
+    expect(await screen.findByText('没有符合筛选条件的任务插件')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重置筛选' }));
+    expect(await screen.findByTestId('scheduled-plugin-card')).toBeTruthy();
+  });
+
+  it('does not re-run cron preview on name/timeout edits and preserves minimum timeout when cleared', async () => {
+    renderPage();
+    await screen.findByText('还没有定时任务');
+    fireEvent.click(screen.getAllByRole('button', { name: '新建任务' })[0]);
+    await waitFor(() => expect(mocks.previewTaskCron).toHaveBeenCalledTimes(1), { timeout: 2000 });
+
+    fireEvent.change(screen.getByLabelText('任务名称'), { target: { value: '改个名字' } });
+    const timeoutInput = screen.getByLabelText('超时（秒）') as HTMLInputElement;
+    fireEvent.change(timeoutInput, { target: { value: '' } });
+    expect(Number(timeoutInput.value)).toBeGreaterThanOrEqual(1);
+    fireEvent.change(timeoutInput, { target: { value: '120' } });
+
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(mocks.previewTaskCron).toHaveBeenCalledTimes(1);
+
+    // 清空 cron 应禁用保存
+    fireEvent.change(screen.getByLabelText('定时规则（Cron）'), { target: { value: '  ' } });
+    expect((screen.getByRole('button', { name: '保存配置' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('disables Save when draft plugin runtime is not ready and uses a Button for script file picking', async () => {
+    mocks.getTaskPluginsPayload.mockResolvedValue(payload(
+      [plugin({ id: 'slow', name: '未就绪插件', runtimeReady: false })],
+      [draft({ id: 'd1', name: '草稿1' })],
+    ));
+    renderPage('/scheduled-tasks?plugin=slow');
+    expect(await screen.findByText('新建定时任务')).toBeTruthy();
+    expect((screen.getByRole('button', { name: '保存配置' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getAllByRole('button', { name: '关闭' }).slice(-1)[0]);
+    fireEvent.click(screen.getByRole('button', { name: /任务插件/ }));
+    await screen.findByTestId('scheduled-plugins-tab');
+    // 全部计数包含草稿
+    expect(screen.getByRole('button', { name: /全部\s*2/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '导入任务脚本' }));
+    const pickButton = await screen.findByRole('button', { name: '读取本地脚本文件' });
+    expect(pickButton.tagName).toBe('BUTTON');
+  });
+
+  it('ignores stale concurrent load responses via sequence guard and AbortController', async () => {
+    let resolveFirst!: (val: TaskPluginsPayload) => void;
+    const firstPromise = new Promise<TaskPluginsPayload>((resolve) => { resolveFirst = resolve; });
+    const capturedSignals: AbortSignal[] = [];
+
+    mocks.getTaskPluginsPayload.mockImplementation((signal?: AbortSignal) => {
+      if (signal) capturedSignals.push(signal);
+      if (capturedSignals.length === 1) return firstPromise;
+      return Promise.resolve(payload([plugin({ id: 'fresh', name: '最新插件' })]));
+    });
+    mocks.getTaskJobsPayload.mockImplementation((signal?: AbortSignal) => {
+      if (signal && capturedSignals.length === 1) {
+        return new Promise(() => undefined);
+      }
+      return Promise.resolve({
+        jobs: [job({ id: 'j-fresh', name: '最新任务', pluginId: 'fresh' })],
+        proxies: [],
+        proxySupported: false,
+      });
+    });
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    expect(await screen.findByText('最新任务')).toBeTruthy();
+    expect(capturedSignals[0]?.aborted).toBe(true);
+
+    resolveFirst(payload([plugin({ id: 'stale', name: '过期插件' })]));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByText('最新任务')).toBeTruthy();
+    expect(screen.queryByText('过期插件')).toBeNull();
+  });
+
+  it('tracks concurrent busy jobs independently via Set', async () => {
+    let resolveFirstRun!: () => void;
+    let resolveSecondRun!: () => void;
+    mocks.getTaskJobsPayload.mockResolvedValue({
+      jobs: [
+        job({ id: 'j1', name: '任务一' }),
+        job({ id: 'j2', name: '任务二' }),
+        job({ id: 'j3', name: '任务三' }),
+      ],
+      proxies: [],
+      proxySupported: false,
+    });
+    mocks.runTaskJob.mockImplementation((id: string) => {
+      if (id === 'j1') return new Promise((resolve) => { resolveFirstRun = () => resolve({ outcome: outcome(), job: job({ id: 'j1' }) }); });
+      return new Promise((resolve) => { resolveSecondRun = () => resolve({ outcome: outcome(), job: job({ id: 'j2' }) }); });
+    });
+    renderPage();
+    await screen.findByText('任务一');
+    const rows = screen.getAllByTestId('scheduled-job-row');
+    fireEvent.click(within(rows[0]).getByRole('button', { name: '运行' }));
+    fireEvent.click(within(rows[1]).getByRole('button', { name: '运行' }));
+
+    expect((within(rows[0]).getByRole('button', { name: '运行' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(rows[1]).getByRole('button', { name: '运行' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(rows[2]).getByRole('button', { name: '运行' }) as HTMLButtonElement).disabled).toBe(false);
+
+    resolveFirstRun();
+    await waitFor(() => expect((within(rows[0]).getByRole('button', { name: '运行' }) as HTMLButtonElement).disabled).toBe(false));
+    expect((within(rows[1]).getByRole('button', { name: '运行' }) as HTMLButtonElement).disabled).toBe(true);
+
+    resolveSecondRun();
+    await waitFor(() => expect((within(rows[1]).getByRole('button', { name: '运行' }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it('shows clipboard error fallback in export dialog when copy fails', async () => {
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    });
+    try {
+      mocks.getTaskJobsPayload.mockResolvedValue({
+        jobs: [job({ id: 'j1', name: '早间签到' })],
+        proxies: [],
+        proxySupported: false,
+      });
+      renderPage();
+      await screen.findByText('早间签到');
+      fireEvent.click(screen.getByRole('button', { name: '模板' }));
+      await screen.findByTestId('scheduled-export-content');
+      fireEvent.click(screen.getByRole('button', { name: '复制内容' }));
+      expect((await screen.findByRole('alert')).textContent).toContain('复制失败');
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard });
+    }
   });
 });

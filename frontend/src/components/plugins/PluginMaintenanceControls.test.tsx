@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
+import { formatDateTime } from '../../lib/format';
 import { PluginMaintenanceControls } from './PluginMaintenanceControls';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -28,7 +29,11 @@ it('runs only explicit scoped actions and shows retry only for a supported failu
   expect(screen.getAllByRole('button', { name: '重试' })).toHaveLength(1);
   const installed = within(screen.getByRole('region', { name: '已安装脚本更新检查' }));
   expect((installed.getByRole('button') as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: '停用自动执行' }));
+  const disableBtn = screen.getByRole('button', { name: '停用自动执行' });
+  expect(disableBtn.className).toContain('btn-secondary');
+  expect(disableBtn.className).toContain('btn-sm');
+  expect(screen.getAllByText(formatDateTime(Date.parse(at))).length).toBeGreaterThanOrEqual(2);
+  fireEvent.click(disableBtn);
   expect(setEnabled).toHaveBeenCalledWith(false);
   fireEvent.click(screen.getByRole('button', { name: '重试' }));
   expect(retry).toHaveBeenCalledTimes(1);

@@ -51,7 +51,7 @@ const refLabel = (models: VisionModelChoice[], ref: { provider: string; model: s
   return found ? `${found.providerLabel || found.provider} · ${found.model}` : `${ref.provider} · ${ref.model}`;
 };
 
-export default function VisionCompat({ active }: { active: boolean }): JSX.Element {
+export default function VisionCompat({ active, onDirtyChange }: { active: boolean; onDirtyChange?: (dirty: boolean) => void }): JSX.Element {
   const { t } = useTranslation();
   const editor = useSpecialRouteEditor<VisionSettingsConfig, VisionCompatView>(
     {
@@ -67,6 +67,10 @@ export default function VisionCompat({ active }: { active: boolean }): JSX.Eleme
   );
   const { view, draft, saving } = editor;
   const [editing, setEditing] = useState<Editing | null>(null);
+  const [editingError, setEditingError] = useState<string | null>(null);
+  useEffect(() => {
+    onDirtyChange?.(editor.dirty);
+  }, [editor.dirty, onDirtyChange]);
   /**
    * 弹窗底栏「保存规则」的提交口：表单草稿住在 RuleEditor 内部（24 处字段引用），
    * 由它把 `() => onSave(draft)` 注册到这里，底栏按钮再触发 —— 避免把整张表单
@@ -201,7 +205,9 @@ export default function VisionCompat({ active }: { active: boolean }): JSX.Eleme
           title={editing.index < 0 ? t('添加规则') : t('编辑规则')}
           subtitle={t('这条规则里的模型收到图片时按选定的方式处理；没被任何规则选中的模型一律原样放行。')}
           saving={saving}
-          onClose={() => setEditing(null)}
+          saveDisabled={Boolean(editingError)}
+          validationError={editingError}
+          onClose={() => { setEditing(null); setEditingError(null); }}
           onApply={() => submitRef.current?.()}
           onDelete={
             editing.index < 0
@@ -219,6 +225,7 @@ export default function VisionCompat({ active }: { active: boolean }): JSX.Eleme
             sharedTarget={sharedTarget}
             maxTargets={maxTargets}
             saving={saving}
+            onValidationChange={setEditingError}
             registerSubmit={(submit) => {
               submitRef.current = submit;
             }}
@@ -231,6 +238,7 @@ export default function VisionCompat({ active }: { active: boolean }): JSX.Eleme
                     : current.rules.map((item, at) => (at === editing.index ? next : item)),
               }));
               setEditing(null);
+              setEditingError(null);
             }}
           />
         </RuleDialog>
@@ -313,6 +321,7 @@ function RuleEditor({
   sharedTarget,
   maxTargets,
   saving,
+  onValidationChange,
   registerSubmit,
   onSave,
 }: {
@@ -321,6 +330,7 @@ function RuleEditor({
   sharedTarget?: VisionTarget | null;
   maxTargets: number;
   saving: boolean;
+  onValidationChange?: (error: string | null) => void;
   /** 把「提交当前草稿」注册给弹窗底栏 */
   registerSubmit: (submit: () => void) => void;
   onSave: (next: VisionRule) => void;
@@ -331,16 +341,21 @@ function RuleEditor({
 
   // 每次草稿变化都重新注册，保证底栏提交拿到的是最新草稿（不是首帧闭包）
   useEffect(() => {
-    const ready =
-      !saving &&
-      draft.models.length > 0 &&
-      !(draft.mode === 'assist' && draft.source === 'custom' && !draft.target) &&
-      !(draft.mode === 'reroute' && draft.targets.length === 0);
+    const validationError =
+      draft.models.length === 0
+        ? t('请至少选择一个需要兼容的模型。')
+        : draft.mode === 'assist' && draft.source === 'custom' && !draft.target
+          ? t('已选「指定视觉模型」但还没选具体模型。')
+          : draft.mode === 'reroute' && draft.targets.length === 0
+            ? t('请选择至少一个接管回答的视觉模型。')
+            : null;
+    onValidationChange?.(validationError);
+    const ready = !saving && !validationError;
     registerSubmit(() => {
       if (!ready) return;
       onSave(draft);
     });
-  }, [draft, onSave, registerSubmit, saving]);
+  }, [draft, onSave, onValidationChange, registerSubmit, saving, t]);
 
   /**
    * 两个候选面（照 A2A `VisionRuleDialog` 的取法，刻意不对称）：
@@ -587,11 +602,6 @@ function RuleEditor({
         </>
       )}
 
-      {draft.mode === 'assist' && draft.source === 'custom' && !draft.target ? (
-        <div className="rt-notice rt-notice-warn">
-          {t('已选「指定视觉模型」但还没选具体模型。')}
-        </div>
-      ) : null}
       {draft.mode === 'assist' && draft.source === 'shared' ? (
         <div className="rt-notice rt-notice-info">
           {t('沿用 MCP & Skills 的视觉模型：视觉目标由「MCP & Skills」的视觉配置决定，本规则只负责把请求路由到识图环节。')}

@@ -5,7 +5,7 @@ import {accountUsageSchedule} from './api';
 import type {Account} from './types';
 
 export default function AccountUsageSchedule({account,disabled,onSaving}:{account:Account;disabled:boolean;onSaving:(busy:boolean)=>void}) {
-  const {t}=useTranslation();
+  const {t,i18n}=useTranslation();
   const [policy,setPolicy]=useState<Awaited<ReturnType<typeof accountUsageSchedule>>|null>(null);
   const [minutes,setMinutes]=useState('');
   const [enabled,setEnabled]=useState(false);
@@ -35,17 +35,17 @@ export default function AccountUsageSchedule({account,disabled,onSaving}:{accoun
       if(!ctl.signal.aborted){setBusy(false);if(write)onSaving(false);} request.current=null;
     }
   }
-  return <section aria-label={t('定时查询额度')}><h3>{t('定时查询额度')}</h3>
+  return <section className="pa-usage-schedule" aria-label={t('定时查询额度')}><h3>{t('定时查询额度')}</h3>
     <Button size="sm" disabled={busy||disabled} onClick={()=>void run(false)}>{t('读取查询计划')}</Button>
     {policy && <>
       <p>{policy.paused?t('计划已暂停'):policy.enabled?t('计划已开启'):t('计划已关闭')}</p>
       {!policy.available && <p>{t('当前部署未提供定时执行。')}</p>}
       {!policy.pinned && <p>{t('计划绑定的账号版本已变化。')}</p>}
       <p>{t('开启后会按间隔查询此账号的上游额度；失败或结果不明时不自动重试。')}</p>
-      {policy.next!==null && <p>{t('计划时间')}：{new Date(policy.next).toLocaleString()}</p>}
+      {policy.next!==null && <p>{t('计划时间')}：{new Date(policy.next).toLocaleString(i18n?.language || undefined)}</p>}
       {policy.last && <p>{t('最近任务 ID')}：<code>{policy.last}</code></p>}
-      <label><input type="checkbox" checked={enabled} disabled={busy||disabled||(!canEnable&&!enabled)} onChange={e=>setEnabled(e.target.checked)}/>{t('启用此账号的定时查询')}</label>
-      <label>{t('间隔（分钟）')} <input type="number" min={15} max={720} step={1} value={minutes} disabled={!enabled||busy||disabled}
+      <label className="pa-schedule-check"><input type="checkbox" checked={enabled} disabled={busy||disabled||(!canEnable&&!enabled)} onChange={e=>setEnabled(e.target.checked)}/>{t('启用此账号的定时查询')}</label>
+      <label className="pa-field">{t('间隔（分钟）')} <input className="form-input pa-input pa-schedule-input" type="number" min={15} max={720} step={1} value={minutes} disabled={!enabled||busy||disabled}
         onChange={e=>setMinutes(e.target.value)}/></label>
       {policy.enabled && !policy.pinned && <p>{t('请先关闭旧计划。保存关闭时会绑定当前账号版本，不会开启查询。')}</p>}
       {rebindable && <div>

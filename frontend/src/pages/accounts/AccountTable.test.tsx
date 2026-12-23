@@ -1,8 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import AccountTable, { ACCOUNT_TABLE_COLUMNS, type RowActionHandlers } from './AccountTable';
 import type { Account } from './types';
 import { moveToAccountAnchor } from './mappers';
+
+afterEach(() => { vi.unstubAllGlobals(); });
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -40,6 +43,7 @@ describe('AccountTable', () => {
       dispatch: { eligible: false, reason: 'account_disabled', tenant_id: 'default', account_id: 'a2', channel_id: 'codearts-cn', provider: 'CodeArts', generation: 1 },
     });
     render(
+      <MemoryRouter>
       <AccountTable
         rows={[{ provider: 'CodeArts', accounts: [active, disabled] }]}
         counts={counts}
@@ -50,7 +54,8 @@ describe('AccountTable', () => {
         unsupported={new Set()}
         selected={new Set(['a1'])}
         collapsed={new Set()}
-      />,
+      />
+      </MemoryRouter>,
     );
     // 表头列与 A2A 对齐（AIGX 无数据的列不渲染）
     for (const column of ACCOUNT_TABLE_COLUMNS) {
@@ -96,10 +101,10 @@ describe('AccountTable', () => {
   it('retains queue position through filters and limits select-all to the matched results', () => {
     const on = { ...handlers(), onPickVisible: vi.fn(), onDropAt: vi.fn() };
     const a = base({ id: 'a' }), b = base({ id: 'b' }), c = base({ id: 'c' });
-    render(<AccountTable rows={[{ provider: 'CodeArts', accounts: [b, c] }]}
+    render(<MemoryRouter><AccountTable rows={[{ provider: 'CodeArts', accounts: [b, c] }]}
       orderedRows={[{ provider: 'CodeArts', accounts: [a, b, c] }]} counts={counts} pending={false}
       locale="zh" handlers={on} loginPanelFor={() => null} unsupported={new Set()}
-      selected={new Set(['a', 'b'])} collapsed={new Set()} />);
+      selected={new Set(['a', 'b'])} collapsed={new Set()} /></MemoryRouter>);
     expect(screen.getByText('#2')).toBeTruthy();
     expect(screen.getByText('2 / 3')).toBeTruthy();
     expect(screen.queryByText('#1')).toBeNull();
@@ -124,6 +129,7 @@ describe('AccountTable', () => {
   it('collapsing a group keeps only its band row', () => {
     const on = handlers();
     render(
+      <MemoryRouter>
       <AccountTable
         rows={[{ provider: 'CodeArts', accounts: [base({ id: 'a1', label: '主力账号' })] }]}
         counts={{ ...counts, all: 1, active: 1, disabled: 0 }}
@@ -134,7 +140,8 @@ describe('AccountTable', () => {
         unsupported={new Set()}
         selected={new Set()}
         collapsed={new Set(['CodeArts'])}
-      />,
+      />
+      </MemoryRouter>,
     );
     expect(screen.getByRole('button', { name: '展开 CodeArts' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '设置' })).toBeNull();
@@ -143,6 +150,7 @@ describe('AccountTable', () => {
   it('shows an initial badge on the group band when the provider has no bundled icon', () => {
     const on = handlers();
     render(
+      <MemoryRouter>
       <AccountTable
         rows={[{ provider: 'agent2api-wasm-unknown', accounts: [base({ id: 'u1', provider: 'agent2api-wasm-unknown' })] }]}
         counts={{ ...counts, all: 1, active: 1, disabled: 0 }}
@@ -153,7 +161,8 @@ describe('AccountTable', () => {
         unsupported={new Set()}
         selected={new Set()}
         collapsed={new Set()}
-      />,
+      />
+      </MemoryRouter>,
     );
     const band = screen.getByRole('button', { name: '折叠 agent2api-wasm-unknown' });
     expect(band.querySelector('.pa-band-logo')?.textContent).toBe('A');
@@ -163,6 +172,7 @@ describe('AccountTable', () => {
   it('shows the label as display name and the source lock underneath', () => {
     const on = handlers();
     render(
+      <MemoryRouter>
       <AccountTable
         rows={[{ provider: 'CodeArts', accounts: [base({ id: 'a3', label: '主力账号' })] }]}
         counts={{ ...counts, all: 1, active: 1, disabled: 0 }}
@@ -173,7 +183,8 @@ describe('AccountTable', () => {
         unsupported={new Set(['a3'])}
         selected={new Set()}
         collapsed={new Set()}
-      />,
+      />
+      </MemoryRouter>,
     );
     expect(screen.getByText('主力账号')).toBeTruthy();
     expect(screen.getAllByText('agent2api-wasm-codearts · 0.1.0').length).toBeGreaterThan(0);
@@ -187,6 +198,7 @@ describe('AccountTable', () => {
       login_session: { id: 's1', kind: 'login', phase: 'pending', expected_revision: 2, expected_generation: 1, created_at_ms: 1, expires_at_ms: 2, failure_code: null, challenge: { kind: 'form', instructions: 'x', fields: [{ name: 'k', label: 'K', secret: false, required: true }] } },
     });
     render(
+      <MemoryRouter>
       <AccountTable
         rows={[{ provider: 'CodeArts', accounts: [pending] }]}
         counts={{ ...counts, all: 1, active: 0, pending_login: 1, disabled: 0 }}
@@ -197,11 +209,83 @@ describe('AccountTable', () => {
         unsupported={new Set()}
         selected={new Set()}
         collapsed={new Set()}
-      />,
+      />
+      </MemoryRouter>,
     );
     expect(screen.queryByRole('button', { name: '登录' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '取消登录' }));
     expect(on.onCancelLogin).toHaveBeenCalledWith(pending);
     expect(screen.getByText('登录面板')).toBeTruthy();
+  });
+
+  it('windows mobile cards with 加载更多 while keeping small lists fully visible', () => {
+    vi.stubGlobal('matchMedia', vi.fn().mockImplementation((q: string) => ({
+      matches: q.includes('max-width'), media: q, onchange: null,
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+      addListener: vi.fn(), removeListener: vi.fn(), dispatchEvent: vi.fn(),
+    })));
+    const many = Array.from({ length: 30 }, (_, i) => base({ id: `m-${i}`, label: `账号 ${i}` }));
+    const on = handlers();
+    render(
+      <MemoryRouter>
+        <AccountTable
+          rows={[{ provider: 'CodeArts', accounts: many }]}
+          counts={{ all: 30, active: 30, pending_login: 0, disabled: 0, revoked: 0 }}
+          pending={false}
+          locale="zh"
+          handlers={on}
+          loginPanelFor={() => null}
+          unsupported={new Set()}
+          selected={new Set()}
+          collapsed={new Set()}
+        />
+      </MemoryRouter>,
+    );
+    expect(document.querySelectorAll('article.pa-mobile-card')).toHaveLength(25);
+    const loadMore = screen.getByRole('button', { name: /加载更多/ });
+    expect(loadMore.textContent).toContain('25 / 30');
+    fireEvent.click(loadMore);
+    expect(document.querySelectorAll('article.pa-mobile-card')).toHaveLength(30);
+    expect(screen.queryByRole('button', { name: /加载更多/ })).toBeNull();
+  });
+
+  it('highlights the drag-over row and clears the indicator on cancel', () => {
+    const on = { ...handlers(), onDropAt: vi.fn() };
+    const a = base({ id: 'a' }), b = base({ id: 'b' });
+    const { container } = render(
+      <MemoryRouter>
+        <AccountTable
+          rows={[{ provider: 'CodeArts', accounts: [a, b] }]}
+          counts={{ ...counts, all: 2, active: 2, disabled: 0 }}
+          pending={false}
+          locale="zh"
+          handlers={on}
+          loginPanelFor={() => null}
+          unsupported={new Set()}
+          selected={new Set()}
+          collapsed={new Set()}
+        />
+      </MemoryRouter>,
+    );
+    const rowB = container.querySelector('tr[data-account-id="b"]') as HTMLTableRowElement;
+    const gripA = screen.getAllByRole('button', { name: /拖动调整顺序/ })[0]!;
+    const origPoint = document.elementFromPoint;
+    document.elementFromPoint = vi.fn(() => rowB);
+    gripA.setPointerCapture = vi.fn();
+    const emitPointer = (type: string, init: MouseEventInit & { pointerId: number; isPrimary?: boolean }) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: init.button, clientX: init.clientX, clientY: init.clientY });
+      Object.defineProperty(event, 'pointerId', { value: init.pointerId });
+      Object.defineProperty(event, 'isPrimary', { value: init.isPrimary ?? true });
+      gripA.dispatchEvent(event);
+    };
+    try {
+      emitPointer('pointerdown', { pointerId: 1, button: 0, isPrimary: true, clientX: 0, clientY: 0 });
+      emitPointer('pointermove', { pointerId: 1, clientX: 0, clientY: 20 });
+      expect(rowB.dataset.dragOver).toBe('true');
+      emitPointer('pointercancel', { pointerId: 1 });
+      expect(rowB.dataset.dragOver).toBeUndefined();
+    } finally {
+      document.elementFromPoint = origPoint;
+    }
   });
 });

@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '../../api';
 import { listPluginSources, type PluginSource } from '../../api/pluginCenter';
+import { formatDateTime } from '../../lib/format';
 import type { MaintenanceOverviewView } from '../../types';
 import PluginMaintenanceSnapshots from './PluginMaintenanceSnapshots';
 
@@ -76,7 +77,9 @@ it('loads only on demand for snapshots and shows the real maintenance task state
   expect(api.getMaintenanceOverview).toHaveBeenCalledTimes(1);
 
   read();
-  expect((await screen.findByText('2026-12-20 00:12:09 UTC')).getAttribute('datetime')).toBe('2026-12-20T00:12:09.000Z');
+  const snapshotTime = await screen.findByText(formatDateTime(Date.parse('2026-12-20T00:12:09Z')));
+  expect(snapshotTime.getAttribute('datetime')).toBe('2026-12-20T00:12:09.000Z');
+  expect(snapshotTime.textContent).not.toContain('UTC');
   const rows = screen.getAllByRole('listitem');
   expect(within(rows[0]).getByText('此快照来自旧的来源配置，请在安装管理核对后手动刷新。')).toBeTruthy();
   expect(within(rows[1]).getByText('尚无目录快照')).toBeTruthy();
@@ -115,6 +118,16 @@ it('shows an explicit missing-task state when overview omits pluginCatalogCheck'
   mount();
   expect(await screen.findByText('当前后端未提供 pluginCatalogCheck 维护任务。')).toBeTruthy();
   expect(screen.queryByRole('button', { name: '立即执行插件目录检查' })).toBeNull();
+});
+
+it('reloads maintenance overview when refreshTrigger changes', async () => {
+  vi.mocked(api.getMaintenanceOverview).mockResolvedValue(overview());
+  const { rerender } = render(<MemoryRouter><PluginMaintenanceSnapshots refreshTrigger={0} /></MemoryRouter>);
+  expect(await screen.findByText('自动执行：已启用')).toBeTruthy();
+  expect(api.getMaintenanceOverview).toHaveBeenCalledTimes(1);
+  rerender(<MemoryRouter><PluginMaintenanceSnapshots refreshTrigger={1} /></MemoryRouter>);
+  expect(await screen.findByText('自动执行：已启用')).toBeTruthy();
+  expect(api.getMaintenanceOverview).toHaveBeenCalledTimes(2);
 });
 
 it('runs only the advertised Magpie catalog task on manual request', async () => {

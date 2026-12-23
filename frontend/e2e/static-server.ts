@@ -277,9 +277,9 @@ const PUBLIC_PRICING = {
 // 可被清除写操作驱动；expires_at/updated_at 每次 GET 现算（unix 秒）。
 const stickyMode = 'auto';
 let stickyEntries = [
-  { id: 'sess-e2e-1\u001fgpt-4o', channel_id: 'ch-1', channel_name: 'lxchat-glm' },
-  { id: 'sess-e2e-2\u001fclaude-3', channel_id: 'ch-2', channel_name: 'workbuddy-pool' },
-  { id: 'sess-e2e-3\u001fglm-4', channel_id: 'ch-1', channel_name: 'lxchat-glm' },
+  { id: 'sess-e2e-1\u001fgpt-4o', channel_id: 'ch-1', channel_name: 'lxchat-glm', generation: 'gen-e2e-1', version: 1 },
+  { id: 'sess-e2e-2\u001fclaude-3', channel_id: 'ch-2', channel_name: 'workbuddy-pool', generation: 'gen-e2e-2', version: 1 },
+  { id: 'sess-e2e-3\u001fglm-4', channel_id: 'ch-1', channel_name: 'lxchat-glm', generation: 'gen-e2e-3', version: 1 },
 ];
 
 // ── 请求日志（含对话快照，验证「不开调试模式也能看对话」）──
@@ -1265,7 +1265,7 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, p: string, 
           data: matches.slice((page - 1) * size, page * size),
         });
       }
-      return sendJson(res, { success: true, data: CHANNELS, total: CHANNELS.length, page: 1, size: CHANNELS.length });
+      return sendJson(res, { success: true, data: CHANNELS, total: CHANNELS.length, page: 1, page_size: 0, size: CHANNELS.length });
     }
 
     // #32 PR3 渠道写端点（PUT / PATCH / POST），照后端真实语义写。
@@ -1436,7 +1436,12 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, p: string, 
       let cleared = 0;
       if (typeof body.id === 'string' && body.id.trim()) {
         const before = stickyEntries.length;
-        stickyEntries = stickyEntries.filter((e) => e.id !== body.id);
+        stickyEntries = stickyEntries.filter((e) => {
+          if (e.id !== body.id) return true;
+          if (typeof body.expectedGeneration === 'string' && e.generation !== body.expectedGeneration) return true;
+          if (typeof body.expectedVersion === 'number' && e.version !== body.expectedVersion) return true;
+          return false;
+        });
         cleared = before - stickyEntries.length;
       } else if (body.all === true) {
         cleared = stickyEntries.length;

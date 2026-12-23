@@ -63,3 +63,16 @@ it('edits only the selected target, submits the revision, and keeps the draft on
   expect(target.queryByRole('spinbutton')).toBeNull();
   expect(request).toHaveBeenCalledTimes(2);
 });
+
+it('clamps out-of-range or cleared numeric inputs and reports dirty state', async () => {
+  const onDirtyChange = vi.fn();
+  request.mockResolvedValueOnce(view('R1'));
+  render(<ParallelRequestsPanel onDirtyChange={onDirtyChange} />);
+  const input = (await screen.findByRole('spinbutton', { name: '同时发起路数（2–10）' })) as HTMLInputElement;
+  expect(input.value).toBe('3');
+  fireEvent.change(input, { target: { value: '' } });
+  expect(input.value).toBe('3');
+  fireEvent.change(input, { target: { value: '99' } });
+  expect(input.value).toBe('10');
+  expect(onDirtyChange).toHaveBeenCalledWith(true);
+});

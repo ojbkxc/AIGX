@@ -58,6 +58,8 @@
 
 @media (max-width: 767px) {
   .plugin-workspace-tabs {
+    top: var(--mobile-bar-height, 52px);
+    z-index: 20;
     flex-wrap: nowrap;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;

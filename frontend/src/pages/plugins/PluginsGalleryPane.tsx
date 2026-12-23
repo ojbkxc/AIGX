@@ -8,7 +8,7 @@
  */
 import { useTranslation } from 'react-i18next';
 import type { ComponentType } from 'react';
-import { EmptyState } from '../../components/ui';
+import { EmptyState, Button } from '../../components/ui';
 import type { PluginRailKey } from './docs';
 import type { PluginRow, PluginEcosystem, PluginTier } from './mappers';
 import type { PluginInstall, PluginSource } from '../../api/pluginCenter';
@@ -21,6 +21,7 @@ type PaneProps = {
   query?: string;
   reloadToken?: number;
   onRefresh?: () => void;
+  onClearQuery?: () => void;
   onCountChange?: (count: number | null) => void;
   sharedSources?: Resource<PluginSource[]>;
   sharedInstalls?: Resource<PluginInstall[]>;
@@ -55,6 +56,10 @@ export interface PluginsGalleryPaneProps {
   scheduledPane?: DelegatedPane;
   collectorsPane?: DelegatedPane;
   onOpenDetail: (row: PluginRow) => void;
+  isFiltered?: boolean;
+  onResetFilters?: () => void;
+  onClearQuery?: () => void;
+  resetKey?: string;
 }
 
 function UnavailablePane({ label, hint }: { label: string; hint: string }): JSX.Element {
@@ -69,16 +74,20 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
     ecoCounts, tierCounts, hasMagpie, view, selecting, selectedIds, onToggleSelect, actionBusyId, onToggleEnable,
     scheduledPane: ScheduledPane, collectorsPane: CollectorsPane,
     onOpenDetail,
+    isFiltered = false,
+    onResetFilters,
+    onClearQuery,
+    resetKey,
   } = props;
 
   if (rail === 'scheduled') {
     return ScheduledPane
-      ? <ScheduledPane query={query} reloadToken={reloadToken} onRefresh={onRefresh} onCountChange={onScheduledCountChange} />
+      ? <ScheduledPane query={query} reloadToken={reloadToken} onRefresh={onRefresh} onClearQuery={onClearQuery} onCountChange={onScheduledCountChange} />
       : <UnavailablePane label={t('定时任务')} hint={t('该分类的真实视图随插件集成任务接入；本页不展示占位假数据。')} />;
   }
   if (rail === 'collectors') {
     return CollectorsPane
-      ? <CollectorsPane query={query} reloadToken={reloadToken} onRefresh={onRefresh} sharedSources={sharedSources} sharedInstalls={sharedInstalls} />
+      ? <CollectorsPane query={query} reloadToken={reloadToken} onRefresh={onRefresh} onClearQuery={onClearQuery} sharedSources={sharedSources} sharedInstalls={sharedInstalls} />
       : (
         <>
           <CollectorsScopeNotice />
@@ -103,7 +112,12 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
 
       {visible.length === 0 ? (
         <div className="plugins-empty" role="status">
-          <p>{t('当前分类下没有插件。')}</p>
+          <p>{isFiltered ? t('没有匹配当前筛选条件的插件。') : t('当前分类下没有插件。')}</p>
+          {isFiltered && onResetFilters && (
+            <Button variant="outline" size="sm" onClick={onResetFilters}>
+              {t('重置筛选')}
+            </Button>
+          )}
         </div>
       ) : view === 'cards' ? (
         <PluginCards
@@ -114,6 +128,7 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
           actionBusyId={actionBusyId}
           onToggleEnable={onToggleEnable}
           onOpenDetail={onOpenDetail}
+          resetKey={resetKey}
         />
       ) : (
         <PluginRows
@@ -124,6 +139,7 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
           actionBusyId={actionBusyId}
           onToggleEnable={onToggleEnable}
           onOpenDetail={onOpenDetail}
+          resetKey={resetKey}
         />
       )}
     </div>

@@ -347,4 +347,36 @@ describe('plugin upstream check-in panel', () => {
     expect(screen.queryByText(/继续执行/)).toBeNull();
     expect(screen.queryByText(/自动重试/)).toBeNull();
   });
+
+  it('omits empty live-region notice and calls onChanged after manual check-in and schedule save', async () => {
+    const onChanged = vi.fn();
+    const confirmed = {
+      occurrence_day: '2026-12-23', due_utc_ms: 1_800_000_000_000, trigger: 'manual',
+      status: 'confirmed', claimed_utc_ms: 1_800_000_000_000, started_utc_ms: 1_800_000_000_000,
+      finished_utc_ms: 1_800_000_000_500, verification: null,
+    };
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/run')) {
+        return reply({
+          account_id: ACCOUNT_ID, outcome: 'confirmed', checked_in: true, reason: null,
+          capability: view().capability, plan: view().plan, occurrence: confirmed,
+        });
+      }
+      if (url.endsWith('/schedule') && init?.method === 'PUT') {
+        return reply({ account: view({ plan: { ...view().plan, exists: true, revision: 1 } }) });
+      }
+      return reply({ account: view(), history: [] });
+    }));
+    render(<PluginAccountCheckin accountId={ACCOUNT_ID} onChanged={onChanged} />);
+    fireEvent.click(screen.getByRole('button', { name: '上游签到' }));
+    await screen.findByRole('button', { name: '手动签到' });
+    // No empty aria-live notice paragraph before any action
+    expect(document.querySelector('p[role="status"][aria-live="polite"]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '手动签到' }));
+    await screen.findByText('已确认签到成功。');
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '保存签到计划' }));
+    await screen.findByText('签到计划已保存。');
+    expect(onChanged).toHaveBeenCalledTimes(2);
+  });
 });

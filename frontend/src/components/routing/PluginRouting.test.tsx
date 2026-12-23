@@ -139,8 +139,11 @@ it('exposes ordering only with backend support and only PUTs the explicitly revi
     throw Error('unexpected');
   });
   vi.stubGlobal('fetch',fetch);
-  render(<MemoryRouter><PluginRouting model="" onModel={()=>{}}/></MemoryRouter>);
-  fireEvent.click(await screen.findByRole('button',{name:'编辑该渠道'}));
+  const onSaved = vi.fn();
+  render(<MemoryRouter><PluginRouting model="" onModel={()=>{}} onSaved={onSaved}/></MemoryRouter>);
+  const editBtn = await screen.findByRole('button',{name:'编辑该渠道'});
+  editBtn.focus();
+  fireEvent.click(editBtn);
   const toggle=screen.getByRole('checkbox',{name:'使用本渠道的账号顺序'}) as HTMLInputElement;
   expect(toggle.checked).toBe(false);
   fireEvent.click(toggle);
@@ -151,4 +154,5 @@ it('exposes ordering only with backend support and only PUTs the explicitly revi
   fireEvent.click(screen.getByRole('button',{name:'确认并保存草稿'}));
   await waitFor(()=>expect(screen.getByText('路由渠道已保存。')).toBeTruthy());
   expect(writes).toBe(1);
+  expect(onSaved).toHaveBeenCalledTimes(1);
 });

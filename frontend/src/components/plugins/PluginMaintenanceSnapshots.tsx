@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../api';
 import { listPluginSources, type PluginSource } from '../../api/pluginCenter';
+import { formatDateTime } from '../../lib/format';
 import { PLUGIN_PAGES } from '../../lib/pluginStatus';
 import type { MaintenanceRunView, MaintenanceTaskId, MaintenanceTaskView } from '../../types';
 import { Button, Card, SkeletonList } from '../ui';
@@ -62,8 +63,8 @@ function runStatusLabel(t: (s: string) => string, status: string): string {
   }
 }
 
-export default function PluginMaintenanceSnapshots(): JSX.Element {
-  const { t } = useTranslation();
+export default function PluginMaintenanceSnapshots({ refreshTrigger = 0 }: { refreshTrigger?: number } = {}): JSX.Element {
+  const { t, i18n } = useTranslation();
   const title = useId();
   const [read, setRead] = useState<ReadState>({ kind: 'idle' });
   const [maintenance, setMaintenance] = useState<MaintenanceRead>({ kind: 'loading' });
@@ -109,7 +110,7 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
 
   useEffect(() => {
     void loadMaintenance();
-  }, [loadMaintenance]);
+  }, [loadMaintenance, refreshTrigger]);
 
   // 检查执行中时轻量轮询，跑完后自动转为最新结果（页面不可见时不请求）。
   useEffect(() => {
@@ -256,7 +257,7 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
               {snapshot
                 ? <div className="space-y-1">
                     <p>{t('目录快照版本')} {snapshot.revision} · {t('最近成功记录')}：{stamp
-                      ? <time dateTime={stamp}>{stamp.slice(0, 19).replace('T', ' ')} UTC</time> : '—'}</p>
+                      ? <time dateTime={stamp}>{formatDateTime(snapshot.fetched_at_utc_ms, i18n?.language)}</time> : '—'}</p>
                     {olderRevision && <p>{t('此快照来自旧的来源配置，请在安装管理核对后手动刷新。')}</p>}
                   </div>
                 : <p>{t('尚无目录快照')}</p>}
@@ -271,11 +272,16 @@ export default function PluginMaintenanceSnapshots(): JSX.Element {
         {maintenance.kind === 'error' && <p role="alert">{t('无法读取插件目录检查状态。')}</p>}
         {ready && !task && <p role="status">{t('当前后端未提供 pluginCatalogCheck 维护任务。')}</p>}
         {ready && task ? <>
-          {latest ? <p>
-            {t('最近一次检查')}：{t(runStatusLabel(t, latest.status))} ·{' '}
-            <time dateTime={new Date(latest.startedAt).toISOString()}>{new Date(latest.startedAt).toISOString()}</time>{' '}
-            · {t('成功')} {latest.refreshed} · {t('跳过')} {latest.skipped} · {t('失败')} {latest.failed}
-          </p> : <p>{t('尚无插件目录检查记录')}</p>}
+          {latest ? (() => {
+            const latestIso = isoOrUndefined(latest.startedAt);
+            return <p>
+              {t('最近一次检查')}：{runStatusLabel(t, latest.status)} ·{' '}
+              {latestIso
+                ? <time dateTime={latestIso}>{formatDateTime(latest.startedAt, i18n?.language)}</time>
+                : '—'}{' '}
+              · {t('成功')} {latest.refreshed} · {t('跳过')} {latest.skipped} · {t('失败')} {latest.failed}
+            </p>;
+          })() : <p>{t('尚无插件目录检查记录')}</p>}
           {task.lastResult ? <p className="text-sm opacity-80">{task.lastResult}</p> : null}
           <div className="flex flex-wrap gap-2">
             <Button

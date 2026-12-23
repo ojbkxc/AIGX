@@ -45,6 +45,22 @@ test.describe('粘滞会话管理面', () => {
 
   test('单条清除：POST body 携带原样 id，行消失', async ({ page, pageErrors }) => {
     const clearBodies: Array<Record<string, unknown>> = [];
+    let firstToken: Record<string, unknown> = {};
+    page.on('response', async (resp) => {
+      if (new URL(resp.url()).pathname === '/api/routing/sticky' && resp.request().method() === 'GET') {
+        try {
+          const json = await resp.json() as { data?: { entries?: Array<{ generation?: string; version?: number }> } };
+          const first = json?.data?.entries?.[0];
+          if (first) {
+            firstToken = first.generation
+              ? { expectedGeneration: first.generation }
+              : { expectedVersion: first.version };
+          }
+        } catch {
+          // ignore non-json responses
+        }
+      }
+    });
     await page.route(/\/api\/routing\/sticky\/clear/, async (r) => {
       const body = r.request().postDataJSON() as Record<string, unknown>;
       clearBodies.push(body);
@@ -63,9 +79,9 @@ test.describe('粘滞会话管理面', () => {
     // 二次确认
     await page.getByRole('button', { name: '清除', exact: true }).last().click();
 
-    // body 携带原样 id（不解析、不截断）
+    // body 携带原样 id（不解析、不截断）及 CAS 令牌
     await expect.poll(() => clearBodies.length).toBeGreaterThanOrEqual(1);
-    expect(clearBodies[0]).toEqual({ id: firstId });
+    expect(clearBodies[0]).toEqual({ id: firstId, ...firstToken });
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 

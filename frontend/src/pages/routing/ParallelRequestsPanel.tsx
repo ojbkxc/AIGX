@@ -86,7 +86,15 @@ function statusOf(err: unknown): number | undefined {
   return typeof status === 'number' ? status : undefined;
 }
 
-export default function ParallelRequestsPanel(): JSX.Element {
+function parseClampedInt(raw: string, min: number, max: number, fallback: number): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
+export default function ParallelRequestsPanel({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void } = {}): JSX.Element {
   const { t } = useTranslation();
   const [view, setView] = useState<ParallelView | null>(null);
   const [draft, setDraft] = useState<ParallelSettings | null>(null);
@@ -158,6 +166,11 @@ export default function ParallelRequestsPanel(): JSX.Element {
     }
   };
 
+  const dirty = Boolean(view && draft && JSON.stringify(draft) !== JSON.stringify(view.settings));
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+
   if (loading && !view) {
     return (
       <section className="rt-parallel-panel" aria-label={t('并发请求')}>
@@ -177,7 +190,6 @@ export default function ParallelRequestsPanel(): JSX.Element {
   }
   if (!view || !draft) return <section className="rt-parallel-panel" aria-label={t('并发请求')} />;
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(view.settings);
   const targets = view.targets ?? [];
   const enabledCount = draft.enabledTargets.length;
 
@@ -218,7 +230,7 @@ export default function ParallelRequestsPanel(): JSX.Element {
           <input
             type="number" min={2} max={10} className="form-input"
             value={draft.concurrency}
-            onChange={(e) => patch({ concurrency: Number(e.target.value) })}
+            onChange={(e) => patch({ concurrency: parseClampedInt(e.target.value, 2, 10, draft.concurrency) })}
           />
         </label>
         <label className="rt-parallel-field">
@@ -226,7 +238,7 @@ export default function ParallelRequestsPanel(): JSX.Element {
           <input
             type="number" min={0} max={20} className="form-input"
             value={draft.refillAttempts}
-            onChange={(e) => patch({ refillAttempts: Number(e.target.value) })}
+            onChange={(e) => patch({ refillAttempts: parseClampedInt(e.target.value, 0, 20, draft.refillAttempts) })}
           />
         </label>
         <label className="rt-parallel-field">
@@ -234,7 +246,7 @@ export default function ParallelRequestsPanel(): JSX.Element {
           <input
             type="number" min={0} max={30} className="form-input"
             value={draft.refillIntervalSeconds}
-            onChange={(e) => patch({ refillIntervalSeconds: Number(e.target.value) })}
+            onChange={(e) => patch({ refillIntervalSeconds: parseClampedInt(e.target.value, 0, 30, draft.refillIntervalSeconds) })}
           />
         </label>
         <label className="rt-parallel-field">
@@ -262,7 +274,7 @@ export default function ParallelRequestsPanel(): JSX.Element {
           <input
             type="number" min={1} max={30} className="form-input"
             value={draft.hedgeDelaySeconds}
-            onChange={(e) => patch({ hedgeDelaySeconds: Number(e.target.value) })}
+            onChange={(e) => patch({ hedgeDelaySeconds: parseClampedInt(e.target.value, 1, 30, draft.hedgeDelaySeconds) })}
           />
         </label>
         <label className="rt-parallel-switch">
@@ -299,9 +311,9 @@ export default function ParallelRequestsPanel(): JSX.Element {
                       {target.missing ? ` · ${t('当前目录未出现')}` : ''}
                     </small>
                   </label>
-                  {checked && <fieldset>
+                  {checked && <fieldset className="rt-parallel-override">
                     <legend>{target.label || target.id}</legend>
-                    <label><input type="checkbox" checked={Object.prototype.hasOwnProperty.call(draft.overrides, target.id)}
+                    <label className="rt-parallel-override-toggle"><input type="checkbox" checked={Object.prototype.hasOwnProperty.call(draft.overrides, target.id)}
                       onChange={(e) => {
                         const overrides = { ...draft.overrides };
                         if (e.target.checked) {
@@ -316,14 +328,14 @@ export default function ParallelRequestsPanel(): JSX.Element {
                       const update = (changes: Partial<ParallelOverride>) => patch({
                         overrides: { ...draft.overrides, [target.id]: { ...item, ...changes } },
                       });
-                      return <>
-                        <label>{t('同时发起路数（2–10）')}<input type="number" min={2} max={10} value={item.concurrency} onChange={(e) => update({ concurrency: Number(e.target.value) })} /></label>
-                        <label>{t('失败补位次数（≤20）')}<input type="number" min={0} max={20} value={item.refillAttempts} onChange={(e) => update({ refillAttempts: Number(e.target.value) })} /></label>
-                        <label>{t('发起时机')}<select value={item.triggerMode} onChange={(e) => update({ triggerMode: e.target.value as TriggerMode })}>
+                      return <div className="rt-parallel-override-grid">
+                        <label className="rt-parallel-field"><span>{t('同时发起路数（2–10）')}</span><input className="form-input" type="number" min={2} max={10} value={item.concurrency} onChange={(e) => update({ concurrency: parseClampedInt(e.target.value, 2, 10, item.concurrency) })} /></label>
+                        <label className="rt-parallel-field"><span>{t('失败补位次数（≤20）')}</span><input className="form-input" type="number" min={0} max={20} value={item.refillAttempts} onChange={(e) => update({ refillAttempts: parseClampedInt(e.target.value, 0, 20, item.refillAttempts) })} /></label>
+                        <label className="rt-parallel-field"><span>{t('发起时机')}</span><select className="form-select form-input" value={item.triggerMode} onChange={(e) => update({ triggerMode: e.target.value as TriggerMode })}>
                           {TRIGGER_OPTIONS.map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}
                         </select></label>
-                        <label>{t('首字等待阈值（秒，1–30）')}<input type="number" min={1} max={30} value={item.hedgeDelaySeconds} onChange={(e) => update({ hedgeDelaySeconds: Number(e.target.value) })} /></label>
-                      </>;
+                        <label className="rt-parallel-field"><span>{t('首字等待阈值（秒，1–30）')}</span><input className="form-input" type="number" min={1} max={30} value={item.hedgeDelaySeconds} onChange={(e) => update({ hedgeDelaySeconds: parseClampedInt(e.target.value, 1, 30, item.hedgeDelaySeconds) })} /></label>
+                      </div>;
                     })()}
                   </fieldset>}
                 </li>

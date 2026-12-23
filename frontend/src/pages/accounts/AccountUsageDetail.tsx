@@ -7,7 +7,7 @@ import type { LocalBodyPhase } from './localBodyPhases';
 import type { Account } from './types';
 
 export default function AccountUsageDetail({account, disabled}:{account:Account; disabled:boolean}) {
-  const {t}=useTranslation();
+  const {t,i18n}=useTranslation();
   const pending=useRef<AbortController|null>(null);
   const [state,setState]=useState<'idle'|'loading'|'error'|ProviderUsageItem>('idle');
   const [saved,setSaved]=useState<SavedUsageSnapshot|null>(null);
@@ -37,7 +37,7 @@ export default function AccountUsageDetail({account, disabled}:{account:Account;
   };
   return <><section className="pa-usage-panel" aria-label={t('查询余额')}>
     {saved && typeof state!=='object' && <p className="pa-muted">
-      {t('上次查询')} · <time dateTime={new Date(saved.checked_at_ms).toISOString()}>{new Date(saved.checked_at_ms).toLocaleString()}</time>
+      {t('上次查询')} · <time dateTime={new Date(saved.checked_at_ms).toISOString()}>{new Date(saved.checked_at_ms).toLocaleString(i18n?.language || undefined)}</time>
       {' · '}{usageSummary({account_id:id,supported:saved.supported,reason:saved.reason??undefined,
         usage:{balance:saved.balance,unit:saved.unit}},t)}
     </p>}

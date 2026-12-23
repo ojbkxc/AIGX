@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   getMaintenanceRecord: vi.fn(),
   runMaintenance: vi.fn(),
   retryMaintenance: vi.fn(),
+  patchScheduledTask: vi.fn(),
   toast: vi.fn(),
 }));
 vi.mock('../../api', () => ({ api: mocks }));
@@ -114,5 +115,158 @@ describe('MaintenancePage（A2A 自动维护 1:1 面板）', () => {
     expect(await screen.findByText(/无法刷新维护记录，显示的是/)).toBeTruthy();
     // 上次成功读取的清单仍在，不被清空
     expect(screen.getAllByText('模型目录更新').length).toBeGreaterThan(0);
+  });
+
+  it('表格使用 scoped mt-col-* 列宽类而不是冲突的 Tailwind w-* 类', async () => {
+    const { container } = render(<MaintenancePage t={t} />);
+    await screen.findByText('执行记录');
+    const cols = [...container.querySelectorAll('#maintenance-history-table colgroup col')];
+    expect(cols.map((c) => c.className)).toEqual([
+      'mt-col-time',
+      'mt-col-task',
+      'mt-col-trigger',
+      'mt-col-status',
+      'mt-col-summary',
+      'mt-col-duration',
+      'mt-col-action',
+    ]);
+  });
+
+  it('维护项目内按钮按键不触发整行选中，点击筛选后可点重置筛选', async () => {
+    render(<MaintenancePage t={t} />);
+    await screen.findAllByText('模型目录更新');
+    mocks.getMaintenanceOverview.mockClear();
+
+    const runBtn = screen.getAllByRole('button', { name: '立即更新' })[0];
+    fireEvent.keyDown(runBtn, { key: 'Enter' });
+    fireEvent.keyDown(runBtn, { key: ' ' });
+    expect(mocks.getMaintenanceOverview).not.toHaveBeenCalled();
+
+    const row = runBtn.closest('[role="button"]')!;
+    fireEvent.keyDown(row, { key: 'Enter' });
+    await waitFor(() =>
+      expect(mocks.getMaintenanceOverview).toHaveBeenCalledWith(expect.objectContaining({ taskId: 'modelRefresh' })),
+    );
+
+    const resetBtns = await screen.findAllByRole('button', { name: '重置筛选' });
+    fireEvent.click(resetBtns[0]);
+    await waitFor(() =>
+      expect(mocks.getMaintenanceOverview).toHaveBeenLastCalledWith(expect.objectContaining({ taskId: undefined, source: undefined, status: undefined, keyword: undefined })),
+    );
+  });
+
+  it('onRetry 在列表无对应 runId 时回退到 details 缓存的 taskId', async () => {
+    const onMutated = vi.fn();
+    mocks.runMaintenance.mockResolvedValueOnce({
+      success: true,
+      data: {
+        ...overview().records.items[0],
+        id: 'run-not-in-list',
+        taskId: 'modelRefresh',
+        status: 'partial',
+        failed: 1,
+        results: [{ id: 'item-1', provider: 'p1', status: 'failed', message: 'boom' }],
+      },
+    });
+    mocks.retryMaintenance.mockResolvedValueOnce({
+      success: true,
+      data: {
+        ...overview().records.items[0],
+        id: 'run-retried',
+        taskId: 'modelRefresh',
+        status: 'completed',
+        failed: 0,
+        results: [],
+      },
+    });
+
+    render(<MaintenancePage t={t} onMutated={onMutated} />);
+    await screen.findAllByText('模型目录更新');
+    fireEvent.click(screen.getAllByRole('button', { name: '立即更新' })[0]);
+    const retryBtn = await screen.findByRole('button', { name: '仅重试失败项' });
+    expect(retryBtn.closest('.ui-modal-footer')).toBeTruthy();
+    fireEvent.click(retryBtn);
+    await waitFor(() => expect(mocks.retryMaintenance).toHaveBeenCalledWith('run-not-in-list', undefined));
+    expect(onMutated).toHaveBeenCalled();
+  });
+
+  it('明细弹窗支持 roving tabIndex 与方向键切换，并在 compact 模式下渲染卡片', async () => {
+    window.matchMedia = ((query: string) => ({
+      matches: true,
+      media: query,
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    mocks.getMaintenanceRecord.mockResolvedValueOnce({
+      success: true,
+      data: {
+        ...overview().records.items[0],
+        status: 'partial',
+        failed: 1,
+        refreshed: 1,
+        results: [
+          { id: 'item-1', provider: 'openai', providerLabel: 'OpenAI', status: 'failed', message: 'timeout' },
+          { id: 'item-2', provider: 'anthropic', providerLabel: 'Anthropic', status: 'refreshed' },
+        ],
+      },
+    });
+
+    render(<MaintenancePage t={t} />);
+    await screen.findAllByText('模型目录更新');
+    fireEvent.click(screen.getByRole('button', { name: '查看明细' }));
+    await screen.findAllByText('OpenAI');
+    // compact 渲染卡片而非 table
+    const cards = document.querySelector('.mm-detail-cards');
+    expect(cards).toBeTruthy();
+    expect(cards!.textContent).toContain('OpenAI');
+    expect(document.querySelector('.mm-detail-table')).toBeNull();
+
+    const tabs = screen.getAllByRole('tab');
+    const failedTab = tabs.find((el) => el.getAttribute('aria-selected') === 'true')!;
+    expect(failedTab.textContent).toContain('失败');
+    expect(failedTab.tabIndex).toBe(0);
+    expect(tabs.filter((el) => el !== failedTab).every((el) => el.tabIndex === -1)).toBe(true);
+
+    fireEvent.keyDown(failedTab, { key: 'ArrowRight' });
+    await waitFor(() => {
+      const active = screen.getAllByRole('tab').find((el) => el.getAttribute('aria-selected') === 'true')!;
+      expect(active.textContent).toContain('成功');
+      expect(active.tabIndex).toBe(0);
+    });
+  });
+
+  it('维护设置跳过已停用任务的间隔校验并把按钮放在 Modal footer 中', async () => {
+    const onMutated = vi.fn();
+    mocks.patchScheduledTask.mockResolvedValue({ success: true });
+    const data = overview();
+    const second = data.tasks[1];
+    if (!second) throw new Error('expected second maintenance task');
+    data.tasks[1] = { ...second, enabled: false, interval: 0 };
+    mocks.getMaintenanceOverview.mockResolvedValue({ success: true, data });
+
+    render(<MaintenancePage t={t} onMutated={onMutated} />);
+    await screen.findAllByText('模型目录更新');
+    fireEvent.click(screen.getByRole('button', { name: '维护设置' }));
+    const saveBtn = screen.getByRole('button', { name: '保存设置' });
+    expect(saveBtn.closest('.ui-modal-footer')).toBeTruthy();
+    fireEvent.click(saveBtn);
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('维护设置已保存', 'success'));
+    expect(onMutated).toHaveBeenCalled();
+  });
+
+  it('window.matchMedia 缺失时不崩溃', async () => {
+    const orig = window.matchMedia;
+    // @ts-expect-error simulating environment without matchMedia
+    window.matchMedia = undefined;
+    try {
+      render(<MaintenancePage t={t} />);
+      expect(await screen.findByText('执行记录')).toBeTruthy();
+    } finally {
+      window.matchMedia = orig;
+    }
   });
 });

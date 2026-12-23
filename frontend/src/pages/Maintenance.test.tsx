@@ -19,7 +19,7 @@ describe('Maintenance 自动维护页', () => {
   it('按信息层级组织三个区块，保留「自动维护」标题与维护面板', () => {
     const { container } = render(<Maintenance />);
 
-    expect(screen.getByRole('heading', { level: 2, name: '自动维护' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: '自动维护' })).toBeTruthy();
     expect(screen.getByText('查看模型目录、软件更新和插件目录的维护设置及执行记录。')).toBeTruthy();
 
     const region = screen.getByRole('region', { name: '维护任务与执行记录' });
@@ -31,8 +31,8 @@ describe('Maintenance 自动维护页', () => {
     expect(screen.getByTestId('maintenance-snapshots-mock')).toBeTruthy();
     expect(screen.getByTestId('maintenance-preview-mock')).toBeTruthy();
 
-    // 严格层级：只有一个 h2；维护任务区块直接挂在 .maintenance-page 下。
-    expect(container.querySelectorAll('h2')).toHaveLength(1);
+    // 严格层级：只有一个 h1；维护任务区块直接挂在 .maintenance-page 下。
+    expect(container.querySelectorAll('h1')).toHaveLength(1);
     expect(container.querySelectorAll('.maintenance-page > .maintenance-section')).toHaveLength(1);
   });
 });

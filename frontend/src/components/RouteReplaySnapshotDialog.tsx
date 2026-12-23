@@ -18,6 +18,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../api';
+import { Modal } from './ui';
+import './routing/RoutingShell.css';
 
 /** 当时的成员模型快照（上游 configSnapshot.members 对齐位；后端未落库时整组缺省） */
 export interface SnapshotMember {
@@ -57,8 +59,8 @@ type CurrentState =
 function stickyText(v: string | undefined, t: (k: string) => string): string {
   switch (v) {
     case 'auto': return t('自动');
-    case 'session': return t('按会话');
-    case 'turn': return t('按轮次');
+    case 'session': return t('会话内');
+    case 'turn': return t('每轮');
     case 'off': return t('关闭');
     default: return v || t('未记录');
   }
@@ -130,98 +132,63 @@ export function RouteReplaySnapshotDialog({
   ];
 
   return (
-    <div
-      className="rr-snapdlg-overlay"
-      role="presentation"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-      style={{
-        position: 'fixed', inset: 0, zIndex: 1000,
-        background: 'rgba(0,0,0,0.35)',
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
-        padding: 16,
-      }}
-    >
-      <div
-        className="rr-snapdlg"
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('当时配置与当前配置')}
-        style={{
-          background: 'var(--card-bg, #fff)',
-          color: 'var(--text, #333)',
-          borderRadius: 10,
-          maxWidth: 640,
-          width: '100%',
-          maxHeight: '85vh',
-          overflow: 'auto',
-          padding: '16px 18px',
-          boxShadow: '0 12px 40px rgba(0,0,0,0.25)',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-          <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>{t('当时配置与当前配置')}</h3>
-          <button type="button" className="rr-exec-reset" onClick={onClose} aria-label={t('关闭')}>
-            {t('关闭')}
-          </button>
-        </div>
-        <p className="rr-note" style={{ marginTop: 6 }}>
-          {t('历史只读，当前配置的修改不会改变这条请求的快照。')}
-        </p>
+    <Modal open onClose={onClose} title={t('当时配置与当前配置')} size="lg">
+      <p className="rr-note" style={{ marginTop: 0 }}>
+        {t('历史只读，当前配置的修改不会改变这条请求的快照。')}
+      </p>
 
-        {/* 双列对比表（对照上游 .routing-config-compare；一致 = 淡化 data-same 标记） */}
-        <div className="rr-snapdlg-compare" role="table" aria-label={t('当时配置与当前配置')} style={{ marginTop: 10 }}>
-          <div role="row" className="rr-snapdlg-row is-heading" style={{ display: 'grid', gridTemplateColumns: '88px 1fr 1fr', gap: 10 }}>
-            <span role="columnheader">{t('配置项')}</span>
-            <span role="columnheader">{t('当时')}</span>
-            <span role="columnheader">{t('当前配置')}</span>
+      {/* 双列对比表（对照上游 .routing-config-compare；一致 = 淡化 data-same 标记） */}
+      <div className="rr-snapdlg-compare" role="table" aria-label={t('当时配置与当前配置')}>
+        <div role="row" className="rr-snapdlg-row is-heading">
+          <span role="columnheader">{t('配置项')}</span>
+          <span role="columnheader">{t('当时')}</span>
+          <span role="columnheader">{t('当前配置')}</span>
+        </div>
+        {rows.map((row) => (
+          <div
+            key={row.label}
+            role="row"
+            data-same={row.before === row.after ? '' : undefined}
+            className="rr-snapdlg-row"
+          >
+            <span role="rowheader" className="rr-snapdlg-label">{row.label}</span>
+            <span role="cell" className="rr-mono rr-snapdlg-val" data-label={t('当时')}>{row.before}</span>
+            <span role="cell" className="rr-mono rr-snapdlg-val" data-label={t('当前配置')}>{row.after}</span>
           </div>
-          {rows.map((row) => (
-            <div
-              key={row.label}
-              role="row"
-              data-same={row.before === row.after ? '' : undefined}
-              className="rr-snapdlg-row"
-              style={{ display: 'grid', gridTemplateColumns: '88px 1fr 1fr', gap: 10, padding: '6px 0', borderTop: '1px solid var(--border, #e5e5e5)' }}
-            >
-              <span role="rowheader" style={{ color: 'var(--text-muted, #888)' }}>{row.label}</span>
-              <span role="cell" className="rr-mono">{row.before}</span>
-              <span role="cell" className="rr-mono">{row.after}</span>
-            </div>
-          ))}
-        </div>
-
-        {current.kind === 'loading' ? <p className="rr-note">{t('正在读取当前配置…')}</p> : null}
-        {current.kind === 'error' ? (
-          <p className="rr-step-err" role="alert">
-            {current.message}
-            <button type="button" className="rr-exec-reset" style={{ marginLeft: 8 }} onClick={() => setRevision((v) => v + 1)}>
-              {t('重试')}
-            </button>
-          </p>
-        ) : null}
-
-        {/* 当时快照的静态事实（对照上游「请求当时的配置」节；成员快照后端未落库时无行） */}
-        <section style={{ marginTop: 14 }}>
-          <h4 style={{ margin: '0 0 6px', fontSize: 13, fontWeight: 600 }}>{t('请求当时的配置')}</h4>
-          <dl className="rr-exec-definitions">
-            {capturedAt != null ? (
-              <div>
-                <dt>{t('记录时间')}</dt>
-                <dd>{new Date(capturedAt).toLocaleString()}</dd>
-              </div>
-            ) : null}
-            <div>
-              <dt>{t('选路方式')}</dt>
-              <dd className="rr-mono">{strategy || t('未记录')}</dd>
-            </div>
-            <div>
-              <dt>{t('会话粘滞')}</dt>
-              <dd>{stickyEnabled != null ? (stickyEnabled ? t('启用') : t('关闭')) : t('未记录')}</dd>
-            </div>
-          </dl>
-        </section>
+        ))}
       </div>
-    </div>
+
+      {current.kind === 'loading' ? <p className="rr-note">{t('正在读取当前配置…')}</p> : null}
+      {current.kind === 'error' ? (
+        <p className="rr-step-err" role="alert">
+          {current.message}
+          <button type="button" className="rr-exec-reset" style={{ marginLeft: 8 }} onClick={() => setRevision((v) => v + 1)}>
+            {t('重试')}
+          </button>
+        </p>
+      ) : null}
+
+      {/* 当时快照的静态事实（对照上游「请求当时的配置」节；成员快照后端未落库时无行） */}
+      <section style={{ marginTop: 14 }}>
+        <h4 style={{ margin: '0 0 6px', fontSize: 13, fontWeight: 600 }}>{t('请求当时的配置')}</h4>
+        <dl className="rr-exec-definitions">
+          {capturedAt != null ? (
+            <div>
+              <dt>{t('记录时间')}</dt>
+              <dd>{new Date(capturedAt).toLocaleString()}</dd>
+            </div>
+          ) : null}
+          <div>
+            <dt>{t('选路方式')}</dt>
+            <dd className="rr-mono">{strategy || t('未记录')}</dd>
+          </div>
+          <div>
+            <dt>{t('会话粘滞')}</dt>
+            <dd>{stickyEnabled != null ? (stickyEnabled ? t('启用') : t('关闭')) : t('未记录')}</dd>
+          </div>
+        </dl>
+      </section>
+    </Modal>
   );
 }
 

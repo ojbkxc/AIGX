@@ -28,8 +28,9 @@ function describe(outcome: string, t: (s: string) => string, checked = false) {
 }
 
 // Opens in read-only mode. Nothing is selected or dispatched automatically.
-export default function CheckinBatch<A extends Account>({accounts,visible,children,monitor}: {
+export default function CheckinBatch<A extends Account>({accounts,visible,children,monitor,pluginContext='',tabContext=''}: {
   accounts: A[]; visible: A[]; children: (a:A) => ReactNode; monitor?: BatchMonitor;
+  pluginContext?: string; tabContext?: string;
 }) {
   const {t} = useTranslation();
   const [open,setOpen] = useState(false);
@@ -51,6 +52,18 @@ export default function CheckinBatch<A extends Account>({accounts,visible,childr
     reset();
     setIds(prev => prev.includes(id) ? prev.filter(v => v !== id) :
       prev.length < CHECKIN_BATCH_LIMIT ? [...prev,id] : prev);
+  }
+  function selectVisible() {
+    if(inflight.current || busy) return;
+    reset();
+    setIds(visible.slice(0, CHECKIN_BATCH_LIMIT).map(account => account.account_id));
+  }
+  function historyHref(accountId: string) {
+    const query = new URLSearchParams();
+    if (tabContext && tabContext !== 'center') query.set('tab', tabContext);
+    if (pluginContext) query.set('plugin', pluginContext);
+    query.set('account', accountId);
+    return '?' + query.toString();
   }
   function reviewedAccounts(): Selection[] {
     return review ? review.map(r =>
@@ -102,7 +115,10 @@ export default function CheckinBatch<A extends Account>({accounts,visible,childr
   return <>
     <div className="flex flex-wrap items-center gap-2 pt-2"><Button size="sm" variant="outline" aria-expanded={open} disabled={busy}
       onClick={() => {reset();setIds([]);setOpen(v=>!v);}}>{open ? t('退出批量操作') : t('批量签到')}</Button>
-      {open && <span>{t('已选账号')} {ids.length} / {CHECKIN_BATCH_LIMIT}</span>}
+      {open && <><span>{t('已选账号')} {ids.length} / {CHECKIN_BATCH_LIMIT}</span>
+        <Button size="sm" variant="outline" disabled={busy || visible.length === 0} onClick={selectVisible}>{t('选中当前可见')}</Button>
+        {ids.length > 0 && !hiddenSelections && <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setIds([]); reset(); }}>{t('清空选择')}</Button>}
+      </>}
     </div>
     <ul className="divide-y">{visible.map(a => <li key={a.account_id} className="flex flex-wrap items-center gap-2 py-3">
       {open && <label className="inline-flex min-h-10 min-w-10 items-center justify-center">
@@ -130,7 +146,7 @@ export default function CheckinBatch<A extends Account>({accounts,visible,childr
       {receipts && <><h2>{t('本次批量结果')}</h2><ul aria-live="polite" className="divide-y">{receipts.map(r=>
         <li className="flex flex-wrap gap-2 py-2" key={r.account_id}><span className="break-all">{byId.get(r.account_id)} · {r.account_id}</span>
           <span>{describe(r.outcome,t,r.checked)}</span>
-          <Link className="underline" to={'?account='+encodeURIComponent(r.account_id)}>{t('签到历史')}</Link></li>)}</ul></>}
+          <Link className="underline" to={historyHref(r.account_id)}>{t('签到历史')}</Link></li>)}</ul></>}
     </section>}
   </>;
 }

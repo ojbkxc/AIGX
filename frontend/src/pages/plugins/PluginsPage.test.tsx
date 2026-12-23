@@ -4,7 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MagpieCatalogEntry } from '../../api/magpieCatalog';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (value: string, opts?: Record<string, unknown>) => (opts?.count !== undefined && value.includes('{{count}}') ? value.replace('{{count}}', String(opts.count)) : value) }),
+  useTranslation: () => ({
+    t: (value: string, opts?: Record<string, unknown>) => {
+      if (!opts) return value;
+      return Object.entries(opts).reduce((text, [key, item]) => text.replace(`{{${key}}}`, String(item)), value);
+    },
+  }),
 }));
 
 const installedProviderId = 'agent2api-wasm-deepseek-web';
@@ -313,5 +318,95 @@ describe('PluginsPage（插件主页面）', () => {
       { expected_revision: 1 },
       expect.anything(),
     );
+  });
+
+  it('moves aria-live="polite" off .plugins-main onto the notice banner', async () => {
+    pluginMocks.pluginInstallAction.mockReset();
+    pluginMocks.pluginInstallAction.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }));
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt('/plugins?rail=installed');
+    const card = (await screen.findByText('Alpha')).closest('li') as HTMLElement;
+    expect(document.querySelector('.plugins-main')?.getAttribute('aria-live')).toBeNull();
+    fireEvent.click(within(card).getByRole('button', { name: '停用' }));
+    const dialog = await screen.findByRole('dialog', { name: '停用插件' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '停用' }));
+    const notice = await screen.findByText('插件安装状态已变化，请刷新页面后重试（未自动重试）。');
+    expect(notice.getAttribute('aria-live')).toBe('polite');
+  });
+
+  it('shows filtered-empty state with reset button and disables batch enable when 0 eligible targets', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt('/plugins?rail=installed');
+    await screen.findByText('Alpha');
+
+    fireEvent.click(screen.getByRole('button', { name: '批量管理' }));
+    fireEvent.click(screen.getByRole('button', { name: '全选' }));
+    const batchEnable = screen.getByRole('button', { name: '批量启用' }) as HTMLButtonElement;
+    const batchDisable = screen.getByRole('button', { name: '批量停用' }) as HTMLButtonElement;
+    expect(batchEnable.disabled).toBe(true);
+    expect(batchDisable.disabled).toBe(false);
+
+    fireEvent.change(screen.getByLabelText('搜索插件'), { target: { value: 'no-such-plugin' } });
+    expect(screen.getByText('没有匹配当前筛选条件的插件。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重置筛选' }));
+    expect(screen.getByText('Alpha')).toBeTruthy();
+  });
+
+  it('windows large catalogs to 60 cards with Load More / Show All and resets on filter change', async () => {
+    const many: MagpieCatalogEntry[] = Array.from({ length: 75 }, (_, i) => ({
+      ...sampleMagpie,
+      id: `m-${i}`,
+      name: `magpie-${String(i).padStart(3, '0')}`,
+      label: `Magpie ${String(i).padStart(3, '0')}`,
+    }));
+    magpieResource = { kind: 'ready', catalog: { entries: many, counts: { total: many.length }, refreshing: false } };
+    renderAt('/plugins?rail=providers');
+    await screen.findByText('Alpha');
+    // 1 native (Alpha) + 75 magpie = 76 total; initial window = 60
+    expect(document.querySelectorAll('.plugins-card')).toHaveLength(60);
+    expect(screen.getByText('已显示 60 / 76 个')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+    expect(document.querySelectorAll('.plugins-card')).toHaveLength(76);
+    expect(screen.queryByRole('button', { name: '显示全部' })).toBeNull();
+  });
+
+  it('supports keyboard ArrowRight/ArrowLeft and panel ARIA linking in UploadPackageDialog', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt('/plugins?rail=installed');
+    await screen.findByText('Alpha');
+    fireEvent.click(screen.getByRole('button', { name: '本地包 / 导入' }));
+    const uploadDialog = await screen.findByRole('dialog', { name: '本地包检查与脚本导入' });
+    const zipTab = within(uploadDialog).getByRole('tab', { name: '离线包检查 (.zip)' });
+    const scriptTab = within(uploadDialog).getByRole('tab', { name: '导入定时脚本 (.js)' });
+    const zipPanel = within(uploadDialog).getByRole('tabpanel');
+    expect(zipTab.getAttribute('aria-controls')).toBe(zipPanel.id);
+    expect(zipPanel.getAttribute('aria-labelledby')).toBe(zipTab.id);
+
+    zipTab.focus();
+    fireEvent.keyDown(zipTab, { key: 'ArrowRight' });
+    expect(scriptTab.getAttribute('aria-selected')).toBe('true');
+    const scriptPanel = within(uploadDialog).getByRole('tabpanel');
+    expect(scriptTab.getAttribute('aria-controls')).toBe(scriptPanel.id);
+    expect(scriptPanel.getAttribute('aria-labelledby')).toBe(scriptTab.id);
+
+    fireEvent.keyDown(scriptTab, { key: 'ArrowLeft' });
+    expect(zipTab.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('keeps DetailDialog open when disable confirmation is cancelled, and fixes collector install link without duplicates', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt('/plugins?rail=installed');
+    const collectorCard = (await screen.findByText('CollectorA')).closest('li') as HTMLElement;
+    fireEvent.click(within(collectorCard).getByRole('button', { name: '详情' }));
+    const detail = await screen.findByRole('dialog', { name: 'CollectorA' });
+    const installLink = within(detail).getByRole('link', { name: /打开安装管理/ });
+    expect(installLink.getAttribute('href')).toContain('/plugin-installations?kind=local_collector');
+    expect(within(detail).queryByRole('link', { name: '安装管理页' })).toBeNull();
+
+    fireEvent.click(within(detail).getByRole('button', { name: '停用' }));
+    const confirm = await screen.findByRole('dialog', { name: '停用插件' });
+    fireEvent.click(within(confirm).getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('dialog', { name: '停用插件' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'CollectorA' })).toBeTruthy();
   });
 });

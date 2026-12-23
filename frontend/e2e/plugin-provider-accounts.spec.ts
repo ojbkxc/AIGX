@@ -251,6 +251,7 @@ test('account cards show unlinked state and link a catalog from the row action',
   await unlinkedRow.getByRole('button', { name: '设置', exact: true }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: /账号设置/ })).toBeVisible();
+  await dialog.getByRole('tab', { name: '提供商', exact: true }).click();
   await dialog.getByRole('button', { name: '创建并关联模型目录' }).click();
   const confirm = page.getByRole('dialog').filter({ hasText: '为此账号创建新的私有模型目录' });
   await confirm.getByRole('button', { name: '创建并关联模型目录' }).click();

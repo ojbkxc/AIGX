@@ -5,7 +5,7 @@
  * 「自动更新已启用且已签名的插件」两行（AIGX 后端恒 autoUpdate=false，开关禁用并说明）。
  * 保存走 PATCH /api/scheduled-tasks/{id}（{enabled?, interval?, checkMode?}）。
  */
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import Switch from '../../components/ui/Switch';
@@ -29,6 +29,7 @@ interface Props {
 }
 
 export default function MaintenanceSettingsDialog({ t, tasks, onClose, onSaved, notify }: Props): JSX.Element {
+  const formId = useId();
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => Object.fromEntries(tasks.map((task) => [task.id, {
     enabled: task.enabled,
     interval: String(task.interval),
@@ -46,6 +47,7 @@ export default function MaintenanceSettingsDialog({ t, tasks, onClose, onSaved, 
     for (const task of tasks) {
       const draft = drafts[task.id];
       if (task.id === 'pluginCatalogCheck' && draft.checkMode === 'follow') continue;
+      if (!draft.enabled) continue;
       const value = draft.interval.trim();
       if (!/^\d+$/.test(value) || Number(value) < task.min || Number(value) > task.max) {
         setError(t('{{name}}间隔必须是 {{min}}–{{max}} 分钟的整数', { name: taskLabel(t, task.id), min: task.min, max: task.max }));
@@ -100,8 +102,21 @@ export default function MaintenanceSettingsDialog({ t, tasks, onClose, onSaved, 
   const software = drafts.updateCheck;
 
   return (
-    <Modal open onClose={onClose} size="lg" title={t('维护设置')} disabledClose={busy} ariaLabel={t('维护设置')}>
-      <form className="mm-settings-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+    <Modal
+      open
+      onClose={onClose}
+      size="lg"
+      title={t('维护设置')}
+      disabledClose={busy}
+      ariaLabel={t('维护设置')}
+      footer={
+        <>
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onClose}>{t('取消')}</Button>
+          <Button type="submit" form={formId} size="sm" disabled={busy}>{busy ? t('保存中…') : t('保存设置')}</Button>
+        </>
+      }
+    >
+      <form id={formId} className="mm-settings-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <p className="mm-muted">{t('自动维护与手动执行共用同一份结果记录')}</p>
         {error ? <div className="mm-alert" role="alert">{error}</div> : null}
         <div className="mm-setting-group">
@@ -171,10 +186,6 @@ export default function MaintenanceSettingsDialog({ t, tasks, onClose, onSaved, 
           })}
         </div>
         <p className="mm-muted">{t('关闭自动维护不影响手动执行，也不影响对话请求所需的按需续期。')}</p>
-        <div className="mm-detail-actions">
-          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onClose}>{t('取消')}</Button>
-          <Button type="submit" size="sm" disabled={busy}>{busy ? t('保存中…') : t('保存设置')}</Button>
-        </div>
       </form>
     </Modal>
   );

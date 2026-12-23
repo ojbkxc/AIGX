@@ -151,3 +151,24 @@ it('links routing configuration to the original client alias, not the rewritten 
   expect(openAlias).toHaveBeenCalledWith('public-alias');
   expect(apiMock.getRoutingWorkspace).not.toHaveBeenCalled();
 });
+
+it('对比弹窗支持 Escape 关闭并对齐粘性标签（会话内 / 每轮）', async () => {
+  apiMock.getRoutingWorkspace.mockResolvedValue({
+    success: true,
+    data: { settings: { strategy: 'weighted', sticky: 'session' }, customized: false, model: 'example' },
+  });
+  open({
+    model: 'example',
+    candidate_channels: ['candidate'],
+    route_config: { strategy: 'weighted', sticky_enabled: true },
+  });
+  fireEvent.click(await screen.findByText('查看已保存的路由明细'));
+  const trigger = screen.getByRole('button', { name: '对比当前配置' });
+  trigger.focus();
+  fireEvent.click(trigger);
+  const dialog = await screen.findByRole('dialog', { name: '当时配置与当前配置' });
+  expect(await within(dialog).findByText('会话内')).toBeTruthy();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('dialog', { name: '当时配置与当前配置' })).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});

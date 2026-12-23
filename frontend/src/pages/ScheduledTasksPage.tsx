@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
+import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import PageHeader from '../components/PageHeader';
 import { useToast } from '../components/Toast';
 import { Button, Modal } from '../components/ui';
@@ -72,6 +73,7 @@ import {
   jobInputFromDraft,
   parseScheduledTab,
   tabParams,
+  type JobStatusFilter,
   type PluginStatusFilter,
   type ScheduledTab,
   type TaskJobDraft,
@@ -127,10 +129,20 @@ export function ScheduledTasksPage(): JSX.Element {
   const [proxySupported, setProxySupported] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [busyJobId, setBusyJobId] = useState('');
+  const [busyJobIds, setBusyJobIds] = useState<ReadonlySet<string>>(() => new Set());
+  const setJobBusy = useCallback((jobId: string, busy: boolean) => {
+    setBusyJobIds((prev) => {
+      if (busy === prev.has(jobId)) return prev;
+      const next = new Set(prev);
+      if (busy) next.add(jobId);
+      else next.delete(jobId);
+      return next;
+    });
+  }, []);
 
   const [search, setSearch] = useState('');
   const [pluginFilter, setPluginFilter] = useState('all');
+  const [jobStatusFilter, setJobStatusFilter] = useState<JobStatusFilter>('all');
   const [pluginQuery, setPluginQuery] = useState('');
   const [pluginStatus, setPluginStatus] = useState<PluginStatusFilter>('all');
 
@@ -144,6 +156,7 @@ export function ScheduledTasksPage(): JSX.Element {
   const [runs, setRuns] = useState<TaskJobRun[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<TaskJob | null>(null);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
   // 任务插件草稿：导入/编辑脚本、版本管理、导出、删除
   const [scriptEditor, setScriptEditor] = useState<ScriptEditorState | null>(null);
@@ -160,33 +173,53 @@ export function ScheduledTasksPage(): JSX.Element {
   const [templateNotice, setTemplateNotice] = useState<string | null>(null);
   const templateInputRef = useRef<HTMLInputElement | null>(null);
 
+  const tRef = useRef(t);
+  tRef.current = t;
+  const langRef = useRef(lang);
+  langRef.current = lang;
+  const formatError = useCallback(
+    (cause: unknown) => errorMessageOf(cause, tRef.current('操作失败，请稍后重试。')),
+    [],
+  );
+
   const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => {
+      mountedRef.current = false;
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
+    };
   }, []);
 
   const load = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     const [pluginsResult, jobsResult] = await Promise.allSettled([
-      getTaskPluginsPayload(),
-      getTaskJobsPayload(),
+      getTaskPluginsPayload(controller.signal),
+      getTaskJobsPayload(controller.signal),
     ]);
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || controller.signal.aborted || seq !== loadSeqRef.current) return;
     let nextError: string | null = null;
     if (pluginsResult.status === 'fulfilled') {
       setPayload(pluginsResult.value);
     } else {
-      nextError = errorMessageOf(pluginsResult.reason);
+      nextError = formatError(pluginsResult.reason);
     }
     if (jobsResult.status === 'fulfilled') {
       setJobs(jobsResult.value.jobs);
       setProxySupported(jobsResult.value.proxySupported);
     } else if (!nextError) {
-      nextError = errorMessageOf(jobsResult.reason);
+      nextError = formatError(jobsResult.reason);
     }
     setError(nextError);
     setLoaded(true);
-  }, []);
+  }, [formatError]);
 
   useEffect(() => {
     void load();
@@ -211,8 +244,8 @@ export function ScheduledTasksPage(): JSX.Element {
     return map;
   }, [jobs]);
   const filteredJobs = useMemo(
-    () => filterScheduledJobs(jobs, pluginMap, search, pluginFilter),
-    [jobs, pluginMap, search, pluginFilter],
+    () => filterScheduledJobs(jobs, pluginMap, search, pluginFilter, jobStatusFilter),
+    [jobs, pluginMap, search, pluginFilter, jobStatusFilter],
   );
 
   const hasRunning = jobs.some((job) => job.lastStatus === 'running');
@@ -243,14 +276,16 @@ export function ScheduledTasksPage(): JSX.Element {
   }, [loaded, pluginParam, pluginList, setParams]);
 
   // A2A 同款 260ms 防抖的 cron 预览（POST /api/task-jobs/cron-preview）。
+  const configOpen = draft !== null;
+  const draftPluginId = draft?.pluginId;
   const draftCron = draft?.cronExpression;
   const draftTimezone = draft?.timezone;
   useEffect(() => {
-    if (!draft) return undefined;
+    if (!configOpen) return undefined;
     const expr = (draftCron ?? '').trim();
     const tz = draftTimezone || 'Asia/Shanghai';
     if (!expr) {
-      setCronPreview({ ok: false, text: t('请输入 5 段定时表达式') });
+      setCronPreview({ ok: false, text: tRef.current('请输入 5 段定时表达式') });
       return undefined;
     }
     let cancelled = false;
@@ -262,18 +297,18 @@ export function ScheduledTasksPage(): JSX.Element {
           setCronPreview({
             ok: true,
             text: res.nextRunAt
-              ? t('下次执行：{{time}}', { time: formatTaskDateTime(res.nextRunAt, lang) })
-              : t('表达式有效'),
+              ? tRef.current('下次执行：{{time}}', { time: formatTaskDateTime(res.nextRunAt, langRef.current) })
+              : tRef.current('表达式有效'),
           });
         } else {
-          setCronPreview({ ok: false, text: res.error || t('定时表达式格式有误') });
+          setCronPreview({ ok: false, text: res.error || tRef.current('定时表达式格式有误') });
         }
       } catch (cause) {
-        if (!cancelled) setCronPreview({ ok: false, text: errorMessageOf(cause) });
+        if (!cancelled) setCronPreview({ ok: false, text: formatError(cause) });
       }
     }, 260);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [draft, draftCron, draftTimezone, t, lang]);
+  }, [configOpen, draftPluginId, draftCron, draftTimezone, formatError]);
 
   // 脚本编辑器打开时 300ms 防抖调用只读 `/api/task-plugins/parse` 预览头部校验。
   const editorScript = scriptEditor?.script ?? '';
@@ -296,13 +331,13 @@ export function ScheduledTasksPage(): JSX.Element {
       } catch (cause) {
         if (cancelled) return;
         setScriptParsed(null);
-        setScriptParseError(errorMessageOf(cause));
+        setScriptParseError(formatError(cause));
       } finally {
         if (!cancelled) setScriptParsing(false);
       }
     }, 300);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [scriptEditor, editorScript]);
+  }, [scriptEditor, editorScript, formatError]);
 
   const openNewJob = () => {
     if (enabledPlugins.length === 0) {
@@ -350,7 +385,7 @@ export function ScheduledTasksPage(): JSX.Element {
         script: detail.rawScript ?? '',
       });
     } catch (cause) {
-      toast(errorMessageOf(cause), 'error');
+      toast(formatError(cause), 'error');
     } finally {
       setBusyDraftId('');
     }
@@ -359,7 +394,7 @@ export function ScheduledTasksPage(): JSX.Element {
   const handlePickScriptFile = (file: File) => {
     void readFileText(file).then((text) => {
       setScriptEditor((prev) => (prev ? { ...prev, script: text } : prev));
-    }).catch((cause) => toast(errorMessageOf(cause), 'error'));
+    }).catch((cause) => toast(formatError(cause), 'error'));
   };
 
   const handleSaveScript = () => void (async () => {
@@ -377,7 +412,7 @@ export function ScheduledTasksPage(): JSX.Element {
       setScriptEditor(null);
       await load();
     } catch (cause) {
-      toast(errorMessageOf(cause), 'error');
+      toast(formatError(cause), 'error');
       const status = typeof cause === 'object' && cause !== null && 'status' in cause
         ? (cause as { status?: unknown }).status
         : undefined;
@@ -405,7 +440,7 @@ export function ScheduledTasksPage(): JSX.Element {
         toast(t('已切换草稿当前版本为 v{{version}}', { version }), 'success');
         await load();
       } catch (cause) {
-        toast(errorMessageOf(cause), 'error');
+        toast(formatError(cause), 'error');
       } finally {
         setVersionsBusy(false);
       }
@@ -414,18 +449,27 @@ export function ScheduledTasksPage(): JSX.Element {
 
   const handleDeleteVersion = (draft: TaskPluginDraft, version: string) => {
     if (versionsBusy) return;
-    setVersionsBusy(true);
-    void (async () => {
-      try {
-        await deleteTaskPluginDraftVersion(draft.id, version);
-        toast(t('已删除草稿版本 v{{version}}', { version }), 'success');
-        await load();
-      } catch (cause) {
-        toast(errorMessageOf(cause), 'error');
-      } finally {
-        setVersionsBusy(false);
-      }
-    })();
+    setConfirmState({
+      title: t('删除草稿版本'),
+      message: t('确定删除草稿「{{name}}」的版本 v{{version}} 吗？此操作不可撤销。', {
+        name: draft.name || draft.id,
+        version,
+      }),
+      confirmText: t('确认删除'),
+      danger: true,
+      onConfirm: async () => {
+        setVersionsBusy(true);
+        try {
+          await deleteTaskPluginDraftVersion(draft.id, version);
+          toast(t('已删除草稿版本 v{{version}}', { version }), 'success');
+          await load();
+        } catch (cause) {
+          throw new Error(formatError(cause));
+        } finally {
+          if (mountedRef.current) setVersionsBusy(false);
+        }
+      },
+    });
   };
 
   const handleExportDraft = (draft: TaskPluginDraft, version?: string) => void (async () => {
@@ -444,7 +488,7 @@ export function ScheduledTasksPage(): JSX.Element {
           : t('仅导出脚本头部与脚本体；不含任务参数、密钥与运行结果。'),
       });
     } catch (cause) {
-      toast(errorMessageOf(cause), 'error');
+      toast(formatError(cause), 'error');
     } finally {
       setBusyDraftId('');
     }
@@ -461,7 +505,7 @@ export function ScheduledTasksPage(): JSX.Element {
         notice: t('仅导出脚本头部与脚本体；不含任务参数、密钥与运行结果。'),
       });
     } catch (cause) {
-      toast(errorMessageOf(cause), 'error');
+      toast(formatError(cause), 'error');
     }
   })();
 
@@ -476,7 +520,7 @@ export function ScheduledTasksPage(): JSX.Element {
         toast(t('已删除草稿「{{name}}」', { name: target.name || target.id }), 'success');
         await load();
       } catch (cause) {
-        toast(errorMessageOf(cause), 'error');
+        toast(formatError(cause), 'error');
       } finally {
         setBusyDraftId('');
       }
@@ -485,7 +529,7 @@ export function ScheduledTasksPage(): JSX.Element {
 
   // --- 调度模板：导出 / 导入预填停用草稿 ---
   const handleExportTemplate = (job: TaskJob) => void (async () => {
-    setBusyJobId(job.id);
+    setJobBusy(job.id, true);
     try {
       const res = await exportTaskJobTemplate(job.id);
       setExportDialog({
@@ -496,9 +540,9 @@ export function ScheduledTasksPage(): JSX.Element {
         notice: t('调度模板只包含 Cron、时区、超时与插件身份；不含任务参数、密钥、运行结果或历史。'),
       });
     } catch (cause) {
-      toast(errorMessageOf(cause), 'error');
+      toast(formatError(cause), 'error');
     } finally {
-      setBusyJobId('');
+      setJobBusy(job.id, false);
     }
   })();
 
@@ -548,7 +592,7 @@ export function ScheduledTasksPage(): JSX.Element {
       // 模板导入只预填停用草稿（enabled:false），不会直接创建或运行任务
       setDraft(createDraftFromTemplate(res.draft, plugin));
     } catch (cause) {
-      toast(errorMessageOf(cause), 'error');
+      toast(formatError(cause), 'error');
     } finally {
       setTemplateBusy(false);
     }
@@ -556,7 +600,7 @@ export function ScheduledTasksPage(): JSX.Element {
 
   const persistDraft = async (current: TaskJobDraft): Promise<TaskJob> => {
     const plugin = pluginMap.get(current.pluginId);
-    const input = jobInputFromDraft(current, plugin);
+    const input = jobInputFromDraft(current, plugin, t('未命名任务'));
     if (current.id) return updateTaskJob(current.id, input);
     return createTaskJob(input);
   };
@@ -571,7 +615,7 @@ export function ScheduledTasksPage(): JSX.Element {
       if (activeTab !== 'jobs') setActiveTab('jobs');
       await load();
     } catch (cause) {
-      toast(errorMessageOf(cause), 'error');
+      toast(formatError(cause), 'error');
     } finally {
       setSaving(false);
     }
@@ -605,20 +649,20 @@ export function ScheduledTasksPage(): JSX.Element {
       } : prev));
       await load();
     } catch (cause) {
-      setActionOutcome(failedOutcome(errorMessageOf(cause)));
+      setActionOutcome(failedOutcome(formatError(cause)));
     } finally {
       setActionBusyId('');
     }
   };
 
   const runJobMutation = async (jobId: string, fn: () => Promise<void>) => {
-    setBusyJobId(jobId);
+    setJobBusy(jobId, true);
     try {
       await fn();
     } catch (cause) {
-      toast(errorMessageOf(cause), 'error');
+      toast(formatError(cause), 'error');
     } finally {
-      setBusyJobId('');
+      setJobBusy(jobId, false);
     }
   };
 
@@ -629,7 +673,7 @@ export function ScheduledTasksPage(): JSX.Element {
       const list = await listTaskJobRuns(job.id, 50);
       if (mountedRef.current) setRuns(list);
     } catch (cause) {
-      toast(errorMessageOf(cause), 'error');
+      toast(formatError(cause), 'error');
       if (mountedRef.current) setRuns([]);
     } finally {
       if (mountedRef.current) setRunsLoading(false);
@@ -680,15 +724,24 @@ export function ScheduledTasksPage(): JSX.Element {
     });
   };
 
-  const handleClearRuns = async () => {
+  const handleClearRuns = () => {
     if (!historyJob) return;
-    try {
-      await clearTaskJobRuns(historyJob.id);
-      setRuns([]);
-      toast(t('已清空运行记录'), 'success');
-    } catch (cause) {
-      toast(errorMessageOf(cause), 'error');
-    }
+    const target = historyJob;
+    setConfirmState({
+      title: t('清空运行记录'),
+      message: t('确定清空任务「{{name}}」的全部运行记录吗？此操作不可撤销。', { name: target.name }),
+      confirmText: t('确认清空'),
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await clearTaskJobRuns(target.id);
+          if (mountedRef.current) setRuns([]);
+          toast(t('已清空运行记录'), 'success');
+        } catch (cause) {
+          throw new Error(formatError(cause));
+        }
+      },
+    });
   };
 
   const updatableCount = payload?.updates.length ?? 0;
@@ -703,9 +756,9 @@ export function ScheduledTasksPage(): JSX.Element {
       <PageHeader
         title={t('定时任务')}
         subtitle={t('定时插件与任务实例分开管理：安装插件不会创建或运行任务，任务实例也不代表已成功执行。')}
-        actions={(
+        actions={activeTab === 'jobs' ? (
           <Button variant="outline" size="sm" onClick={() => void load()}>{t('刷新')}</Button>
-        )}
+        ) : undefined}
       />
 
       <div className="scheduled-toolbar">
@@ -765,6 +818,17 @@ export function ScheduledTasksPage(): JSX.Element {
                   ))}
                 </select>
               ) : null}
+              <select
+                className="scheduled-select"
+                aria-label={t('按状态筛选')}
+                value={jobStatusFilter}
+                onChange={(event) => setJobStatusFilter(event.currentTarget.value as JobStatusFilter)}
+              >
+                <option value="all">{t('全部')}</option>
+                <option value="enabled">{t('已启用')}</option>
+                <option value="disabled">{t('已停用')}</option>
+                <option value="error">{t('异常')}</option>
+              </select>
               <input
                 ref={templateInputRef}
                 type="file"
@@ -799,13 +863,6 @@ export function ScheduledTasksPage(): JSX.Element {
                 onChange={(event) => setPluginQuery(event.currentTarget.value)}
               />
               <Link className="btn btn-outline btn-sm" to="/plugins?rail=scheduled">{t('安装任务插件')}</Link>
-              <Button
-                size="sm"
-                title={t('导入单文件任务脚本为停用草稿；不会安装、审批或运行')}
-                onClick={openImportScript}
-              >
-                {t('导入任务脚本')}
-              </Button>
             </>
           )}
         </div>
@@ -822,7 +879,7 @@ export function ScheduledTasksPage(): JSX.Element {
               {jobs.length === 0 ? t('还没有定时任务') : t('没有匹配的任务')}
             </div>
             <div className="scheduled-empty-desc">
-              {jobs.length === 0 ? emptyJobHint : t('调整搜索词或插件筛选后再查看。')}
+              {jobs.length === 0 ? emptyJobHint : t('调整搜索词、插件或状态筛选后再查看。')}
             </div>
             <div className="scheduled-empty-actions">
               {jobs.length === 0 ? (
@@ -838,9 +895,9 @@ export function ScheduledTasksPage(): JSX.Element {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => { setSearch(''); setPluginFilter('all'); }}
+                  onClick={() => { setSearch(''); setPluginFilter('all'); setJobStatusFilter('all'); }}
                 >
-                  {t('清除筛选')}
+                  {t('重置筛选')}
                 </Button>
               )}
             </div>
@@ -851,7 +908,7 @@ export function ScheduledTasksPage(): JSX.Element {
             pluginMap={pluginMap}
             installs={installList}
             proxySupported={proxySupported}
-            busyJobId={busyJobId}
+            busyJobIds={busyJobIds}
             onToggle={handleToggle}
             onRun={handleRun}
             onStop={handleStop}
@@ -876,10 +933,12 @@ export function ScheduledTasksPage(): JSX.Element {
           onViewJobs={(pluginId) => {
             setSearch('');
             setPluginFilter(pluginId);
+            setJobStatusFilter('all');
             setActiveTab('jobs');
           }}
           onRefresh={() => void load()}
           onImportScript={openImportScript}
+          onResetFilters={() => { setPluginQuery(''); setPluginStatus('all'); }}
           onEditDraft={openEditDraft}
           onManageVersions={(draft) => setVersionsDraftId(draft.id)}
           onExportDraft={(draft) => handleExportDraft(draft)}
@@ -919,7 +978,7 @@ export function ScheduledTasksPage(): JSX.Element {
         loading={runsLoading}
         onClose={() => setHistoryJob(null)}
         onRefresh={() => { if (historyJob) void openHistory(historyJob); }}
-        onClear={() => void handleClearRuns()}
+        onClear={handleClearRuns}
       />
 
       <ScheduledJobDeleteDialog
@@ -979,6 +1038,10 @@ export function ScheduledTasksPage(): JSX.Element {
           </div>
         ) : null}
       </Modal>
+      <ConfirmDialog
+        state={confirmState}
+        onClose={() => setConfirmState(null)}
+      />
     </div>
   );
 }

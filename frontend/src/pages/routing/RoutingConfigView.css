@@ -42,8 +42,8 @@
 .rt-scope-summary { margin-top: 6px; font-size: 12px; color: var(--text-muted, #6b7280); }
 .rt-needs-row { display: flex; gap: 18px; flex-wrap: wrap; }
 .rt-needs-item { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
-.routing-prefix-row { flex-wrap: nowrap; align-items: center; gap: 8px; }
-.routing-prefix-row .rt-prefix-tip { flex: 1; min-width: 0; }
+.routing-prefix-row { flex-wrap: wrap; align-items: center; gap: 8px; }
+.routing-prefix-row .rt-prefix-tip { flex: 1 1 200px; min-width: 0; }
 .routing-prefix-label { font-weight: 500; }
 
 /* 右列：账号组 */
@@ -53,6 +53,9 @@
 .rt-groups-order { width: auto; max-width: 140px; }
 .rt-groups-filter { display: flex; flex-direction: column; gap: 4px; }
 .rt-groups-filter > label { font-size: 12px; color: var(--text-muted, #6b7280); }
+.rt-groups-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted, #6b7280); cursor: pointer; padding: 2px 0; }
+.rt-groups-toggle input[type='checkbox'] { margin: 0; accent-color: var(--primary-color, #4f46e5); }
+.rt-groups-empty-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .routing-groups-hint { margin: 0; color: var(--text-muted, #6b7280); font-size: 11.5px; line-height: 1.6; }
 
 .rt-provider-card { position: relative; min-width: 0; margin-bottom: 10px; border: 1px solid var(--border-color, #e5e7eb); border-radius: 8px; background: var(--card-bg, #fff); box-shadow: var(--shadow-1, 0 1px 2px rgba(0, 0, 0, 0.05)); }
@@ -103,3 +106,8 @@
 .rt-parallel-target-list small { color: var(--text-muted, #6b7280); font-size: 11px; margin-left: auto; }
 .rt-parallel-foot { display: flex; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border-color, #e5e7eb); }
 .rt-parallel-foot > .right { margin-left: auto; display: flex; gap: 6px; }
+.rt-parallel-override { margin: 0 10px 10px; padding: 10px 12px; border: 1px solid var(--border-color, #e5e7eb); border-radius: 8px; background: var(--surface-2, rgba(128, 128, 128, 0.04)); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.rt-parallel-override legend { font-size: 11.5px; font-weight: 600; color: var(--text-muted, #6b7280); padding: 0 4px; }
+.rt-parallel-override-toggle { padding: 0 !important; font-size: 12px; }
+.rt-parallel-override-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px 12px; }
+.rt-parallel-override-grid label { padding: 0 !important; cursor: default; align-items: stretch; }

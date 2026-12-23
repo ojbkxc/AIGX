@@ -239,4 +239,39 @@ describe('特殊路由面板', () => {
     expect(folded.mode).toBeUndefined();
     expect(folded.overrides).toBeUndefined();
   });
+
+  it('压缩/标题/视觉弹窗在必填字段缺失时禁用保存并提示校验错误', async () => {
+    const { container } = render(<CompactRoutes active /> as ReactElement);
+    await waitFor(() => expect(container.textContent).toContain('还没有规则'));
+    fireEvent.click(screen.getByText('添加规则'));
+    expect(screen.getByRole('alert').textContent).toContain('请选择原模型');
+    expect((screen.getByRole('button', { name: '保存规则' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    cleanup();
+
+    const title = render(<TitleRoutes active /> as ReactElement);
+    await waitFor(() => expect(title.container.textContent).toContain('还没有规则'));
+    fireEvent.click(screen.getByText('添加规则'));
+    expect(screen.getByRole('alert').textContent).toContain('请至少选择一个客户端');
+    expect((screen.getByRole('button', { name: '保存规则' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    cleanup();
+
+    apiMock.getVisionCompatibility.mockResolvedValue({
+      success: true,
+      data: {
+        config: { enabled: true, rules: [] },
+        revision: 'v1',
+        models: [
+          { provider: 'openai', providerLabel: 'OpenAI', model: 'text-only', name: 'Text', capabilities: { supportsImages: false } },
+          { provider: 'openai', providerLabel: 'OpenAI', model: 'vision-1', name: 'Vision', capabilities: { supportsImages: true } },
+        ],
+      },
+    });
+    const vision = render(<VisionCompat active /> as ReactElement);
+    await waitFor(() => expect(vision.container.textContent).toContain('还没有规则'));
+    fireEvent.click(screen.getByText('添加规则'));
+    expect(screen.getByRole('alert').textContent).toContain('请至少选择一个需要兼容的模型');
+    expect((screen.getByRole('button', { name: '保存规则' }) as HTMLButtonElement).disabled).toBe(true);
+  });
 });

@@ -12,6 +12,7 @@ import ScheduleTab from './ScheduleTab';
 import MakeupTab from './MakeupTab';
 import RecordsTab from './RecordsTab';
 import { CHECKIN_TABS, groupAccounts, useCheckinIndex, type CheckinAccount, type CheckinIndex, type CheckinTabKey } from './types';
+import { accountIsDone, needsCheckinReconcile } from './shared';
 import './CheckinCenterPage.css';
 
 const ENABLED_SCHEDULE = new Set(['legacy_active', 'window_active']);
@@ -19,9 +20,9 @@ const ENABLED_SCHEDULE = new Set(['legacy_active', 'window_active']);
 /** 总览指标（一条紧凑横条，四格，照 A2A CheckinStats：点击切 tab）。 */
 function Stats({ index, accounts, onTab }: { index: CheckinIndex; accounts: CheckinAccount[]; onTab: (t: CheckinTabKey) => void }) {
   const { t } = useTranslation();
-  const done = accounts.filter(row => deriveCheckinAccountStatus(row) === 'done').length;
+  const done = accounts.filter(accountIsDone).length;
   const scheduled = accounts.filter(row => ENABLED_SCHEDULE.has(readCheckinSchedule(row).state)).length;
-  const manual = accounts.filter(row => deriveCheckinAccountStatus(row) === 'manual').length;
+  const manual = accounts.filter(needsCheckinReconcile).length;
   const cell = (label: string, value: number, foot: string, to: CheckinTabKey) =>
     <button type="button" className="ck-metric ck-metric-link" onClick={() => onTab(to)}>
       <span className="ck-metric-label">{label}</span>
@@ -40,10 +41,17 @@ function Stats({ index, accounts, onTab }: { index: CheckinIndex; accounts: Chec
 function AutoBadge({ accounts }: { accounts: CheckinAccount[] }) {
   const { t } = useTranslation();
   if (accounts.length === 0) return null;
-  const enabled = accounts.filter(row => ENABLED_SCHEDULE.has(readCheckinSchedule(row).state)).length;
-  if (enabled === 0) return <Badge>{t('自动执行已暂停')}</Badge>;
-  const pending = accounts.filter(row => ENABLED_SCHEDULE.has(readCheckinSchedule(row).state)
-    && row.latest?.status !== 'confirmed').length;
+  const enabledAccounts = accounts.filter(row =>
+    row.account_active
+    && row.capability.state === 'supported'
+    && ENABLED_SCHEDULE.has(readCheckinSchedule(row).state));
+  if (enabledAccounts.length === 0) return <Badge>{t('自动执行已暂停')}</Badge>;
+  const pendingPlatforms = new Set(
+    enabledAccounts
+      .filter(row => deriveCheckinAccountStatus(row) !== 'done')
+      .map(row => row.plugin_id),
+  );
+  const pending = pendingPlatforms.size;
   return <Badge tone={pending > 0 ? 'info' : 'success'}>
     {pending > 0 ? t('还有 {{n}} 个平台未执行', { n: pending }) : t('自动执行已开启')}
   </Badge>;
@@ -52,7 +60,7 @@ function AutoBadge({ accounts }: { accounts: CheckinAccount[] }) {
 export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: import('../../api/checkinBatch').BatchMonitor } = {}) {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
-  const { index, failed, reload, generation } = useCheckinIndex();
+  const { index, failed, reload, reloadIndexOnly, generation } = useCheckinIndex();
 
   const tabParam = params.get('tab');
   // 旧深链 `?tab=history` 归一到现在唯一的记录视图：records tab。
@@ -146,28 +154,33 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
                 </nav>
                 <h2 ref={detailHeading} tabIndex={fromRecords ? -1 : undefined}>{selected.plugin_id} · <code>{selected.account_id}</code></h2>
                 <PluginAccountCheckin key={selected.account_id + ':' + generation} accountId={selected.account_id} standalone
-                  showPlan={tab === 'schedule'} showHistory={tab === 'records'} hostAvailable={index.hostAvailable} />
+                  showPlan={tab === 'schedule'} showHistory={tab === 'records'} hostAvailable={index.hostAvailable}
+                  onChanged={reloadIndexOnly} />
               </Card>}
               {/* 各 tab 恒挂载、hidden 切换：记录下钻不清掉筛选、已加载页与键盘焦点。 */}
-              <div hidden={tab !== 'records' || Boolean(selected)}>
+              <div role="tabpanel" id="ck-tab-panel-records" aria-labelledby="ck-tab-tab-records"
+                hidden={tab !== 'records' || Boolean(selected)}>
                 <Card className="ck-task-panel-wrap">
                   <RecordsTab accounts={accounts} plugins={[...new Set(accounts.map(row => row.plugin_id))].sort()} visible={!selected}
                     pluginContext={activePlugin} />
                 </Card>
               </div>
-              <div hidden={tab !== 'center' || Boolean(selected)}>
+              <div role="tabpanel" id="ck-tab-panel-center" aria-labelledby="ck-tab-tab-center"
+                hidden={tab !== 'center' || Boolean(selected)}>
                 <Card className="ck-task-panel-wrap">
                   <CenterTab index={index} scoped={scoped} filter={activePlugin} monitor={batchMonitor} />
                 </Card>
               </div>
-              <div hidden={tab !== 'schedule' || Boolean(selected)}>
+              <div role="tabpanel" id="ck-tab-panel-schedule" aria-labelledby="ck-tab-tab-schedule"
+                hidden={tab !== 'schedule' || Boolean(selected)}>
                 <Card className="ck-task-panel-wrap">
-                  <ScheduleTab index={index} scoped={scoped} onChanged={reload} />
+                  <ScheduleTab index={index} scoped={scoped} activePlugin={activePlugin} onSelectPlugin={selectPlugin} onChanged={reloadIndexOnly} />
                 </Card>
               </div>
-              <div hidden={tab !== 'makeup' || Boolean(selected)}>
+              <div role="tabpanel" id="ck-tab-panel-makeup" aria-labelledby="ck-tab-tab-makeup"
+                hidden={tab !== 'makeup' || Boolean(selected)}>
                 <Card className="ck-task-panel-wrap">
-                  <MakeupTab index={index} scoped={scoped} />
+                  <MakeupTab index={index} scoped={scoped} activePlugin={activePlugin} />
                 </Card>
               </div>
             </div>

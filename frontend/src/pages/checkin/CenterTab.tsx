@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Badge, EmptyState, Input, Select } from '../../components/ui';
+import { Badge, Button, EmptyState, Input, Select } from '../../components/ui';
 import FilterDisclosure from '../../components/ui/FilterDisclosure';
 import PluginIcon from '../../components/plugins/PluginIcon';
 import AsyncCheckinProgress from '../../components/AsyncCheckinProgress';
@@ -11,7 +11,7 @@ import type { BatchMonitor } from '../../api/checkinBatch';
 import { CHECKIN_ACCOUNT_STATUSES, checkinAccountStatusHint, checkinAccountStatusLabel, deriveCheckinAccountStatus } from '../../lib/checkinAccountStatus';
 import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificationLabel } from '../../lib/pluginStatus';
 import type { CheckinAccount, CheckinIndex } from './types';
-import { accountIsDone, accountStatusTone, formatShort, byStatus, type StatusFilter } from './shared';
+import { accountIsDone, accountStatusTone, formatShort, byStatus, useCheckinMobile, type StatusFilter } from './shared';
 
 const OCCURRENCES = ['claimed', 'started', 'indeterminate', 'confirmed', 'rejected', 'captcha'] as const;
 
@@ -66,11 +66,18 @@ export default function CenterTab({ index, scoped, filter, monitor }: {
   monitor?: BatchMonitor;
 }) {
   const { t } = useTranslation();
-  const [mobile] = useState(() => !!window.matchMedia?.('(max-width: 767px)').matches);
+  const mobile = useCheckinMobile();
   const [query, setQuery] = useState('');
   const [outcome, setOutcome] = useState('all');
   const [status, setStatus] = useState<StatusFilter>('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const hasActiveFilters = Boolean(query.trim()) || outcome !== 'all' || status !== 'all' || statusFilter !== 'all';
+  const resetFilters = () => {
+    setQuery('');
+    setOutcome('all');
+    setStatus('all');
+    setStatusFilter('all');
+  };
 
   const total = scoped.length;
   const done = scoped.filter(accountIsDone).length;
@@ -116,8 +123,11 @@ export default function CenterTab({ index, scoped, filter, monitor }: {
       onResetAdvanced={() => { setOutcome('all'); setStatusFilter('all'); }}>{advanced}</FilterDisclosure>
       : <div className="ck-search-row">{searchField}{advanced}</div>}
     {visible.length === 0
-      ? <EmptyState message={status === 'done' ? t('今天还没有账号签到，切到「全部」看看哪些还没签。') : t('没有匹配的上游账号。')} />
-      : <CheckinBatch accounts={scoped} visible={visible} monitor={monitor}>{row => <AccountLine row={row} plugin={filter} />}</CheckinBatch>}
+      ? <EmptyState
+          message={status === 'done' ? t('今天还没有账号签到，切到「全部」看看哪些还没签。') : t('没有匹配的上游账号。')}
+          action={hasActiveFilters ? <Button size="sm" variant="outline" onClick={resetFilters}>{t('重置筛选')}</Button> : undefined}
+        />
+      : <CheckinBatch accounts={scoped} visible={visible} monitor={monitor} pluginContext={filter} tabContext="center">{row => <AccountLine row={row} plugin={filter} />}</CheckinBatch>}
     <footer className="ck-task-foot">{t('单账号签到不受范围限制')}</footer>
   </section>;
 }

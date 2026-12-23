@@ -8,8 +8,7 @@
   max-width: 100%;
 }
 
-.maintenance-page > h2,
-.maintenance-page > p {
+.maintenance-page > .page-header {
   margin: 0;
 }
 

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Modal } from '../../components/ui';
 
@@ -22,15 +22,71 @@ export type ScheduledExportDialogProps = {
 export default function ScheduledExportDialog({ state, onClose }: ScheduledExportDialogProps): JSX.Element {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    setCopied(false);
+    setCopyError(null);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+  }, [state]);
+
+  const fallbackCopy = (text: string): boolean => {
+    if (typeof document === 'undefined' || typeof document.execCommand !== 'function') return false;
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '-9999px';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    try {
+      area.select();
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      area.remove();
+    }
+  };
 
   const handleCopy = async () => {
     if (!state) return;
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+    let ok = false;
     try {
-      await navigator.clipboard.writeText(state.content);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(state.content);
+        ok = true;
+      } else {
+        ok = fallbackCopy(state.content);
+      }
     } catch {
+      ok = fallbackCopy(state.content);
+    }
+    if (ok) {
+      setCopyError(null);
+      setCopied(true);
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 1500);
+    } else {
       setCopied(false);
+      setCopyError(t('复制失败，请手动选择内容复制。'));
     }
   };
 
@@ -71,6 +127,7 @@ export default function ScheduledExportDialog({ state, onClose }: ScheduledExpor
             {state.meta ? <span className="scheduled-meta">{state.meta}</span> : null}
           </div>
           {state.notice ? <p className="scheduled-hint">{state.notice}</p> : null}
+          {copyError ? <p className="scheduled-hint scheduled-hint-err" role="alert">{copyError}</p> : null}
           <pre className="scheduled-export-content" data-testid="scheduled-export-content">{state.content}</pre>
         </div>
       ) : null}

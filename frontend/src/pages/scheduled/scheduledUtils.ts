@@ -60,6 +60,12 @@ export type ScheduledTab = 'jobs' | 'plugins';
 /** A2A `PluginStatusFilter` 子集：任务插件 tab 的筛选（官方商店恒为 0，AIGX 无远端商店）。 */
 export type PluginStatusFilter = 'all' | 'installed' | 'missing' | 'updatable';
 
+/** 定时任务 tab 的状态筛选。 */
+export type JobStatusFilter = 'all' | 'enabled' | 'disabled' | 'error';
+
+export const UNTITLED_JOB_KEY = '未命名任务';
+export const DEFAULT_ERROR_KEY = '操作失败，请稍后重试。';
+
 export const TASK_TIMEZONES = [
   'Asia/Shanghai',
   'Asia/Tokyo',
@@ -165,11 +171,15 @@ export function createDraftFromJob(job: TaskJob, plugin?: TaskPlugin): TaskJobDr
 }
 
 /** A2A `persistDraft` 的 payload（AIGX 后端已接受空的 `proxyId`）。 */
-export function jobInputFromDraft(draft: TaskJobDraft, plugin?: TaskPlugin): TaskJobInput {
+export function jobInputFromDraft(
+  draft: TaskJobDraft,
+  plugin?: TaskPlugin,
+  untitledName = UNTITLED_JOB_KEY,
+): TaskJobInput {
   const fields = plugin?.fields ?? [];
   return {
     pluginId: draft.pluginId,
-    name: draft.name.trim() || plugin?.name || '未命名任务',
+    name: draft.name.trim() || plugin?.name || untitledName,
     cronExpression: draft.cronExpression.trim(),
     timezone: draft.timezone || 'Asia/Shanghai',
     timeoutSeconds: Number(draft.timeoutSeconds) || 60,
@@ -180,16 +190,23 @@ export function jobInputFromDraft(draft: TaskJobDraft, plugin?: TaskPlugin): Tas
   };
 }
 
-/** A2A `filteredJobs`：插件过滤 + 关键词（任务名 / 插件名 / cron）。 */
+/** A2A `filteredJobs`：插件过滤 + 状态过滤 + 关键词（任务名 / 插件名 / cron）。 */
 export function filterScheduledJobs(
   jobs: readonly TaskJob[],
   pluginMap: ReadonlyMap<string, TaskPlugin>,
   search: string,
   pluginFilter: string,
+  statusFilter: JobStatusFilter = 'all',
 ): TaskJob[] {
   const q = search.trim().toLowerCase();
   return jobs.filter((job) => {
     if (pluginFilter !== 'all' && job.pluginId !== pluginFilter) return false;
+    if (statusFilter === 'enabled' && !job.enabled) return false;
+    if (statusFilter === 'disabled' && job.enabled) return false;
+    if (statusFilter === 'error') {
+      const kind = jobStatusKind(job.lastStatus, job.lastFailureCode);
+      if (kind !== 'failed' && kind !== 'uncertain') return false;
+    }
     if (!q) return true;
     const plugin = pluginMap.get(job.pluginId);
     return `${job.name} ${plugin?.name || job.pluginId} ${job.cronExpression}`.toLowerCase().includes(q);
@@ -292,8 +309,13 @@ export function filterDraftsByQuery(drafts: readonly TaskPluginDraft[], query: s
     `${draft.name} ${draft.id} ${draft.description}`.toLowerCase().includes(q));
 }
 
-/** A2A 任务插件 tab 计数（`store`/`updates` 在 AIGX 恒为空 → 0）。 */
-export function pluginTabCounts(plugins: readonly TaskPlugin[], store: readonly unknown[], updates: readonly unknown[]): {
+/** A2A 任务插件 tab 计数（`store`/`updates` 在 AIGX 恒为空 → 0；`all` 包含停用草稿）。 */
+export function pluginTabCounts(
+  plugins: readonly TaskPlugin[],
+  store: readonly unknown[],
+  updates: readonly unknown[],
+  drafts: readonly unknown[] = [],
+): {
   all: number;
   installed: number;
   missing: number;
@@ -305,7 +327,7 @@ export function pluginTabCounts(plugins: readonly TaskPlugin[], store: readonly 
     return row.installed !== true;
   }).length;
   return {
-    all: installed + missing,
+    all: installed + missing + drafts.length,
     installed,
     missing,
     updatable: updates.length,
@@ -347,10 +369,10 @@ export function tabParams(params: URLSearchParams, tab: ScheduledTab): URLSearch
 }
 
 /** A2A `errorMessage(cause)`：取 Error / 带 message 对象的文案，不给空串。 */
-export function errorMessageOf(cause: unknown): string {
+export function errorMessageOf(cause: unknown, fallback = DEFAULT_ERROR_KEY): string {
   if (cause && typeof cause === 'object' && 'message' in cause) {
     const message = (cause as { message?: unknown }).message;
     if (typeof message === 'string' && message.trim()) return message;
   }
-  return '操作失败，请稍后重试。';
+  return fallback;
 }

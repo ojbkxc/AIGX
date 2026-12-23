@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificationLabel } from '../../lib/pluginStatus';
@@ -9,12 +10,12 @@ import type { CheckinIndex } from './types';
 export type CheckinAccount = CheckinIndex['accounts'][number];
 
 /** 毫秒时间戳 → 本地可读时间；缺失 / 非法给 `—`（照 A2A checkin-types formatTime）。 */
-export function formatTime(value: unknown): string {
+export function formatTime(value: unknown, locale?: string): string {
   const stamp = Number(value);
   if (!Number.isFinite(stamp) || stamp <= 0) return '—';
   const date = new Date(stamp);
   if (Number.isNaN(date.getTime())) return '—';
-  return date.toLocaleString('zh-CN', { hour12: false });
+  return date.toLocaleString(locale || undefined, { hour12: false });
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -58,6 +59,29 @@ export function filterOptions(t: TFunction, labels: readonly [string, string, st
 /** 账号行的「今日已签」判据：每日签到 tab 的完成判定与徽标共用。 */
 export function accountIsDone(row: CheckinAccount): boolean {
   return deriveCheckinAccountStatus(row) === 'done';
+}
+
+/** 需要人工核对 / 补签的账号判据：总览「待核对」与「定时补签」列表共用同一口径。 */
+export function needsCheckinReconcile(row: CheckinAccount): boolean {
+  return deriveCheckinAccountStatus(row) === 'manual';
+}
+
+const MOBILE_QUERY = '(max-width: 767px)';
+function subscribeMobile(notify: () => void) {
+  const media = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia(MOBILE_QUERY)
+    : undefined;
+  media?.addEventListener?.('change', notify);
+  return () => media?.removeEventListener?.('change', notify);
+}
+
+/** 响应式移动端断点检测（<=767px），与 useAccountMobile 同模式。 */
+export function useCheckinMobile(): boolean {
+  return useSyncExternalStore(
+    subscribeMobile,
+    () => typeof window !== 'undefined' && !!window.matchMedia?.(MOBILE_QUERY).matches,
+    () => false,
+  );
 }
 
 export function useStatusLabels() {

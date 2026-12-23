@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { RefreshCw, Search } from 'lucide-react';
 import { api } from '../../api';
+import ConfirmDialog, { type ConfirmState } from '../../components/ConfirmDialog';
 import { useToast } from '../../components/Toast';
 import { RoutingActions } from '../../components/routing/routing-actions';
 import { Button, Loading } from '../../components/ui';
@@ -70,6 +71,7 @@ export default function ProviderGroupsColumn({
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [order, setOrder] = useState<Order>('default');
   const [viewOrder, setViewOrder] = useState<string[]>([]);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const { models, status: modelStatus } = useSupplyRoutingModels(reload);
 
   useEffect(() => {
@@ -151,6 +153,27 @@ export default function ProviderGroupsColumn({
     setBusy(false);
   };
 
+  const confirmBulkEnabled = (enabled: boolean): void => {
+    const rows = searched.flatMap((g) => g.rows);
+    const targets = rows.filter((row) => row.enabled !== enabled);
+    if (!writable || !targets.length) return;
+    setConfirmState({
+      title: enabled ? t('启用当前列表账号') : t('禁用当前列表账号'),
+      message: enabled
+        ? t('将启用当前列表中的 {{n}} 个已停用供应渠道，立即影响所有路由。确认继续？', { n: targets.length })
+        : t('将禁用当前列表中的 {{n}} 个已启用供应渠道，立即影响所有路由。确认继续？', { n: targets.length }),
+      confirmText: enabled ? t('启用全部') : t('禁用全部'),
+      danger: !enabled,
+      onConfirm: () => setEnabled(rows, enabled),
+    });
+  };
+
+  const hasFilters = Boolean(query || modelFilter);
+  const resetFilters = (): void => {
+    setSearch('');
+    if (modelFilter) onModelFilterChange('');
+  };
+
   // Display order is local: never reorder a filtered subset or write live routing policy.
   const orderLocked = Boolean(query || modelFilter);
   const drag = useRoutingDrag(!locked && !busy && !error && !orderLocked, modelFilter + ':' + query, (drop) => {
@@ -197,9 +220,9 @@ export default function ProviderGroupsColumn({
           </Button>
           {writable ? <RoutingActions label={t('账号启停操作')} actions={[
             { label: t('启用当前列表账号'), disabled: busy || !searched.some(g => g.rows.some(r => !r.enabled)),
-              onClick: () => void setEnabled(searched.flatMap(g => g.rows), true) },
+              onClick: () => confirmBulkEnabled(true) },
             { label: t('禁用当前列表账号'), disabled: busy || !searched.some(g => g.rows.some(r => r.enabled)),
-              onClick: () => void setEnabled(searched.flatMap(g => g.rows), false) },
+              onClick: () => confirmBulkEnabled(false) },
           ]} /> : null}
         </div>
       </div>
@@ -231,9 +254,9 @@ export default function ProviderGroupsColumn({
         </Button>
       </div>
 
-      <label>
+      <label className="rt-groups-toggle">
         <input type="checkbox" checked={showDisabled} onChange={e => setShowDisabled(e.currentTarget.checked)} />
-        {t('显示已停用供应渠道')}
+        <span>{t('显示已停用供应渠道')}</span>
       </label>
 
       {modelStatus === 'ready' && (allModels.length > 0 || modelFilter) ? (
@@ -256,6 +279,12 @@ export default function ProviderGroupsColumn({
         </div>
       ) : null}
 
+      {hasFilters ? (
+        <div className="rt-groups-empty-actions">
+          <Button variant="outline" size="sm" onClick={resetFilters}>{t('重置筛选')}</Button>
+        </div>
+      ) : null}
+
       {modelStatus === 'unavailable' ? (
         <div className="routing-groups-hint" role="status">
           {t('模型别名暂不可用，当前未按别名筛选。')}
@@ -274,13 +303,18 @@ export default function ProviderGroupsColumn({
       <RoutingDragOverlay state={drag.state} />
       <div className="routing-config-listcol" data-route-list aria-busy={busy || undefined}>
         {!error && searched.length === 0 ? (
-          <p className="routing-canvas-empty">
-            {effectiveFilter
-              ? t('当前模型没有对应的账号，请先添加账号或检查模型绑定。')
-              : query
-                ? t('没有匹配的提供商或账号')
-                : t('暂无可显示的供应渠道，请在「供应渠道」中添加或启用。')}
-          </p>
+          <div className="rt-groups-empty-actions">
+            <p className="routing-canvas-empty">
+              {effectiveFilter
+                ? t('当前模型没有对应的账号，请先添加账号或检查模型绑定。')
+                : query
+                  ? t('没有匹配的提供商或账号')
+                  : t('暂无可显示的供应渠道，请在「供应渠道」中添加或启用。')}
+            </p>
+            {hasFilters ? (
+              <Button variant="outline" size="sm" onClick={resetFilters}>{t('重置筛选')}</Button>
+            ) : null}
+          </div>
         ) : null}
         {searched.map((group, index) => (
           <RoutingProviderCard
@@ -317,6 +351,7 @@ export default function ProviderGroupsColumn({
       <p className="routing-groups-hint">
         {t('此列表仅展示供应渠道，不代表客户请求的实际候选。')}
       </p>
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </section>
   );
 }

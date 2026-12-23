@@ -13,8 +13,10 @@ import { formatShort, formatTime } from './shared';
 
 type ScheduleState = ReturnType<typeof readCheckinSchedule>;
 
-function accountHref(accountId: string): string {
-  const query = new URLSearchParams({ tab: 'schedule', account: accountId });
+function accountHref(accountId: string, plugin = ''): string {
+  const query = new URLSearchParams({ tab: 'schedule' });
+  if (plugin) query.set('plugin', plugin);
+  query.set('account', accountId);
   return '/channels/checkins?' + query.toString();
 }
 
@@ -31,21 +33,22 @@ function stateLabel(state: ScheduleState['state'], t: (k: string) => string): st
   }
 }
 
-function ScheduleLine({ row }: { row: CheckinAccount }) {
-  const { t } = useTranslation();
+function ScheduleLine({ row, activePlugin = '' }: { row: CheckinAccount; activePlugin?: string }) {
+  const { t, i18n } = useTranslation();
   const schedule = readCheckinSchedule(row);
   const enabled = ENABLED_STATES.includes(schedule.state);
+  const href = accountHref(row.account_id, activePlugin);
   return <li className="ck-schedule-line">
-    <Link className="ck-schedule-name break-all underline" to={accountHref(row.account_id)}>
+    <Link className="ck-schedule-name break-all underline" to={href}>
       {row.plugin_id} · <code>{row.account_id}</code>
     </Link>
     <Badge tone={enabled ? 'success' : 'neutral'}>{stateLabel(schedule.state, t)}</Badge>
     <Badge>{checkinCapabilityStateLabel(row.capability.state, t)}</Badge>
     {schedule.cron && <code className="ck-schedule-cron">{schedule.cron}</code>}
     {schedule.timezone && <span className="ck-schedule-tz">{schedule.timezone}</span>}
-    {row.plan.updated_utc_ms && <span className="ck-schedule-updated">{t('更新于 {{time}}', { time: formatTime(row.plan.updated_utc_ms) })}</span>}
+    {row.plan.updated_utc_ms && <span className="ck-schedule-updated">{t('更新于 {{time}}', { time: formatTime(row.plan.updated_utc_ms, i18n?.language) })}</span>}
     {!row.account_active && <Badge>{t('已撤销')}</Badge>}
-    <Link className="ck-schedule-edit underline" to={accountHref(row.account_id)}>{t('编辑计划')}</Link>
+    <Link className="ck-schedule-edit underline" to={href}>{t('编辑计划')}</Link>
   </li>;
 }
 
@@ -65,12 +68,14 @@ function statusOf(error: unknown): number | undefined {
 }
 
 /** 「定时签到」tab：平台级（按 provider 插件）签到计划 + 账号级计划。 */
-export default function ScheduleTab({ index, scoped, onChanged }: {
+export default function ScheduleTab({ index, scoped, activePlugin = '', onSelectPlugin, onChanged }: {
   index: CheckinIndex;
   scoped: CheckinAccount[];
+  activePlugin?: string;
+  onSelectPlugin?: (id: string) => void;
   onChanged?: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [platform, setPlatform] = useState<PlatformState>({ kind: 'loading' });
   const [reloadToken, setReloadToken] = useState(0);
   const [editing, setEditing] = useState<Draft | null>(null);
@@ -79,6 +84,14 @@ export default function ScheduleTab({ index, scoped, onChanged }: {
   const [applyResults, setApplyResults] = useState<PlatformApplyResult[] | null>(null);
   const [detail, setDetail] = useState<DetailState | null>(null);
   const lock = useRef(false);
+  const detailController = useRef<AbortController | null>(null);
+  const actionControllers = useRef<Set<AbortController>>(new Set());
+
+  useEffect(() => () => {
+    detailController.current?.abort();
+    for (const ctrl of actionControllers.current) ctrl.abort();
+    actionControllers.current.clear();
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -104,13 +117,15 @@ export default function ScheduleTab({ index, scoped, onChanged }: {
     setBusy(true);
     setNotice('');
     const controller = new AbortController();
+    actionControllers.current.add(controller);
     try {
       await fn(controller.signal);
     } catch (error) {
-      setNotice(describeError(error));
+      if (!controller.signal.aborted) setNotice(describeError(error));
     } finally {
+      actionControllers.current.delete(controller);
       lock.current = false;
-      setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   };
 
@@ -134,6 +149,7 @@ export default function ScheduleTab({ index, scoped, onChanged }: {
       const result = draft.revision === null
         ? await createPlatformSchedule(signal, { plugin_id: draft.plugin_id, ...payload })
         : await updatePlatformSchedule(signal, draft.plugin_id, { expected_revision: draft.revision, ...payload });
+      if (signal.aborted) return;
       setApplyResults(result.results);
       setEditing(null);
       setReloadToken(value => value + 1);
@@ -149,25 +165,44 @@ export default function ScheduleTab({ index, scoped, onChanged }: {
         timezone: schedule.timezone,
         enabled: !schedule.enabled,
       });
+      if (signal.aborted) return;
       setApplyResults(result.results);
       setReloadToken(value => value + 1);
       onChanged?.();
     });
   };
 
-  const openResults = (pluginId: string) => {
-    setDetail({ kind: 'loading', plugin_id: pluginId });
+  const toggleResults = (pluginId: string) => {
+    if (detail?.plugin_id === pluginId) {
+      detailController.current?.abort();
+      detailController.current = null;
+      setDetail(null);
+      return;
+    }
+    detailController.current?.abort();
     const controller = new AbortController();
+    detailController.current = controller;
+    setDetail({ kind: 'loading', plugin_id: pluginId });
     getPlatformScheduleResults(controller.signal, pluginId).then(
-      rows => setDetail(current => current?.plugin_id === pluginId ? { kind: 'ready', plugin_id: pluginId, rows } : current),
-      () => setDetail(current => current?.plugin_id === pluginId ? { kind: 'error', plugin_id: pluginId } : current),
+      rows => {
+        if (controller.signal.aborted) return;
+        setDetail(current => current?.plugin_id === pluginId ? { kind: 'ready', plugin_id: pluginId, rows } : current);
+      },
+      () => {
+        if (controller.signal.aborted) return;
+        setDetail(current => current?.plugin_id === pluginId ? { kind: 'error', plugin_id: pluginId } : current);
+      },
     );
   };
 
   const schedulePlugins = platform.kind === 'ready' ? platform.schedules.map(row => row.plugin_id) : [];
+  const visibleSchedules = platform.kind === 'ready'
+    ? (activePlugin ? platform.schedules.filter(row => row.plugin_id === activePlugin) : platform.schedules)
+    : [];
   const accountPlugins = [...new Set(index.accounts.map(row => row.plugin_id))].sort();
   const pluginOptions = [...new Set([...accountPlugins, ...schedulePlugins])].sort();
   const availableForNew = accountPlugins.filter(id => !schedulePlugins.includes(id));
+  const defaultNewPlugin = activePlugin && availableForNew.includes(activePlugin) ? activePlugin : (availableForNew[0] ?? '');
 
   const enabled = scoped.filter(row => ENABLED_STATES.includes(readCheckinSchedule(row).state));
   const rest = scoped.filter(row => !ENABLED_STATES.includes(readCheckinSchedule(row).state));
@@ -176,10 +211,10 @@ export default function ScheduleTab({ index, scoped, onChanged }: {
     <header className="ck-task-head">
       <div>
         <h2>{t('定时签到')}</h2>
-        <span className="ck-task-summary">{t('平台级计划 {{plans}} 个 · 账号级已开启 {{n}} 个', { plans: schedulePlugins.length, n: enabled.length })}</span>
+        <span className="ck-task-summary">{t('平台级计划 {{plans}} 个 · 账号级已开启 {{n}} 个', { plans: visibleSchedules.length, n: enabled.length })}</span>
       </div>
       <Button size="sm" disabled={busy || availableForNew.length === 0}
-        onClick={() => setEditing({ plugin_id: availableForNew[0] ?? '', cron: '0 8 * * *', timezone: 'Asia/Shanghai', enabled: false, revision: null })}>
+        onClick={() => setEditing({ plugin_id: defaultNewPlugin, cron: '0 8 * * *', timezone: 'Asia/Shanghai', enabled: false, revision: null })}>
         {t('新建平台级计划')}
       </Button>
     </header>
@@ -215,15 +250,21 @@ export default function ScheduleTab({ index, scoped, onChanged }: {
         <Button size="xs" variant="outline" onClick={() => setReloadToken(value => value + 1)}>{t('重试')}</Button>
       </p>
     )}
-    {platform.kind === 'ready' && (platform.schedules.length === 0
+    {activePlugin && onSelectPlugin && (
+      <div className="ck-platform-actions">
+        <span className="ck-task-summary">{activePlugin}</span>
+        <Button size="xs" variant="ghost" onClick={() => onSelectPlugin('')}>{t('查看全部平台')}</Button>
+      </div>
+    )}
+    {platform.kind === 'ready' && (visibleSchedules.length === 0
       ? <EmptyState message={t('暂无平台级签到计划。')} />
-      : <ul className="ck-platform-list">{platform.schedules.map(schedule => <li key={schedule.plugin_id} className="ck-platform-card">
+      : <ul className="ck-platform-list">{visibleSchedules.map(schedule => <li key={schedule.plugin_id} className="ck-platform-card">
         <div className="ck-platform-head">
           <strong>{schedule.plugin_id}</strong>
           <Badge tone={schedule.enabled ? 'success' : 'neutral'}>{schedule.enabled ? t('已启用') : t('已关闭')}</Badge>
           <code>{schedule.cron}</code>
           <span>{schedule.timezone}</span>
-          <span className="ck-schedule-updated">{t('更新于 {{time}}', { time: formatTime(schedule.updated_utc_ms) })} · rev {schedule.revision}</span>
+          <span className="ck-schedule-updated">{t('更新于 {{time}}', { time: formatTime(schedule.updated_utc_ms, i18n?.language) })} · rev {schedule.revision}</span>
         </div>
         <p className="ck-platform-summary">
           {t('账号 {{total}} 个 · 已开启 {{enabled}} · 今日已签 {{done}} · 待人工 {{manual}} · 失败 {{failed}} · 待签 {{pending}}', {
@@ -242,7 +283,9 @@ export default function ScheduleTab({ index, scoped, onChanged }: {
             onClick={() => setEditing({ plugin_id: schedule.plugin_id, cron: schedule.cron, timezone: schedule.timezone, enabled: schedule.enabled, revision: schedule.revision })}>
             {t('编辑')}
           </Button>
-          <Button size="xs" variant="ghost" disabled={busy} onClick={() => openResults(schedule.plugin_id)}>{t('结果明细')}</Button>
+          <Button size="xs" variant="ghost" disabled={busy}
+            aria-expanded={detail?.plugin_id === schedule.plugin_id}
+            onClick={() => toggleResults(schedule.plugin_id)}>{t('结果明细')}</Button>
         </div>
         {detail?.plugin_id === schedule.plugin_id && (
           <div className="ck-platform-detail">
@@ -285,10 +328,10 @@ export default function ScheduleTab({ index, scoped, onChanged }: {
     <p className="ck-task-lead">{t('定时签到由管理员为已确认支持签到的账号单独开启，默认关闭。点账号可编辑计划。')}</p>
     {enabled.length === 0
       ? <EmptyState message={t('暂无已开启定时签到的账号')} />
-      : <ul className="ck-schedule-list">{enabled.map(row => <ScheduleLine key={row.account_id} row={row} />)}</ul>}
+      : <ul className="ck-schedule-list">{enabled.map(row => <ScheduleLine key={row.account_id} row={row} activePlugin={activePlugin} />)}</ul>}
     {rest.length > 0 && <details className="ck-schedule-rest">
       <summary>{t('未开启计划的账号')}（{rest.length}）</summary>
-      <ul className="ck-schedule-list">{rest.map(row => <ScheduleLine key={row.account_id} row={row} />)}</ul>
+      <ul className="ck-schedule-list">{rest.map(row => <ScheduleLine key={row.account_id} row={row} activePlugin={activePlugin} />)}</ul>
     </details>}
     <footer className="ck-task-foot">{t('这里只管理签到计划；补签与联机核验在「定时补签」页。')}</footer>
   </section>;

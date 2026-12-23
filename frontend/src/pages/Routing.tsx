@@ -189,6 +189,7 @@ export default function Routing(): JSX.Element {
   const mode: RoutingMode = params.get('tab') === 'plugins' ? 'plugins' : params.get('tab') === 'proxy' ? 'proxy'
     : replayId || replayViewParam === 'latest' || replayViewParam === 'choose' ? 'replay' : 'config';
   const [pluginVisited, setPluginVisited] = useState(mode === 'plugins');
+  const [pluginReloadSeq, setPluginReloadSeq] = useState(0);
   useEffect(() => { if (mode === 'plugins') setPluginVisited(true); }, [mode]);
   const [replayDraft, setReplayDraft] = useState('');
 
@@ -310,8 +311,12 @@ export default function Routing(): JSX.Element {
   /** 档案保存端点是否就绪（首次 404/405 后置 false，避免反复试错） */
   const [profilesEndpointReady, setProfilesEndpointReady] = useState(true);
 
-  /** 错误处理草稿状态；切页内区块保持已打开的编辑器。 */
+  /** 错误处理、并发请求与特殊路由草稿状态；切页内区块保持已打开的编辑器。 */
   const [errorsDirty, setErrorsDirty] = useState(false);
+  const [parallelDirty, setParallelDirty] = useState(false);
+  const [compactDirty, setCompactDirty] = useState(false);
+  const [titleDirty, setTitleDirty] = useState(false);
+  const [visionDirty, setVisionDirty] = useState(false);
   /** rail 头「新增」按钮的落点：把焦点交给 rail 底部的模型档案输入框 */
   const addModelRef = useRef<HTMLInputElement | null>(null);
 
@@ -640,8 +645,14 @@ export default function Routing(): JSX.Element {
   const replayCanPrev = replayPage > 0 && !replayLoading;
   const replayCanNext = !replayLoading && (replayPage + 1) * REPLAY_PAGE_SIZE < replayMatched;
 
-  /** 页头黄标计数：档案草稿 + 错误处理草稿；特殊面板在自己的保存栏提示。 */
-  const dirtyCount = (dirty ? 1 : 0) + (errorsDirty ? 1 : 0);
+  /** 页头黄标计数：档案草稿 + 错误处理 + 并发请求 + 特殊路由草稿。 */
+  const dirtyCount =
+    (dirty ? 1 : 0) +
+    (errorsDirty ? 1 : 0) +
+    (parallelDirty ? 1 : 0) +
+    (compactDirty ? 1 : 0) +
+    (titleDirty ? 1 : 0) +
+    (visionDirty ? 1 : 0);
 
   /**
    * 回放只重读请求列表和已选详情；配置重读只替换路由档案，不触碰其他编辑器。
@@ -1212,6 +1223,17 @@ export default function Routing(): JSX.Element {
     return r.status_code >= 200 && r.status_code < 400 ? 'success' : 'failed';
   };
 
+  const resetReplayFilters = (): void => {
+    setSearchDraft('');
+    setReplaySearch('');
+    setReplayModel('');
+    setReplayMinutes(0);
+    setReplayStatus('');
+    setReplayRunningOnly(false);
+    setReplayPage(0);
+  };
+  const hasReplayFilter = Boolean(searchDraft.trim() || replaySearch || replayModel || replayStatus || replayMinutes > 0 || replayRunningOnly);
+
   const replayView = (
     <div className="rt-replay-layout">
       <aside className="rt-replay-rail" aria-label={t('最近请求')}>
@@ -1228,13 +1250,7 @@ export default function Routing(): JSX.Element {
           该项与 A2A 语义不同，已记入交付清单。
         */}
         <FilterDisclosure
-          onResetAdvanced={() => {
-            setReplayModel('');
-            setReplayMinutes(0);
-            setReplayStatus('');
-            setReplayRunningOnly(false);
-            setReplayPage(0);
-          }}
+          onResetAdvanced={resetReplayFilters}
           panelClassName="rt-replay-tools" activeCount={[replayModel, replayMinutes > 0, replayStatus, replayRunningOnly].filter(Boolean).length}
           primary={<>
               <input
@@ -1302,11 +1318,18 @@ export default function Routing(): JSX.Element {
           <div className="rt-replay-empty" role="alert">{t('列表读取失败：{{msg}}', { msg: replayError })}</div>
         ) : replayRows.length === 0 ? (
           <div className="rt-replay-empty">
-            {replayLoading
-              ? t('读取中…')
-              : replaySearch || replayModel || replayStatus || replayMinutes > 0 || replayRunningOnly
-                ? t('没有匹配的请求')
-                : t('暂无可回放的请求')}
+            <span>
+              {replayLoading
+                ? t('读取中…')
+                : hasReplayFilter
+                  ? t('没有匹配的请求')
+                  : t('暂无可回放的请求')}
+            </span>
+            {!replayLoading && hasReplayFilter ? (
+              <Button variant="outline" size="sm" onClick={resetReplayFilters}>
+                {t('重置筛选')}
+              </Button>
+            ) : null}
           </div>
         ) : (
           replayRows.map((r) => {
@@ -1349,26 +1372,28 @@ export default function Routing(): JSX.Element {
             );
           })
         )}
-        {/* 翻页（A2A routing-request-foot：上一页 / n / m / 下一页） */}
-        <div className="rt-replay-foot">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!replayCanPrev}
-            onClick={() => setReplayPage((p) => Math.max(0, p - 1))}
-          >
-            {t('上一页')}
-          </Button>
-          <span>{`${replayPage + 1} / ${replayPages}`}</span>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!replayCanNext}
-            onClick={() => setReplayPage((p) => p + 1)}
-          >
-            {t('下一页')}
-          </Button>
-        </div>
+        {/* 翻页（A2A routing-request-foot：上一页 / n / m / 下一页）；无匹配行时隐藏 */}
+        {replayMatched > 0 ? (
+          <div className="rt-replay-foot">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!replayCanPrev}
+              onClick={() => setReplayPage((p) => Math.max(0, p - 1))}
+            >
+              {t('上一页')}
+            </Button>
+            <span>{`${replayPage + 1} / ${replayPages}`}</span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!replayCanNext}
+              onClick={() => setReplayPage((p) => p + 1)}
+            >
+              {t('下一页')}
+            </Button>
+          </div>
+        ) : null}
       </aside>
       <section className="rt-replay-main">
         {replayId ? (
@@ -1483,14 +1508,16 @@ export default function Routing(): JSX.Element {
               ? t('回放只读，不影响当前配置。')
               : panel === 'errors'
                 ? t('全局错误处理规则')
-                : canvasActive ? policyLine : t('仅影响对应类型的请求。')}
+                : panel === 'parallel'
+                  ? t('并发请求 · 配置可保存，数据面尚未执行并发多路发车')
+                  : canvasActive ? policyLine : t('仅影响对应类型的请求。')}
         </span>
 
         <div className="rt-pagebar-actions">
           {/* F1：仅回放模式提供「请求日志」出口（对齐 A2A：mode==='replay' 才出该按钮），
               跳转到独立的 /logs 请求日志页（可查长历史 + 审计，回放左栏仅窗口快照）。 */}
           {mode === 'replay' ? (
-            <Button variant="outline" size="sm" onClick={() => { window.location.href = '/logs'; }}>
+            <Button variant="outline" size="sm" onClick={() => navigate('/logs')}>
               <ScrollText size={13} /> {t('请求日志')}
             </Button>
           ) : null}
@@ -1509,13 +1536,17 @@ export default function Routing(): JSX.Element {
         {(mode === 'plugins' || pluginVisited) && (
           <Suspense fallback={<Loading />}>
             {/* 只读一览（对齐 A2A 路由页「左栏别名 → 右看候选」的读法）：先给全貌，再把编辑交给下面的草稿工作台。 */}
-            <PluginsRoutingView />
-            <PluginRouting model={params.get('model') ?? ''} onModel={model => {
-              const q = new URLSearchParams(location.search);
-              if (model) q.set('model', model); else q.delete('model');
-              q.delete('fromCatalog');
-              navigate({ pathname: location.pathname, search: q.toString(), hash: location.hash }, { replace: true });
-            }} />
+            <PluginsRoutingView reloadSignal={pluginReloadSeq} />
+            <PluginRouting
+              model={params.get('model') ?? ''}
+              onModel={model => {
+                const q = new URLSearchParams(location.search);
+                if (model) q.set('model', model); else q.delete('model');
+                q.delete('fromCatalog');
+                navigate({ pathname: location.pathname, search: q.toString(), hash: location.hash }, { replace: true });
+              }}
+              onSaved={() => setPluginReloadSeq((n) => n + 1)}
+            />
           </Suspense>
         )}
       </div>
@@ -1541,7 +1572,7 @@ export default function Routing(): JSX.Element {
           {/* rail 头：标题 + 条目总数 + 新增（对齐 A2A RoutingRail 的 SidebarHeader） */}
           <div className="rt-rail-head">
             <b>{t('路由配置')}</b>
-            <span className="rt-mobile-scope">{canvasActive ? (activeGroup?.name || modelKey || t('全局默认')) : panel === 'errors' ? t('错误处理') : t(SPECIAL_RAIL.find(({ key }) => key === panel)?.label ?? '路由配置')}</span>
+            <span className="rt-mobile-scope">{canvasActive ? (activeGroup?.name || modelKey || t('全局默认')) : panel === 'errors' ? t('错误处理') : panel === 'parallel' ? t('并发请求') : t(SPECIAL_RAIL.find(({ key }) => key === panel)?.label ?? '路由配置')}</span>
             <span className="rt-count">{railItemCount}</span>
             <Button
               variant="outline"
@@ -1603,6 +1634,7 @@ export default function Routing(): JSX.Element {
             >
               <Layers size={14} className="rt-nav-icon" aria-hidden="true" />
               <span className="rt-nav-label">{t('并发请求')}</span>
+              {parallelDirty ? <span className="rt-nav-dirty" title={t('有未保存的修改')} /> : null}
             </button>
             </div>
             {railItemCount > 3 + SPECIAL_RAIL.length ? (
@@ -1679,18 +1711,22 @@ export default function Routing(): JSX.Element {
             ) : null}
             <div className="rt-rail-section" role="group" aria-label={t('特殊请求路由')}>
             <div className="rt-rail-group-title" aria-hidden="true">{t('特殊请求路由')}</div>
-            {SPECIAL_RAIL.map(({ key, label, icon: Icon }) => (
-              <button
-                key={key}
-                type="button"
-                className={`rt-nav-item${panel === key ? ' is-on' : ''}`}
-                aria-current={panel === key ? 'true' : undefined}
-                onClick={() => choosePanel(key)}
-              >
-                <Icon size={14} className="rt-nav-icon" aria-hidden="true" />
-                <span className="rt-nav-label">{t(label)}</span>
-              </button>
-            ))}
+            {SPECIAL_RAIL.map(({ key, label, icon: Icon }) => {
+              const specialDirty = key === 'compact' ? compactDirty : key === 'title' ? titleDirty : visionDirty;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  className={`rt-nav-item${panel === key ? ' is-on' : ''}`}
+                  aria-current={panel === key ? 'true' : undefined}
+                  onClick={() => choosePanel(key)}
+                >
+                  <Icon size={14} className="rt-nav-icon" aria-hidden="true" />
+                  <span className="rt-nav-label">{t(label)}</span>
+                  {specialDirty ? <span className="rt-nav-dirty" title={t('有未保存的修改')} /> : null}
+                </button>
+              );
+            })}
 
             </div>
             <div className="rt-rail-add">
@@ -1783,24 +1819,24 @@ export default function Routing(): JSX.Element {
             <div hidden={!panelIsActive('errors')}><RoutingErrorsPanel onDirty={setErrorsDirty} /></div>
           ) : null}
           {visitedPanels.has('parallel') ? (
-            <div hidden={!panelIsActive('parallel')}><ParallelRequestsPanel /></div>
+            <div hidden={!panelIsActive('parallel')}><ParallelRequestsPanel onDirtyChange={setParallelDirty} /></div>
           ) : null}
           {visitedPanels.has('compact') ? (
             <div className="rt-special-split" hidden={!panelIsActive('compact')}>
-              <div className="rt-special-split-main"><CompactRoutes active={panelIsActive('compact')} /></div>
+              <div className="rt-special-split-main"><CompactRoutes active={panelIsActive('compact')} onDirtyChange={setCompactDirty} /></div>
               <SpecialHits kind="compact" active={panelIsActive('compact')} onOpenReplay={openSpecialReplay} />
             </div>
           ) : null}
           {visitedPanels.has('title') ? (
             <div className="rt-special-split" hidden={!panelIsActive('title')}>
-              <div className="rt-special-split-main"><TitleRoutes active={panelIsActive('title')} /></div>
+              <div className="rt-special-split-main"><TitleRoutes active={panelIsActive('title')} onDirtyChange={setTitleDirty} /></div>
               <SpecialHits kind="title" active={panelIsActive('title')} onOpenReplay={openSpecialReplay} />
             </div>
           ) : null}
           {visitedPanels.has('vision') ? (
             <div className="rt-special-split" hidden={!panelIsActive('vision')}>
               <div className="rt-special-split-main">
-                <VisionCompat active={panelIsActive('vision')} />
+                <VisionCompat active={panelIsActive('vision')} onDirtyChange={setVisionDirty} />
                 {/* 会话图片压缩/视觉兼容（原「设置 → 聊天」的 ImageCompatPanel，v1.0.93 并入） */}
                 <div className="rt-mt12">
                   <ImageCompatPanel />

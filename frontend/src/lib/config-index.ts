@@ -1,5 +1,3 @@
-import { MAINTENANCE_SETTINGS_PATH } from './settings-navigation';
-
 export const ROUTING_BASE_STRATEGY_ANCHOR = 'routing-base-strategy';
 export const ROUTING_BASE_STRATEGY_PATH = `/routing#${ROUTING_BASE_STRATEGY_ANCHOR}`;
 
@@ -245,9 +243,9 @@ export const CONFIG_INDEX: ConfigEntry[] = [
     id: 'automatic-maintenance',
     label: '自动维护',
     aliases: ['定时任务', '维护设置', '执行记录', 'maintenance', 'scheduler'],
-    path: MAINTENANCE_SETTINGS_PATH,
+    path: '/maintenance',
     category: 'ops',
-    hint: '系统设置 ▸ 关于与更新',
+    hint: '插件工作台 ▸ 自动维护',
     adminOnly: true,
   },
   {

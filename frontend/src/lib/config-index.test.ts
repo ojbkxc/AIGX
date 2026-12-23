@@ -73,9 +73,9 @@ describe('config-index — 用户嘴里的词必须能命中', () => {
     expect(matchConfigEntries('账户', zhT, false).find((e) => e.id === 'profile')?.path).toBe('/profile');
   });
 
-  it('自动维护的搜索已迁移到关于，普通用户不会拿到管理入口', () => {
+  it('自动维护的搜索已迁移到 /maintenance，普通用户不会拿到管理入口', () => {
     const entry = matchConfigEntries('定时任务', zhT, true).find((item) => item.id === 'automatic-maintenance');
-    expect(entry?.path).toBe('/settings?tab=about&section=settings-sec-maintenance');
+    expect(entry?.path).toBe('/maintenance');
     expect(matchConfigEntries('定时任务', zhT, false)).toEqual([]);
   });
 

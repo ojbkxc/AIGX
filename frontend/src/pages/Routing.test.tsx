@@ -1337,4 +1337,21 @@ describe('Routing 页冒烟', () => {
     expect(cards[1].textContent).toContain('渠道二');
     expect(cards[1].querySelector('.rt-candidate-rank')?.textContent).toBe('2');
   });
+
+  it('并发请求面板接入移动端作用域、策略摘要与回放空态重置/隐藏分页', async () => {
+    const { container } = renderRouting();
+    await waitFor(() => expect(screen.getByText('分层档案')).toBeTruthy(), { timeout: 3000 });
+    fireEvent.click(railButton(container, '并发请求'));
+    expect(container.querySelector('.rt-mobile-scope')?.textContent).toBe('并发请求');
+    expect(container.querySelector('.rt-pagebar-policy')?.textContent).toContain('并发请求');
+
+    fireEvent.click(modeButton(container, '请求回放'));
+    await screen.findByText('暂无可回放的请求');
+    expect(container.querySelector('.rt-replay-foot')).toBeNull();
+    const search = screen.getByRole('textbox', { name: '搜索请求、模型或账号' }) as HTMLInputElement;
+    fireEvent.change(search, { target: { value: 'no-hit' } });
+    const resetBtn = await screen.findByRole('button', { name: '重置筛选' });
+    fireEvent.click(resetBtn);
+    await waitFor(() => expect(search.value).toBe(''));
+  });
 });

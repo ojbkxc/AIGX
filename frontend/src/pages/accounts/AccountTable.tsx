@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { Fragment, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, GripVertical } from 'lucide-react';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
@@ -93,6 +94,14 @@ function AccountTableRow({
   const enabled = account.status === 'active';
   const statusToggleable = account.status === 'active' || account.status === 'disabled';
   const pointer = useRef<{ id: number; x: number; y: number } | null>(null);
+  const dragOverRow = useRef<HTMLTableRowElement | null>(null);
+  const clearDragOver = () => {
+    if (dragOverRow.current) {
+      delete dragOverRow.current.dataset.dragOver;
+      delete dragOverRow.current.dataset.dragEdge;
+      dragOverRow.current = null;
+    }
+  };
   const cells: Record<ColumnKey, React.ReactNode> = {
     pick: <>
           <input
@@ -112,18 +121,36 @@ function AccountTableRow({
                 event.preventDefault();
                 on.onMove(account.id, event.key === 'ArrowUp' ? -1 : 1);
               }
-              if (event.key === 'Escape') pointer.current = null;
+              if (event.key === 'Escape') { pointer.current = null; clearDragOver(); }
             }}
             onPointerDown={event => {
               if (!event.isPrimary || event.button !== 0) return;
               pointer.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
               event.currentTarget.setPointerCapture(event.pointerId);
             }}
-            onPointerCancel={() => { pointer.current = null; }}
-            onLostPointerCapture={() => { pointer.current = null; }}
+            onPointerMove={event => {
+              const start = pointer.current;
+              if (!start || start.id !== event.pointerId) return;
+              if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4) { clearDragOver(); return; }
+              const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLTableRowElement>('tr[data-account-id]');
+              if (!target?.dataset.accountId || target.dataset.accountId === account.id ||
+                  target.dataset.provider !== account.provider ||
+                  target.closest('table') !== event.currentTarget.closest('table')) {
+                clearDragOver();
+                return;
+              }
+              if (dragOverRow.current && dragOverRow.current !== target) clearDragOver();
+              const box = target.getBoundingClientRect();
+              target.dataset.dragOver = 'true';
+              target.dataset.dragEdge = event.clientY >= box.top + box.height / 2 ? 'after' : 'before';
+              dragOverRow.current = target;
+            }}
+            onPointerCancel={() => { pointer.current = null; clearDragOver(); }}
+            onLostPointerCapture={() => { pointer.current = null; clearDragOver(); }}
             onPointerUp={event => {
               const start = pointer.current;
               pointer.current = null;
+              clearDragOver();
               if (!start || start.id !== event.pointerId || Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4) return;
               const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLTableRowElement>('tr[data-account-id]');
               if (!target?.dataset.accountId || target.dataset.provider !== account.provider ||
@@ -187,7 +214,7 @@ function AccountTableRow({
     </>,
     catalog: <>
           {account.pre_enroll_account_id
-            ? <a className="pa-link" href={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</a>
+            ? <Link className="pa-link" to={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</Link>
             : <span className="pa-muted">{t('未关联')}</span>}
     </>,
     actions: <>
@@ -277,7 +304,13 @@ export default function AccountTable({
   const mobile = useAccountMobile();
   const displayTotal = rows.reduce((n, group) => n + (collapsed.has(group.provider) ? 0 : group.accounts.length), 0);
   const win = useAccountWindow(windowScope, displayTotal);
-  const pageRows = accountPageWindow(rows, collapsed, win.offset, win.end);
+  const mobileStep = 25;
+  const [mobileCursor, setMobileCursor] = useState({ scope: windowScope, count: mobileStep });
+  const mobileLimit = mobileCursor.scope === windowScope ? mobileCursor.count : mobileStep;
+  const mobileShown = Math.min(displayTotal, mobileLimit);
+  const pageRows = mobile
+    ? accountPageWindow(rows, collapsed, 0, mobileShown)
+    : accountPageWindow(rows, collapsed, win.offset, win.end);
   const columns = applyTableColumns(columnState, columnDefs);
   const changeColumns = (items: TableColumnItem[], persist: boolean) => {
     const next = { ...columnState, items };
@@ -294,9 +327,13 @@ export default function AccountTable({
         <span> · {t('已停用')} {counts.disabled}</span>
         <span> · {t('已撤销')} {counts.revoked}</span>
       </p>
-      {mobile ? <AccountMobileList groups={rows} collapsed={collapsed} pending={pending} unsupported={unsupported}
+      {mobile ? <AccountMobileList groups={pageRows} collapsed={collapsed} pending={pending} unsupported={unsupported}
         totalFor={provider => orderedRows.find(group => group.provider === provider)?.accounts.length ?? 0}
-        toggle={handlers.onToggleGroup} renderAccount={account => <AccountTableRow key={account.id} compact
+        toggle={handlers.onToggleGroup}
+        shownCount={mobileShown}
+        totalCount={displayTotal}
+        onLoadMore={() => setMobileCursor({ scope: windowScope, count: mobileLimit + mobileStep })}
+        renderAccount={account => <AccountTableRow key={account.id} compact
           account={account} rank={ranks.get(account.id)?.rank ?? 1} groupSize={ranks.get(account.id)?.size ?? 1}
           pending={pending} locale={locale} on={handlers} selected={selected.has(account.id)}
           loginPanel={loginPanelFor(account)} columns={columns} />} /> : <>

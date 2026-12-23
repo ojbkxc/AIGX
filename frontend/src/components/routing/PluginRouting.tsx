@@ -17,7 +17,7 @@ function fromChannel(c: NetworkChannel): Editor {
   return { useAccountOrder: c.use_account_order === true, id: c.channel_id, name: c.name, revision: c.revision, mode: c.mode, accounts: c.accounts.map(({account_id,role,priority,weight,available}) => ({account_id,role,priority,weight,available})) };
 }
 
-export default function PluginRouting({model, onModel, advanced}: {model: string; onModel: (value: string) => void; advanced?: AdvancedAdapter}) {
+export default function PluginRouting({model, onModel, advanced, onSaved}: {model: string; onModel: (value: string) => void; advanced?: AdvancedAdapter; onSaved?: () => void}) {
   const { t } = useTranslation();
   const [network, setNetwork] = useState<RouteNetwork | null>(null);
   const [labels, setLabels] = useState<Map<string,string>>(new Map());
@@ -39,10 +39,16 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
   const originCatalog = params.get('fromCatalog');
   const opened = useRef('');
   const op = useRef<AbortController | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const [review, setReview] = useState<{id:string; body:DraftRoute; impact:RouteImpact} | null>(null);
   const reviewTitle = useRef<HTMLHeadingElement>(null);
   useEffect(() => { if (review) reviewTitle.current?.focus(); }, [review]);
   useEffect(() => () => op.current?.abort(), []);
+  const restoreReturnFocus = (): void => {
+    const target = returnFocusRef.current;
+    returnFocusRef.current = null;
+    if (target) window.requestAnimationFrame(() => target.focus());
+  };
   useEffect(() => {
     if (!channelHint || opened.current === channelHint || !network || editor) return;
     opened.current = channelHint;
@@ -70,7 +76,11 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
     return () => ac.abort();
   }, [reload]);
 
-  const edit = (value:Editor | null) => { setEditor(value); setReview(null); setChoice(labels.has(accountHint) && !value?.accounts.some(a => a.account_id === accountHint) ? accountHint : ''); setNotice(''); setConflict(false); };
+  const edit = (value:Editor | null, trigger?: HTMLElement | null) => {
+    if (value) returnFocusRef.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    else restoreReturnFocus();
+    setEditor(value); setReview(null); setChoice(labels.has(accountHint) && !value?.accounts.some(a => a.account_id === accountHint) ? accountHint : ''); setNotice(''); setConflict(false);
+  };
   const patch = (id:string, values:Partial<AccountLine>) => setEditor(old => old && ({...old,accounts:old.accounts.map(a => a.account_id === id ? {...a,...values} : a)}));
   const historyChannel = network?.channels.find(c => c.channel_id === historyId);
   const groups = network?.models ?? [];
@@ -109,7 +119,7 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
         if (review.body.use_account_order !== undefined &&
             saved.channels.find(channel => channel.channel_id === review.id)?.use_account_order !== review.body.use_account_order)
           throw new Error('Unconfirmed account order policy');
-        setNetwork(saved); edit(null); setNotice('路由渠道已保存。');
+        setNetwork(saved); edit(null); setNotice('路由渠道已保存。'); onSaved?.();
       }
     } catch (e) {
       if (!ac.signal.aborted) {
@@ -150,12 +160,12 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
           </li>)}</ul>
         </div>)}
       </section><section><div className="pr-head"><h3>{t('路由渠道与账号')}</h3>
-        <Button variant="outline" size="sm" disabled={!!editor || !!historyId} onClick={() => edit(fresh())}>{t('新增渠道')}</Button></div>
+        <Button variant="outline" size="sm" disabled={!!editor || !!historyId} onClick={(e) => edit(fresh(), e.currentTarget)}>{t('新增渠道')}</Button></div>
         {!network.channels.length && <p>{t('尚未配置路由渠道。')}</p>}
         {network.channels.map(c => <div key={c.channel_id} className="pr-channel"><strong>{c.name}</strong> · {t(MODE_TEXT[c.mode])}<br/>
           <small>{c.accounts.length} {t('账号')} · {t('版本')} {c.revision}</small>{' '}
-          <Button variant="outline" size="sm" disabled={!!editor || !!historyId} onClick={() => edit(fromChannel(c))}>{t('编辑该渠道')}</Button>{' '}
-          <Button variant="outline" size="sm" disabled={!!editor || !!historyId} onClick={() => {setNotice('');setHistoryId(c.channel_id);}}>{t('版本记录')}</Button>
+          <Button variant="outline" size="sm" disabled={!!editor || !!historyId} onClick={(e) => edit(fromChannel(c), e.currentTarget)}>{t('编辑该渠道')}</Button>{' '}
+          <Button variant="outline" size="sm" disabled={!!editor || !!historyId} onClick={(e) => {returnFocusRef.current = e.currentTarget; setNotice('');setHistoryId(c.channel_id);}}>{t('版本记录')}</Button>
           {c.accounts.length > 0 && <div className="pr-account-list" aria-label={t('主备账号')}>
             {c.accounts.map(a => <span key={a.account_id} className={`pr-account-chip${a.role === 'primary' ? ' is-primary' : ''}`}>
               <span className={`pr-role-tag${a.role === 'primary' ? ' is-primary' : ''}`}>{a.role === 'primary' ? t('主') : t('备')}</span>
@@ -165,9 +175,9 @@ export default function PluginRouting({model, onModel, advanced}: {model: string
           </div>}
         </div>)}
         {historyChannel && <RouteHistory key={historyId+':'+network.route_version} channel={historyChannel} routeVersion={network.route_version}
-          labels={labels} onClose={() => setHistoryId('')} onReload={() => {setNetwork(null);setReload(x=>x+1);}}
-          onSaved={updated => {setHistoryId('');setNetwork(updated);setNotice('渠道已恢复为新版本。');}}/>}
-        {historyId && !historyChannel && <Button type="button" size="sm" variant="outline" onClick={() => setHistoryId('')}>{t('关闭版本记录')}</Button>}
+          labels={labels} onClose={() => {setHistoryId(''); restoreReturnFocus();}} onReload={() => {setNetwork(null);setReload(x=>x+1);}}
+          onSaved={updated => {setHistoryId('');setNetwork(updated);setNotice('渠道已恢复为新版本。');onSaved?.();restoreReturnFocus();}}/>}
+        {historyId && !historyChannel && <Button type="button" size="sm" variant="outline" onClick={() => {setHistoryId(''); restoreReturnFocus();}}>{t('关闭版本记录')}</Button>}
         {editor && <form onSubmit={preview}><fieldset disabled={busy || !!review || conflict}><legend>{t('配置路由渠道')}</legend>
           <label>{t('渠道标识')}<input required pattern="[a-zA-Z0-9_.\-]{1,64}" maxLength={64} disabled={editor.revision > 0} value={editor.id} onChange={e => setEditor({...editor,id:e.target.value})}/></label>
           <label>{t('渠道名称')}<input required maxLength={128} value={editor.name} onChange={e => setEditor({...editor,name:e.target.value})}/></label>

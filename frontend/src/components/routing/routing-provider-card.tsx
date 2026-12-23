@@ -153,8 +153,8 @@ export function RoutingProviderCard({
           actions={[
             ...(onToggleGroup ? [{ label: t('启用全部账号'), disabled: locked || allEnabled, onClick: () => onToggleGroup(true) },
             { label: t('禁用全部账号'), disabled: locked || noneEnabled, onClick: () => onToggleGroup(false) }] : []),
-            { label: t('提高优先级'), icon: <ArrowUp size={14} />, disabled: locked || orderLocked || first, onClick: () => onMove(-1) },
-            { label: t('降低优先级'), icon: <ArrowDown size={14} />, disabled: locked || orderLocked || last, onClick: () => onMove(1) },
+            { label: t('上移查看顺序'), icon: <ArrowUp size={14} />, disabled: locked || orderLocked || first, onClick: () => onMove(-1) },
+            { label: t('下移查看顺序'), icon: <ArrowDown size={14} />, disabled: locked || orderLocked || last, onClick: () => onMove(1) },
             ...(onJoinScope
               ? [{ label: t('加入本路由名单'), disabled: locked, onClick: onJoinScope }]
               : []),
@@ -162,10 +162,10 @@ export function RoutingProviderCard({
         />
       </header>
 
-      <div className="rt-consumption-order">
-        <Settings2 size={13} aria-hidden="true" />
-        <span>{t('消耗顺序')}</span>
-        {onBalanceSortChange && balanceSort !== undefined ? (
+      {onBalanceSortChange && balanceSort !== undefined ? (
+        <div className="rt-consumption-order">
+          <Settings2 size={13} aria-hidden="true" />
+          <span>{t('消耗顺序')}</span>
           <select
             className="form-input rt-consumption-select"
             aria-label={t('{{provider}} 消耗顺序', { provider: name })}
@@ -177,13 +177,13 @@ export function RoutingProviderCard({
             <option value="high">{t('余额高的优先')}</option>
             <option value="low">{t('余额低的优先')}</option>
           </select>
-        ) : null}
-        <small>
-          {group.balanceUnitConsistent
-            ? t('余额排序对家内轮询生效（渠道有余额时）')
-            : t('本组余额单位不一致，余额排序不会生效')}
-        </small>
-      </div>
+          <small>
+            {group.balanceUnitConsistent
+              ? t('余额排序对家内轮询生效（渠道有余额时）')
+              : t('本组余额单位不一致，余额排序不会生效')}
+          </small>
+        </div>
+      ) : null}
 
       {orderHint ? (
         <p className="rt-provider-hint" role="status">

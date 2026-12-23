@@ -18,6 +18,7 @@ const PAGE_SIZE = 10;
 
 interface DetailProps {
   t: T;
+  compact?: boolean;
   detail?: MaintenanceDetailView;
   loading: boolean;
   error: string;
@@ -28,13 +29,14 @@ interface DetailProps {
 }
 
 export default function MaintenanceDetailDialog({
-  t, detail, loading, error, busy, onReload, onClose, onRetry,
+  t, compact = false, detail, loading, error, busy, onReload, onClose, onRetry,
 }: DetailProps): JSX.Element {
   const [filter, setFilter] = useState<MaintenanceResultStatus | 'all'>('all');
   const [provider, setProvider] = useState('');
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<MaintenanceItemView | null>(null);
   const appliedDefault = useRef(false);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     if (!detail || appliedDefault.current) return;
@@ -73,12 +75,35 @@ export default function MaintenanceDetailDialog({
     { value: 'skipped', label: t('跳过') },
   ];
 
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number): void => {
+    let nextIndex = -1;
+    if (event.key === 'ArrowRight') nextIndex = (index + 1) % filterOptions.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + filterOptions.length) % filterOptions.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = filterOptions.length - 1;
+    if (nextIndex < 0) return;
+    event.preventDefault();
+    setFilter(filterOptions[nextIndex].value);
+    setPage(1);
+    tabRefs.current[nextIndex]?.focus();
+  };
+
   return (
     <Modal
       open
       onClose={onClose}
       size="xl"
       title={detail ? `${taskLabel(t, detail.taskId)} · ${stamp(detail.startedAt)}` : t('执行明细')}
+      footer={
+        <>
+          {detail && !stalled && hasFailures(detail) ? (
+            <Button variant="outline" size="sm" className="mm-push" disabled={busy} onClick={() => onRetry(detail.id)}>
+              {t('仅重试失败项')}
+            </Button>
+          ) : null}
+          <Button variant="ghost" size="sm" onClick={onClose}>{t('关闭')}</Button>
+        </>
+      }
     >
       <div className="mm-detail-body">
         <p className="mm-muted mm-detail-desc">
@@ -100,14 +125,17 @@ export default function MaintenanceDetailDialog({
             {detail.error ? <div className="mm-alert mm-alert-warn" role="alert">{detail.error}</div> : null}
             <div className="mm-detail-filters">
               <div className="mm-seg" role="tablist" aria-label={t('明细状态筛选')}>
-                {filterOptions.map((option) => (
+                {filterOptions.map((option, index) => (
                   <button
                     key={option.value}
+                    ref={(el) => { tabRefs.current[index] = el; }}
                     type="button"
                     role="tab"
+                    tabIndex={filter === option.value ? 0 : -1}
                     aria-selected={filter === option.value}
                     className={`mm-seg-btn ${filter === option.value ? 'is-active' : ''}`}
                     onClick={() => { setFilter(option.value); setPage(1); }}
+                    onKeyDown={(event) => handleTabKeyDown(event, index)}
                   >
                     {option.label}
                     <span className="mm-seg-count">{statusCount(option.value)}</span>
@@ -126,46 +154,72 @@ export default function MaintenanceDetailDialog({
                 </select>
               ) : null}
             </div>
-            <div className="mm-table-wrap mm-detail-scroll">
-              <table className="mm-table mm-detail-table">
-                <thead>
-                  <tr>
-                    <th>{targetTitle}</th>
-                    <th>{scopeTitle}</th>
-                    <th>{t('结果')}</th>
-                    <th>{changeTitle}</th>
-                    <th>{t('原因 / 说明')}</th>
-                    <th>{t('操作')}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {shown.map((item) => {
-                    const changeText = itemChange(t, item, detail.taskId);
-                    return (
-                      <tr key={item.id}>
-                        <td className="mm-cell-wrap">{item.providerLabel || item.provider || '—'}</td>
-                        <td className="mm-cell-wrap">
-                          <div className="mm-cell-stack">
-                            <span title={item.accountId ?? undefined}>{item.accountName || item.accountId || emptyScope}</span>
-                          </div>
-                        </td>
-                        <td><ItemStatus t={t} item={item} /></td>
-                        <td title={changeText}>{changeText}</td>
-                        <td className="mm-reason">{itemMessage(t, item, detail.taskId)}</td>
-                        <td>
-                          <button type="button" className="mm-link-btn" onClick={() => setSelected(item)}>
-                            {item.status === 'failed' ? t('查看原因') : t('查看详情')}
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                  {!shown.length ? (
-                    <tr><td colSpan={6} className="mm-empty-cell">{emptyText}</td></tr>
-                  ) : null}
-                </tbody>
-              </table>
-            </div>
+            {compact ? (
+              <div className="mm-detail-cards">
+                {shown.map((item) => {
+                  const changeText = itemChange(t, item, detail.taskId);
+                  return (
+                    <div className="mm-detail-card" key={item.id}>
+                      <div className="mm-run-card-heading">
+                        <strong className="mm-cell-wrap">{item.providerLabel || item.provider || '—'}</strong>
+                        <ItemStatus t={t} item={item} />
+                      </div>
+                      <p className="mm-muted">
+                        <span title={item.accountId ?? undefined}>{item.accountName || item.accountId || emptyScope}</span>
+                        {' · '}
+                        <span>{changeText}</span>
+                      </p>
+                      <p className="mm-reason mm-detail-card-msg">{itemMessage(t, item, detail.taskId)}</p>
+                      <button type="button" className="mm-link-btn" onClick={() => setSelected(item)}>
+                        {item.status === 'failed' ? t('查看原因') : t('查看详情')}
+                      </button>
+                    </div>
+                  );
+                })}
+                {!shown.length ? <div className="mm-empty-card">{emptyText}</div> : null}
+              </div>
+            ) : (
+              <div className="mm-table-wrap mm-detail-scroll">
+                <table className="mm-table mm-detail-table">
+                  <thead>
+                    <tr>
+                      <th>{targetTitle}</th>
+                      <th>{scopeTitle}</th>
+                      <th>{t('结果')}</th>
+                      <th>{changeTitle}</th>
+                      <th>{t('原因 / 说明')}</th>
+                      <th>{t('操作')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shown.map((item) => {
+                      const changeText = itemChange(t, item, detail.taskId);
+                      return (
+                        <tr key={item.id}>
+                          <td className="mm-cell-wrap">{item.providerLabel || item.provider || '—'}</td>
+                          <td className="mm-cell-wrap">
+                            <div className="mm-cell-stack">
+                              <span title={item.accountId ?? undefined}>{item.accountName || item.accountId || emptyScope}</span>
+                            </div>
+                          </td>
+                          <td><ItemStatus t={t} item={item} /></td>
+                          <td title={changeText}>{changeText}</td>
+                          <td className="mm-reason">{itemMessage(t, item, detail.taskId)}</td>
+                          <td>
+                            <button type="button" className="mm-link-btn" onClick={() => setSelected(item)}>
+                              {item.status === 'failed' ? t('查看原因') : t('查看详情')}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {!shown.length ? (
+                      <tr><td colSpan={6} className="mm-empty-cell">{emptyText}</td></tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
+            )}
             {detail.metadata ? (
               <div className="mm-metadata">
                 <span>{detail.taskId === 'pluginCatalogCheck'
@@ -191,14 +245,6 @@ export default function MaintenanceDetailDialog({
             </div>
           </>
         ) : null}
-      </div>
-      <div className="mm-detail-actions">
-        {detail && !stalled && hasFailures(detail) ? (
-          <Button variant="outline" size="sm" className="mm-push" disabled={busy} onClick={() => onRetry(detail.id)}>
-            {t('仅重试失败项')}
-          </Button>
-        ) : null}
-        <Button variant="ghost" size="sm" onClick={onClose}>{t('关闭')}</Button>
       </div>
       {selected && detail ? (
         <MaintenanceItemDialog
@@ -242,7 +288,22 @@ export function MaintenanceItemDialog({
     ...(item.retryAt ? [[t('建议重试时间'), stamp(item.retryAt)] as [string, string]] : []),
   ];
   return (
-    <Modal open onClose={onClose} size="sm" title={`${item.providerLabel || item.provider} · ${taskLabel(t, detail.taskId)}`}>
+    <Modal
+      open
+      onClose={onClose}
+      size="sm"
+      title={`${item.providerLabel || item.provider} · ${taskLabel(t, detail.taskId)}`}
+      footer={
+        <>
+          <Button variant="ghost" size="sm" onClick={onClose}>{t('关闭')}</Button>
+          {item.status === 'failed' ? (
+            <Button size="sm" disabled={busy} onClick={() => { onRetry(item.id); onClose(); }}>
+              {t('仅重试这一项')}
+            </Button>
+          ) : null}
+        </>
+      }
+    >
       <div className="mm-item-body">
         <p className="mm-muted">{t('执行时的结果快照，不随后续状态变化而改变')}</p>
         <div className="mm-item-status">
@@ -265,14 +326,6 @@ export function MaintenanceItemDialog({
           ))}
         </dl>
         <p className="mm-muted">{t('仅记录状态与结果，不展示密钥或令牌。')}</p>
-      </div>
-      <div className="mm-detail-actions">
-        <Button variant="ghost" size="sm" onClick={onClose}>{t('关闭')}</Button>
-        {item.status === 'failed' ? (
-          <Button size="sm" disabled={busy} onClick={() => { onRetry(item.id); onClose(); }}>
-            {t('仅重试这一项')}
-          </Button>
-        ) : null}
       </div>
     </Modal>
   );

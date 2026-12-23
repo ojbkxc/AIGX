@@ -1,5 +1,5 @@
 import PluginIcon from '../../../components/plugins/PluginIcon';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Badge, Button } from '../../../components/ui';
@@ -30,6 +30,7 @@ export type ScheduledPaneProps = {
   query?: string;
   reloadToken?: number;
   onRefresh?: () => void;
+  onClearQuery?: () => void;
   onCountChange?: (count: number | null) => void;
 };
 
@@ -42,7 +43,7 @@ const EMPTY_JOBS: TaskJob[] = [];
  * 数据全部来自 `/api/task-plugins` 与 `/api/task-jobs`；创建/编辑/运行在 `/scheduled-tasks` 页。
  * rail 内**不放**默认按下的假操作按钮；两个接口未就绪或 503 如实显示。
  */
-export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCountChange }: ScheduledPaneProps): JSX.Element {
+export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onClearQuery, onCountChange }: ScheduledPaneProps): JSX.Element {
   const { t, i18n } = useTranslation();
   const [reload, setReload] = useState(0);
   const { plugins, jobs, loading } = useScheduledData(reload + reloadToken);
@@ -53,6 +54,17 @@ export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCou
   const [openRunsId, setOpenRunsId] = useState<string | null>(null);
   const [runsByJob, setRunsByJob] = useState<Record<string, TaskJobRun[]>>({});
   const [runsLoadingId, setRunsLoadingId] = useState<string | null>(null);
+  const runsControllerRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runsControllerRef.current?.abort();
+      runsControllerRef.current = null;
+    };
+  }, []);
 
   const handleRunJob = (job: TaskJob) => {
     if (jobBusy) return;
@@ -60,6 +72,7 @@ export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCou
     setJobNotice(null);
     runTaskJob(job.id).then(
       (res) => {
+        if (!mountedRef.current) return;
         const label = res.outcome.uncertain
           ? 'uncertain'
           : res.outcome.success
@@ -72,9 +85,10 @@ export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCou
         setReload((n) => n + 1);
       },
       () => {
+        if (!mountedRef.current) return;
         setJobNotice({ tone: 'alert', text: t('执行任务失败：{{name}}', { name: job.name }) });
       },
-    ).finally(() => setJobBusy(null));
+    ).finally(() => { if (mountedRef.current) setJobBusy(null); });
   };
 
   const handleStopJob = (job: TaskJob) => {
@@ -83,13 +97,15 @@ export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCou
     setJobNotice(null);
     stopTaskJob(job.id).then(
       () => {
+        if (!mountedRef.current) return;
         setJobNotice({ tone: 'status', text: t('已请求停止任务：{{name}}', { name: job.name }) });
         setReload((n) => n + 1);
       },
       () => {
+        if (!mountedRef.current) return;
         setJobNotice({ tone: 'alert', text: t('停止任务失败：{{name}}', { name: job.name }) });
       },
-    ).finally(() => setJobBusy(null));
+    ).finally(() => { if (mountedRef.current) setJobBusy(null); });
   };
 
   const handleToggleJob = (job: TaskJob) => {
@@ -98,6 +114,7 @@ export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCou
     setJobNotice(null);
     patchTaskJob(job.id, { enabled: !job.enabled }).then(
       () => {
+        if (!mountedRef.current) return;
         setJobNotice({
           tone: 'status',
           text: job.enabled
@@ -107,23 +124,37 @@ export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCou
         setReload((n) => n + 1);
       },
       () => {
+        if (!mountedRef.current) return;
         setJobNotice({ tone: 'alert', text: t('更新任务状态失败：{{name}}', { name: job.name }) });
       },
-    ).finally(() => setJobBusy(null));
+    ).finally(() => { if (mountedRef.current) setJobBusy(null); });
   };
 
   const handleToggleRuns = (job: TaskJob) => {
     if (openRunsId === job.id) {
+      runsControllerRef.current?.abort();
+      runsControllerRef.current = null;
       setOpenRunsId(null);
       return;
     }
+    runsControllerRef.current?.abort();
+    const controller = new AbortController();
+    runsControllerRef.current = controller;
     setOpenRunsId(job.id);
     setRunsLoadingId(job.id);
-    const controller = new AbortController();
     listTaskJobRuns(job.id, 10, controller.signal).then(
-      (runs) => setRunsByJob((prev) => ({ ...prev, [job.id]: runs })),
-      () => setJobNotice({ tone: 'alert', text: t('读取运行记录失败：{{name}}', { name: job.name }) }),
-    ).finally(() => setRunsLoadingId((curr) => (curr === job.id ? null : curr)));
+      (runs) => {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        setRunsByJob((prev) => ({ ...prev, [job.id]: runs }));
+      },
+      () => {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        setJobNotice({ tone: 'alert', text: t('读取运行记录失败：{{name}}', { name: job.name }) });
+      },
+    ).finally(() => {
+      if (runsControllerRef.current === controller) runsControllerRef.current = null;
+      if (mountedRef.current) setRunsLoadingId((curr) => (curr === job.id ? null : curr));
+    });
   };
 
   useEffect(() => {
@@ -143,6 +174,10 @@ export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCou
     () => filterScheduledJobs(buildScheduledJobRows(jobList, pluginList), { query, enabled }),
     [pluginList, jobList, query, enabled],
   );
+
+  const hasQuery = Boolean(query?.trim());
+  const pluginFiltered = runtime !== 'all' || hasQuery;
+  const jobFiltered = enabled !== 'all' || hasQuery;
 
   const fmt = (ms: number | null) => (ms == null ? '—' : new Date(ms).toLocaleString(i18n?.language));
 
@@ -192,7 +227,16 @@ export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCou
         <h3>{t('任务插件')}</h3>
         <ResourceStatus label={t('任务插件')} resource={plugins} />
         {plugins.kind === 'ready' && (pluginRows.length === 0 ? (
-          <p className="manage-empty">{t('没有已启用的定时任务插件。')}</p>
+          <div className="manage-empty" role="status">
+            <p style={{ margin: '0 0 8px' }}>
+              {pluginFiltered ? t('没有匹配当前筛选条件的定时任务插件。') : t('没有已启用的定时任务插件。')}
+            </p>
+            {pluginFiltered && (
+              <Button variant="outline" size="sm" onClick={() => { setRuntime('all'); onClearQuery?.(); }}>
+                {t('重置筛选')}
+              </Button>
+            )}
+          </div>
         ) : (
           <ul className="manage-list">
             {pluginRows.map((row) => (
@@ -232,7 +276,16 @@ export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCou
         )}
         <ResourceStatus label={t('任务实例')} resource={jobs} />
         {jobs.kind === 'ready' && (jobRows.length === 0 ? (
-          <p className="manage-empty">{t('暂无任务实例。')}</p>
+          <div className="manage-empty" role="status">
+            <p style={{ margin: '0 0 8px' }}>
+              {jobFiltered ? t('没有匹配当前筛选条件的任务实例。') : t('暂无任务实例。')}
+            </p>
+            {jobFiltered && (
+              <Button variant="outline" size="sm" onClick={() => { setEnabled('all'); onClearQuery?.(); }}>
+                {t('重置筛选')}
+              </Button>
+            )}
+          </div>
         ) : (
           <ul className="manage-list">
             {jobRows.map(({ key, job, plugin }) => (

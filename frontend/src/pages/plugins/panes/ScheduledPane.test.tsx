@@ -215,4 +215,21 @@ describe('ScheduledPane', () => {
 
     expect((await screen.findByRole('alert')).textContent).toBe('任务实例：读取失败（HTTP 500）。');
   });
+
+  it('shows filtered-empty state with reset button for runtime and enabled filters', async () => {
+    mocks.listTaskPlugins.mockResolvedValue([plugin({ id: 'signin', name: '每日签到', runtimeReady: true })]);
+    mocks.listTaskJobs.mockResolvedValue([job({ id: 'j1', name: '早间任务', enabled: true })]);
+    renderPane();
+
+    await screen.findByText('早间任务');
+    fireEvent.click(screen.getByRole('button', { name: '运行器未就绪' }));
+    expect(screen.getByText('没有匹配当前筛选条件的定时任务插件。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重置筛选' }));
+    expect(within(screen.getByRole('region', { name: '任务插件' })).getByText('每日签到')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '已停用' }));
+    expect(screen.getByText('没有匹配当前筛选条件的任务实例。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重置筛选' }));
+    expect(screen.getByText('早间任务')).toBeTruthy();
+  });
 });

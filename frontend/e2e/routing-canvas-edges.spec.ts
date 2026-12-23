@@ -18,12 +18,22 @@ test('路由画布按真实账号组与可见区域连线，正式流量不会�
   } }));
   await page.route('**/api/channels', route => {
     if (route.request().method() !== 'GET') return route.fallback();
-    return route.fulfill({ json: { success: true, total: 3, data: [
-      channel('alpha', 'alpha-channel', 'provider-a', { models: ['model-alpha'] }),
-      channel('beta', 'beta-channel', 'provider-b', { models: ['model-beta'], priority: 2 }),
-      channel('beta-off', 'beta-disabled', 'provider-b', { models: ['model-beta'], priority: 3, status: 'disabled' }),
+    return route.fulfill({ json: { success: true, total: 3, page: 1, page_size: 0, data: [
+      channel('alpha', 'alpha-channel', 'openai_compatible', { models: ['model-alpha'] }),
+      channel('beta', 'beta-channel', 'anthropic', { models: ['model-beta'], priority: 2 }),
+      channel('beta-off', 'beta-disabled', 'anthropic', { models: ['model-beta'], priority: 3, status: 'disabled' }),
     ] } });
   });
+  await page.route('**/api/models/manage', route => route.fulfill({ json: {
+    success: true,
+    truncated: false,
+    data: {
+      models: [
+        { id: 'm-alpha', name: 'model-alpha', enabled: true, aliases: ['model-alpha'], sources: [{ kind: 'channel', channel_id: 'alpha' }] },
+        { id: 'm-beta', name: 'model-beta', enabled: true, aliases: ['model-beta'], sources: [{ kind: 'channel', channel_id: 'beta' }, { kind: 'channel', channel_id: 'beta-off' }] },
+      ],
+    },
+  } }));
   await page.route('**/api/logs/inflight', route => route.fulfill({ json: {
     success: true, total: 2, data: [
       { id: 'one', source: 'data_plane', model: 'model-alpha' },
@@ -37,13 +47,13 @@ test('路由画布按真实账号组与可见区域连线，正式流量不会�
   await expect(graph.locator('.is-running')).toHaveCount(0);
   if (narrow) {
     await expect(graph).toBeHidden();
-    await expect(page.locator('[data-route-node="provider-a"]')).toBeVisible();
+    await expect(page.locator('[data-route-node="openai_compatible"]')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     return;
   }
   await expect(branches).toHaveCount(2);
   await expect(graph.locator('.routing-canvas-origin')).toHaveCount(1);
-  const filter = page.getByRole('combobox', { name: '筛选模型', exact: true });
+  const filter = page.getByRole('combobox', { name: '筛选模型别名', exact: true });
   await filter.focus();
   await filter.press('End');
   await expect(filter).toHaveValue('model-beta');
@@ -51,14 +61,14 @@ test('路由画布按真实账号组与可见区域连线，正式流量不会�
   // 连线终点 = 目标账号组卡左缘、卡头中线。
   await expect.poll(() => page.evaluate(() => {
     const circle = document.querySelector('[data-edge-kind=branch] circle')!.getBoundingClientRect();
-    const node = document.querySelector('[data-route-node="provider-b"]')!;
+    const node = document.querySelector('[data-route-node="anthropic"]')!;
     const header = node.querySelector('header')!.getBoundingClientRect();
     const box = node.getBoundingClientRect();
     return Math.max(Math.abs(circle.x + circle.width / 2 - box.x),
       Math.abs((circle.y + circle.height / 2) - (header.y + header.height / 2)));
   })).toBeLessThan(2);
   // Supply attribution explicitly to exercise only the renderer (the live API above cannot).
-  const target = page.locator('[data-route-node="provider-b"]');
+  const target = page.locator('[data-route-node="anthropic"]');
   await target.evaluate(el => el.setAttribute('data-route-running', ''));
   const running = branches.locator('path');
   await expect(running).toHaveCSS('stroke-dasharray', '5px, 4px');
@@ -71,7 +81,7 @@ test('路由画布按真实账号组与可见区域连线，正式流量不会�
   await expect(branches).toHaveCount(0);
   await expect(graph.locator('.routing-canvas-origin')).toHaveCount(0);
   await page.locator('[data-route-scroll]').evaluate((el) => {
-    const node = el.querySelector('[data-route-node="provider-b"]')!;
+    const node = el.querySelector('[data-route-node="anthropic"]')!;
     const offset = node.getBoundingClientRect().top - el.getBoundingClientRect().top;
     el.scrollTop += offset - 4;
   });

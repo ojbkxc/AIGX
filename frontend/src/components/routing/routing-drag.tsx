@@ -184,7 +184,11 @@ export function useRoutingDrag(enabled: boolean, scope: string, onDrop: (drop: R
       .map((item) => item.dataset.routeSort as string);
     if (ids.length < 2) return;
     if (event.pointerType === 'mouse') event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic or cancelled pointers may fail capture in some browsers/tests.
+    }
     drag.current = {
       kind,
       provider,

@@ -60,11 +60,20 @@ export default function ScheduledJobConfigDialog({
 
   useEffect(() => { setPreset(''); }, [draft?.id, draft?.pluginId]);
 
+  const canSave = Boolean(
+    draft
+    && draftPlugin
+    && draftPlugin.runtimeReady !== false
+    && cronPreview.ok
+    && draft.cronExpression.trim(),
+  );
+
   const footer = (
     <div className="scheduled-dialog-footer">
       <span className="scheduled-enable-switch">
         <Switch
           checked={draft?.enabled ?? true}
+          disabled={busy || !draftPlugin}
           ariaLabel={t('启用定时调度')}
           onChange={(checked) => onChangeDraft((prev) => ({ ...prev, enabled: checked }))}
         />
@@ -72,7 +81,7 @@ export default function ScheduledJobConfigDialog({
       </span>
       <span className="scheduled-footer-spacer" />
       <Button variant="outline" disabled={busy} onClick={onClose}>{t('关闭')}</Button>
-      <Button loading={saving} disabled={busy || !draftPlugin} onClick={onSave}>{t('保存配置')}</Button>
+      <Button loading={saving} disabled={busy || !canSave} onClick={onSave}>{t('保存配置')}</Button>
     </div>
   );
 
@@ -190,8 +199,18 @@ export default function ScheduledJobConfigDialog({
                     max={300}
                     value={String(draft.timeoutSeconds)}
                     onChange={(event) => {
-                      const num = Number(event.currentTarget.value);
-                      onChangeDraft((prev) => ({ ...prev, timeoutSeconds: Number.isFinite(num) ? num : 60 }));
+                      const raw = event.currentTarget.value.trim();
+                      if (!raw) {
+                        onChangeDraft((prev) => ({
+                          ...prev,
+                          timeoutSeconds: prev.timeoutSeconds >= 1 ? prev.timeoutSeconds : 1,
+                        }));
+                        return;
+                      }
+                      const num = Number(raw);
+                      if (!Number.isFinite(num)) return;
+                      const clamped = Math.min(300, Math.max(1, Math.round(num)));
+                      onChangeDraft((prev) => ({ ...prev, timeoutSeconds: clamped }));
                     }}
                   />
                 </div>

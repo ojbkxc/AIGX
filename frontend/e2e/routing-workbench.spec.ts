@@ -110,16 +110,26 @@ test('账号组模型筛选支持键盘操作、只筛右列且不写路由', as
   } }));
   await page.route('**/api/channels', route => {
     if (route.request().method() !== 'GET') return route.fallback();
-    return route.fulfill({ json: { success: true, total: 3, data: [
-      channel('ch-a', 'alpha-channel', 'provider-a', { models: ['model-alpha'] }),
-      channel('ch-b', 'beta-channel', 'provider-b', { models: ['model-beta'], priority: 2 }),
-      channel('ch-c', 'beta-two', 'provider-b', { models: ['model-beta'], priority: 3, status: 'disabled' }),
+    return route.fulfill({ json: { success: true, total: 3, page: 1, page_size: 0, data: [
+      channel('ch-a', 'alpha-channel', 'openai_compatible', { models: ['model-alpha'] }),
+      channel('ch-b', 'beta-channel', 'anthropic', { models: ['model-beta'], priority: 2 }),
+      channel('ch-c', 'beta-two', 'anthropic', { models: ['model-beta'], priority: 3, status: 'disabled' }),
     ] } });
   });
+  await page.route('**/api/models/manage', route => route.fulfill({ json: {
+    success: true,
+    truncated: false,
+    data: {
+      models: [
+        { id: 'm-alpha', name: 'model-alpha', enabled: true, aliases: ['model-alpha'], sources: [{ kind: 'channel', channel_id: 'ch-a' }] },
+        { id: 'm-beta', name: 'model-beta', enabled: true, aliases: ['model-beta'], sources: [{ kind: 'channel', channel_id: 'ch-b' }, { kind: 'channel', channel_id: 'ch-c' }] },
+      ],
+    },
+  } }));
   await page.goto('/routing');
   const groups = page.locator('.routing-groups-column');
   await expect(groups.locator('[data-route-node]')).toHaveCount(2);
-  const select = page.getByRole('combobox', { name: '筛选模型', exact: true });
+  const select = page.getByRole('combobox', { name: '筛选模型别名', exact: true });
   await expect(select).toBeVisible();
   // 关系图可折叠：隐藏时账号组列不渲染、模型筛选随之消失；再显示回来。
   await page.getByRole('button', { name: '路由关系图' }).click();
@@ -131,8 +141,8 @@ test('账号组模型筛选支持键盘操作、只筛右列且不写路由', as
   await expect(select).toHaveValue('model-beta');
   await expect(select).toBeFocused();
   await expect(groups.locator('[data-route-node]')).toHaveCount(1);
-  await expect(groups.locator('[data-route-node="provider-b"]')).toBeVisible();
-  await expect(groups.locator('[data-route-node="provider-a"]')).toHaveCount(0);
+  await expect(groups.locator('[data-route-node="anthropic"]')).toBeVisible();
+  await expect(groups.locator('[data-route-node="openai_compatible"]')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '保存路由' })).toBeDisabled();
   expect(forecasts).toEqual([]);
   expect(writes).toEqual([]);
@@ -157,26 +167,30 @@ test('账号组卡支持折叠、加入参与名单草稿与查看顺序调整�
   } }));
   await page.route('**/api/channels', route => {
     if (route.request().method() !== 'GET') return route.fallback();
-    return route.fulfill({ json: { success: true, total: 3, data: [
-      channel('a1', 'alpha', 'one', { models: ['alpha'] }),
-      channel('a2', 'alpha-two', 'one', { models: ['alpha'], priority: 2 }),
-      channel('b1', 'beta', 'two', { models: ['beta'], priority: 3, status: 'disabled' }),
+    return route.fulfill({ json: { success: true, total: 3, page: 1, page_size: 0, data: [
+      channel('a1', 'alpha', 'openai_compatible', { models: ['alpha'] }),
+      channel('a2', 'alpha-two', 'openai_compatible', { models: ['alpha'], priority: 2 }),
+      channel('b1', 'beta', 'anthropic', { models: ['beta'], priority: 3, status: 'disabled' }),
     ] } });
   });
   await page.goto('/routing');
   const graph = page.locator('.routing-groups-column');
-  const one = graph.locator('[data-route-node="one"]');
+  const one = graph.locator('[data-route-node="openai_compatible"]');
   const toggle = one.locator('button.rt-provider-toggle');
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  // 折叠时渠道行仍在 DOM 但不可见。
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   await expect(one.locator('[data-route-account]')).toHaveCount(2);
+  await expect(one.locator('[data-route-account]').first()).toBeVisible();
+  // 折叠时渠道行仍在 DOM 但不可见，再展开恢复。
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(one.locator('[data-route-account]').first()).toBeHidden();
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   await expect(one.locator('[data-route-account="a1"]')).toContainText('alpha');
   await expect(one.locator('[data-route-account="a2"]')).toContainText('alpha-two');
   await expect(one).toHaveAttribute('data-route-connected', '');
-  expect(await graph.locator('[data-route-node="two"]').getAttribute('data-route-connected')).toBeNull();
+  await graph.getByRole('checkbox', { name: '显示已停用供应渠道' }).check();
+  expect(await graph.locator('[data-route-node="anthropic"]').getAttribute('data-route-connected')).toBeNull();
 
   // 加入本路由名单：只写档案草稿（保存按钮变可用），不落盘。
   await one.getByRole('button', { name: '账号组操作' }).click();
@@ -187,10 +201,10 @@ test('账号组卡支持折叠、加入参与名单草稿与查看顺序调整�
   expect(writes).toEqual([]);
 
   // 查看顺序调整只改列表排序，不改渠道优先级、不写路由。
-  const two = graph.locator('[data-route-node="two"]');
+  const two = graph.locator('[data-route-node="anthropic"]');
   await two.getByRole('button', { name: '账号组操作' }).click();
-  await two.getByRole('menuitem', { name: '提高优先级' }).click();
-  await expect(graph.locator('[data-route-node]').first()).toHaveAttribute('data-route-node', 'two');
+  await two.getByRole('menuitem', { name: '上移查看顺序' }).click();
+  await expect(graph.locator('[data-route-node]').first()).toHaveAttribute('data-route-node', 'anthropic');
   expect(writes).toEqual([]);
 
   // 撤销修改丢弃草稿；全程零写入。

@@ -24,6 +24,7 @@ export type ScheduledPluginsTabProps = {
   /** 由页面统一发起重新拉取（工具栏刷新）。 */
   onRefresh: () => void;
   onImportScript: () => void;
+  onResetFilters?: () => void;
   onEditDraft: (draft: TaskPluginDraft) => void;
   onManageVersions: (draft: TaskPluginDraft) => void;
   onExportDraft: (draft: TaskPluginDraft) => void;
@@ -53,6 +54,7 @@ export default function ScheduledPluginsTab({
   onViewJobs,
   onRefresh,
   onImportScript,
+  onResetFilters,
   onEditDraft,
   onManageVersions,
   onExportDraft,
@@ -63,10 +65,11 @@ export default function ScheduledPluginsTab({
   const { t } = useTranslation();
   const store = payload?.store ?? [];
   const updates = payload?.updates ?? [];
-  const counts = pluginTabCounts(plugins, store, updates);
+  const counts = pluginTabCounts(plugins, store, updates, drafts);
   const byStatus = filterPluginsByStatus(plugins, store, status);
   const visible = filterPluginsByQuery(byStatus, query);
   const visibleDrafts = status === 'all' ? filterDraftsByQuery(drafts, query) : [];
+  const isFiltered = status !== 'all' || Boolean(query.trim());
 
   const emptyTitle = status === 'missing'
     ? t('官方商店暂无可用任务插件')
@@ -106,7 +109,14 @@ export default function ScheduledPluginsTab({
           ))}
         </div>
         <div className="scheduled-plugins-filter-actions">
-          <Button variant="outline" size="sm" onClick={onImportScript}>{t('导入脚本')}</Button>
+          <Button
+            variant="outline"
+            size="sm"
+            title={t('导入单文件任务脚本为停用草稿；不会安装、审批或运行')}
+            onClick={onImportScript}
+          >
+            {t('导入任务脚本')}
+          </Button>
           <Button variant="outline" size="sm" onClick={onRefresh}>{t('刷新')}</Button>
         </div>
       </div>
@@ -178,10 +188,19 @@ export default function ScheduledPluginsTab({
             <div className="scheduled-empty-title">{emptyTitle}</div>
             <div className="scheduled-empty-desc">{emptyDesc}</div>
             <div className="scheduled-empty-actions">
+              {isFiltered ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={onResetFilters ?? (() => onStatusChange('all'))}
+                >
+                  {t('重置筛选')}
+                </Button>
+              ) : null}
               {status === 'missing' ? (
                 <Link className="btn btn-outline btn-sm" to="/plugins?rail=scheduled">{t('前往插件页')}</Link>
               ) : null}
-              {status === 'all' && !query.trim() ? (
+              {!isFiltered ? (
                 <Button size="sm" variant="outline" onClick={onImportScript}>{t('导入脚本')}</Button>
               ) : null}
             </div>

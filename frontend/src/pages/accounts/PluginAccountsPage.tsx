@@ -1,5 +1,6 @@
 import AccountPluginAvailability, { restoreHiddenQueueSlots, useAccountPluginAvailability } from './AccountPluginAvailability';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Plus, RefreshCw, Search } from 'lucide-react';
 import Button from '../../components/ui/Button';
@@ -65,14 +66,6 @@ const STATUS_FILTERS = [
   { value: 'revoked', label: '已撤销' },
 ] as const;
 
-/**
- * 「账号」页（`/channels?tab=provider-accounts`）—— 照 A2A v3.7.4 accounts 页 1:1：
- * 工具条（提供商 / 搜索 / 状态分段）+ 批量条（全选 / 批量启用·停用·撤销 / 折叠分组）+
- * 按 provider 分带的账号表（选择 / 顺序 / 账号 / 状态 / 有效期 / 模型目录 / 操作）+
- * 添加账号向导与账号设置弹窗。数据全部来自 AIGX 真实接口 `/api/plugins/provider-accounts*`；
- * AIGX 没有的能力（代理 / 连接数 / 限流 / 余额 / 今日消耗 / 自定义分组 / 隐藏账号 /
- * 列设置 / 导入导出 / 签到）不渲染、不伪造。
- */
 export default function PluginAccountsPage() {
   const { t, i18n } = useTranslation();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
@@ -563,9 +556,9 @@ export default function PluginAccountsPage() {
           <p>{t('上游供应商账号绑定到已安装插件，凭据只以加密引用保存在服务端，不会返回浏览器、日志或路由快照。')}</p>
         </div>
         <div className="pa-toolbar-actions">
-          <a className="pa-link" href="/routing?tab=plugins">{t('按渠道配置派发顺序')}</a>
-          <a className="pa-link" href="/channels/checkins">{t('签到中心')}</a>
-          <a className="pa-link" href="/scheduled-tasks">{t('定时任务与执行记录')}</a>
+          <Link className="pa-link" to="/routing?tab=plugins">{t('按渠道配置派发顺序')}</Link>
+          <Link className="pa-link" to="/channels/checkins">{t('签到中心')}</Link>
+          <Link className="pa-link" to="/scheduled-tasks">{t('定时任务与执行记录')}</Link>
           <Button variant="outline" size="sm" disabled={pending || selectedUsageBusy || state.kind === 'loading' || usage.kind === 'loading'}
             title={t('查询全部账号的余额与用量（后端不支持时明确提示，不显示假 0）')}
             onClick={runUsageQuery}>
@@ -631,7 +624,7 @@ export default function PluginAccountsPage() {
       )}
 
       {state.kind === 'ready' && (visible.length > 0 || selected.size > 0) && (
-        <div className="pa-batch" role="group" aria-label={t('批量操作')}>
+        <div className={mobile && selected.size === 0 ? 'pa-batch pa-batch-compact' : 'pa-batch'} role="group" aria-label={t('批量操作')}>
           <label className="pa-batch-all">
             <input
               type="checkbox"
@@ -641,9 +634,11 @@ export default function PluginAccountsPage() {
               aria-label={t('选择当前显示的账号')}
               onChange={event => toggleAllVisible(event.target.checked)}
             />
-            <span>{t('已选 {{n}} / 共 {{total}} 个', { n: selected.size, total: accounts.length })}</span>
+            <span>{t('已选 {{n}} / 共 {{total}} 个', { n: selected.size, total: visible.length })}</span>
           </label>
-          <Button size="xs" variant="ghost" disabled={pending || selected.size === 0} onClick={clearSelection}>{t('取消选择')}</Button>
+          {(!mobile || selected.size > 0) && (
+            <Button size="xs" variant="ghost" disabled={pending || selected.size === 0} onClick={clearSelection}>{t('取消选择')}</Button>
+          )}
           {hiddenSelected.length > 0 && (
             <>
               <span className="pa-hidden-warning" role="status">
@@ -657,10 +652,14 @@ export default function PluginAccountsPage() {
               {t('清除筛选')}
             </Button>
           )}
-          <Button size="xs" variant="outline" disabled={pending || visible.every(a => !selected.has(a.id))}
-            onClick={() => downloadAccountMetadata(visible, selected)}>{t('导出已选账号信息（不含凭据）')}</Button>
-          <SelectedUsageQuery accounts={visible.filter(a => selected.has(a.id))}
-            disabled={pending || usage.kind === 'loading'} onBusy={setSelectedUsageBusy} />
+          {(!mobile || selected.size > 0) && (
+            <>
+              <Button size="xs" variant="outline" disabled={pending || visible.every(a => !selected.has(a.id))}
+                onClick={() => downloadAccountMetadata(visible, selected)}>{t('导出已选账号信息（不含凭据）')}</Button>
+              <SelectedUsageQuery accounts={visible.filter(a => selected.has(a.id))}
+                disabled={pending || usage.kind === 'loading'} onBusy={setSelectedUsageBusy} />
+            </>
+          )}
           <div className="pa-batch-actions">
             <Button size="xs" variant="outline"
               title={allCollapsed ? t('展开全部分组') : t('折叠全部分组（只留组头）')}
@@ -668,20 +667,24 @@ export default function PluginAccountsPage() {
               onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(rows.map(row => row.provider)))}>
               {allCollapsed ? t('展开') : t('折叠')}
             </Button>
-            <Button size="xs" variant="outline" disabled={pending || visible.every(a => !selected.has(a.id))}
-              onClick={() => requestBatch('enable')}>
-              {t('批量启用')}
-            </Button>
-            <Button size="xs" variant="outline" disabled={pending || visible.every(a => !selected.has(a.id))}
-              onClick={() => requestBatch('disable')}>
-              {t('批量停用')}
-            </Button>
-            <Button size="xs" variant="outline" disabled={pending || renewTargets.length === 0}
-              onClick={requestRenew}>{t('逐个续期')}</Button>
-            <Button size="xs" variant="danger" disabled={pending || visible.every(a => !selected.has(a.id))}
-              onClick={() => requestBatch('revoke')}>
-              {t('批量撤销')}
-            </Button>
+            {(!mobile || selected.size > 0) && (
+              <>
+                <Button size="xs" variant="outline" disabled={pending || visible.every(a => !selected.has(a.id))}
+                  onClick={() => requestBatch('enable')}>
+                  {t('批量启用')}
+                </Button>
+                <Button size="xs" variant="outline" disabled={pending || visible.every(a => !selected.has(a.id))}
+                  onClick={() => requestBatch('disable')}>
+                  {t('批量停用')}
+                </Button>
+                <Button size="xs" variant="outline" disabled={pending || renewTargets.length === 0}
+                  onClick={requestRenew}>{t('逐个续期')}</Button>
+                <Button size="xs" variant="danger" disabled={pending || visible.every(a => !selected.has(a.id))}
+                  onClick={() => requestBatch('revoke')}>
+                  {t('批量撤销')}
+                </Button>
+              </>
+            )}
           </div>
         </div>
       )}

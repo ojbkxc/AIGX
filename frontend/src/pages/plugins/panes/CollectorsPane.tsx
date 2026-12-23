@@ -1,5 +1,5 @@
 import PluginIcon from '../../../components/plugins/PluginIcon';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Badge, Button } from '../../../components/ui';
@@ -32,6 +32,7 @@ export type CollectorsPaneProps = {
   query?: string;
   reloadToken?: number;
   onRefresh?: () => void;
+  onClearQuery?: () => void;
   sharedSources?: Resource<PluginSource[]>;
   sharedInstalls?: Resource<PluginInstall[]>;
 };
@@ -71,6 +72,7 @@ export default function CollectorsPane({
   query,
   reloadToken = 0,
   onRefresh,
+  onClearQuery,
   sharedSources,
   sharedInstalls,
 }: CollectorsPaneProps): JSX.Element {
@@ -93,6 +95,24 @@ export default function CollectorsPane({
   const [runtime, setRuntime] = useState<RuntimeLoad>({ kind: 'loading' });
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [rowFeedback, setRowFeedback] = useState<Record<string, RowActionResult>>({});
+  const actionControllersRef = useRef<Set<AbortController>>(new Set());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const controllers = actionControllersRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const controller of controllers) controller.abort();
+      controllers.clear();
+    };
+  }, []);
+
+  const startActionController = () => {
+    const controller = new AbortController();
+    actionControllersRef.current.add(controller);
+    return controller;
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -128,6 +148,8 @@ export default function CollectorsPane({
     ms == null ? '—' : new Date(ms).toLocaleString(i18n?.language)
   );
 
+  const isFiltered = source !== 'all' || install !== 'all' || Boolean(query?.trim());
+
   const handleScan = (pluginId: string) => {
     if (busyKey) return;
     setBusyKey(`scan:${pluginId}`);
@@ -136,9 +158,10 @@ export default function CollectorsPane({
       delete next[pluginId];
       return next;
     });
-    const controller = new AbortController();
+    const controller = startActionController();
     scanLocalCollector(pluginId, {}, controller.signal).then(
       (res) => {
+        if (!mountedRef.current || controller.signal.aborted) return;
         setRowFeedback((prev) => ({
           ...prev,
           [pluginId]: {
@@ -168,6 +191,7 @@ export default function CollectorsPane({
         });
       },
       (error: unknown) => {
+        if (!mountedRef.current || controller.signal.aborted) return;
         const status = typeof error === 'object' && error !== null && 'status' in error
           ? Number((error as { status?: unknown }).status)
           : NaN;
@@ -183,7 +207,10 @@ export default function CollectorsPane({
           },
         }));
       },
-    ).finally(() => setBusyKey(null));
+    ).finally(() => {
+      actionControllersRef.current.delete(controller);
+      if (mountedRef.current) setBusyKey(null);
+    });
   };
 
   const handlePreview = (pluginId: string) => {
@@ -194,9 +221,10 @@ export default function CollectorsPane({
       delete next[pluginId];
       return next;
     });
-    const controller = new AbortController();
+    const controller = startActionController();
     previewLocalCollector(pluginId, 20, controller.signal).then(
       (res) => {
+        if (!mountedRef.current || controller.signal.aborted) return;
         const text = JSON.stringify(res.preview, null, 2);
         setRowFeedback((prev) => ({
           ...prev,
@@ -208,6 +236,7 @@ export default function CollectorsPane({
         }));
       },
       (error: unknown) => {
+        if (!mountedRef.current || controller.signal.aborted) return;
         const status = typeof error === 'object' && error !== null && 'status' in error
           ? Number((error as { status?: unknown }).status)
           : NaN;
@@ -221,7 +250,10 @@ export default function CollectorsPane({
           },
         }));
       },
-    ).finally(() => setBusyKey(null));
+    ).finally(() => {
+      actionControllersRef.current.delete(controller);
+      if (mountedRef.current) setBusyKey(null);
+    });
   };
 
   return (
@@ -277,7 +309,16 @@ export default function CollectorsPane({
       <section className="manage-section" aria-label={t('本地采集器目录')}>
         <h3>{t('本地采集器目录')}</h3>
         {sources.kind === 'ready' && (rows.length === 0 ? (
-          <p className="manage-empty">{t('当前筛选下没有本地采集器目录条目。')}</p>
+          <div className="manage-empty" role="status">
+            <p style={{ margin: '0 0 8px' }}>
+              {isFiltered ? t('当前筛选下没有本地采集器目录条目。') : t('暂无本地采集器目录条目。')}
+            </p>
+            {isFiltered && (
+              <Button variant="outline" size="sm" onClick={() => { setSource('all'); setInstall('all'); onClearQuery?.(); }}>
+                {t('重置筛选')}
+              </Button>
+            )}
+          </div>
         ) : (
           <ul className="manage-list">
             {rows.map((row) => (

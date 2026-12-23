@@ -208,8 +208,13 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px 14px;
 }
-.rt-dialog-fields > .rt-special-check {
+.rt-dialog-fields > .rt-special-check,
+.rt-dialog-fields > .rt-special-switch-row,
+.rt-dialog-fields > .rt-special-editor-fields,
+.rt-dialog-fields > .rt-grid2 {
   grid-column: 1 / -1;
+}
+.rt-dialog-fields > .rt-special-check {
   margin-top: 4px;
 }
 .rt-dialog-fields > .rt-special-checks {
@@ -219,5 +224,79 @@
 @media (max-width: 640px) {
   .rt-dialog-fields {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ── 回放空态与窄屏堆叠 ─────────────────────────────────── */
+.rt-replay-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px;
+}
+
+@media (max-width: 900px) {
+  .rt-replay-layout {
+    grid-template-columns: 1fr;
+  }
+  .rt-replay-rail {
+    max-height: 45vh;
+  }
+}
+
+/* ── 配置对比弹窗（RouteReplaySnapshotDialog） ─────────── */
+.rr-snapdlg-compare {
+  margin-top: 10px;
+  font-size: 12.5px;
+}
+.rr-snapdlg-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-color, var(--border, #e5e5e5));
+  align-items: baseline;
+}
+.rr-snapdlg-row.is-heading {
+  border-top: 0;
+  padding: 4px 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted, #888);
+}
+.rr-snapdlg-row[data-same] .rr-snapdlg-val {
+  color: var(--text-muted, #888);
+}
+.rr-snapdlg-label {
+  color: var(--text-muted, #888);
+}
+.rr-snapdlg-val {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 520px) {
+  .rr-snapdlg-row.is-heading {
+    display: none;
+  }
+  .rr-snapdlg-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+    padding: 10px 0;
+  }
+  .rr-snapdlg-label {
+    font-weight: 600;
+    color: var(--text-main, var(--text, #333));
+  }
+  .rr-snapdlg-val {
+    display: grid;
+    grid-template-columns: 72px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .rr-snapdlg-val::before {
+    content: attr(data-label);
+    color: var(--text-muted, #888);
+    font-family: inherit;
+    font-size: 11.5px;
   }
 }

@@ -33,7 +33,7 @@ function remember<T>(map: Record<string, T>, id: string, value: T): Record<strin
   return next;
 }
 
-export default function MaintenancePage({ t }: { t: T }): JSX.Element {
+export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: () => void }): JSX.Element {
   const addToast = useToast();
   const notify = useCallback((message: string, tone: 'success' | 'error' | 'warning' = 'success') => {
     addToast(message, tone);
@@ -50,7 +50,7 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
   const [details, setDetails] = useState<Record<string, MaintenanceDetailView>>({});
   const [detailLoading, setDetailLoading] = useState('');
   const [detailError, setDetailError] = useState<Record<string, string>>({});
-  const [compact, setCompact] = useState(() => window.matchMedia('(max-width: 700px)').matches);
+  const [compact, setCompact] = useState(() => window.matchMedia?.('(max-width: 700px)').matches ?? false);
   /** 最近一次成功读取总览的时间（刷新失败时保留并标为历史，不拿旧状态冒充最新）。 */
   const [lastOkAt, setLastOkAt] = useState<number | null>(null);
   const [stale, setStale] = useState(false);
@@ -73,7 +73,8 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
   }, []);
 
   useEffect(() => {
-    const media = window.matchMedia('(max-width: 700px)');
+    const media = window.matchMedia?.('(max-width: 700px)');
+    if (!media) return undefined;
     const update = (): void => setCompact(media.matches);
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
@@ -211,6 +212,7 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
         runOutcomeTone(detail.status, hasFailures(detail)),
       );
       await load(true);
+      onMutated?.();
     } catch (failure) {
       if (!mounted.current) return;
       const raw = failure instanceof Error ? failure.message : String(failure);
@@ -318,8 +320,8 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
             retentionDays={overview.retentionDays}
             maxRecords={overview.maxRecords}
             onRetry={(runId, itemId) => {
-              const run = runs.find((item) => item.id === runId);
-              if (run) void execute(run.taskId, runId, itemId);
+              const taskId = runs.find((item) => item.id === runId)?.taskId ?? details[runId]?.taskId;
+              if (taskId) void execute(taskId, runId, itemId);
             }}
           />
         </div>
@@ -330,7 +332,7 @@ export default function MaintenancePage({ t }: { t: T }): JSX.Element {
           t={t}
           tasks={tasks}
           onClose={() => setSettingsOpen(false)}
-          onSaved={() => void load(true)}
+          onSaved={() => { void load(true); onMutated?.(); }}
           notify={notify}
         />
       ) : null}

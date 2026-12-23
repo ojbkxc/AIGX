@@ -9,6 +9,7 @@ vi.mock('react-i18next', () => ({
     t: (text: string, vars?: Record<string, unknown>) => (vars
       ? text.replace(/\{\{(\w+)\}\}/g, (match, key: string) => (key in vars ? String(vars[key]) : match))
       : text),
+    i18n: { language: 'zh-CN' },
   }),
 }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -104,5 +105,41 @@ describe('ScheduleTab platform-level plans', () => {
     fireEvent.click(screen.getByRole('button', { name: '结果明细' }));
     expect(await screen.findByText('acc-1')).toBeTruthy();
     expect(screen.getByText(/历史 3 条/)).toBeTruthy();
+    // Clicking again toggles details closed
+    const detailBtn = screen.getByRole('button', { name: '结果明细' });
+    expect(detailBtn.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(detailBtn);
+    expect(screen.queryByText('acc-1')).toBeNull();
+    expect(detailBtn.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('filters platform cards by activePlugin, exposes reset, and preserves plugin in drill-down hrefs', async () => {
+    const onSelectPlugin = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+      if (path === '/api/plugins/checkins/schedules') {
+        return reply({
+          mode: 'admin_upstream_checkin_platform_schedules',
+          customer_checkin_separate: true,
+          schedules: [schedule({ plugin_id: 'alpha' }), schedule({ plugin_id: 'beta' })],
+        });
+      }
+      throw new Error('unexpected ' + path);
+    }));
+    render(<MemoryRouter>
+      <ScheduleTab
+        index={index([account('a', 'alpha'), account('b', 'beta')])}
+        scoped={[account('a', 'alpha')]}
+        activePlugin="alpha"
+        onSelectPlugin={onSelectPlugin}
+      />
+    </MemoryRouter>);
+    expect(await screen.findByText('alpha', { selector: 'strong' })).toBeTruthy();
+    expect(screen.queryByText('beta', { selector: 'strong' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '查看全部平台' }));
+    expect(onSelectPlugin).toHaveBeenCalledWith('');
+    fireEvent.click(screen.getByText(/未开启计划的账号/));
+    expect(screen.getByRole('link', { name: '编辑计划' }).getAttribute('href')).toBe(
+      '/channels/checkins?tab=schedule&plugin=alpha&account=a',
+    );
   });
 });

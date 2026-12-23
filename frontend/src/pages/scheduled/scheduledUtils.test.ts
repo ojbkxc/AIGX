@@ -200,21 +200,28 @@ describe('drafts and payloads', () => {
 describe('filters and counts', () => {
   const plugins = [plugin({ id: 'a', name: '签到 A' }), plugin({ id: 'b', name: '监控 B' })];
 
-  it('filters jobs by plugin and keyword', () => {
+  it('filters jobs by plugin, status and keyword', () => {
     const map = new Map(plugins.map((item) => [item.id, item] as const));
     const jobs = [
-      job({ id: 'j1', name: '早间签到', pluginId: 'a' }),
-      job({ id: 'j2', name: '页面监控', pluginId: 'b', cronExpression: '*/30 * * * *' }),
+      job({ id: 'j1', name: '早间签到', pluginId: 'a', enabled: true, lastStatus: 'success' }),
+      job({ id: 'j2', name: '页面监控', pluginId: 'b', cronExpression: '*/30 * * * *', enabled: false, lastStatus: 'failed' }),
+      job({ id: 'j3', name: '中断任务', pluginId: 'a', enabled: true, lastStatus: 'uncertain', lastFailureCode: 'interrupted' }),
+      job({ id: 'j4', name: '停止任务', pluginId: 'a', enabled: false, lastStatus: 'uncertain', lastFailureCode: 'cancelled' }),
     ];
-    expect(filterScheduledJobs(jobs, map, '', 'all').map((j) => j.id)).toEqual(['j1', 'j2']);
+    expect(filterScheduledJobs(jobs, map, '', 'all').map((j) => j.id)).toEqual(['j1', 'j2', 'j3', 'j4']);
     expect(filterScheduledJobs(jobs, map, '', 'b').map((j) => j.id)).toEqual(['j2']);
-    expect(filterScheduledJobs(jobs, map, '签到', 'all').map((j) => j.id)).toEqual(['j1']);
+    expect(filterScheduledJobs(jobs, map, '早间', 'all').map((j) => j.id)).toEqual(['j1']);
+    expect(filterScheduledJobs(jobs, map, '签到', 'all').map((j) => j.id)).toEqual(['j1', 'j3', 'j4']);
     expect(filterScheduledJobs(jobs, map, '30', 'all').map((j) => j.id)).toEqual(['j2']);
+    expect(filterScheduledJobs(jobs, map, '', 'all', 'enabled').map((j) => j.id)).toEqual(['j1', 'j3']);
+    expect(filterScheduledJobs(jobs, map, '', 'all', 'disabled').map((j) => j.id)).toEqual(['j2', 'j4']);
+    expect(filterScheduledJobs(jobs, map, '', 'all', 'error').map((j) => j.id)).toEqual(['j2', 'j3']);
   });
 
-  it('counts plugin tab buckets and filters by status/query', () => {
-    const counts = pluginTabCounts(plugins, [], []);
-    expect(counts).toEqual({ all: 2, installed: 2, missing: 0, updatable: 0 });
+  it('counts plugin tab buckets (including drafts in all) and filters by status/query', () => {
+    const counts = pluginTabCounts(plugins, [], [], [{ id: 'd1' }]);
+    expect(counts).toEqual({ all: 3, installed: 2, missing: 0, updatable: 0 });
+    expect(pluginTabCounts(plugins, [], [])).toEqual({ all: 2, installed: 2, missing: 0, updatable: 0 });
     expect(filterPluginsByStatus(plugins, [], 'all')).toHaveLength(2);
     expect(filterPluginsByStatus(plugins, [], 'missing')).toHaveLength(0);
     expect(filterPluginsByStatus(plugins, [], 'updatable')).toHaveLength(0);
@@ -236,10 +243,33 @@ describe('filters and counts', () => {
     expect(TASK_TIMEZONES[0]).toBe('Asia/Shanghai');
   });
 
-  it('extracts error messages with a fallback', () => {
+  it('extracts error messages with a customizable fallback', () => {
     expect(errorMessageOf(new Error('boom'))).toBe('boom');
     expect(errorMessageOf({ message: '  ' })).toBe('操作失败，请稍后重试。');
     expect(errorMessageOf('nope')).toBe('操作失败，请稍后重试。');
+    expect(errorMessageOf('nope', 'fallback')).toBe('fallback');
+  });
+
+  it('uses custom untitled label when draft name and plugin are empty', () => {
+    const input = jobInputFromDraft(
+      {
+        id: null,
+        pluginId: 'p1',
+        name: '   ',
+        cronExpression: '0 9 * * *',
+        timezone: 'Asia/Shanghai',
+        timeoutSeconds: 60,
+        proxyId: '',
+        enabled: true,
+        values: {},
+        savedSecrets: {},
+        clearSecrets: [],
+        statusSummary: {},
+      },
+      undefined,
+      'Untitled',
+    );
+    expect(input.name).toBe('Untitled');
   });
 });
 

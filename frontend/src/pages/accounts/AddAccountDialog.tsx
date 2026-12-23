@@ -1,6 +1,7 @@
 import { NATIVE_CHANNEL_LIST, NATIVE_CHANNEL_TEMPLATE } from '../../lib/channelTemplateEntry';
 import { useTranslation } from 'react-i18next';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
@@ -166,8 +167,8 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
   ) : t('添加账号');
 
   const nativeEntries = <aside className="pa-picker-native" aria-label={t('原生 API 渠道')}>
-    <a href={NATIVE_CHANNEL_TEMPLATE}>{t('API 模板：新建供应商')}</a>
-    <a href={NATIVE_CHANNEL_LIST}>{t('已建 API：管理供应商')}</a>
+    <Link to={NATIVE_CHANNEL_TEMPLATE}>{t('API 模板：新建供应商')}</Link>
+    <Link to={NATIVE_CHANNEL_LIST}>{t('已建 API：管理供应商')}</Link>
     <small>{t('这两个入口使用供应渠道，不创建插件账号。')}</small>
   </aside>;
 
@@ -238,7 +239,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
             ? (
               <p role="status">
                 {t('暂无已安装的提供商插件。')}{' '}
-                <a href="/plugins">{t('前往插件页安装')}</a>
+                <Link to="/plugins">{t('前往插件页安装')}</Link>
               </p>
             )
             : visibleProviders.length === 0
@@ -278,7 +279,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
           {providers.some(item => item.sourceLocks.length === 0) && (
             <p className="form-hint" role="status">
               {t('灰色提供商尚未完成安装包核验，请先在安装管理页完成校验后再添加账号。')}{' '}
-              <a href="/plugin-installations">{t('前往安装管理')}</a>
+              <Link to="/plugin-installations">{t('前往安装管理')}</Link>
             </p>
           )}
           </section>
@@ -324,7 +325,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
           {lock && eligible.length === 0 && (
             <p role="status">
               {t('该插件没有未关联且与选定原包完全匹配的预登记，可先创建账号再关联。')}{' '}
-              <a href="/model-manage?tab=review">{t('前往模型审核')}</a>
+              <Link to="/model-manage?tab=review">{t('前往模型审核')}</Link>
             </p>
           )}
 

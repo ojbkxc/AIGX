@@ -80,7 +80,7 @@ export default function DurableUsageJob({accounts, disabled, onBusy}:{
     {expanded && <section aria-label={t('后台余额任务')}>
       <p>{t('每次最多选择同一租户的 32 个已授权账号。关闭页面不会停止服务端任务。')}</p>
       <Button size="xs" variant="outline" disabled={!valid||disabled||pending||live} onClick={()=>open(false)}>{t('启动后台余额查询')} ({eligible.length})</Button>
-      <label>{t('任务编号')} <input value={entered} disabled={pending||live} onChange={e=>setEntered(e.target.value)} autoComplete="off" /></label>
+      <label className="pa-field">{t('任务编号')} <input className="form-input pa-input pa-job-input" value={entered} disabled={pending||live} onChange={e=>setEntered(e.target.value)} autoComplete="off" /></label>
       {!live && <Button size="xs" variant="ghost" disabled={disabled||pending||!valid||!UUID.test(entered.trim())} onClick={()=>open(true)}>{t('按编号读取任务')}</Button>}
       {handle && <p>{t('任务编号')}：<code>{handle.id}</code></p>}
       {handle && !viewed && <p role="status">{t('账号选择已变。请重新选择原账号后查看任务。')}</p>}

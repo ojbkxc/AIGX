@@ -27,6 +27,7 @@ import { useToast } from './Toast';
 import ConfirmDialog, { type ConfirmState } from './ConfirmDialog';
 import { Badge, EmptyState, Loading } from './ui';
 import type { RouteStickyList } from '../types/routing-replay';
+import './RouteSticky.css';
 
 /** 秒/毫秒自适应（<1e11 视为秒，对齐账号页口径） */
 /** 后端 id 的内部编码分隔符（src/api/admin/routing.rs ROUTE_STICKY_ID_SEP） */
@@ -122,6 +123,9 @@ export default function RouteSticky(): JSX.Element {
   const visible = modelScope ? entries.filter((e) => splitStickyId(e.id).model === modelScope) : entries;
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const debounceRef = useRef<number | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
   /**
    * 活跃绑定数（对齐 A2A 的「{n} 条活跃绑定」）：`expires_at` 在未来的才计入，
@@ -137,10 +141,15 @@ export default function RouteSticky(): JSX.Element {
   }).length;
 
   const load = useCallback(async (q: string): Promise<void> => {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setErrMsg('');
     try {
       const res = await api.getRouteSticky(q);
+      if (!mountedRef.current || ac.signal.aborted || seq !== loadSeqRef.current) return;
       // 根因修复（CI e2e Object.entries(null) 崩溃）：旧桩把 /api/routing/sticky
       // 兜底成 {data: []}——data 是**数组**，data.entries 即 Array.prototype.entries
       // （native 方法，name='entries'），`?? []` 只拦 null/undefined 不拦函数 →
@@ -155,6 +164,7 @@ export default function RouteSticky(): JSX.Element {
       setTruncated(res?.data?.truncated === true);
       setDegraded(false);
     } catch (err) {
+      if (!mountedRef.current || ac.signal.aborted || seq !== loadSeqRef.current) return;
       const e = err as Error & { status?: number };
       if (e.status === 404) {
         setDegraded(true);
@@ -165,12 +175,24 @@ export default function RouteSticky(): JSX.Element {
         setErrMsg(e.message || String(err));
       }
     } finally {
-      setLoading(false);
+      if (mountedRef.current && !ac.signal.aborted && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     void load('');
+    return () => {
+      mountedRef.current = false;
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
   }, [load]);
 
   // 搜索去抖 300ms：输入停顿才发请求（大列表友好，不逐键打后端）
@@ -184,6 +206,19 @@ export default function RouteSticky(): JSX.Element {
       void load(q);
     }, 300);
   };
+
+  const resetFilters = (): void => {
+    if (debounceRef.current !== null) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    setKeyword('');
+    setModelScope('');
+    setApplied('');
+    void load('');
+  };
+
+  const hasFilters = Boolean(modelScope || applied || keyword.trim());
 
   // 逐条清除：id 是后端内部编码（session\u{1f}model），**原样回传**
   const clearOne = ({ id: entryId, generation, version }: RouteStickyList['entries'][number]): void => {
@@ -251,19 +286,18 @@ export default function RouteSticky(): JSX.Element {
       <div className="card-body">
         {/* 状态摘要（对齐 A2A RoutingStickyDialog：粘性档位徽标 + 活跃绑定条数）。
             AIGX 的条目按 expires_at 判活跃；count 只用于展示，不参与清除判据。 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+        <div className="rs-summary">
           <Badge tone="info">{t('粘性：{{mode}}', { mode: stickyMode || t('未记录') })}</Badge>
-          <span className="form-hint" style={{ margin: 0 }}>
+          <span className="form-hint">
             {t('{{n}} 条活跃绑定', { n: activeCount })}
           </span>
         </div>
         <div className="form-group">
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <div style={{ position: 'relative', flex: 1, maxWidth: 360 }}>
-              <Search size={14} style={{ position: 'absolute', left: 10, top: 9, opacity: 0.5 }} />
+          <div className="rs-toolbar">
+            <div className="rs-search">
+              <Search size={14} className="rs-search-icon" aria-hidden="true" />
               <input
                 className="form-input"
-                style={{ paddingLeft: 30 }}
                 placeholder={t('搜索模型、账号或会话来源')}
                 value={keyword}
                 onChange={(e) => onKeyword(e.target.value)}
@@ -274,8 +308,7 @@ export default function RouteSticky(): JSX.Element {
                 真的出现过的模型 —— 空清单时整块不渲染，不留一个没得选的空下拉。 */}
             {modelsInScope.length > 0 ? (
               <select
-                className="form-input"
-                style={{ maxWidth: 220 }}
+                className="form-input rs-model-select"
                 value={modelScope}
                 aria-label={t('粘滞模型')}
                 onChange={(e) => setModelScope(e.target.value)}
@@ -287,14 +320,17 @@ export default function RouteSticky(): JSX.Element {
               </select>
             ) : null}
             <button
+              type="button"
               className="btn btn-secondary"
               onClick={() => void load(applied)}
               disabled={loading}
+              aria-label={t('刷新')}
               title={t('刷新')}
             >
-              <RefreshCw size={14} />
+              <RefreshCw size={14} aria-hidden="true" />
             </button>
             <button
+              type="button"
               className="btn btn-secondary"
               onClick={clearAll}
               disabled={loading || degraded || (modelScope ? (visible.length === 0) : (entries.length === 0))}
@@ -321,6 +357,13 @@ export default function RouteSticky(): JSX.Element {
                   ? t('没有匹配的粘滞会话')
                   : t('当前没有粘滞会话')
             }
+            action={
+              hasFilters ? (
+                <button type="button" className="btn btn-secondary btn-sm rs-empty-action" onClick={resetFilters}>
+                  {t('重置筛选')}
+                </button>
+              ) : undefined
+            }
           />
         ) : (
           <div className="rs-list">
@@ -346,7 +389,7 @@ export default function RouteSticky(): JSX.Element {
                     {session.length > 24 ? `${session.slice(0, 24)}…` : session}
                   </code>
                   {model ? (
-                    <span className="rs-model" style={{ opacity: 0.8 }}>
+                    <span className="rs-model">
                       {model}
                     </span>
                   ) : null}
@@ -399,7 +442,7 @@ export default function RouteSticky(): JSX.Element {
         )}
 
         {!loading && !degraded && !errMsg && visible.length > 0 && (
-          <div className="rs-total" style={{ opacity: 0.7, fontSize: 12, marginTop: 10 }}>
+          <div className="rs-total">
             {/* 后端按 500 条截断（无分页）：超出必须显式告知，否则管理员
                 会把「列出的一页」误当成全部。有模型作用域时同时给出筛选口径，
                 否则「总数」与「行数」对不上会被读成丢数据。 */}

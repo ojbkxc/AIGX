@@ -214,4 +214,21 @@ describe('CollectorsPane', () => {
     expect(await screen.findByText('Beta Collector')).toBeTruthy();
     expect(screen.queryByText('Alpha Collector')).toBeNull();
   });
+
+  it('shows filtered-empty state with reset button when filters hide all collectors', async () => {
+    mocks.listPluginSources.mockResolvedValue([
+      source('official', [
+        { id: 'collector-a', name: 'Alpha Collector', category: 'local_collector', versions: ['0.1.0'] },
+      ]),
+    ]);
+    mocks.listPluginInstalls.mockResolvedValue([]);
+    mocks.listLocalCollectors.mockResolvedValue({ storage_available: true, collectors: [] });
+    renderPane();
+
+    await screen.findByText('Alpha Collector');
+    fireEvent.click(screen.getByRole('button', { name: '已安装' }));
+    expect(screen.getByText('当前筛选下没有本地采集器目录条目。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重置筛选' }));
+    expect(screen.getByText('Alpha Collector')).toBeTruthy();
+  });
 });

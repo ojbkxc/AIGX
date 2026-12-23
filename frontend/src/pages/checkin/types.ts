@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { BatchMonitor } from '../../api/checkinBatch';
 import { fetchCheckinIndex } from '../../components/PluginAccountCheckin';
+import { deriveCheckinAccountStatus } from '../../lib/checkinAccountStatus';
 
 export type CheckinIndex = Awaited<ReturnType<typeof fetchCheckinIndex>>;
 export type CheckinAccount = CheckinIndex['accounts'][number];
@@ -23,7 +24,7 @@ export function groupAccounts(accounts: readonly CheckinAccount[]): ProviderGrou
       id,
       label: id,
       accounts: rows,
-      doneCount: rows.filter(row => row.latest?.status === 'confirmed' || row.latest?.verification?.outcome === 'checked_in').length,
+      doneCount: rows.filter(row => deriveCheckinAccountStatus(row) === 'done').length,
       totalCount: rows.length,
     }))
     .sort((a, b) => a.label.localeCompare(b.label))
@@ -35,6 +36,7 @@ export function useCheckinIndex() {
   const [index, setIndex] = useState<CheckinIndex | null>(null);
   const [failed, setFailed] = useState(false);
   const [generation, setGeneration] = useState(0);
+  const [refreshSeq, setRefreshSeq] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     setFailed(false);
@@ -42,8 +44,14 @@ export function useCheckinIndex() {
       if (!controller.signal.aborted) setIndex(value);
     }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [generation]);
-  return { index, failed, reload: () => setGeneration(n => n + 1), generation };
+  }, [generation, refreshSeq]);
+  return {
+    index,
+    failed,
+    reload: () => setGeneration(n => n + 1),
+    reloadIndexOnly: () => setRefreshSeq(n => n + 1),
+    generation,
+  };
 }
 
 export type { BatchMonitor };

@@ -35,15 +35,21 @@ export function AccountMobileFilters({ search, children, active, reset }: {
   </div>;
 }
 
-export function AccountMobileList({ groups, collapsed, pending, unsupported, totalFor, toggle, renderAccount }: {
-  groups: ProviderAccountRow<Account>[]; collapsed: ReadonlySet<string>; pending: boolean;
+export function AccountMobileList({
+  groups, collapsed, pending, unsupported, totalFor, toggle, renderAccount,
+  shownCount = 0, totalCount = 0, onLoadMore,
+}: {
+  groups: Array<ProviderAccountRow<Account> & { pageMembers?: Account[] }>;
+  collapsed: ReadonlySet<string>; pending: boolean;
   unsupported: ReadonlySet<string>; totalFor(provider: string): number;
   toggle(provider: string): void; renderAccount(account: Account): ReactNode;
+  shownCount?: number; totalCount?: number; onLoadMore?: () => void;
 }) {
   const { t } = useTranslation();
   return <div className="pa-mobile-groups">{groups.map(group => {
     const closed = collapsed.has(group.provider);
     const total = totalFor(group.provider);
+    const members = group.pageMembers ?? group.accounts;
     return <section key={group.provider} aria-label={group.provider}>
       <button className="pa-band-toggle pa-mobile-band" type="button" disabled={pending}
         aria-label={`${closed ? t('展开') : t('折叠')} ${group.provider}`}
@@ -52,9 +58,17 @@ export function AccountMobileList({ groups, collapsed, pending, unsupported, tot
         <ProviderIcon provider={group.provider} label={group.provider} className="pa-band-logo" />
         <strong>{group.provider}</strong><span className="pa-band-count">{group.accounts.length}{total > group.accounts.length && ` / ${total}`}</span>
       </button>
-      {!closed && <>{group.accounts.map(renderAccount)}
-        {group.accounts.some(account => unsupported.has(account.id)) && <p role="status">{t('部分账号的登录方式当前页面不支持，其他账号不受影响。')}</p>}
+      {!closed && <>{members.map(renderAccount)}
+        {members.some(account => unsupported.has(account.id)) && <p role="status">{t('部分账号的登录方式当前页面不支持，其他账号不受影响。')}</p>}
       </>}
     </section>;
-  })}</div>;
+  })}
+  {onLoadMore && shownCount < totalCount && (
+    <div className="pa-mobile-more">
+      <Button size="sm" variant="outline" disabled={pending} onClick={onLoadMore}>
+        {t('加载更多')} ({shownCount} / {totalCount})
+      </Button>
+    </div>
+  )}
+  </div>;
 }

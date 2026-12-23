@@ -88,6 +88,7 @@ export default function MaintenanceSummary({
               aria-current={isActive ? 'true' : undefined}
               onClick={() => onSelectTask(row.task.id)}
               onKeyDown={(event) => {
+                if (event.target !== event.currentTarget) return;
                 if (event.key === 'Enter' || event.key === ' ') {
                   event.preventDefault();
                   onSelectTask(row.task.id);

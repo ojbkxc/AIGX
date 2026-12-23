@@ -150,7 +150,6 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
   const addToast = useToast();
   const [showJson, setShowJson] = useState(false);
   const [modelFilter, setModelFilter] = useState('');
-  void setModelFilter;
   const [priorityOpen, setPriorityOpen] = useState(false);
   const [prefixBusy, setPrefixBusy] = useState(false);
 
@@ -562,9 +561,9 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
 
       {priorityOpen && currentProfile ? (
         <RoutingPriorityDialog
-          title={inheritSource === '内置默认' ? t('全局默认') : inheritSource}
+          title={layerSel === 'global' ? t('全局默认') : inheritSource}
           value={currentProfile.priority}
-          globalValue={inheritSource === '内置默认' ? undefined : inheritedProfile.priority ?? undefined}
+          globalValue={layerSel === 'global' ? undefined : inheritedProfile.priority ?? undefined}
           sticky={currentProfile.sticky ?? inheritedProfile.sticky}
           onChange={(next) => patch({ priority: next ?? null })}
           onClose={() => setPriorityOpen(false)}
