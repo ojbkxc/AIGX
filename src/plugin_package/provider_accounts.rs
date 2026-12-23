@@ -2397,6 +2397,8 @@ impl<'a> ProviderAccounts<'a> {
                 account.updated_at_ms = now_ms;
                 // 本次写入新输入的分组名同样要立刻登记（上一次 ensure_groups
                 // 补的是旧数据里已有账号上的名字，这里补的是这次新落下的名字）。
+                // 注意必须在写 account.group 之后再调，否则这次的新组名没进表。
+                book.ensure_groups()?;
                 let (audit_key, event) = audit_event(account, &input.actor, "labeled", json!({}));
                 Ok((book, vec![(audit_key, event)]))
             })?;
