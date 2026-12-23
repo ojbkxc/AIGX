@@ -9608,5 +9608,14 @@
   "暂不支持（AIGX 没有 /api/accounts/export）": "Not supported yet (AIGX has no /api/accounts/export)",
   "凭据导出": "Credential export",
   "不提供：凭据只保存在服务端，页面不读取明文": "Not offered: credentials live only on the server and the page never reads them in plain text",
-  "导出文件只含账号的展示与状态字段，不含任何 token、cookie 或密钥。": "The export contains only display and status fields for accounts, with no token, cookie or key."
+  "导出文件只含账号的展示与状态字段，不含任何 token、cookie 或密钥。": "The export contains only display and status fields for accounts, with no token, cookie or key.",
+  "该插件声明的登录字段": "Login fields declared by this plugin",
+  "字段由插件声明：这里只列出创建账号后要填的内容，实际输入在「开始登录」时进行，凭据只提交给服务端。": "The plugin declares these fields. This list only shows what you will fill in after the account is created; the actual input happens when you start signing in, and credentials go straight to the server.",
+  "暂时读不到该插件的登录声明；创建后仍可在账号行里发起登录。": "The plugin's login declaration cannot be read right now; you can still start signing in from the account row after creating it.",
+  "该插件没有声明登录方式；创建后可按插件文档手动导入凭据。": "This plugin declares no login method; after creating the account, import credentials manually as its documentation describes.",
+  "此方式不需要填写字段（在浏览器里完成授权）。": "This method needs no fields: authorization happens in the browser.",
+  "下拉选项": "Options",
+  "仅在「{{field}}」取指定值时出现": "Appears only when \"{{field}}\" has a particular value",
+  "这个向导不支持的字段": "Fields this wizard does not support",
+  "这些字段 AIGX 的账号数据模型里没有对应位置：备注名与分组请在创建后到「账号设置」里填，其余请在该插件自身的配置里设置。": "AIGX's account model has no place for these fields: set the label and group in Account settings after creating the account, and configure the rest inside the plugin itself."
 }

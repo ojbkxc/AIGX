@@ -25,6 +25,8 @@ import { downloadAccountMetadata } from './accountMetadataExport';
 import SelectedUsageQuery from './SelectedUsageQuery';
 import AccountSettingsDialog from './AccountSettingsDialog';
 import AddAccountDialog from './AddAccountDialog';
+import type { DeclaredMethod } from './addAccountDeclaredFields';
+import { declaredMethodList } from './addAccountDeclaredFields';
 import LoginPanel, { type LoginPanelState } from './LoginPanel';
 import { matchedUsage, usageReason, usageSummary } from './safeUsageReadings';
 import './accounts.css';
@@ -83,6 +85,7 @@ export default function PluginAccountsPage() {
   const [lastBatch, setLastBatch] = useState<BatchOutcomeSummary | null>(null);
   const [notice, setNotice] = useState('');
   const [addOpen, setAddOpen] = useState(false);
+  const [declaredLogin, setDeclaredLogin] = useState<{ provider: string; methods: DeclaredMethod[] } | null>(null);
   const [addLoginId, setAddLoginId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [login, setLogin] = useState<LoginPanelState>({ kind: 'idle' });
@@ -381,9 +384,12 @@ export default function PluginAccountsPage() {
         if (signal.aborted) return;
         if (methods.length > 0 && methods.length <= 16 && methods.every(isLoginMethod) &&
             new Set(methods.map(method => isLoginMethod(method) ? method.method_index : -1)).size === methods.length) {
+          const declared = methods.filter(isLoginMethod);
+          // 记住这家插件声明的字段：下一次「添加账号」第二步据此预览要填什么（只读）。
+          setDeclaredLogin({ provider: account.provider, methods: declaredMethodList(declared) });
           setLogin({
             kind: 'picking', accountId: account.id, revision: account.revision,
-            generation: account.generation, methods: methods.filter(isLoginMethod),
+            generation: account.generation, methods: declared,
           });
           return;
         }
@@ -758,6 +764,7 @@ export default function PluginAccountsPage() {
           setAddLoginId(account.id);
           openLogin(account);
         }}
+        declaredLogin={declaredLogin}
         authorization={addLoginId === null ? undefined : (() => {
           const account = accounts.find(item => item.id === addLoginId);
           return {

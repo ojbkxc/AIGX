@@ -9,6 +9,8 @@ import Select from '../../components/ui/Select';
 import Skeleton from '../../components/ui/Skeleton';
 import { sameEvidence } from '../../api/pluginPreview';
 import { createProviderAccount, listCreateProviders } from './api';
+import type { DeclaredMethod } from './addAccountDeclaredFields';
+import DeclaredLoginFields from './AddAccountDeclaredFieldsPane';
 import { sourceLabel } from './mappers';
 import ProviderIcon from './ProviderIcon';
 import type { Account, PreEnrollment, ProviderOption } from './types';
@@ -25,13 +27,15 @@ type Segment = 'all' | 'agent' | 'web';
  * 预登记创建一条「待登录」账号，随后在本向导内读取该账号的真实登录方式，由用户选择后才开始授权。
  * 账号与供应渠道无关：这里不再出现渠道选择或渠道文案。
  */
-export default function AddAccountDialog({ open, accounts, onClose, onCreated, onContinueLogin, authorization }: {
+export default function AddAccountDialog({ open, accounts, onClose, onCreated, onContinueLogin, authorization, declaredLogin }: {
   open: boolean;
   accounts: Account[];
   onClose: () => void;
   onCreated: (notice: string) => void;
   onContinueLogin?: (account: Account) => void;
   authorization?: { accountId: string; panel: React.ReactNode; busy: boolean; notice: string };
+  /** 上一次登录时读到的该提供商登录声明（按 provider 匹配），用于第二步只读预览。 */
+  declaredLogin?: { provider: string; methods: DeclaredMethod[] } | null;
 }) {
   const { t } = useTranslation();
   const titleId = useId();
@@ -49,6 +53,11 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
   const createRequest = useRef<AbortController | null>(null);
   const submitted = useRef(false);
   const [error, setError] = useState('');
+  /**
+   * 第二步的「登录声明」预览：创建前读不到（没有账号 ID），所以由页面把上次登录时
+   * 读到的该提供商声明传进来；没有就是 loading，不假装知道字段。
+   */
+  const [declared, setDeclared] = useState<{ provider: string; methods: DeclaredMethod[] } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -99,6 +108,15 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
   }, [providers, segment, providerQuery]);
 
   const picked = providerId !== null ? providers.find(item => item.provider === providerId) : undefined;
+  useEffect(() => {
+    if (!open) return;
+    setDeclared(declaredLogin ?? null);
+  }, [open, declaredLogin]);
+  /** 第二步预览用的登录声明：来源必须与当前选中的 provider 完全一致，否则视为「不知道」。 */
+  const declaredState: { kind: 'loading' | 'unknown' } | { kind: 'ready'; methods: DeclaredMethod[] } =
+    picked && declared && declared.provider === picked.provider
+      ? { kind: 'ready', methods: declared.methods }
+      : declared === null ? { kind: 'loading' } : { kind: 'unknown' };
   const locks = picked?.sourceLocks ?? [];
   const lock = lockIndex !== '' ? locks[Number(lockIndex)] : undefined;
   const used = useMemo(() => new Set(accounts.map(account => account.pre_enroll_account_id)), [accounts]);
@@ -340,6 +358,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
               onChange={event => setTenant(event.target.value)}
             />
           </label>
+          <DeclaredLoginFields state={declaredState} />
         </div>
       )}
       {error && <p role="alert">{error}</p>}
