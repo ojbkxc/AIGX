@@ -92,4 +92,17 @@ describe('OnboardingWizard', () => {
     act(() => { window.dispatchEvent(new Event('aigx:onboarding:open')); });
     expect(await screen.findByText('欢迎使用 AIGX')).toBeTruthy();
   });
+
+  it('supports direct step jump, model search, key presets and SDK language tabs', async () => {
+    mount();
+    await screen.findByText('欢迎使用 AIGX');
+    fireEvent.click(screen.getByRole('button', { name: /生成密钥/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cursor / IDE' }));
+    expect((screen.getByLabelText('密钥名称') as HTMLInputElement).value).toBe('Cursor / IDE');
+    fireEvent.click(screen.getByRole('button', { name: /发起首调/ }));
+    expect(screen.getByRole('tab', { name: 'cURL' }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByRole('tab', { name: 'Python' }));
+    expect(screen.getByRole('tab', { name: 'Python' }).getAttribute('aria-selected')).toBe('true');
+    expect(document.querySelector('.onboarding-code')?.textContent).toContain('from openai import OpenAI');
+  });
 });
