@@ -61,7 +61,9 @@ function revision(value: unknown) {
 export function readReview(data: Record<string, unknown>, selection: Selection[]): Review[] {
   return rows(data,'manual_preview',selection).map(({row,account_id,outcome}) => {
     if (outcome !== 'eligible') {
-      if (row.fence !== null) throw invalid();
+      // Backend only attaches a fence to eligible rows; older builds may omit
+      // the key entirely, which is the same "no fence" as an explicit null.
+      if (row.fence !== undefined && row.fence !== null) throw invalid();
       return {account_id,outcome};
     }
     const f = obj(row.fence);

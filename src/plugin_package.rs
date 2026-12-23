@@ -23,6 +23,8 @@ pub(crate) mod checkin_batch;
 pub(crate) mod checkin_platform;
 pub(crate) mod checkin_runtime;
 #[cfg(feature = "sqlite-kv")]
+pub(crate) mod checkin_settings;
+#[cfg(feature = "sqlite-kv")]
 pub(crate) mod codearts_preview;
 pub(crate) mod installed_script_check;
 mod local_collector;

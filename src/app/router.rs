@@ -848,11 +848,21 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         )
         .route(
             "/api/plugins/checkins/schedules/:id",
-            put(api::admin::plugin_catalog::checkin::platform_schedule_update),
+            put(api::admin::plugin_catalog::checkin::platform_schedule_update)
+                .delete(api::admin::plugin_catalog::checkin::platform_schedule_delete),
         )
         .route(
             "/api/plugins/checkins/schedules/:id/results",
             get(api::admin::plugin_catalog::checkin::platform_schedule_results),
+        )
+        .route(
+            "/api/plugins/checkins/settings",
+            get(api::admin::plugin_catalog::checkin::settings)
+                .put(api::admin::plugin_catalog::checkin::settings_update),
+        )
+        .route(
+            "/api/plugins/checkins/records/clear",
+            post(api::admin::plugin_catalog::checkin::records_clear),
         )
         .route(
             "/api/plugins/checkins/batch/preview",
@@ -902,6 +912,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/checkins/accounts/:id/capability",
             put(api::admin::plugin_catalog::checkin::capability),
+        )
+        .route(
+            "/api/plugins/checkins/accounts/:id/participation",
+            put(api::admin::plugin_catalog::checkin::participation),
         )
         .route(
             "/api/plugins/checkins/accounts/:id/verify",

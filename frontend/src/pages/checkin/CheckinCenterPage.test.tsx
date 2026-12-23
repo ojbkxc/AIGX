@@ -212,3 +212,100 @@ describe('checkin center page (A2A 1:1, AIGX real data)', () => {
     );
   });
 });
+
+describe('A2A v3.7.4 parity: master switch, participation, clear records', () => {
+  const settingsIndex = (accounts: unknown[], auto_enabled: boolean) => ({
+    ...indexData(accounts), settings: { auto_enabled, updated_utc_ms: 1 },
+  });
+
+  const routed = (handler: (path: string, init?: RequestInit) => ReturnType<typeof reply> | undefined) => {
+    const calls: Array<[string, RequestInit | undefined]> = [];
+    vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
+      calls.push([path, init]);
+      const done = handler(path, init);
+      if (done) return done;
+      if (path === '/api/plugins/checkins/schedules') return reply({ mode: 'admin_upstream_checkin_platform_schedules', customer_checkin_separate: true, schedules: [] });
+      if (path === '/api/plugins/checkins/history') return reply({ events: [], next_cursor: null, retained_per_account: 50 });
+      throw new Error('unexpected ' + path);
+    }));
+    return calls;
+  };
+
+  it('shows 自动执行已暂停 at the page level and in Stats when the master switch is off (presence)', async () => {
+    routed(path => path === '/api/plugins/checkins'
+      ? reply(settingsIndex([account(idA, 'alpha')], false)) : undefined);
+    mount();
+    expect(await screen.findByText('自动执行已暂停')).toBeTruthy();
+    const scheduledCell = screen.getByRole('button', { name: /定时签到/ });
+    expect(scheduledCell.textContent).toContain('总开关已关闭');
+  });
+
+  it('toggles the master switch via PUT settings and refreshes the index', async () => {
+    let enabled = true;
+    const calls = routed((path, init) => {
+      if (path === '/api/plugins/checkins/settings' && init?.method === 'PUT') {
+        enabled = JSON.parse(String(init.body)).auto_enabled;
+        return reply({ mode: 'admin_upstream_checkin_settings', settings: { auto_enabled: enabled, updated_utc_ms: 2 } });
+      }
+      if (path === '/api/plugins/checkins') return reply(settingsIndex([account(idA, 'alpha')], enabled));
+      return undefined;
+    });
+    mount('/channels/checkins?tab=schedule');
+    const toggle = await screen.findByRole('switch', { name: '自动执行总开关' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(toggle);
+    await vi.waitFor(() => {
+      const put = calls.find(([path, init]) => path === '/api/plugins/checkins/settings' && init?.method === 'PUT');
+      expect(put).toBeTruthy();
+      expect(JSON.parse(String(put![1]!.body))).toEqual({ auto_enabled: false });
+    });
+    await vi.waitFor(() => expect(screen.getByRole('switch', { name: '自动执行总开关' }).getAttribute('aria-checked')).toBe('false'));
+    expect(screen.getByText(/自动执行总开关已关闭/)).toBeTruthy();
+  });
+
+  it('toggles per-account participation via PUT participation with the account revision fence', async () => {
+    const calls = routed((path, init) => {
+      if (path === '/api/plugins/checkins/accounts/' + idA + '/participation' && init?.method === 'PUT') {
+        return reply({ account: { ...account(idA, 'alpha'), checkin_enabled: false } });
+      }
+      if (path === '/api/plugins/checkins') return reply(settingsIndex([account(idA, 'alpha')], true));
+      return undefined;
+    });
+    mount();
+    const toggle = await screen.findByRole('switch', { name: /参与签到开关/ });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(toggle);
+    await vi.waitFor(() => {
+      const put = calls.find(([path]) => path === '/api/plugins/checkins/accounts/' + idA + '/participation');
+      expect(put).toBeTruthy();
+      expect(JSON.parse(String(put![1]!.body))).toEqual({ expected_account_revision: 1, enabled: false });
+    });
+  });
+
+  it('clears all records after confirmation and surfaces the cleared count', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const calls = routed((path) => {
+      if (path === '/api/plugins/checkins/records/clear') {
+        return reply({ mode: 'admin_upstream_checkin_records_clear', customer_checkin_separate: true, cleared_accounts: 2 });
+      }
+      if (path === '/api/plugins/checkins') return reply(settingsIndex([account(idA, 'alpha')], true));
+      return undefined;
+    });
+    mount('/channels/checkins?tab=records');
+    fireEvent.click(await screen.findByRole('button', { name: '清空全部' }));
+    expect(await screen.findByText('已清空 2 个账号的签到记录。')).toBeTruthy();
+    expect(calls.some(([path]) => path === '/api/plugins/checkins/records/clear')).toBe(true);
+    confirmSpy.mockRestore();
+  });
+
+  it('does not clear records when the admin cancels the confirmation', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const calls = routed(path => path === '/api/plugins/checkins'
+      ? reply(settingsIndex([account(idA, 'alpha')], true)) : undefined);
+    mount('/channels/checkins?tab=records');
+    fireEvent.click(await screen.findByRole('button', { name: '清空全部' }));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(calls.some(([path]) => path === '/api/plugins/checkins/records/clear')).toBe(false);
+    confirmSpy.mockRestore();
+  });
+});
