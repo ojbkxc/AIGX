@@ -971,7 +971,7 @@ pub async fn handle_get_routing_group(
 ///   没有组指纹，按 AIGX 旧口径不加 CAS（文档化的有意偏差）。
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
-enum RoutingGroupPutBody {
+pub enum RoutingGroupPutBody {
     Save {
         #[serde(default)]
         id: Option<String>,

@@ -422,6 +422,10 @@ pub fn decide_with_declared_body(
         RuleSource::Plugin => false,
         RuleSource::Global => settings.overrides.iter().any(|item| item.id == rule.id),
     };
+    let interval_ms = rule
+        .interval_seconds
+        .unwrap_or(settings.interval_seconds)
+        .saturating_mul(1000);
     ErrorDecision {
         rule,
         rule_source,
@@ -430,10 +434,7 @@ pub fn decide_with_declared_body(
         scope,
         hard_stop: stopped,
         exception,
-        interval_ms: rule
-            .interval_seconds
-            .unwrap_or(settings.interval_seconds)
-            .saturating_mul(1000),
+        interval_ms,
         floor_ms: if matches!(kind, ErrorKind::RateLimit | ErrorKind::Quota) {
             settings.cooldown_floor_seconds.saturating_mul(1000)
         } else {

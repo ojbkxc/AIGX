@@ -771,7 +771,7 @@ pub async fn handle_get_routing_flow(
         provider: provider.map(str::to_string),
         account: account.map(str::to_string),
         search,
-        session_search,
+        session_search: session_search.map(str::to_string),
     };
     let now = now_secs();
     let data = match scope {

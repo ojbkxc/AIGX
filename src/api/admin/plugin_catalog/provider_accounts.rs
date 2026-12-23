@@ -1893,15 +1893,13 @@ pub(crate) async fn usage_snapshot(State(state): State<AppState>, headers: Heade
     #[cfg(feature = "sqlite-kv")]
     {
         let store = state.alert_store.clone();
-        let list = {
-            let store = store.clone();
-            tokio::task::spawn_blocking(move || {
-                ProviderAccounts::new(&store, crate::crypto::secret::data_dir)?.list(now_ms())
-            })
-            .await
-            .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?
-            .map_err(|error| registry_error(&error))?
-        };
+        let data_dir = crate::crypto::secret::data_dir();
+        let list = tokio::task::spawn_blocking(move || {
+            ProviderAccounts::new(&store, data_dir)?.list(now_ms())
+        })
+        .await
+        .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?
+        .map_err(|error| registry_error(&error))?;
         let mut results = Vec::with_capacity(list.len());
         for account in &list {
             let receipt = store

@@ -320,7 +320,7 @@ async fn config_set_routing_profiles(s: &AppState, h: &HeaderMap, value: &Value)
             State(s.clone()),
             h.clone(),
             Path(gid),
-            Json(group),
+            Json(admin::routing::RoutingGroupPutBody::Legacy(group)),
         )
         .await);
     }

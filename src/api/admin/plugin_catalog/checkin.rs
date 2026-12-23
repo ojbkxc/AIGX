@@ -399,7 +399,7 @@ pub(crate) async fn platform_schedule_delete(
     let _actor = authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        enabled::platform_schedule_delete(&state, id, query.expected_revision)
+        enabled::platform_schedule_delete(&state, &id, query.expected_revision)
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
@@ -1536,53 +1536,51 @@ mod enabled {
         plugin_id: &str,
         expected_revision: u64,
     ) -> Reply {
-        anyhow::ensure!(expected_revision >= 1, Refusal::Input);
-        let store = state.alert_store.as_ref();
-        let schedule = checkin_platform::get(store, plugin_id)
-            .map_err(|error| map_error(&error))?
-            .ok_or_else(|| map_error(&anyhow::Error::new(Refusal::NotFound)))?;
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        let accounts = Registry::new(store)
-            .map_err(|error| map_error(&error))?
-            .list()
-            .map_err(|error| map_error(&error))?;
-        let mut disabled = Vec::new();
-        for account in accounts {
-            let authority = account_authority(state, &account, now_ms);
-            if authority.plugin_id != schedule.plugin_id {
-                continue;
+        (|| -> anyhow::Result<Reply> {
+            anyhow::ensure!(expected_revision >= 1, Refusal::Input);
+            let store = state.alert_store.as_ref();
+            let schedule = checkin_platform::get(store, plugin_id)?
+                .ok_or_else(|| anyhow::Error::new(Refusal::NotFound))?;
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let accounts = Registry::new(store)?.list()?;
+            let mut disabled = Vec::new();
+            for account in accounts {
+                let authority = account_authority(state, &account, now_ms);
+                if authority.plugin_id != schedule.plugin_id {
+                    continue;
+                }
+                let Ok(view) = checkin::account_view(store, &authority) else {
+                    continue;
+                };
+                if !view.plan.auto_enabled {
+                    continue;
+                }
+                if checkin::set_schedule(
+                    store,
+                    &authority,
+                    ScheduleInput {
+                        expected_plan_revision: view.plan.revision,
+                        cron: view.plan.cron.clone(),
+                        timezone: view.plan.timezone.clone(),
+                        auto_enabled: false,
+                    },
+                    None,
+                    now_ms,
+                )
+                .is_ok()
+                {
+                    disabled.push(authority.account_id.clone());
+                }
             }
-            let Ok(view) = checkin::account_view(store, &authority) else {
-                continue;
-            };
-            if !view.plan.auto_enabled {
-                continue;
-            }
-            if checkin::set_schedule(
-                store,
-                &authority,
-                ScheduleInput {
-                    expected_plan_revision: view.plan.revision,
-                    cron: view.plan.cron.clone(),
-                    timezone: view.plan.timezone.clone(),
-                    auto_enabled: false,
-                },
-                None,
-                now_ms,
-            )
-            .is_ok()
-            {
-                disabled.push(authority.account_id.clone());
-            }
-        }
-        checkin_platform::delete(store, plugin_id, expected_revision)
-            .map_err(|error| map_error(&error))?;
-        Ok(no_store(serde_json::json!({
-            "mode": "admin_upstream_checkin_platform_schedule_delete",
-            "customer_checkin_separate": true,
-            "plugin_id": plugin_id,
-            "disabled_account_ids": disabled,
-        })))
+            checkin_platform::delete(store, plugin_id, expected_revision)?;
+            Ok(no_store(serde_json::json!({
+                "mode": "admin_upstream_checkin_platform_schedule_delete",
+                "customer_checkin_separate": true,
+                "plugin_id": plugin_id,
+                "disabled_account_ids": disabled,
+            })))
+        })()
+        .map_err(|error| map_error(&error))
     }
 
     pub(super) fn settings(state: &AppState) -> Reply {
