@@ -498,6 +498,54 @@ export async function refreshPluginSource(
   return { ...data.source, snapshot: data.source.snapshot };
 }
 
+export type PluginSourceRefreshResult = {
+  id: string;
+  ok: boolean;
+  revision?: number;
+  snapshot_revision?: number | null;
+  status?: number;
+  error?: string;
+  code?: string;
+};
+
+export type PluginSourceRefreshSummary = {
+  refreshed: number;
+  failed: number;
+  results: PluginSourceRefreshResult[];
+};
+
+/**
+ * `POST /api/plugins/sources/refresh` — refresh every configured source once.
+ * Per-source results are returned; a failed source is reported, not hidden.
+ */
+export async function refreshAllPluginSources(signal: AbortSignal): Promise<PluginSourceRefreshSummary> {
+  const data = await request(`${SOURCES_PATH}/refresh`, {
+    ...jsonInit('POST', {}), signal,
+  });
+  if (data.mode !== 'plugin_source_catalog_snapshot' || data.install_approved !== false
+      || typeof data.runtime_authorized !== 'boolean'
+      || !nonNegativeInt(data.refreshed) || !nonNegativeInt(data.failed)
+      || !Array.isArray(data.results) || data.results.length > 64) {
+    throw new Error('Invalid plugin source refresh response');
+  }
+  const results: PluginSourceRefreshResult[] = data.results.map(item => {
+    const row = objectOf(item);
+    if (!row || typeof row.id !== 'string' || typeof row.ok !== 'boolean') {
+      throw new Error('Invalid plugin source refresh row');
+    }
+    return {
+      id: row.id,
+      ok: row.ok,
+      revision: typeof row.revision === 'number' ? row.revision : undefined,
+      snapshot_revision: typeof row.snapshot_revision === 'number' ? row.snapshot_revision : null,
+      status: typeof row.status === 'number' ? row.status : undefined,
+      error: typeof row.error === 'string' ? row.error : undefined,
+      code: typeof row.code === 'string' ? row.code : undefined,
+    };
+  });
+  return { refreshed: data.refreshed, failed: data.failed, results };
+}
+
 export async function verifyPluginRelease(
   id: string,
   input: {

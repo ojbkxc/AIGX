@@ -32,6 +32,8 @@ export type ScheduledPaneProps = {
   onRefresh?: () => void;
   onClearQuery?: () => void;
   onCountChange?: (count: number | null) => void;
+  /** 有可更新版本的已安装任务插件数（rail 上 warning 点用）；接口未就绪时为 null。 */
+  onUpdatableCountChange?: (count: number | null) => void;
 };
 
 const EMPTY_PLUGINS: TaskPlugin[] = [];
@@ -43,7 +45,9 @@ const EMPTY_JOBS: TaskJob[] = [];
  * 数据全部来自 `/api/task-plugins` 与 `/api/task-jobs`；创建/编辑/运行在 `/scheduled-tasks` 页。
  * rail 内**不放**默认按下的假操作按钮；两个接口未就绪或 503 如实显示。
  */
-export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onClearQuery, onCountChange }: ScheduledPaneProps): JSX.Element {
+export default function ScheduledPane({
+  query, reloadToken = 0, onRefresh, onClearQuery, onCountChange, onUpdatableCountChange,
+}: ScheduledPaneProps): JSX.Element {
   const { t, i18n } = useTranslation();
   const [reload, setReload] = useState(0);
   const { plugins, jobs, loading } = useScheduledData(reload + reloadToken);
@@ -161,6 +165,12 @@ export default function ScheduledPane({ query, reloadToken = 0, onRefresh, onCle
     if (!onCountChange) return;
     onCountChange(plugins.kind === 'ready' ? plugins.value.length : null);
   }, [onCountChange, plugins]);
+
+  useEffect(() => {
+    if (!onUpdatableCountChange) return;
+    // 任务插件更新候选接口未提供时如实给 null，不冒充 0。
+    onUpdatableCountChange(null);
+  }, [onUpdatableCountChange, plugins]);
 
   const pluginList = plugins.kind === 'ready' ? plugins.value : EMPTY_PLUGINS;
   const jobList = jobs.kind === 'ready' ? jobs.value : EMPTY_JOBS;

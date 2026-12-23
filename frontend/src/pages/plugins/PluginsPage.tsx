@@ -18,7 +18,7 @@
  * 降级（蓝图 §4.3 / §10）：Magpie 行安装/启用禁用 +「AIGX 当前无 Magpie 脚本宿主」；
  * 采集不显示远端 scope；「全部更新」改为「批量检查更新」（不绕过审批）。
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { Button, SkeletonList } from '../../components/ui';
@@ -27,9 +27,11 @@ import {
   listPluginInstalls,
   listPluginSources,
   pluginInstallAction,
+  refreshAllPluginSources,
   type PluginInstall,
   type PluginSource,
 } from '../../api/pluginCenter';
+import { checkInstalledScriptUpdates } from '../../api/taskPlugins';
 import { failedResource, type Resource } from './resourceTypes';
 import { useMagpieCatalog } from '../../components/plugins/useMagpieCatalog';
 import type { MagpieCatalog } from '../../api/magpieCatalog';
@@ -206,6 +208,14 @@ export function PluginsPage(): JSX.Element {
     () => dedupeByEntryId(rows.filter((r) => r.family === 'local_collector')).length,
     [rows],
   );
+  const collectorUpdatableCount = useMemo(
+    () => dedupeByEntryId(rows.filter((r) => r.family === 'local_collector' && r.installed === true && r.updatable)).length,
+    [rows],
+  );
+  const [scheduledUpdatableCount, setScheduledUpdatableCount] = useState<number | null>(null);
+  const handleScheduledUpdatableChange = useCallback((count: number | null) => {
+    setScheduledUpdatableCount(count);
+  }, []);
 
   const railCount = (key: PluginRailKey): number | null => {
     switch (key) {
@@ -215,6 +225,15 @@ export function PluginsPage(): JSX.Element {
       case 'providers': return providerCount;
       case 'collectors': return collectorTotal;
       case 'scheduled': return scheduledCount;
+      default: return null;
+    }
+  };
+
+  // rail 上的子可更新灯：定时任务/采集有可更新项时亮 warning 点（真实计数，null = 未提供）。
+  const railUpdatable = (key: PluginRailKey): number | null => {
+    switch (key) {
+      case 'collectors': return collectorUpdatableCount;
+      case 'scheduled': return scheduledUpdatableCount;
       default: return null;
     }
   };
@@ -306,16 +325,47 @@ export function PluginsPage(): JSX.Element {
     magpie.reload();
   };
 
+  /**
+   * 检查更新 = 真实执行两步：
+   *  1) `POST /api/plugins/sources/refresh` 刷新手册来源目录快照（官方的按需源由原生目录检查
+   *     维护任务负责，不在本按钮内隐式联网）；
+   *  2) `POST /api/plugins/scripts/update-check` 评估已安装脚本；
+   *     原生 provider 的 updatable 由 `GET /api/plugins/installs` 的列表评估给出。
+   * 只评估、不批准、不安装。失败逐源如实统计，不显示成「全部已刷新」。
+   */
   const handleCheckUpdates = () => {
     if (checkingUpdates) return;
     setCheckingUpdates(true);
     setNotice(null);
-    Promise.resolve(magpie.refresh()).finally(() => {
-      setReload((n) => n + 1);
-      setChildReload((n) => n + 1);
-      setCheckingUpdates(false);
-      setNotice({ tone: 'status', text: t('已检查更新并重新读取目录与安装记录，不会自动安装新版本。') });
+    const controller = startActionController();
+    const refreshSummary = refreshAllPluginSources(controller.signal).catch((error: unknown) => {
+      if (controller.signal.aborted) throw error;
+      return { refreshed: 0, failed: 0, results: [], error } as const;
     });
+    const scriptSummary = checkInstalledScriptUpdates(controller.signal).catch(() => null);
+    Promise.all([refreshSummary, scriptSummary, Promise.resolve(magpie.refresh())])
+      .then(([refresh, scripts]) => {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        const failed = 'error' in refresh ? null : refresh.failed;
+        const refreshed = 'error' in refresh ? null : refresh.refreshed;
+        const scriptUpdates = scripts ? scripts.filter((o) => o.available).length : null;
+        const text = failed === null
+          ? t('原生插件源刷新失败：无法读取/刷新目录；Magpie 目录已重新读取。未安装任何新版本。')
+          : t('检查更新完成：已刷新 {{refreshed}} 个插件源，{{failed}} 个失败；{{scriptUpdates}} 个已安装脚本可更新。不会自动安装新版本。', {
+            refreshed: refreshed ?? 0,
+            failed,
+            scriptUpdates: scriptUpdates ?? 0,
+          });
+        setNotice({ tone: failed === null || failed > 0 ? 'alert' : 'status', text });
+      })
+      .finally(() => {
+        actionControllersRef.current.delete(controller);
+        if (mountedRef.current) {
+          setReload((n) => n + 1);
+          setChildReload((n) => n + 1);
+          setCheckingUpdates(false);
+        }
+      });
   };
 
   const statusOfError = (error: unknown): number => (
@@ -520,11 +570,12 @@ export function PluginsPage(): JSX.Element {
         entries={railEntries}
         rail={rail}
         countOf={railCount}
+        updatableOf={railUpdatable}
         onChange={changeRail}
       />
 
       <div className="plugins-page-layout">
-        <PluginRail entries={railEntries} rail={rail} countOf={railCount} onChange={changeRail} />
+        <PluginRail entries={railEntries} rail={rail} countOf={railCount} updatableOf={railUpdatable} onChange={changeRail} />
 
         <section className="plugins-main">
           <PluginsToolbar
@@ -566,6 +617,16 @@ export function PluginsPage(): JSX.Element {
                 <Button size="xs" variant="ghost" onClick={() => setSelectedIds(new Set())}>
                   {t('取消选择')}
                 </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  loading={checkingUpdates}
+                  disabled={checkingUpdates}
+                  title={t('刷新插件源目录后重新评估可更新项，不批准或安装任何版本')}
+                  onClick={handleCheckUpdates}
+                >
+                  {t('批量检查更新')}
+                </Button>
                 <Button size="xs" variant="outline" loading={batchBusy} disabled={enableTargets.length === 0} onClick={() => runBatchAction('enable')}>
                   {t('批量启用')}
                   {enableTargets.length > 0 && <span className="plugins-seg-count" aria-hidden="true">{enableTargets.length}</span>}
@@ -601,6 +662,7 @@ export function PluginsPage(): JSX.Element {
               reloadToken={childReload}
               onRefresh={handleRefresh}
               onScheduledCountChange={setScheduledCount}
+              onScheduledUpdatableChange={handleScheduledUpdatableChange}
               sharedSources={data.sources}
               sharedInstalls={data.installs}
               scheduledPane={ScheduledPane}

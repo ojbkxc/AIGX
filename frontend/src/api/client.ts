@@ -101,7 +101,16 @@ export async function request<T = unknown>(
       ? (detail as { message?: unknown }).message : detail;
     const message = [nested, envelope?.message, /^\s*</.test(text) ? '' : text]
       .find((value): value is string => typeof value === 'string' && !!value.trim());
-    throw Object.assign(new Error(message || `Request failed with status ${res.status}`), { status: res.status });
+    // 机器可读错误码（例如插件中心的 unsigned_acknowledgement_required）随错误一起抛出，
+    // 供调用方区分拒绝原因；缺失时为 undefined，不影响既有行为。
+    const code = typeof detail === 'object' && detail !== null
+      && typeof (detail as { code?: unknown }).code === 'string'
+      ? (detail as { code: string }).code
+      : undefined;
+    throw Object.assign(
+      new Error(message || `Request failed with status ${res.status}`),
+      { status: res.status, ...(code ? { code } : {}) },
+    );
   }
   return data as T;
 }

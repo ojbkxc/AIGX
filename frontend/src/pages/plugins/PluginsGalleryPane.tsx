@@ -23,6 +23,7 @@ type PaneProps = {
   onRefresh?: () => void;
   onClearQuery?: () => void;
   onCountChange?: (count: number | null) => void;
+  onUpdatableCountChange?: (count: number | null) => void;
   sharedSources?: Resource<PluginSource[]>;
   sharedInstalls?: Resource<PluginInstall[]>;
 };
@@ -36,6 +37,7 @@ export interface PluginsGalleryPaneProps {
   reloadToken?: number;
   onRefresh?: () => void;
   onScheduledCountChange?: (count: number | null) => void;
+  onScheduledUpdatableChange?: (count: number | null) => void;
   sharedSources?: Resource<PluginSource[]>;
   sharedInstalls?: Resource<PluginInstall[]>;
   overviewType: OverviewType;
@@ -69,7 +71,7 @@ function UnavailablePane({ label, hint }: { label: string; hint: string }): JSX.
 export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element {
   const { t } = useTranslation();
   const {
-    rail, visible, query, reloadToken, onRefresh, onScheduledCountChange, sharedSources, sharedInstalls,
+    rail, visible, query, reloadToken, onRefresh, onScheduledCountChange, onScheduledUpdatableChange, sharedSources, sharedInstalls,
     overviewType, onOverviewType, overviewCounts, filter, onFilter,
     ecoCounts, tierCounts, hasMagpie, view, selecting, selectedIds, onToggleSelect, actionBusyId, onToggleEnable,
     scheduledPane: ScheduledPane, collectorsPane: CollectorsPane,
@@ -82,7 +84,16 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
 
   if (rail === 'scheduled') {
     return ScheduledPane
-      ? <ScheduledPane query={query} reloadToken={reloadToken} onRefresh={onRefresh} onClearQuery={onClearQuery} onCountChange={onScheduledCountChange} />
+      ? (
+        <ScheduledPane
+          query={query}
+          reloadToken={reloadToken}
+          onRefresh={onRefresh}
+          onClearQuery={onClearQuery}
+          onCountChange={onScheduledCountChange}
+          onUpdatableCountChange={onScheduledUpdatableChange}
+        />
+      )
       : <UnavailablePane label={t('定时任务')} hint={t('该分类的真实视图随插件集成任务接入；本页不展示占位假数据。')} />;
   }
   if (rail === 'collectors') {
