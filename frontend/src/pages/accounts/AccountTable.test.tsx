@@ -321,4 +321,40 @@ describe('AccountTable', () => {
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
     expect(on.onDelete).toHaveBeenCalledWith(revoked);
   });
+
+  it('shows the real connection count when the endpoint listed the account, and an explained dash otherwise', () => {
+    const withReading = base({ id: 'c1' });
+    const withoutReading = base({ id: 'c2' });
+    const view = (connections: ReadonlyMap<string, number> | null, connectionsError?: number) => (
+      <MemoryRouter>
+        <AccountTable
+          rows={[{ provider: 'CodeArts', accounts: [withReading, withoutReading] }]}
+          counts={{ all: 2, active: 2, pending_login: 0, disabled: 0, revoked: 0 }}
+          pending={false}
+          locale="zh"
+          handlers={handlers()}
+          loginPanelFor={() => null}
+          unsupported={new Set()}
+          selected={new Set()}
+          collapsed={new Set()}
+          connections={connections}
+          connectionsError={connectionsError}
+        />
+      </MemoryRouter>
+    );
+    const { unmount } = render(view(new Map([['c1', 3]])));
+    const cells = () => Array.from(document.querySelectorAll('td.cell-connections')) as HTMLElement[];
+    // 有读数（active>0）：显示数字，title 说明几个请求正在用
+    expect(cells()[0].textContent).toBe('3');
+    expect(cells()[0].firstElementChild?.getAttribute('title')).toBe('{{n}} 个请求正在使用该账号（含还在下发内容的流式请求） {"n":3}');
+    // 不在接口返回的列表里：显示「—」+ 「暂无活跃连接数读数」，绝不显示 0
+    expect(cells()[1].textContent).toBe('—');
+    expect(cells()[1].firstElementChild?.getAttribute('title')).toBe('暂无活跃连接数读数');
+    unmount();
+    // 还没读到（null）与读取失败（带 HTTP 状态）同样不伪造 0，title 写原因
+    const second = render(view(null, 500));
+    expect(cells()[0].textContent).toBe('—');
+    expect(cells()[0].firstElementChild?.getAttribute('title')).toBe('连接数读取失败（HTTP {{status}}），未显示读数 {"status":500}');
+    second.unmount();
+  });
 });

@@ -12,10 +12,11 @@ import {
   batchAccounts, cancelSession, deleteProviderAccount, failureBlockers, failureStatus, discoverLoginMethods, getProviderAccount,
   importCredential, linkPrivateCatalog, listProviderAccounts, queryProviderUsage, reorderAccounts,
   runAccountAction, startLogin, stepSession, updateAccountMeta, type ProviderUsageItem,
+  getUsageSnapshot, listAccountConnections, listAccountGroups, type AccountGroup, type UsageSnapshot,
 } from './api';
 import { isLoginMethod, readAccountList, type Account, type BatchActionKind } from './types';
 import {
-  customGroups, displayName, groupByProvider, hiddenSelectionIds, matchesAccount, moveToAccountAnchor, moveWithinProviderGroup,
+  customGroups, displayName, formatDateTime, groupByProvider, hiddenSelectionIds, matchesAccount, moveToAccountAnchor, moveWithinProviderGroup,
   rowsByProvider, selectionSummary, statusCounts,
 } from './mappers';
 import { AccountMobileFilters, useAccountMobile } from './AccountMobileView';
@@ -46,6 +47,18 @@ type UsageState =
   | { kind: 'unsupported'; reason: string }
   | { kind: 'supported'; results: ProviderUsageItem[] }
   | { kind: 'error' };
+
+/**
+ * 账号级活跃连接数读数：`map` 只含接口列出的（active>0）账号——**不在 map 里显示「—」**，
+ * 不补 0；`error` 是读取失败的 HTTP 状态（用于 title 说明原因）。
+ */
+type ConnectionsState = { map: ReadonlyMap<string, number> | null; error?: number };
+
+/** 「最近一轮用量快照」（与手动「查询余额」并列，不替换它）。 */
+type SnapshotState =
+  | { kind: 'loading' }
+  | { kind: 'error'; status?: number }
+  | { kind: 'ready'; snapshot: UsageSnapshot };
 
 type BatchOutcomeSummary = {
   action: BatchActionKind;
@@ -86,6 +99,9 @@ export default function PluginAccountsPage() {
   const [pending, setPending] = useState(false);
   const [selectedUsageBusy, setSelectedUsageBusy] = useState(false);
   const [usage, setUsage] = useState<UsageState>({ kind: 'idle' });
+  const [connections, setConnections] = useState<ConnectionsState>({ map: null });
+  const [snapshot, setSnapshot] = useState<SnapshotState>({ kind: 'loading' });
+  const [accountGroups, setAccountGroups] = useState<AccountGroup[]>([]);
   const [lastBatch, setLastBatch] = useState<BatchOutcomeSummary | null>(null);
   const [notice, setNotice] = useState('');
   const [addOpen, setAddOpen] = useState(false);
@@ -105,6 +121,34 @@ export default function PluginAccountsPage() {
   const load = useCallback(async (signal: AbortSignal) => {
     const token = ++reloadToken.current;
     setState(current => (current.kind === 'ready' ? current : { kind: 'loading' }));
+    // 连接数与最近一轮用量快照：与账号列表同一次 load 里并发拉取（同一 signal），
+    // 挂载 / 「刷新」/ mutate 的 finally 都走这里，所以三处都会刷新。
+    // 它们各自成败互不连累，也不阻塞账号列表。
+    void listAccountConnections(signal).then(
+      rows => {
+        if (signal.aborted || token !== reloadToken.current) return;
+        setConnections({ map: new Map(rows.map(row => [row.account_id, row.active])) });
+      },
+      error => {
+        if (signal.aborted || token !== reloadToken.current) return;
+        // 失败不伪造 0：清空读数，由 title 说明失败原因（带 HTTP 状态）。
+        setConnections({ map: null, error: failureStatus(error) });
+      },
+    );
+    void getUsageSnapshot(signal).then(
+      value => {
+        if (signal.aborted || token !== reloadToken.current) return;
+        setSnapshot({ kind: 'ready', snapshot: value });
+      },
+      error => {
+        if (signal.aborted || token !== reloadToken.current) return;
+        setSnapshot({ kind: 'error', status: failureStatus(error) });
+      },
+    );
+    void listAccountGroups(signal).then(
+      rows => { if (!signal.aborted && token === reloadToken.current) setAccountGroups(rows); },
+      () => { /* 分组名建议读不到就不建议；分组管理弹窗会自己拉并如实报错 */ },
+    );
     try {
       const { accounts } = await listProviderAccounts(signal);
       const parsed = readAccountList(accounts);
@@ -168,6 +212,16 @@ export default function PluginAccountsPage() {
   const accounts = useMemo(() => (state.kind === 'ready' ? state.accounts : []), [state]);
   const { shown, hidden } = useAccountPluginAvailability(accounts);
   const usageRows = useMemo(() => usage.kind === 'supported' ? matchedUsage(accounts, usage.results) : [], [accounts, usage]);
+  // 「最近一轮用量快照」的读数：口径与手动查询一致（同一 matchedUsage + usageSummary），
+  // 只是数据来自 snapshot 的 fields；与手动查询并列，不替换它。
+  const snapshotRows = useMemo(() => snapshot.kind === 'ready' && snapshot.snapshot.at !== null
+    ? matchedUsage(accounts, snapshot.snapshot.results.map(row => ({
+      account_id: row.account_id, provider: row.provider, supported: row.supported, reason: row.reason, usage: row.fields,
+    })))
+    : [], [accounts, snapshot]);
+  // 表格 usage 列：手动查询优先；没查过就回退到最近一轮快照的读数（都没有就显示「—」）。
+  const tableUsageRows = usage.kind === 'supported' ? usageRows : snapshotRows;
+  const tableUsageQueried = usage.kind === 'supported' || snapshotRows.length > 0;
   const groups = useMemo(() => groupByProvider(shown), [shown]);
   const savedGroups = useMemo(() => customGroups(shown), [shown]);
   const facetMatches = useMemo(() => shown.filter(account =>
@@ -727,6 +781,40 @@ export default function PluginAccountsPage() {
           </ul>
         </div>
       )}
+      {snapshot.kind === 'error' && (
+        <p role="status" className="pa-usage-note">
+          {t('最近一轮用量快照读取失败（HTTP {{status}}）。', { status: snapshot.status ?? '—' })}
+        </p>
+      )}
+      {snapshot.kind === 'ready' && (
+        <section className="pa-usage-panel pa-snapshot" aria-label={t('最近一轮用量快照')}>
+          {snapshot.snapshot.at === null
+            ? <p className="pa-usage-note">{t('还没有用量快照')}</p>
+            : (
+              <>
+                <p className="pa-usage-note">{t('最近一轮：{{time}}', { time: formatDateTime(snapshot.snapshot.at, i18n.language || 'zh') })}</p>
+                {snapshotRows.length === 0
+                  ? <p className="pa-usage-note">{t('最近一轮快照没有账号读数。')}</p>
+                  : (
+                    <ul className="pa-usage-list">
+                      {snapshotRows.map((item) => {
+                        const matched = accounts.find((a) => a.id === item.account_id);
+                        const name = matched ? displayName(matched) : item.account_id;
+                        return (
+                          <li key={item.account_id} className="pa-usage-item">
+                            <strong>{name}</strong>
+                            {item.supported
+                              ? <span>{usageSummary(item, t)}</span>
+                              : <span>{t('暂不支持')} <code>{usageReason(item.reason)}</code></span>}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+              </>
+            )}
+        </section>
+      )}
       {lastBatch && (
         <dl className="pa-batch-result" role="status" aria-live="polite">
           <div><dt>{t('批量结果 · 成功')}</dt><dd>{lastBatch.ok} / {lastBatch.total}</dd></div>
@@ -852,8 +940,10 @@ export default function PluginAccountsPage() {
             unsupported={state.unsupported}
             selected={selected}
             collapsed={collapsed}
-            usageRows={usageRows}
-            usageQueried={usage.kind === 'supported'}
+            usageRows={tableUsageRows}
+            usageQueried={tableUsageQueried}
+            connections={connections.map}
+            connectionsError={connections.error}
           />
         )
       )}
@@ -893,7 +983,7 @@ export default function PluginAccountsPage() {
       <AccountSettingsDialog
         account={settingsAccount}
         pending={pending}
-        groups={savedGroups}
+        groups={[...new Set([...savedGroups, ...accountGroups.map(row => row.name)])].sort((a, b) => a.localeCompare(b))}
         onClose={() => setSettingsFor(null)}
         onSaveMeta={saveMeta}
         onLogin={account => { setSettingsFor(null); handlers.onLogin(account); }}
@@ -929,6 +1019,7 @@ export default function PluginAccountsPage() {
           members: Object.fromEntries(orderedRows.map(row => [row.provider, row.accounts])),
         }}
         onClose={() => setGroupSettingsOpen(false)}
+        onChanged={() => { refresh(); }}
         onSave={queue => {
           // 只在「保存排序」时提交一次整队；关闭弹窗由用户确认提交后再收起。
           setGroupSettingsOpen(false);

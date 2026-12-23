@@ -1,28 +1,28 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import { displayName } from './mappers';
+import {
+  createAccountGroup, deleteAccountGroup, failureStatus, listAccountGroups, updateAccountGroup,
+  type AccountGroup,
+} from './api';
 import type { Account } from './types';
 
 /**
- * 「分组设置」弹窗（对照 A2A `accounts-group-settings.tsx` 的组顺序 / 组内顺位两节）。
+ * 「分组设置」弹窗（对照 A2A `accounts-group-settings.tsx`）。
  *
- * ── 能做什么、为什么只有这些 ─────────────────────────────────
- * AIGX 的「组」= 已安装插件的 provider（账号表按 provider 分组），组内的先后就是
- * 服务端队列顺序（`reorderAccounts`）。所以这里只提供两件事：
- *   · **组顺序**：调整分组带从上到下的先后；
- *   · **组内顺位**：调整勾选这一组的账号先后。
- * 两组都先在本弹窗里排好，点「保存排序」才发一次 `reorderAccounts`——不在每次点箭头时
- * 各发一次请求，避免半途中断留下一个既不是旧顺序也不是新顺序的队列。
+ * ── 两类「组」别混 ─────────────────────────────────────────────
+ * 1. **服务端分组**（`/api/plugins/provider-accounts/groups`）：管理员给账号打的 `group`
+ *    标签的集合，有名称、顺序与账号数。这里做真正的分组管理：新建 / 重命名 / 上移下移 /
+ *    删除（删除只清空该组账号的分组标签，**不删账号**）。
+ * 2. **账号表的分组带**：按 provider 分组，组顺序 + 组内顺位先在本弹窗里排成草稿，
+ *    点「保存排序」才编译成整队、经 `reorderAccounts` 提交一次——不在每次点箭头时各发一次
+ *    请求，避免半途中断留下半截队列。
  *
- * A2A 的组名编辑、按积分/余额/添加时间的自动排序规则、默认展开、新账号落组首/组尾、
- * 组内并发上限、本组代理都需要后端存储；AIGX 没有分组 CRUD，也没有排序规则接口，
- * 所以这些**不画**——底部「本版本没有的组设置」如实列出，避免看起来像漏了。
- *
- * 组名（管理员给账号起的 `group` 标签）是**每个账号自己的字段**，不是组属性；
- * 编辑它在账号设置里改，这里只在组标题下提示一句。
+ * 后端没有的能力（按积分/余额/添加时间自动排序规则、默认展开收起、组内并发上限、
+ * 本组代理）不画，底部如实列出。服务端分组接口失败时如实显示失败原因，不假装成功。
  */
 
 export type GroupOrderInput = {
@@ -79,29 +79,229 @@ export function sameOrder(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
-export default function GroupSettingsDialog({ open, groups, pending, onClose, onSave }: {
+/** 服务端分组按 order 升序展示（同 order 保持后端返回的先后——稳定排序，不按名字重排）。 */
+export function sortServerGroups(groups: readonly AccountGroup[]): AccountGroup[] {
+  return [...groups].sort((a, b) => a.order - b.order);
+}
+
+/** 把分组接口的失败翻成一句可读原因（带 HTTP 状态，不吞错）。 */
+export function groupFailureText(error: unknown, t: (key: string, vars?: Record<string, unknown>) => string): string {
+  const status = failureStatus(error);
+  if (status === 409) return t('分组已变化，请刷新后重试。');
+  if (status === 404) return t('分组不存在或已被删除。');
+  if (status === 400 || status === 422) return t('分组名不合法，请换一个名称。');
+  return status === undefined ? t('分组操作失败，请检查网络后重试。') : t('分组操作失败（HTTP {{status}}）。', { status });
+}
+
+type Notice = { kind: 'ok' | 'error'; text: string };
+
+export default function GroupSettingsDialog({ open, groups, pending, onClose, onSave, onChanged }: {
   open: boolean;
   groups: GroupOrderInput;
   pending: boolean;
   onClose: () => void;
   /** 提交整队：`queue` 是 `reorderAccounts` 要的顺序。 */
   onSave: (queue: string[]) => void;
+  /** 服务端分组发生变更（新建/重命名/移动/删除）后通知页面刷新账号列表。 */
+  onChanged?: () => void;
 }) {
   const { t } = useTranslation();
   return (
     <Modal open={open} onClose={onClose} size="md" title={t('分组设置')}>
       {/* 打开即按当前顺序初始化草稿；key 保证换账号/重开时草稿不串 */}
       <GroupSettingsBody key={JSON.stringify([groups.groupOrder, Object.keys(groups.members)])}
-        groups={groups} pending={pending} onClose={onClose} onSave={onSave} />
+        groups={groups} pending={pending} onClose={onClose} onSave={onSave} onChanged={onChanged} />
     </Modal>
   );
 }
 
-function GroupSettingsBody({ groups, pending, onClose, onSave }: {
+function ServerGroupsSection({ onChanged }: { onChanged?: () => void }) {
+  const { t } = useTranslation();
+  const [groups, setGroups] = useState<AccountGroup[] | null>(null);
+  const [loadError, setLoadError] = useState<string>('');
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [renaming, setRenaming] = useState<{ name: string; value: string } | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
+  const request = useRef<AbortController | null>(null);
+  const mounted = useRef(true);
+
+  const load = () => {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setLoadError('');
+    void listAccountGroups(controller.signal).then(
+      rows => { if (!controller.signal.aborted) setGroups(rows); },
+      error => {
+        if (controller.signal.aborted) return;
+        // 读不到就如实说，不把空列表当「没有分组」。
+        setLoadError(groupFailureText(error, t));
+      },
+    ).finally(() => { if (request.current === controller) request.current = null; });
+  };
+
+  useEffect(() => {
+    mounted.current = true;
+    load();
+    return () => { mounted.current = false; request.current?.abort(); };
+    // 只在挂载时拉一次；「重试」走 load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const run = async (action: (signal: AbortSignal) => Promise<AccountGroup[]>, okText: string): Promise<boolean> => {
+    if (busy || request.current) return false;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const rows = await action(controller.signal);
+      if (controller.signal.aborted) return false;
+      setGroups(rows);
+      setNotice({ kind: 'ok', text: okText });
+      onChanged?.();
+      return true;
+    } catch (error) {
+      if (controller.signal.aborted) return false;
+      setNotice({ kind: 'error', text: groupFailureText(error, t) });
+      // 失败后重新读一次，让界面回到服务端的真实状态（不假装刚才的修改生效了）。
+      try {
+        const rows = await listAccountGroups(controller.signal);
+        if (!controller.signal.aborted) setGroups(rows);
+      } catch { /* 读不回就保留旧列表，错误提示已经说明刚才的操作失败 */ }
+      return false;
+    } finally {
+      if (request.current === controller) request.current = null;
+      if (mounted.current) setBusy(false);
+    }
+  };
+
+  const sorted = useMemo(() => (groups ? sortServerGroups(groups) : []), [groups]);
+
+  const create = () => {
+    const name = newName.trim();
+    if (!name) return;
+    // 只有真的成功才清空输入框；失败时保留用户输入以便改名重试。
+    void run(signal => createAccountGroup(signal, name), t('分组已新建。')).then(ok => { if (ok) setNewName(''); });
+  };
+
+  const rename = () => {
+    if (!renaming) return;
+    const next = renaming.value.trim();
+    const current = groups?.find(row => row.name === renaming.name);
+    if (!next || next === renaming.name) { setRenaming(null); return; }
+    const patch: { name: string; expected_revision?: number } = { name: next };
+    if (current?.revision !== undefined) patch.expected_revision = current.revision;
+    void run(signal => updateAccountGroup(signal, renaming.name, patch), t('分组已重命名。')).then(ok => { if (ok) setRenaming(null); });
+  };
+
+  const move = (index: number, delta: -1 | 1) => {
+    const moved = sorted[index];
+    const neighbour = sorted[index + delta];
+    if (!moved || !neighbour) return;
+    void run(async signal => {
+      // 后端 `PATCH {order}` 只改这一条、不归一化其余分组（见 provider_accounts.rs
+      // 的 update_group），所以这里**显式交换两组的 order**，各发一次，后端不会把
+      // 另一组挪走；返回最后一次的列表，由调用方回写。
+      const movedOrder = moved.order;
+      const neighbourOrder = neighbour.order;
+      if (movedOrder === neighbourOrder) {
+        // 同 order 时按后端 name 兜底排序，交换等于没变——改用相邻档位错开。
+        await updateAccountGroup(signal, moved.name, { order: neighbourOrder });
+        return updateAccountGroup(signal, neighbour.name, { order: movedOrder + (delta < 0 ? -1 : 1) });
+      }
+      await updateAccountGroup(signal, moved.name, { order: neighbourOrder });
+      return updateAccountGroup(signal, neighbour.name, { order: movedOrder });
+    }, t('分组顺序已更新。'));
+  };
+
+  const remove = (name: string) => {
+    setConfirmingDelete(null);
+    void run(signal => deleteAccountGroup(signal, name), t('分组已删除；该组账号的分组标签已清空，账号本身未删除。'));
+  };
+
+  return (
+    <section className="pa-group-section pa-server-groups" aria-label={t('服务端分组')}>
+      <h4>{t('服务端分组')}<span className="pa-muted"> · {t('账号的分组标签集合，可新建 / 重命名 / 排序 / 删除')}</span></h4>
+      {loadError && (
+        <p role="alert" className="pa-usage-note">
+          {loadError}
+          <Button size="xs" variant="outline" disabled={busy} onClick={load}>{t('重试')}</Button>
+        </p>
+      )}
+      {groups === null && !loadError && <p className="pa-muted">{t('正在读取分组…')}</p>}
+      {groups !== null && sorted.length === 0 && (
+        <p className="pa-muted">{t('还没有服务端分组。可在下面新建，或到「账号设置」里给账号填分组标签。')}</p>
+      )}
+      {groups !== null && sorted.length > 0 && (
+        <ol className="pa-server-group-list">
+          {sorted.map((row, index) => (
+            <li key={row.name} className="pa-server-group-row">
+              {renaming?.name === row.name
+                ? (
+                  <span className="pa-server-group-rename">
+                    <input className="pa-input" aria-label={t('分组的新名称')} value={renaming.value} maxLength={64}
+                      disabled={busy}
+                      onChange={event => setRenaming({ name: row.name, value: event.target.value })} />
+                    <Button size="xs" variant="outline" disabled={busy || !renaming.value.trim()} onClick={rename}>{t('保存名称')}</Button>
+                    <Button size="xs" variant="ghost" disabled={busy} onClick={() => setRenaming(null)}>{t('取消')}</Button>
+                  </span>
+                )
+                : (
+                  <>
+                    <strong className="pa-server-group-name">{row.name}</strong>
+                    <span className="pa-muted">{t('{{n}} 个账号', { n: row.account_count })}</span>
+                    <span className="pa-muted">{t('顺序')} {row.order}</span>
+                    <button type="button" className="pa-icon-btn" disabled={busy || index === 0}
+                      aria-label={`${t('上移分组')} ${row.name}`} onClick={() => move(index, -1)}>
+                      <ArrowUp size={13} aria-hidden />
+                    </button>
+                    <button type="button" className="pa-icon-btn" disabled={busy || index === sorted.length - 1}
+                      aria-label={`${t('下移分组')} ${row.name}`} onClick={() => move(index, 1)}>
+                      <ArrowDown size={13} aria-hidden />
+                    </button>
+                    <Button size="xs" variant="ghost" disabled={busy}
+                      onClick={() => { setRenaming({ name: row.name, value: row.name }); setConfirmingDelete(null); }}>
+                      {t('重命名')}
+                    </Button>
+                    <Button size="xs" variant="ghost" disabled={busy}
+                      onClick={() => { setConfirmingDelete(row.name); setRenaming(null); }}>
+                      {t('删除分组')}
+                    </Button>
+                  </>
+                )}
+              {confirmingDelete === row.name && (
+                <div role="group" aria-label={t('确认删除分组')} className="pa-server-group-confirm">
+                  <p>{t('删除分组只清空该组账号的分组标签，不删除任何账号。')}</p>
+                  <Button size="xs" variant="danger" disabled={busy} onClick={() => remove(row.name)}>{t('确认删除分组')}</Button>
+                  <Button size="xs" variant="ghost" disabled={busy} onClick={() => setConfirmingDelete(null)}>{t('取消')}</Button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      <div className="pa-server-group-new">
+        <input className="pa-input" aria-label={t('新分组名')} placeholder={t('例如：主力 / 备用')} value={newName}
+          maxLength={64} disabled={busy || groups === null}
+          onChange={event => setNewName(event.target.value)} />
+        <Button size="sm" disabled={busy || groups === null || !newName.trim()} onClick={create}>{t('新建分组')}</Button>
+      </div>
+      {notice && (
+        <p role={notice.kind === 'error' ? 'alert' : 'status'} className="pa-usage-note">{notice.text}</p>
+      )}
+    </section>
+  );
+}
+
+function GroupSettingsBody({ groups, pending, onClose, onSave, onChanged }: {
   groups: GroupOrderInput;
   pending: boolean;
   onClose: () => void;
   onSave: (queue: string[]) => void;
+  onChanged?: () => void;
 }) {
   const { t } = useTranslation();
   const [order, setOrder] = useState<string[]>(groups.groupOrder);
@@ -125,6 +325,8 @@ function GroupSettingsBody({ groups, pending, onClose, onSave }: {
 
   return (
     <div className="pa-settings">
+      <ServerGroupsSection onChanged={onChanged} />
+
       <section className="pa-group-section" aria-label={t('组顺序')}>
         <h4>{t('组顺序')}<span className="pa-muted"> · {t('按从上到下决定派的先后')}</span></h4>
         <ol className="pa-group-order">
@@ -170,7 +372,6 @@ function GroupSettingsBody({ groups, pending, onClose, onSave }: {
       <details className="pa-group-unsupported">
         <summary>{t('本版本没有的组设置')}</summary>
         <ul>
-          <li>{t('组名编辑：组就是已安装插件的提供商；账号自己的备注名与分组标签请到「账号设置」里改。')}</li>
           <li>{t('按积分到期 / 可用余额 / 添加时间自动排序：后端没有排序规则接口，只有手动顺序。')}</li>
           <li>{t('默认展开或收起、新账号落到组首还是组尾、组内并发上限、本组代理：AIGX 无对应存储。')}</li>
         </ul>

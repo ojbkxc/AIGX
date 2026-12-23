@@ -368,6 +368,172 @@ export async function querySingleAccountUsage(signal: AbortSignal, accountId: st
   return parsed;
 }
 
+/* ─── 连接数（账号级活跃连接）────────────────────────────── */
+
+export type AccountConnections = { account_id: string; active: number };
+
+const CONNECTIONS_LIMIT = 512;
+
+/**
+ * 读账号级活跃连接数（`{data:{connections:[{account_id,active}]}}`）。
+ *
+ * 后端只列 active>0 的账号：**不在列表里 ≠ 0**，页面据此显示「—」而不是 0
+ * （把一个没读到/没列出的值画成 0 会被读成「这个账号没在用」）。
+ * 形状不对整批丢弃并抛错，绝不猜测性补 0。
+ */
+export async function listAccountConnections(signal: AbortSignal): Promise<AccountConnections[]> {
+  const data = await call(signal, `${ACCOUNT_PATH}/connections`);
+  if (!Array.isArray(data.connections) || data.connections.length > CONNECTIONS_LIMIT) {
+    throw new Error('Invalid connections response');
+  }
+  const seen = new Set<string>();
+  const out: AccountConnections[] = [];
+  for (const entry of data.connections) {
+    const row = object(entry);
+    if (!row || typeof row.account_id !== 'string' || !UUID.test(row.account_id)) throw new Error('Invalid connections response');
+    if (typeof row.active !== 'number' || !Number.isSafeInteger(row.active) || row.active < 0) throw new Error('Invalid connections response');
+    if (seen.has(row.account_id)) throw new Error('Invalid connections response');
+    seen.add(row.account_id);
+    out.push({ account_id: row.account_id, active: row.active });
+  }
+  return out;
+}
+
+/* ─── 用量快照（最近一轮）──────────────────────────────── */
+
+export type UsageSnapshotItem = {
+  account_id: string;
+  provider?: string;
+  supported: boolean;
+  reason?: string;
+  /** 后端这次实际给出的标量字段；仅供展示，不参与任何判定。 */
+  fields?: Record<string, unknown>;
+};
+
+export type UsageSnapshot = { at: number | null; results: UsageSnapshotItem[] };
+
+const SNAPSHOT_LIMIT = 512;
+
+/**
+ * 读「最近一轮用量快照」（与手动「查询余额」并列的信息，不替换它）。
+ *
+ * `at` 为 null = 还没有任何一轮快照（如实显示，不伪造时间）；`results` 里每个账号的
+ * `fields` 只透传给展示层，读不到就当作没有读数。
+ */
+export async function getUsageSnapshot(signal: AbortSignal, accountId?: string): Promise<UsageSnapshot> {
+  if (accountId !== undefined && !UUID.test(accountId)) throw new Error('Invalid usage snapshot account');
+  const suffix = accountId === undefined ? '' : `?${new URLSearchParams({ account_id: accountId })}`;
+  const data = await call(signal, `${ACCOUNT_PATH}/usage/snapshot${suffix}`);
+  const at = data.at;
+  if (at !== null && (typeof at !== 'number' || !Number.isSafeInteger(at) || at < 0)) {
+    throw new Error('Invalid usage snapshot response');
+  }
+  if (!Array.isArray(data.results) || data.results.length > SNAPSHOT_LIMIT) {
+    throw new Error('Invalid usage snapshot response');
+  }
+  const results: UsageSnapshotItem[] = [];
+  for (const entry of data.results) {
+    const row = object(entry);
+    if (!row || typeof row.account_id !== 'string' || typeof row.supported !== 'boolean') {
+      throw new Error('Invalid usage snapshot response');
+    }
+    results.push({
+      account_id: row.account_id,
+      provider: typeof row.provider === 'string' ? row.provider : undefined,
+      supported: row.supported,
+      reason: typeof row.reason === 'string' ? row.reason : undefined,
+      fields: object(row.fields) ?? undefined,
+    });
+  }
+  return { at, results };
+}
+
+/* ─── 分组 CRUD ─────────────────────────────────────────── */
+
+export type AccountGroup = {
+  name: string;
+  order: number;
+  account_count: number;
+  /** 乐观并发用的修订号（后端给了才带；没给就是 undefined，请求里不带该字段）。 */
+  revision?: number;
+};
+
+const GROUP_LIMIT = 256;
+
+function parseGroups(value: unknown): AccountGroup[] {
+  if (!Array.isArray(value) || value.length > GROUP_LIMIT) throw new Error('Invalid account groups response');
+  const seen = new Set<string>();
+  const out: AccountGroup[] = [];
+  for (const entry of value) {
+    const row = object(entry);
+    if (!row || typeof row.name !== 'string' || row.name.trim() === '' || row.name.length > 64) {
+      throw new Error('Invalid account groups response');
+    }
+    if (seen.has(row.name)) throw new Error('Invalid account groups response');
+    if (typeof row.order !== 'number' || !Number.isSafeInteger(row.order)) throw new Error('Invalid account groups response');
+    if (typeof row.account_count !== 'number' || !Number.isSafeInteger(row.account_count) || row.account_count < 0) {
+      throw new Error('Invalid account groups response');
+    }
+    seen.add(row.name);
+    out.push({
+      name: row.name,
+      order: row.order,
+      account_count: row.account_count,
+      ...(typeof row.revision === 'number' && Number.isSafeInteger(row.revision) && row.revision >= 0 ? { revision: row.revision } : {}),
+    });
+  }
+  return out;
+}
+
+/** 分组名进 URL 前统一编码（旧名在后端可能是任意字符，encodeURIComponent 保证路径不变形）。 */
+export function groupPath(name: string): string {
+  return `${ACCOUNT_PATH}/groups/${encodeURIComponent(name)}`;
+}
+
+export async function listAccountGroups(signal: AbortSignal): Promise<AccountGroup[]> {
+  const data = await call(signal, `${ACCOUNT_PATH}/groups`);
+  return parseGroups(data.groups);
+}
+
+/** 新建分组；返回后端的最新分组列表（不在前端拼一遍）。 */
+export async function createAccountGroup(signal: AbortSignal, name: string): Promise<AccountGroup[]> {
+  const trimmed = name.trim();
+  if (!trimmed || trimmed.length > 64) throw new Error('Invalid group name');
+  const data = await call(signal, `${ACCOUNT_PATH}/groups`, { name: trimmed });
+  return parseGroups(data.groups);
+}
+
+/** 重命名 / 调整组顺序；返回后端的最新分组列表。 */
+export async function updateAccountGroup(
+  signal: AbortSignal,
+  current: string,
+  patch: { name?: string; order?: number; expected_revision?: number },
+): Promise<AccountGroup[]> {
+  const body: Record<string, unknown> = {};
+  if (patch.name !== undefined) {
+    const trimmed = patch.name.trim();
+    if (!trimmed || trimmed.length > 64) throw new Error('Invalid group name');
+    body.name = trimmed;
+  }
+  if (patch.order !== undefined) {
+    if (!Number.isSafeInteger(patch.order) || patch.order < 0) throw new Error('Invalid group order');
+    body.order = patch.order;
+  }
+  if (Object.keys(body).length === 0) throw new Error('Empty group update');
+  if (patch.expected_revision !== undefined) {
+    if (!Number.isSafeInteger(patch.expected_revision) || patch.expected_revision < 0) throw new Error('Invalid group revision');
+    body.expected_revision = patch.expected_revision;
+  }
+  const data = await call(signal, groupPath(current), body, 'PATCH');
+  return parseGroups(data.groups);
+}
+
+/** 删除分组（后端只清空该组账号的分组标签，不删账号）；返回最新分组列表。 */
+export async function deleteAccountGroup(signal: AbortSignal, name: string): Promise<AccountGroup[]> {
+  const data = await call(signal, groupPath(name), undefined, 'DELETE');
+  return parseGroups(data.groups);
+}
+
 /** 整队重排（queue 必须是当前全部账号 id 的排列）；返回重排后的完整列表。 */
 export async function reorderAccounts(signal: AbortSignal, queue: string[]): Promise<Account[]> {
   const { accounts } = await call(signal, `${ACCOUNT_PATH}/reorder`, { queue });
