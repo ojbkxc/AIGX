@@ -13,6 +13,7 @@
   "当前生效：{{n}} 路 · 补位 {{m}} 次{{mode}}": "Effective now: {{n}} lanes · {{m}} refills{{mode}}",
   "当前未生效：总开关未开或此目标未勾选。": "Not active: the master switch is off or this target is not selected.",
   "断路器已打开": "Circuit breaker open",
+  "流向接口返回了不完整的数据": "The flow endpoint returned incomplete data",
   "该会话未记录原请求租户，无法校验改绑资格。": "This session did not record its original request tenant, so rebind eligibility cannot be verified.",
   "改绑接口返回了不完整的数据": "The rebind endpoint returned incomplete data",
   "跟随默认（{{c}} 路 · 补位 {{r}} 次）": "Follow defaults ({{c}} lanes · {{r}} refills)",
