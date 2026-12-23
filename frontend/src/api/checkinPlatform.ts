@@ -39,8 +39,9 @@ export type PlatformScheduleResultRow = {
   latest: null | {
     occurrence_day: string;
     status: string;
+    /** Display-only; A2A-shaped occurrences omit trigger → '' (rendered as '—'). */
     trigger: string;
-    claimed_utc_ms: number;
+    claimed_utc_ms: number | null;
     finished_utc_ms: number | null;
     verification: { outcome: string; at_utc_ms: number } | null;
   };
@@ -193,26 +194,22 @@ export async function getPlatformScheduleResults(
         cron: plan.cron, timezone: plan.timezone, auto_enabled: plan.auto_enabled,
         revision: plan.revision, exists: plan.exists,
       },
+      // `latest` is a display-only occurrence. AIGX's A2A-shaped occurrence
+      // omits `trigger`/`due_utc_ms`, so read every field leniently (missing →
+      // '—') exactly like A2A's RecordRow: a partial row must not blank the
+      // whole 结果明细 panel.
       latest: row.latest === null ? null : (() => {
-        const latest = obj(row.latest);
-        if (!latest || typeof latest.occurrence_day !== 'string' || typeof latest.status !== 'string'
-            || typeof latest.trigger !== 'string' || typeof latest.claimed_utc_ms !== 'number') {
-          throw new Error('Invalid plugin check-in platform schedule latest occurrence');
-        }
-        const verification = latest.verification === null ? null : (() => {
-          const v = obj(latest.verification);
-          if (!v || typeof v.outcome !== 'string' || typeof v.at_utc_ms !== 'number') {
-            throw new Error('Invalid plugin check-in platform schedule verification');
-          }
-          return { outcome: v.outcome, at_utc_ms: v.at_utc_ms };
-        })();
+        const latest = obj(row.latest) ?? {};
+        const verification = obj(latest.verification);
         return {
-          occurrence_day: latest.occurrence_day,
-          status: latest.status,
-          trigger: latest.trigger,
-          claimed_utc_ms: latest.claimed_utc_ms,
+          occurrence_day: typeof latest.occurrence_day === 'string' ? latest.occurrence_day : '',
+          status: typeof latest.status === 'string' ? latest.status : '',
+          trigger: typeof latest.trigger === 'string' ? latest.trigger : '',
+          claimed_utc_ms: typeof latest.claimed_utc_ms === 'number' ? latest.claimed_utc_ms : null,
           finished_utc_ms: typeof latest.finished_utc_ms === 'number' ? latest.finished_utc_ms : null,
-          verification,
+          verification: verification && typeof verification.outcome === 'string' && typeof verification.at_utc_ms === 'number'
+            ? { outcome: verification.outcome, at_utc_ms: verification.at_utc_ms }
+            : null,
         };
       })(),
       history_count: row.history_count,
