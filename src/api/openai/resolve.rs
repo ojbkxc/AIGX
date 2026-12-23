@@ -1444,7 +1444,7 @@ pub(crate) fn plugin_route_channel_id(
 ) -> String {
     format!(
         "{}{}:{}",
-        crate::bridge::plugin::PLUGIN_ROUTE_CHANNEL_PREFIX,
+        crate::bridge::PLUGIN_ROUTE_CHANNEL_PREFIX,
         binding.route_version,
         binding.account_id
     )
@@ -1463,7 +1463,7 @@ pub(crate) fn plugin_route_channel_id(
 /// 同一份实现，否则调用方要跟着长 cfg 分支。
 pub(crate) fn plugin_account_id_of_channel(channel_id: &str) -> Option<&str> {
     let (version, account_id) = channel_id
-        .strip_prefix(crate::bridge::plugin::PLUGIN_ROUTE_CHANNEL_PREFIX)?
+        .strip_prefix(crate::bridge::PLUGIN_ROUTE_CHANNEL_PREFIX)?
         .split_once(':')?;
     let route_version = version.parse::<u64>().ok().filter(|v| *v != 0)?;
     if version != route_version.to_string() || account_id.contains(':') {
@@ -1583,7 +1583,7 @@ fn plugin_route_exclusion(
     };
     let Some(rest) = planned
         .id
-        .strip_prefix(crate::bridge::plugin::PLUGIN_ROUTE_CHANNEL_PREFIX)
+        .strip_prefix(crate::bridge::PLUGIN_ROUTE_CHANNEL_PREFIX)
     else {
         return Some("route_changed");
     };
@@ -2511,7 +2511,7 @@ pub(crate) fn formal_route_exclusion(
     #[cfg(feature = "sqlite-kv")]
     if planned
         .id
-        .starts_with(crate::bridge::plugin::PLUGIN_ROUTE_CHANNEL_PREFIX)
+        .starts_with(crate::bridge::PLUGIN_ROUTE_CHANNEL_PREFIX)
     {
         return plugin_route_exclusion(state, planned, requested, hit_target);
     }

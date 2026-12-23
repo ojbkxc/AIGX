@@ -40,7 +40,9 @@ use super::common::{error_response, verify_admin};
 use super::routing_workspace::provider_label;
 use crate::api::auth::ApiKey;
 #[cfg(feature = "sqlite-kv")]
-use crate::bridge::plugin::{PluginRouteBinding, PLUGIN_ROUTE_CHANNEL_PREFIX};
+use crate::bridge::plugin::PluginRouteBinding;
+// 前缀是纯字符串常量，非 sqlite-kv 构建也要能读，所以从 bridge 顶层导入。
+use crate::bridge::PLUGIN_ROUTE_CHANNEL_PREFIX;
 use crate::channel::affinity::{StickyBinding, StickyRebindError};
 use crate::channel::Channel;
 

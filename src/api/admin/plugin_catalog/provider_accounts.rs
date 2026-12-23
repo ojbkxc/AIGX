@@ -1023,6 +1023,7 @@ pub(crate) async fn account_usage(
 /// 每账号读数（可选 `?account_id=<uuid>` 过滤）。
 ///
 /// 只读已落盘回执，**不重复调上游**；没有快照时明确 `at: null, results: []`。
+#[cfg(feature = "sqlite-kv")]
 pub(crate) async fn usage_snapshot(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1886,14 +1887,19 @@ pub(crate) async fn delete_group(
 /// 在途请求不会被记到任何账号头上。
 pub(crate) async fn connections(State(state): State<AppState>, headers: HeaderMap) -> Reply {
     authorized(&state, &headers).await?;
-    let connections: Vec<Value> = state
-        .inflight
-        .active_by_account()
-        .into_iter()
-        .filter(|(_, active)| *active > 0)
-        .map(|(account_id, active)| serde_json::json!({ "account_id": account_id, "active": active }))
-        .collect();
-    ok_data(serde_json::json!({ "connections": connections }))
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let connections: Vec<Value> = state
+            .inflight
+            .active_by_account()
+            .into_iter()
+            .filter(|(_, active)| *active > 0)
+            .map(|(account_id, active)| serde_json::json!({ "account_id": account_id, "active": active }))
+            .collect();
+        ok_data(serde_json::json!({ "connections": connections }))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    Err(unavailable())
 }
 
 pub(crate) async fn batch(State(state): State<AppState>, request: Request) -> Reply {
