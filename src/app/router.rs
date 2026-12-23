@@ -1103,6 +1103,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::center::refresh_source),
         )
         .route(
+            "/api/plugins/sources/refresh",
+            post(api::admin::plugin_catalog::center::refresh_all_sources),
+        )
+        .route(
             "/api/plugins/sources/:id/verify",
             post(api::admin::plugin_catalog::center::verify_release),
         )
@@ -1147,6 +1151,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::center::list_audit),
         )
         .route(
+            "/api/plugins/update",
+            get(api::admin::plugin_catalog::center::check_update),
+        )
+        .route(
             "/api/plugins/installs/:plugin_id/approve",
             post(api::admin::plugin_catalog::center::approve_install),
         )
@@ -1181,6 +1189,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/scripts/update-check",
             post(api::admin::plugin_catalog::scripts::update_check),
+        )
+        .route(
+            "/api/plugins/scripts/runtime",
+            get(api::admin::plugin_catalog::scripts::runtime),
         )
         // 网页工具调用模拟开关（webToolEmulation，对照 beta.2 /api/web-tool-emulation）
         .route(
