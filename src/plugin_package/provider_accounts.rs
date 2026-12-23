@@ -2380,26 +2380,25 @@ impl<'a> ProviderAccounts<'a> {
                     .ok_or(Refusal::NotFound)?;
                 // 先补登记账号自定义分组（需要 &mut Book），再取账号的可变借用，避免双重可变借用。
                 book.ensure_groups()?;
-                let account = &mut book.accounts[account_index];
-                anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
-                anyhow::ensure!(
-                    account.revision == input.expected_revision
-                        && account.status != Status::Revoked,
-                    Refusal::Conflict
-                );
-                if let Some(label) = normalized {
-                    account.label = label;
+                // 账号字段写入与校验收进作用域：结束后借用消失，才能再次借 &mut Book
+                // 补登记这次新落下的分组名（必须在写 account.group 之后补）。
+                {
+                    let account = &mut book.accounts[account_index];
+                    anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
+                    anyhow::ensure!(
+                        account.revision == input.expected_revision
+                            && account.status != Status::Revoked,
+                        Refusal::Conflict
+                    );
+                    if let Some(label) = normalized {
+                        account.label = label;
+                    }
+                    if let Some(group) = normalized_group {
+                        account.group = group;
+                    }
+                    account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                    account.updated_at_ms = now_ms;
                 }
-                if let Some(group) = normalized_group {
-                    account.group = group;
-                }
-                account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
-                account.updated_at_ms = now_ms;
-                // 本次写入新输入的分组名同样要立刻登记（上一次 ensure_groups
-                // 补的是旧数据里已有账号上的名字，这里补的是这次新落下的名字）。
-                // 注意必须在写 account.group 之后再调，否则这次的新组名没进表；
-                // 所以先结束对 account 的借用，登记完再取回来做审计。
-                drop(account);
                 book.ensure_groups()?;
                 let account = &mut book.accounts[account_index];
                 let (audit_key, event) = audit_event(account, &input.actor, "labeled", json!({}));

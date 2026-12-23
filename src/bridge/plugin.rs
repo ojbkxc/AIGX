@@ -16,8 +16,6 @@ use super::{
     ChatMessage, ChatResponse, FinishReason, Role, ToolCall, ToolCallDelta, UsageStats,
 };
 
-pub(crate) use super::PLUGIN_ROUTE_CHANNEL_PREFIX;
-
 /// Exact route snapshot bound into one outbound plugin attempt. Never contains
 /// credentials; credential lookup stays on the server side of the transport.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
