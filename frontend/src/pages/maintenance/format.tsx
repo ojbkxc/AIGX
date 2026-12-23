@@ -126,14 +126,35 @@ export function runOutcomeTone(status: string, failures: boolean): 'success' | '
   return failures ? 'error' : 'success';
 }
 
-/** 已知后端维护文案 → 本地化（对齐 A2A `maintenanceMessage` 的已知集合子集）。 */
+/**
+ * 后端/记录里的整句文案 → 本地化（对齐 A2A `maintenanceMessage` 的已知集合子集）。
+ * 键必须是后端会原样返回的完整消息（本地化后拼进汇总/明细也不突兀）。
+ * 三类插件检查的固定说明文案也在此登记，避免英文界面出现整句中文。
+ */
 export function maintenanceMessage(t: T, message: string): string {
   const known: Record<string, string> = {
     '任务正在执行中，请稍候': t('任务正在执行中，请稍候'),
     '刚刚已执行，请稍后重试': t('刚刚已执行，请稍后重试'),
+    '该次维护尚未结束': t('该次维护尚未结束'),
+    '没有可重试的失败项': t('没有可重试的失败项'),
     '已经是最新版本': t('已经是最新版本'),
     '维护记录不存在或已清理': t('维护记录不存在或已清理'),
     '未知的维护任务': t('未知的维护任务'),
+    '已是最新版本': t('已是最新版本'),
+    '使用固定模型清单': t('使用固定模型清单'),
+    '插件未启用，跳过更新检查': t('插件未启用，跳过更新检查'),
+    '目录中未找到该插件或条目未启用，无法检查更新': t('目录中未找到该插件或条目未启用，无法检查更新'),
+    '该来源尚无目录快照，无法检查更新': t('该来源尚无目录快照，无法检查更新'),
+    '来源配置已变更但目录快照未刷新，无法检查更新': t('来源配置已变更但目录快照未刷新，无法检查更新'),
+    '目录条目类别与已安装版本不一致，无法检查更新': t('目录条目类别与已安装版本不一致，无法检查更新'),
+    '版本无法解析，无法判定是否有更新': t('版本无法解析，无法判定是否有更新'),
+    '更新判定缺少候选信息，无法报告更新': t('更新判定缺少候选信息，无法报告更新'),
+    '没有已安装的原生插件，无需检查更新': t('没有已安装的原生插件，无需检查更新'),
+    '未配置插件源，未执行目录刷新与更新检查': t('未配置插件源，未执行目录刷新与更新检查'),
+    '当前没有已安装的脚本插件': t('当前没有已安装的脚本插件'),
+    '尚未接入脚本安装清单（等待插件中心运行时提供真实安装数据）': t('尚未接入脚本安装清单（等待插件中心运行时提供真实安装数据）'),
+    '已经是最新版本。': t('已经是最新版本。'),
+    '发现新版本（可前往插件页更新）': t('发现新版本（可前往插件页更新）'),
   };
   if (Object.prototype.hasOwnProperty.call(known, message)) return known[message];
   if (message.startsWith('请求处于冷却期')) return message;
@@ -195,6 +216,25 @@ export function changeLabelText(t: T, label: string): string {
   const total = /^共 (\d+) 个$/.exec(label);
   if (total) return t('共 {{n}} 个', { n: total[1] });
   return label;
+}
+
+/**
+ * 版本检查结论短标签（`current · → latest`）：只挑纯版本号，绝不把整句消息塞进表格列。
+ * 对插件检查同时识别 `可更新 x.y.z`，原生目录检查的候选版本也走这条。
+ */
+export function versionSummary(item: MaintenanceItemView, taskId: string | undefined): string {
+  const current = item.currentVersion?.trim();
+  const latest = item.latestVersion?.trim();
+  const label = item.changeLabel ?? '';
+  const hasLatest = Boolean(latest) || /^可更新 .+/.test(label);
+  if (current && hasLatest) {
+    if (latest && latest !== current) return `${current} → ${latest}`;
+    return current;
+  }
+  if (current) return current;
+  if (latest) return latest;
+  const match = /^可更新 (.+)$/.exec(label);
+  return match && taskId !== 'modelRefresh' ? match[1] : '';
 }
 
 export function itemChange(t: T, item: MaintenanceItemView, taskId: string | undefined): string {

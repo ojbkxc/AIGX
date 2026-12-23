@@ -42,8 +42,24 @@ export default function MaintenanceSummary({
 
   const schedule = ({ task }: TaskRow): JSX.Element => {
     const follow = task.id === 'pluginCatalogCheck' && task.checkMode === 'follow';
+    // 优先用后端调度摘要（如「每日 09:00」「每 10 分钟」），与 A2A accountWarmup 同口径；
+    // 缺省时回退到开关 + 间隔 + 下次执行。
     if (!task.enabled) {
-      return <>{follow ? t('跟随软件（已关闭）') : t('自动维护已关闭')}</>;
+      return <>{follow ? t('跟随软件（已关闭）') : task.scheduleSummary || t('自动维护已关闭')}</>;
+    }
+    if (task.scheduleSummary) {
+      return (
+        <>
+          {follow ? <>{t('跟随软件')}<span className="mm-sep">·</span></> : null}
+          <span>{task.scheduleSummary}</span>
+          {task.nextRunAt ? (
+            <>
+              <span className="mm-sep">·</span>
+              <span title={stamp(task.nextRunAt)}>{t('下次：{{time}}', { time: shortStamp(task.nextRunAt) })}</span>
+            </>
+          ) : null}
+        </>
+      );
     }
     const cooling = Boolean(task.retryAt && task.retryAt > Date.now());
     return (

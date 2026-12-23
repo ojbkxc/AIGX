@@ -9569,5 +9569,21 @@
   "调整搜索词、插件或状态筛选后再查看。": "Adjust search text, plugin, or status filters and try again.",
   "选中当前可见": "Select visible",
   "重置筛选": "Reset filters",
-  "首字超时后补发": "Hedge after first-token timeout"
+  "首字超时后补发": "Hedge after first-token timeout",
+  "版本无法解析，无法判定是否有更新": "Unable to parse versions; cannot determine whether an update exists",
+  "插件未启用，跳过更新检查": "Plugin is disabled; skipped the update check",
+  "当前没有已安装的脚本插件": "[TODO en] 当前没有已安装的脚本插件",
+  "发现新版本（可前往插件页更新）": "[TODO en] 发现新版本（可前往插件页更新）",
+  "该次维护尚未结束": "This maintenance run has not finished yet",
+  "该来源尚无目录快照，无法检查更新": "This source has no catalog snapshot yet; cannot check for updates",
+  "更新判定缺少候选信息，无法报告更新": "Update assessment is missing candidate info; cannot report an update",
+  "来源配置已变更但目录快照未刷新，无法检查更新": "Source configuration changed but the catalog snapshot is stale; cannot check for updates",
+  "没有可重试的失败项": "No failed items to retry",
+  "没有已安装的原生插件，无需检查更新": "[TODO en] 没有已安装的原生插件，无需检查更新",
+  "目录条目类别与已安装版本不一致，无法检查更新": "Catalog entry type does not match the installed version; cannot check for updates",
+  "目录中未找到该插件或条目未启用，无法检查更新": "Plugin not found in the catalog or its entry is disabled; cannot check for updates",
+  "尚未接入脚本安装清单（等待插件中心运行时提供真实安装数据）": "[TODO en] 尚未接入脚本安装清单（等待插件中心运行时提供真实安装数据）",
+  "使用固定模型清单": "This provider uses a fixed model list",
+  "未配置插件源，未执行目录刷新与更新检查": "[TODO en] 未配置插件源，未执行目录刷新与更新检查",
+  "已经是最新版本。": "[TODO en] 已经是最新版本。"
 }
