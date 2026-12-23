@@ -1,4 +1,5 @@
-import AccountPluginAvailability, { restoreHiddenQueueSlots, useAccountPluginAvailability } from './AccountPluginAvailability';
+import { restoreHiddenQueueSlots, useAccountPluginAvailability } from './AccountPluginAvailability';
+import { HiddenAccountsNotice, requeryPluginInstalls } from './HiddenAccountsDrawer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -7,7 +8,7 @@ import Button from '../../components/ui/Button';
 import Skeleton from '../../components/ui/Skeleton';
 import ConfirmDialog, { type ConfirmState } from '../../components/ConfirmDialog';
 import {
-  batchAccounts, cancelSession, failureBlockers, failureStatus, discoverLoginMethods, getProviderAccount,
+  batchAccounts, cancelSession, deleteProviderAccount, failureBlockers, failureStatus, discoverLoginMethods, getProviderAccount,
   importCredential, linkPrivateCatalog, listProviderAccounts, queryProviderUsage, reorderAccounts,
   runAccountAction, startLogin, stepSession, updateAccountMeta, type ProviderUsageItem,
 } from './api';
@@ -19,11 +20,15 @@ import {
 import { AccountMobileFilters, useAccountMobile } from './AccountMobileView';
 import AccountTable, { type RowActionHandlers } from './AccountTable';
 import { canRenew, renewSelected } from './renewSelected';
+import { deleteSelected } from './deleteSelected';
 import { AccountProviderFilter } from './AccountListControls';
 import { downloadAccountMetadata } from './accountMetadataExport';
 import SelectedUsageQuery from './SelectedUsageQuery';
 import AccountSettingsDialog from './AccountSettingsDialog';
 import AddAccountDialog from './AddAccountDialog';
+import GroupSettingsDialog from './GroupSettingsDialog';
+import type { DeclaredMethod } from './addAccountDeclaredFields';
+import { declaredMethodList } from './addAccountDeclaredFields';
 import LoginPanel, { type LoginPanelState } from './LoginPanel';
 import { matchedUsage, usageReason, usageSummary } from './safeUsageReadings';
 import './accounts.css';
@@ -82,6 +87,8 @@ export default function PluginAccountsPage() {
   const [lastBatch, setLastBatch] = useState<BatchOutcomeSummary | null>(null);
   const [notice, setNotice] = useState('');
   const [addOpen, setAddOpen] = useState(false);
+  const [declaredLogin, setDeclaredLogin] = useState<{ provider: string; methods: DeclaredMethod[] } | null>(null);
+  const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
   const [addLoginId, setAddLoginId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [login, setLogin] = useState<LoginPanelState>({ kind: 'idle' });
@@ -227,6 +234,39 @@ export default function PluginAccountsPage() {
   });
 
   /**
+   * 删除确认：物理删除账号记录、销毁服务端凭据、取消进行中的登录会话，**不可恢复**——
+   * 比撤销更重，所以确认文案要把这三件事都说全，并带上账号标识防误点。
+   */
+  const confirmDelete = (account: Account) => setConfirm({
+    title: t('删除账号'),
+    message: (
+      <>
+        <p>{t('删除后账号记录与凭据一并销毁，不可恢复；进行中的登录会话会被取消。')}</p>
+        <p>{t('此操作不能通过再次添加恢复原账号：重新添加会得到一个新的账号。')}</p>
+        <strong>{displayName(account)}</strong><br />
+        <strong>{[account.channel_id, account.provider].filter(Boolean).join(' · ')}</strong><br />
+        <code>{account.id}</code>
+      </>
+    ),
+    confirmText: t('确认删除'),
+    danger: true,
+    onConfirm: () => {
+      setConfirm(null);
+      setSettingsFor(null);
+      void mutate(async signal => {
+        await deleteProviderAccount(signal, account);
+        setSelected(previous => {
+          if (!previous.has(account.id)) return previous;
+          const nextSet = new Set(previous);
+          nextSet.delete(account.id);
+          return nextSet;
+        });
+        return t('账号已删除。');
+      });
+    },
+  });
+
+  /**
    * 批量操作预览：列出将受影响的具体账号与数量；被当前筛选隐藏的已选账号
    * 绝不静默执行，而是在预览里明确说明并排除。
    */
@@ -314,6 +354,55 @@ export default function PluginAccountsPage() {
     });
   };
 
+  /**
+   * 批量删除：后端没有批量删除接口（batchAccounts 只支持 enable/disable/revoke），
+   * 所以逐个调单账号删除接口，任何一条失败就停。确认前快照名单与 revision，
+   * 确认后不再受筛选/列表变化影响。
+   */
+  const deleteTargets = visible.filter(a => selected.has(a.id));
+  const requestDeleteSelected = () => {
+    const targets = [...deleteTargets];
+    if (pending || !targets.length) return;
+    const skipped = hiddenSelected.length;
+    setConfirm({
+      title: t('批量删除'), confirmText: t('确认删除'),
+      message: (
+        <>
+          <p>{t('将删除下列 {{n}} 个账号：账号记录与凭据一并销毁，不可恢复；进行中的登录会话会被取消。', { n: targets.length })}</p>
+          <p>{t('逐个删除，遇到失败立即停止并如实报告已删数量。')}</p>
+          {skipped > 0 && (
+            <p role="status">{t('当前筛选隐藏了 {{n}} 个已选账号，它们不会参与本次批量删除。', { n: skipped })}</p>
+          )}
+          <ul>{targets.map(a => <li key={a.id}>{displayName(a)} · <code>{a.id}</code></li>)}</ul>
+        </>
+      ),
+      danger: true,
+      onConfirm: () => {
+        setConfirm(null);
+        void mutate(async signal => {
+          setLastBatch(null);
+          let done = 0;
+          const result = await deleteSelected(signal, targets, a => deleteProviderAccount(signal, a), id => {
+            done += 1;
+            setSelected(previous => {
+              if (!previous.has(id)) return previous;
+              const nextSet = new Set(previous);
+              nextSet.delete(id);
+              return nextSet;
+            });
+            setNotice(t('已删除 {{n}} / {{total}} 个账号。', { n: done, total: targets.length }));
+          });
+          if (result.stoppedAt) {
+            return t('已删除 {{n}} 个；账号 {{id}} 删除未确认，后续 {{left}} 个未执行。请先核对列表。', {
+              n: result.deleted, id: result.stoppedAt, left: result.unattempted,
+            });
+          }
+          return t('已删除 {{n}} / {{total}} 个账号。', { n: result.deleted, total: targets.length });
+        });
+      },
+    });
+  };
+
   const clearHiddenSelection = () => {
     setSelected(previous => {
       const visibleIds = new Set(visible.map(account => account.id));
@@ -380,9 +469,12 @@ export default function PluginAccountsPage() {
         if (signal.aborted) return;
         if (methods.length > 0 && methods.length <= 16 && methods.every(isLoginMethod) &&
             new Set(methods.map(method => isLoginMethod(method) ? method.method_index : -1)).size === methods.length) {
+          const declared = methods.filter(isLoginMethod);
+          // 记住这家插件声明的字段：下一次「添加账号」第二步据此预览要填什么（只读）。
+          setDeclaredLogin({ provider: account.provider, methods: declaredMethodList(declared) });
           setLogin({
             kind: 'picking', accountId: account.id, revision: account.revision,
-            generation: account.generation, methods: methods.filter(isLoginMethod),
+            generation: account.generation, methods: declared,
           });
           return;
         }
@@ -478,6 +570,7 @@ export default function PluginAccountsPage() {
       return t('账号授权已续期，服务端凭据版本已更新。');
     }),
     onRevoke: account => confirmRevoke(account),
+    onDelete: account => confirmDelete(account),
     onCancelLogin: account => {
       if (account.login_session) void mutate(async signal => {
         await cancelSession(signal, account, account.login_session!);
@@ -578,7 +671,9 @@ export default function PluginAccountsPage() {
         {accountFilters}
       </AccountMobileFilters> : <div className="pa-filters">{accountSearch}{accountFilters}</div>}
 
-      <AccountPluginAvailability hidden={hidden} />
+      {hidden.length > 0 && (
+        <HiddenAccountsNotice hidden={hidden} onRefreshStatus={requeryPluginInstalls} />
+      )}
       <div role="status" aria-live="polite" className="pa-notice">{notice}</div>
       {usage.kind === 'unsupported' && (
         <p role="status" className="pa-usage-note">
@@ -662,6 +757,12 @@ export default function PluginAccountsPage() {
           )}
           <div className="pa-batch-actions">
             <Button size="xs" variant="outline"
+              title={t('调整分组的先后与组内顺位（保存后整队提交一次）')}
+              disabled={pending || orderedRows.length === 0}
+              onClick={() => setGroupSettingsOpen(true)}>
+              {t('分组设置')}
+            </Button>
+            <Button size="xs" variant="outline"
               title={allCollapsed ? t('展开全部分组') : t('折叠全部分组（只留组头）')}
               disabled={rows.length === 0}
               onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(rows.map(row => row.provider)))}>
@@ -683,6 +784,9 @@ export default function PluginAccountsPage() {
                   onClick={() => requestBatch('revoke')}>
                   {t('批量撤销')}
                 </Button>
+                <Button size="xs" variant="danger" disabled={pending || deleteTargets.length === 0}
+                  title={t('逐个删除已选账号：账号记录与凭据一并销毁，不可恢复')}
+                  onClick={requestDeleteSelected}>{t('批量删除')}</Button>
               </>
             )}
           </div>
@@ -728,6 +832,8 @@ export default function PluginAccountsPage() {
             unsupported={state.unsupported}
             selected={selected}
             collapsed={collapsed}
+            usageRows={usageRows}
+            usageQueried={usage.kind === 'supported'}
           />
         )
       )}
@@ -753,6 +859,7 @@ export default function PluginAccountsPage() {
           setAddLoginId(account.id);
           openLogin(account);
         }}
+        declaredLogin={declaredLogin}
         authorization={addLoginId === null ? undefined : (() => {
           const account = accounts.find(item => item.id === addLoginId);
           return {
@@ -772,6 +879,7 @@ export default function PluginAccountsPage() {
         onLogin={account => { setSettingsFor(null); handlers.onLogin(account); }}
         onRenew={account => { setSettingsFor(null); handlers.onRenew(account); }}
         onRevoke={account => confirmRevoke(account)}
+        onDelete={account => confirmDelete(account)}
         onLinkCatalog={account => setConfirm({
           title: t('创建并关联模型目录'),
           message: (
@@ -793,6 +901,23 @@ export default function PluginAccountsPage() {
         })}
       />
       <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
+      <GroupSettingsDialog
+        open={groupSettingsOpen}
+        pending={pending}
+        groups={{
+          groupOrder: orderedRows.map(row => row.provider),
+          members: Object.fromEntries(orderedRows.map(row => [row.provider, row.accounts])),
+        }}
+        onClose={() => setGroupSettingsOpen(false)}
+        onSave={queue => {
+          // 只在「保存排序」时提交一次整队；关闭弹窗由用户确认提交后再收起。
+          setGroupSettingsOpen(false);
+          void mutate(async signal => {
+            await reorderAccounts(signal, restoreHiddenQueueSlots(accounts, queue));
+            return t('分组顺序已保存。');
+          });
+        }}
+      />
     </section>
   );
 }

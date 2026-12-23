@@ -25,6 +25,7 @@ vi.mock('./api', () => ({
   queryProviderUsage: vi.fn(),
   reorderAccounts: vi.fn(),
   batchAccounts: vi.fn(),
+  deleteProviderAccount: vi.fn(),
   failureStatus: (error: unknown) => (error as { status?: number } | undefined)?.status,
   failureBlockers: () => [],
 }));
@@ -178,7 +179,8 @@ describe('PluginAccountsPage', () => {
     renderPage();
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
     fireEvent.click(screen.getByRole('button', { name: '查询余额' }));
-    expect(await screen.findByText(/余额: 42 · USD/)).toBeTruthy();
+    // 读数既进「查询余额」结果面板，也进账号表的「余额」列（A2A 列语义），两处同源同文案。
+    expect((await screen.findAllByText(/余额: 42 · USD/)).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('account_not_active')).toBeTruthy();
   });
 
@@ -248,5 +250,81 @@ describe('PluginAccountsPage', () => {
     expect(screen.getByRole('button', { name: '批量启用' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '批量停用' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '批量撤销' })).toBeTruthy();
+  });
+
+  it('deletes a single account only after confirmation, then refreshes the list and says so', async () => {
+    const target = account(id(1), 'WB', 'active');
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [target, account(id(2), 'CodeArts', 'disabled')] });
+    vi.mocked(api.deleteProviderAccount).mockResolvedValue(target);
+    renderPage();
+    await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
+    // 行按提供商分组，第一个「删除」按钮不一定属于 target：按行定位。
+    const row = document.querySelector(`tr[data-account-id="${target.id}"]`) as HTMLElement;
+    fireEvent.click(within(row).getByRole('button', { name: '删除' }));
+    const dialog = await screen.findByRole('dialog');
+    // 文案写清：记录与凭据一并销毁、不可恢复、进行中的登录会话会被取消
+    expect(within(dialog).getByText(/账号记录与凭据一并销毁，不可恢复；进行中的登录会话会被取消/)).toBeTruthy();
+    expect(dialog.textContent).toContain(target.id);
+    expect(api.deleteProviderAccount).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(api.deleteProviderAccount).toHaveBeenCalledTimes(1));
+    expect(api.deleteProviderAccount).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: target.id, revision: target.revision }));
+    expect(await screen.findByText('账号已删除。')).toBeTruthy();
+    // mutate 的 finally 会重新拉列表
+    await waitFor(() => expect(api.listProviderAccounts).toHaveBeenCalledTimes(2));
+  });
+
+  it('does not delete anything when the confirmation is cancelled', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
+    renderPage();
+    await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.deleteProviderAccount).not.toHaveBeenCalled();
+    expect(screen.queryByText('账号已删除。')).toBeNull();
+  });
+
+  it('reports a 409 conflict on delete and never claims the account was deleted', async () => {
+    const target = account(id(1), 'WB', 'active');
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [target] });
+    vi.mocked(api.deleteProviderAccount).mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }));
+    renderPage();
+    await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
+    expect(await screen.findByText('账号已变化或当前状态不允许此操作，请刷新后重试。')).toBeTruthy();
+    expect(screen.queryByText('账号已删除。')).toBeNull();
+    expect(api.deleteProviderAccount).toHaveBeenCalledTimes(1);
+  });
+
+  it('batch delete removes selected accounts one by one and stops at the first failure', async () => {
+    const first = account(id(1), 'WB', 'active');
+    const second = account(id(2), 'WB', 'disabled');
+    const third = account(id(3), 'WB', 'disabled');
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [first, second, third] });
+    vi.mocked(api.deleteProviderAccount)
+      .mockResolvedValueOnce(first)
+      .mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }));
+    renderPage();
+    await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
+    const picks = screen.getAllByRole('checkbox', { name: /^选择 / });
+    fireEvent.click(picks[0]);
+    fireEvent.click(picks[1]);
+    fireEvent.click(picks[2]);
+    fireEvent.click(screen.getByRole('button', { name: '批量删除' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/将删除下列 \{\{n\}\} 个账号/).textContent).toContain('"n":3');
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(api.deleteProviderAccount).toHaveBeenCalledTimes(2));
+    // 逐条调用、带各自的 revision；第二条失败即停，第三条没被调用
+    expect(vi.mocked(api.deleteProviderAccount).mock.calls.map(call => (call[1] as { id: string }).id))
+      .toEqual([first.id, second.id]);
+    const stopped = await screen.findByText(/已删除 \{\{n\}\} 个；账号 \{\{id\}\} 删除未确认/);
+    expect(stopped.textContent).toContain('"n":1');
+    expect(stopped.textContent).toContain(second.id);
+    expect(screen.queryByText(/已删除 \{\{n\}\} \/ \{\{total\}\} 个账号/)).toBeNull();
   });
 });

@@ -784,6 +784,11 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
       if (typeof body.expected_revision === 'number' && body.expected_revision !== account.revision) {
         return fail(route, 409, 'revision conflict');
       }
+      if (method === 'DELETE' && !action) {
+        const index = state.accounts.findIndex(item => item.id === accountId);
+        if (index >= 0) state.accounts.splice(index, 1);
+        return ok(route, { removed: true, account: accountView(account) });
+      }
       if (action === 'login' || action === 'renew') {
         account.status = 'active';
         account.credential = {

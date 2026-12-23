@@ -221,4 +221,37 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     expect(await screen.findByText('无法读取已安装的提供商插件。')).toBeTruthy();
     expect(screen.getByRole('link', {name:'已建 API：管理供应商'})).toBeTruthy();
   });
+
+  it('previews the plugin-declared login fields on step two, read-only and only for that provider', async () => {
+    vi.mocked(api.listCreateProviders).mockResolvedValue([
+      provider({ provider: 'codearts', label: 'CodeArts' }),
+      provider({ provider: 'other', label: 'Other' }),
+    ]);
+    const declaredLogin = {
+      provider: 'codearts',
+      methods: [{
+        kind: 'api' as const, label: 'API 令牌', availability: 'available' as const,
+        fields: [{
+          key: 'token', label: '访问令牌', placeholder: '粘贴令牌', secret: true, required: true,
+        }],
+        needsInput: true,
+      }],
+    };
+    render(wrap(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={() => {}}
+      declaredLogin={declaredLogin} />));
+    // 第一步不显示预览
+    await screen.findByRole('button', { name: /CodeArts/ });
+    expect(screen.queryByRole('region', { name: '该插件声明的登录字段' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /CodeArts/ }));
+    const region = screen.getByRole('region', { name: '该插件声明的登录字段' });
+    expect(region.textContent).toContain('访问令牌');
+    // 只读：预览不提供输入框（值只能在真正的授权面板里填）
+    expect(region.querySelectorAll('input')).toHaveLength(0);
+    // 换一家：声明不属于该 provider → 退回「读不到」，不张冠李戴
+    fireEvent.click(screen.getByRole('button', { name: '更换提供商' }));
+    fireEvent.click(screen.getByRole('button', { name: /Other/ }));
+    const other = screen.getByRole('region', { name: '该插件声明的登录字段' });
+    expect(other.textContent).not.toContain('访问令牌');
+    expect(other.textContent).toContain('暂时读不到该插件的登录声明');
+  });
 });

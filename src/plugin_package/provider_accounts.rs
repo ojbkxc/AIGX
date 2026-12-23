@@ -1795,6 +1795,75 @@ impl<'a> ProviderAccounts<'a> {
         Ok(AccountView::from_book(&book, account, now_ms))
     }
 
+    /// Permanently removes a provider account from the book, tombstones its
+    /// current credential key (if present), removes its sessions and queue
+    /// order slot, and records a `"removed"` audit event.
+    pub(crate) fn remove(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        input: ActionInput,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && input.expected_revision != 0
+                && actor_valid(&input.actor),
+            Refusal::Input
+        );
+        let tenant = tenant_id.to_owned();
+        let account_id_owned = account_id.to_owned();
+        let removed_view = Arc::new(std::sync::Mutex::new(None::<AccountView>));
+        let removed_view_writer = Arc::clone(&removed_view);
+        self.store
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.expire_pending(now_ms);
+                let account_index = book
+                    .accounts
+                    .iter()
+                    .position(|account| account.id == account_id_owned)
+                    .ok_or(Refusal::NotFound)?;
+                let mut account = book.accounts[account_index].clone();
+                anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
+                anyhow::ensure!(
+                    account.revision == input.expected_revision,
+                    Refusal::Conflict
+                );
+                let previous_key =
+                    credential_key(&account.tenant_id, &account.id, account.generation);
+                let had_credential = account.credential.is_some();
+                let view = AccountView::from_book(&book, &account, now_ms);
+                account.credential = None;
+                account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                account.updated_at_ms = now_ms;
+                let (audit_key, event) = audit_event(&account, &input.actor, "removed", json!({}));
+                book.cancel_pending_sessions(&account_id_owned, SessionPhase::Cancelled);
+                book.sessions
+                    .retain(|_, session| session.account_id != account_id_owned);
+                book.order.retain(|id| id != &account_id_owned);
+                book.accounts.remove(account_index);
+                book.validate()?;
+                let mut writes = Vec::with_capacity(2);
+                if had_credential {
+                    writes.push((previous_key, tombstone()));
+                }
+                writes.push((audit_key, event));
+                if let Ok(mut guard) = removed_view_writer.lock() {
+                    *guard = Some(view);
+                }
+                Ok((book, writes))
+            })?;
+        let view = removed_view
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+            .ok_or(Refusal::Corrupt)?;
+        Ok(view)
+    }
+
     pub(crate) fn disable(
         &self,
         tenant_id: &str,
@@ -1884,6 +1953,82 @@ impl<'a> ProviderAccounts<'a> {
             })?;
         let account = book.find_tenant_account(tenant_id, account_id)?;
         Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    /// Delete one account outright (A2A `DELETE /api/accounts/:id`).
+    ///
+    /// The returned view is the account as it stood before deletion, the same
+    /// shape callers already get from `revoke`. Everything keyed by the account
+    /// id goes with it: the live server-side credential is tombstoned, every
+    /// login/renewal session for the id is dropped, and the id leaves both
+    /// `accounts` and the display `order`. `Book::validate` requires each stored
+    /// session to resolve to an existing account, so sessions cannot be kept as
+    /// terminal rows — they are removed together with the account.
+    pub(crate) fn remove(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        input: ActionInput,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id)
+                && canonical_uuid(account_id)
+                && input.expected_revision != 0
+                && actor_valid(&input.actor),
+            Refusal::Input
+        );
+        let tenant = tenant_id.to_owned();
+        let account_id_owned = account_id.to_owned();
+        // The store only hands back the next `Book`; the pre-deletion view the
+        // API returns travels out of the transaction through this channel, so it
+        // is produced under the same write lock as the deletion itself.
+        let (send, recv) = std::sync::mpsc::sync_channel(1);
+        self.store
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.expire_pending(now_ms);
+                let account_index = book
+                    .accounts
+                    .iter()
+                    .position(|account| account.id == account_id_owned)
+                    .ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    book.accounts[account_index].tenant_id == tenant,
+                    Refusal::NotFound
+                );
+                anyhow::ensure!(
+                    book.accounts[account_index].revision == input.expected_revision,
+                    Refusal::Conflict
+                );
+                // Take the row out first so the view describes the account as it
+                // stood before deletion, then purge everything keyed by its id.
+                let account = book.accounts.remove(account_index);
+                let credential_key_before =
+                    credential_key(&account.tenant_id, &account.id, account.generation);
+                // Built before the sessions are detached, from a book that no
+                // longer holds the row: the projection keeps the account's own
+                // fields and loses only its `login_session` (already absent by
+                // then), which is what "the account as it stood" means here.
+                let view = AccountView::from_book(&book, &account, now_ms);
+                let mut writes: Vec<(String, Value)> = Vec::new();
+                if account.credential.is_some() {
+                    writes.push((credential_key_before, tombstone()));
+                }
+                let (audit_key, event) = audit_event(&account, &input.actor, "removed", json!({}));
+                writes.push((audit_key, event));
+                book.order.retain(|id| id != &account.id);
+                // `validate` requires every session to resolve to a live account,
+                // so pending and terminal sessions for this id all go.
+                book.sessions
+                    .retain(|_, session| session.account_id != account.id);
+                book.validate()?;
+                send.send(view)
+                    .map_err(|_| anyhow::anyhow!("removed account view dropped"))?;
+                Ok((book, writes))
+            })?;
+        Ok(recv.recv()?)
     }
 
     /// Set or clear the admin display label. Uses the same CAS revision fence

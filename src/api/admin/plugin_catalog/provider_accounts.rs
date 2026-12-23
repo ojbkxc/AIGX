@@ -1422,6 +1422,39 @@ pub(crate) async fn revoke(
     }
 }
 
+pub(crate) async fn remove(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::provider_accounts::{cancel_account_inflight, ActionInput};
+        let input: RevisionRequest = read_json(request, 4 * 1024).await?;
+        let account_id = id.clone();
+        let result = run(state, move |accounts| {
+            let tenant = accounts.tenant_of(&account_id)?;
+            let action = ActionInput {
+                expected_revision: input.expected_revision,
+                actor,
+            };
+            Ok(serde_json::json!({
+                "removed": true,
+                "account": accounts.remove(&tenant, &account_id, action, now_ms())?
+            }))
+        })
+        .await?;
+        cancel_account_inflight(&id);
+        Ok(result)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id);
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn disable(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1475,6 +1508,42 @@ pub(crate) async fn enable(
             }))
         })
         .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, id);
+        Err(unavailable())
+    }
+}
+
+/// `DELETE /api/plugins/provider-accounts/:id` — delete the account outright.
+///
+/// Returns the removed account's pre-deletion view (same envelope as `revoke`)
+/// so the client can drop the row without a follow-up read.
+pub(crate) async fn remove(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::provider_accounts::{cancel_account_inflight, ActionInput};
+        let input: RevisionRequest = read_json(request, 4 * 1024).await?;
+        let account_id = id.clone();
+        let result = run(state, move |accounts| {
+            let tenant = accounts.tenant_of(&account_id)?;
+            let action = ActionInput {
+                expected_revision: input.expected_revision,
+                actor,
+            };
+            Ok(serde_json::json!({
+                "account": accounts.remove(&tenant, &account_id, action, now_ms())?
+            }))
+        })
+        .await?;
+        cancel_account_inflight(&id);
+        Ok(result)
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {

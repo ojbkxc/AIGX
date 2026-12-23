@@ -16,7 +16,7 @@ vi.mock('../../api/pluginPreview', async importOriginal => ({
 }));
 
 import {
-  batchAccounts, createProviderAccount, failureStatus, listCreateProviders, listProviderAccounts,
+  batchAccounts, createProviderAccount, deleteProviderAccount, failureStatus, listCreateProviders, listProviderAccounts,
   reorderAccounts, runAccountAction, stepSession, updateAccountLabel,
 } from './api';
 import type { PreEnrollment } from './types';
@@ -60,6 +60,19 @@ describe('provider account api', () => {
     await stepSession(signal, { id: receipt.id, revision: 3 }, { id: 's' }, 'callback', {}, 'https://cb');
     const body = JSON.parse((fetchMock.mock.calls[0] as unknown as [string, { body: string }])[1].body);
     expect(body).toEqual({ expected_revision: 3, action: 'callback', callback_url: 'https://cb' });
+  });
+
+  it('deleteProviderAccount sends DELETE with expected_revision and rejects invalid receipt', async () => {
+    const fetchMock = vi.fn(() => ok({ removed: true, account: receipt }));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+    await deleteProviderAccount(signal, receipt);
+    const [path, init] = fetchMock.mock.calls[0] as unknown as [string, { method: string; body: string }];
+    expect(path.endsWith(`/api/plugins/provider-accounts/${receipt.id}`)).toBe(true);
+    expect(init.method).toBe('DELETE');
+    expect(JSON.parse(init.body)).toEqual({ expected_revision: receipt.revision });
+    vi.stubGlobal('fetch', vi.fn(() => ok({ removed: false })));
+    await expect(deleteProviderAccount(signal, receipt)).rejects.toThrow('Invalid account delete receipt');
   });
 });
 
@@ -178,5 +191,34 @@ describe('installed-plugin create contract', () => {
       provider: 'agent2api-wasm-codearts', label: 'CodeArts', version: '0.1.0-beta.2', family: 'agent',
       runtimeAuthorized: true, sourceLocks: [lock], preEnrollments: [preEnrollment],
     });
+  });
+});
+
+describe('deleteProviderAccount', () => {
+  it('DELETEs the account path with expected_revision and returns the deleted account view', async () => {
+    const fetchMock = vi.fn(() => ok({ account: receipt }));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+    const deleted = await deleteProviderAccount(signal, { id: receipt.id, revision: receipt.revision });
+    expect(deleted).toEqual(receipt);
+    const [path, init] = fetchMock.mock.calls[0] as unknown as [string, { method: string; body: string; signal: AbortSignal }];
+    expect(path).toBe(`/api/plugins/provider-accounts/${receipt.id}`);
+    expect(init.method).toBe('DELETE');
+    expect(JSON.parse(init.body)).toEqual({ expected_revision: receipt.revision });
+    expect(init.signal).toBe(signal);
+  });
+
+  it('rejects a receipt for a different account instead of claiming it was deleted', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => ok({ account: { ...receipt, id: 'other' } })));
+    const signal = new AbortController().signal;
+    await expect(deleteProviderAccount(signal, { id: receipt.id, revision: 3 })).rejects.toThrow('Invalid account delete receipt');
+  });
+
+  it('surfaces 409 and 404 through failureStatus so the caller can report conflict vs missing', async () => {
+    for (const status of [409, 404]) {
+      vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ success: false }), { status }))));
+      const error = await deleteProviderAccount(new AbortController().signal, { id: receipt.id, revision: 3 }).catch(value => value);
+      expect(failureStatus(error)).toBe(status);
+    }
   });
 });

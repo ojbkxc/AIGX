@@ -108,6 +108,54 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 未显示账号：入口按钮 + 抽屉（照 A2A accounts-hidden-notice） */
+.pa-hidden-entry { display: inline-flex; align-items: center; gap: 6px; }
+.pa-hidden-lead, .pa-hidden-foot { margin: 0; color: var(--text-muted); font-size: 12.5px; }
+.pa-hidden-segments { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: var(--r-md); background: var(--surface-2); }
+.pa-hidden-segments .pa-segment:disabled { opacity: .45; cursor: not-allowed; }
+.pa-hidden-rows { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.pa-hidden-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color, rgb(0 0 0 / 8%));
+  border-radius: var(--r-md);
+}
+.pa-hidden-info { display: grid; gap: 2px; min-width: 0; }
+.pa-hidden-name { overflow-wrap: anywhere; }
+.pa-hidden-detail { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.pa-empty-small { margin: 0; color: var(--text-muted); font-size: 13px; }
+.pa-hidden-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* 分组设置弹窗：组顺序 + 组内顺位（照 A2A accounts-group-settings 的两节） */
+.pa-group-section { display: grid; gap: 6px; padding-block: 8px; border-top: 1px solid var(--border-color, rgb(0 0 0 / 8%)); }
+.pa-group-section:first-of-type { border-top: 0; padding-block-start: 0; }
+.pa-group-section h4 { margin: 0; font-size: 13px; display: flex; gap: 6px; align-items: baseline; }
+.pa-group-order, .pa-group-members { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.pa-group-order-row, .pa-group-member-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: var(--r-md);
+}
+.pa-group-order-row:hover, .pa-group-member-row:hover { background: var(--hover-bg); }
+.pa-group-name {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  padding: 2px 0;
+}
+.pa-group-name[aria-pressed="true"] { font-weight: 600; }
+.pa-group-member-name { flex: 1; overflow-wrap: anywhere; }
+.pa-group-unsupported summary { cursor: pointer; color: var(--text-muted); font-size: 12.5px; }
+.pa-group-unsupported ul { margin: 6px 0 0; padding-inline-start: 18px; color: var(--text-muted); font-size: 12px; }
+
 /* 批量条（勾选后出现）：全选 / 计数 / 清除筛选 / 分组折叠 / 批量动作 */
 .pa-batch {
   display: flex;
@@ -153,10 +201,15 @@
 .pa-table col[data-col="pick"] { width: 44px; }
 .pa-table col[data-col="order"] { width: 96px; }
 .pa-table col[data-col="account"] { width: auto; }
+.pa-table col[data-col="proxy"] { width: 140px; }
+.pa-table col[data-col="connections"] { width: 72px; }
 .pa-table col[data-col="status"] { width: 240px; }
+.pa-table col[data-col="limits"] { width: 120px; }
 .pa-table col[data-col="expiry"] { width: 140px; }
 .pa-table col[data-col="catalog"] { width: 130px; }
+.pa-table col[data-col="usage"] { width: 220px; }
 .pa-table col[data-col="actions"] { width: 320px; }
+.pa-usage-reading { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .pa-table tr:last-child td { border-bottom: 0; }
 
 .pa-band td { padding: 0; background: var(--surface-2); }

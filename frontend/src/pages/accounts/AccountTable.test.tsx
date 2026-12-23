@@ -27,7 +27,7 @@ const base = (over: Partial<Account>): Account => ({
 });
 
 const handlers = (): RowActionHandlers => ({
-  onLogin: vi.fn(), onRenew: vi.fn(), onRevoke: vi.fn(), onCancelLogin: vi.fn(),
+  onLogin: vi.fn(), onRenew: vi.fn(), onRevoke: vi.fn(), onDelete: vi.fn(), onCancelLogin: vi.fn(),
   onToggleStatus: vi.fn(), onSettings: vi.fn(), onTogglePick: vi.fn(),
   onMove: vi.fn(), onToggleGroup: vi.fn(), onRequery: vi.fn(),
 });
@@ -84,6 +84,13 @@ describe('AccountTable', () => {
     expect(on.onSettings).toHaveBeenCalledWith(active);
     fireEvent.click(screen.getAllByRole('button', { name: '撤销' })[0]);
     expect(on.onRevoke).toHaveBeenCalledWith(active);
+    // 删除：两行都有入口（含已停用/已撤销），危险色，title 说明不可恢复
+    const deletes = screen.getAllByRole('button', { name: '删除' });
+    expect(deletes).toHaveLength(2);
+    expect(deletes[0].className).toContain('btn-danger');
+    expect(deletes[0].getAttribute('title')).toContain('不可恢复');
+    fireEvent.click(deletes[0]);
+    expect(on.onDelete).toHaveBeenCalledWith(active);
     // 顺序列：组内序号 + 上移/下移
     fireEvent.click(screen.getAllByRole('button', { name: /^下移 / })[0]);
     expect(on.onMove).toHaveBeenCalledWith('a1', 1);
@@ -287,5 +294,31 @@ describe('AccountTable', () => {
     } finally {
       document.elementFromPoint = origPoint;
     }
+  });
+
+  it('invokes onDelete for a revoked account when provided', () => {
+    const on = { ...handlers(), onDelete: vi.fn() };
+    const revoked = base({
+      id: 'r1', status: 'revoked',
+      credential: { present: false, version: null, updated_at_ms: null, expires_at_ms: null },
+      dispatch: { eligible: false, reason: 'account_revoked', tenant_id: 'default', account_id: 'r1', channel_id: 'codearts-cn', provider: 'CodeArts', generation: 1 },
+    });
+    render(
+      <MemoryRouter>
+        <AccountTable
+          rows={[{ provider: 'CodeArts', accounts: [revoked] }]}
+          counts={{ all: 1, active: 0, pending_login: 0, disabled: 0, revoked: 1 }}
+          pending={false}
+          locale="zh"
+          handlers={on}
+          loginPanelFor={() => null}
+          unsupported={new Set()}
+          selected={new Set()}
+          collapsed={new Set()}
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    expect(on.onDelete).toHaveBeenCalledWith(revoked);
   });
 });
