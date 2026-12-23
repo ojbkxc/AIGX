@@ -566,7 +566,9 @@ mod tests {
             .collect();
         assert_eq!(remaining, vec![a1.clone(), b1.clone()]);
         // The order slot is gone too: a full reorder of the survivors succeeds.
-        accounts.reorder(vec![b1, a1], 1_005).unwrap();
+        accounts
+            .reorder(vec![b1.clone(), a1.clone()], 1_005)
+            .unwrap();
         // Deleting again is NotFound, never a silent success.
         assert!(matches!(
             accounts

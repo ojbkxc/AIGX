@@ -1861,6 +1861,8 @@ mod tests {
                 included: true,
                 accounts: Vec::new(),
                 account_order_mode: None,
+                account_scope: None,
+                excluded_accounts: Vec::new(),
             }],
         });
 
@@ -2102,6 +2104,8 @@ mod tests {
                     included: true,
                     accounts: Vec::new(),
                     account_order_mode: None,
+                    account_scope: None,
+                    excluded_accounts: Vec::new(),
                 })
                 .collect(),
         }];

@@ -779,7 +779,7 @@ pub async fn handle_get_routing_flow(
     Ok(Json(json!({ "success": true, "data": data })))
 }
 
-#[derive(Debug, Default, Clone, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct FlowFilters {
     model: Option<String>,
     client: Option<String>,
