@@ -4369,3 +4369,101 @@ fn account_rpm_uses_one_shared_rolling_budget_and_fences_the_actual_identity() {
         .unwrap();
     assert!(!rpm::enabled(&reopened, &route).unwrap());
 }
+
+#[test]
+fn remove_deletes_account_tombstones_credential_clears_sessions_and_frees_pre_enrollment() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let pre_enroll = Uuid::new_v4().to_string();
+    let a = registry
+        .create(
+            CreateInput {
+                tenant_id: Some("tenant-a".into()),
+                channel_id: "channel-a".into(),
+                provider: "provider-a".into(),
+                source_lock: lock(),
+                pre_enroll_account_id: Some(pre_enroll.clone()),
+            },
+            ACTOR.into(),
+            1_000,
+        )
+        .unwrap();
+    registry.reorder(vec![a.id.clone()], 1_050).unwrap();
+    let login = begin(&registry, "tenant-a", &a.id, 1, 1_100);
+    let active = complete(
+        &registry,
+        "tenant-a",
+        &a.id,
+        &login.id,
+        "secret-to-delete",
+        None,
+        1_200,
+    )
+    .unwrap();
+    let pending = registry
+        .begin_renewal(
+            "tenant-a",
+            &a.id,
+            BeginInput {
+                expected_revision: active.revision,
+                actor: ACTOR.into(),
+                challenge: challenge("renew before delete"),
+                context: "server-login-context-tenant-a".into(),
+                ttl_ms: TTL,
+            },
+            1_300,
+        )
+        .unwrap();
+    refusal(
+        registry.remove("tenant-a", &a.id, action(active.revision + 1), 1_400),
+        is_conflict,
+    );
+    let removed = registry
+        .remove("tenant-a", &a.id, action(active.revision), 1_500)
+        .unwrap();
+    assert_eq!(removed.id, a.id);
+    assert!(registry.list(1_510).unwrap().is_empty());
+    refusal(registry.get(&a.id, 1_510), is_not_found);
+    refusal(
+        registry.reveal_credential("tenant-a", &a.id, active.generation()),
+        is_not_found,
+    );
+    let cred_key = credential_key("tenant-a", &a.id, active.generation());
+    assert_eq!(
+        store.get::<Value>(&cred_key).unwrap().unwrap()["tombstone"],
+        json!(true)
+    );
+    refusal(
+        complete(
+            &registry,
+            "tenant-a",
+            &a.id,
+            &pending.id,
+            "late-after-delete",
+            None,
+            1_520,
+        ),
+        is_not_found,
+    );
+    let replacement = registry
+        .create(
+            CreateInput {
+                tenant_id: Some("tenant-a".into()),
+                channel_id: "channel-a".into(),
+                provider: "provider-a".into(),
+                source_lock: lock(),
+                pre_enroll_account_id: Some(pre_enroll),
+            },
+            ACTOR.into(),
+            1_550,
+        )
+        .unwrap();
+    let revoked = registry
+        .revoke("tenant-a", &replacement.id, action(1), 1_600)
+        .unwrap();
+    registry
+        .remove("tenant-a", &replacement.id, action(revoked.revision), 1_620)
+        .unwrap();
+    assert!(registry.list(1_630).unwrap().is_empty());
+}

@@ -252,6 +252,19 @@ export async function runAccountAction(
   return data.account;
 }
 
+export async function deleteProviderAccount(
+  signal: AbortSignal,
+  account: Pick<Account, 'id' | 'revision'>,
+): Promise<void> {
+  const data = await call(
+    signal,
+    `${ACCOUNT_PATH}/${encodeURIComponent(account.id)}`,
+    { expected_revision: account.revision },
+    'DELETE',
+  );
+  if (data.removed !== true) throw new Error('Invalid account delete receipt');
+}
+
 /** 读取单个账号的当前状态（失败重查：只重新读取服务端状态，不改写）。 */
 export async function getProviderAccount(
   signal: AbortSignal,

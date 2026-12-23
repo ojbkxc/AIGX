@@ -55,7 +55,8 @@ A2A `/api/accounts` 子路径：query · selection · sorting(GET/PUT) · export
 
 AIGX `/api/plugins/provider-accounts`：list · create · create-options · get/patch · reorder · batch · login/login-methods/sessions · import · renew · revoke/disable/enable · usage(全量/单账号) · usage-jobs · usage-schedule · rpm-policy · catalog/link。
 
-缺：`DELETE /:id`（删除账号）、`connections`、`usage/snapshot`、分组 CRUD。
+已补（待 CI Rust 验证）：`DELETE /:id`（物理删除 + tombstone + 审计 + 前端删除入口）。
+仍缺：`connections`、`usage/snapshot`、分组 CRUD。
 
 ## 9. 本轮已完成
 
@@ -69,10 +70,12 @@ AIGX `/api/plugins/provider-accounts`：list · create · create-options · get/
 - `b2eb9d417` 添加账号第二步只读预览插件声明的登录字段（复用 LoginPanel 同一套解析器）。
 - `57ae9f884` 分组设置弹窗：组顺序 + 组内顺位草稿 → 一次 `reorderAccounts` 整队提交，保留隐藏账号槽位。
 
-后端仍缺：账号级代理字段、活跃连接数、限流快照、`DELETE /:id`、`usage/snapshot`、分组 CRUD（见 `docs/a2a-accounts-backend.md`）。
+- `DELETE /api/plugins/provider-accounts/:id` 已补齐后端 + 前端删除入口（待远端 CI 编译验证）。
+
+后端仍缺：账号级代理字段、活跃连接数、限流快照、`usage/snapshot`、分组 CRUD（见 `docs/a2a-accounts-backend.md`）。
 
 ## 10. 下一步
 
-1. 后端：`DELETE /api/plugins/provider-accounts/:id`（物理删除 + 审计）、`connections`、`usage/snapshot`、分组 CRUD。
+1. 后端：`connections`、`usage/snapshot`、分组 CRUD（`DELETE /api/plugins/provider-accounts/:id` 已提交待 CI 验证）。
 2. 前端接后端真实数据：四列读数、代理/限流保存、用量窗口分窗、分组 CRUD。
 3. 插件菜单其余项（插件、签到、路由、定时任务、自动维护）逐项对照 A2A。

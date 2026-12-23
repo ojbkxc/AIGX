@@ -19,7 +19,7 @@ import './accounts.css';
  * 标签页对照 A2A 的 代理 / 限流 / 用量窗口 / 导出 四组：AIGX 没有对应后端能力的页
  * 一律只读说明（AccountSettingsPanes），不摆点了没反应的表单。
  */
-export default function AccountSettingsDialog({ account, pending, groups = [], onClose, onSaveMeta, onLogin, onRenew, onRevoke, onLinkCatalog }: {
+export default function AccountSettingsDialog({ account, pending, groups = [], onClose, onSaveMeta, onLogin, onRenew, onRevoke, onDelete, onLinkCatalog }: {
   account: Account | null;
   pending: boolean;
   /** 已有自定义分组（供输入建议，不强制选择）。 */
@@ -29,6 +29,7 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
   onLogin: (account: Account) => void;
   onRenew: (account: Account) => void;
   onRevoke: (account: Account) => void;
+  onDelete?: (account: Account) => void;
   onLinkCatalog: (account: Account) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -148,6 +149,11 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
           {account.status !== 'revoked' && (
             <Button size="sm" variant="danger" disabled={pending || dirty} onClick={() => onRevoke(account)}>
               {t('撤销上游账号')}
+            </Button>
+          )}
+          {onDelete && (
+            <Button size="sm" variant="danger" disabled={pending || dirty} onClick={() => onDelete(account)}>
+              {t('删除账号')}
             </Button>
           )}
         </div>

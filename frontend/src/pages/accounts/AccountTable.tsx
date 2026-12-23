@@ -79,6 +79,7 @@ export type RowActionHandlers = {
   onLogin: (account: Account) => void;
   onRenew: (account: Account) => void;
   onRevoke: (account: Account) => void;
+  onDelete?: (account: Account) => void;
   onCancelLogin: (account: Account) => void;
   onToggleStatus: (account: Account, nextEnabled: boolean) => void;
   onSettings: (account: Account) => void;
@@ -279,6 +280,9 @@ function AccountTableRow({
             </Button>
             {account.status !== 'revoked' && (
               <Button size="xs" variant="danger" disabled={pending} onClick={() => on.onRevoke(account)}>{t('撤销')}</Button>
+            )}
+            {on.onDelete && (
+              <Button size="xs" variant="danger" disabled={pending} onClick={() => on.onDelete?.(account)}>{t('删除')}</Button>
             )}
           </div>
     </>,

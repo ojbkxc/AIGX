@@ -8,7 +8,7 @@ import Button from '../../components/ui/Button';
 import Skeleton from '../../components/ui/Skeleton';
 import ConfirmDialog, { type ConfirmState } from '../../components/ConfirmDialog';
 import {
-  batchAccounts, cancelSession, failureBlockers, failureStatus, discoverLoginMethods, getProviderAccount,
+  batchAccounts, cancelSession, deleteProviderAccount, failureBlockers, failureStatus, discoverLoginMethods, getProviderAccount,
   importCredential, linkPrivateCatalog, listProviderAccounts, queryProviderUsage, reorderAccounts,
   runAccountAction, startLogin, stepSession, updateAccountMeta, type ProviderUsageItem,
 } from './api';
@@ -228,6 +228,29 @@ export default function PluginAccountsPage() {
       void mutate(async signal => {
         await runAccountAction(signal, account, 'revoke');
         return t('账号已撤销，服务端凭据已销毁。');
+      });
+    },
+  });
+
+  const confirmDelete = (account: Account) => setConfirm({
+    title: t('删除上游账号'),
+    message: (
+      <>
+        <p>{t('删除后将销毁服务端凭据、清理待处理会话并永久移除记录，此操作不可恢复。')}</p>
+        <strong>{displayName(account)}</strong><br />
+        <strong>{[account.channel_id, account.provider].filter(Boolean).join(' · ')}</strong><br />
+        <code>{account.id}</code>
+      </>
+    ),
+    confirmText: t('删除账号'),
+    danger: true,
+    onConfirm: () => {
+      setConfirm(null);
+      setSettingsFor(null);
+      void mutate(async signal => {
+        await deleteProviderAccount(signal, account);
+        setAllPicked([account.id], false);
+        return t('账号已永久删除。');
       });
     },
   });
@@ -487,6 +510,7 @@ export default function PluginAccountsPage() {
       return t('账号授权已续期，服务端凭据版本已更新。');
     }),
     onRevoke: account => confirmRevoke(account),
+    onDelete: account => confirmDelete(account),
     onCancelLogin: account => {
       if (account.login_session) void mutate(async signal => {
         await cancelSession(signal, account, account.login_session!);
@@ -792,6 +816,7 @@ export default function PluginAccountsPage() {
         onLogin={account => { setSettingsFor(null); handlers.onLogin(account); }}
         onRenew={account => { setSettingsFor(null); handlers.onRenew(account); }}
         onRevoke={account => confirmRevoke(account)}
+        onDelete={account => confirmDelete(account)}
         onLinkCatalog={account => setConfirm({
           title: t('创建并关联模型目录'),
           message: (

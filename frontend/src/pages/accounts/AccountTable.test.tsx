@@ -288,4 +288,30 @@ describe('AccountTable', () => {
       document.elementFromPoint = origPoint;
     }
   });
+
+  it('invokes onDelete for a revoked account when provided', () => {
+    const on = { ...handlers(), onDelete: vi.fn() };
+    const revoked = base({
+      id: 'r1', status: 'revoked',
+      credential: { present: false, version: null, updated_at_ms: null, expires_at_ms: null },
+      dispatch: { eligible: false, reason: 'account_revoked', tenant_id: 'default', account_id: 'r1', channel_id: 'codearts-cn', provider: 'CodeArts', generation: 1 },
+    });
+    render(
+      <MemoryRouter>
+        <AccountTable
+          rows={[{ provider: 'CodeArts', accounts: [revoked] }]}
+          counts={{ all: 1, active: 0, pending_login: 0, disabled: 0, revoked: 1 }}
+          pending={false}
+          locale="zh"
+          handlers={on}
+          loginPanelFor={() => null}
+          unsupported={new Set()}
+          selected={new Set()}
+          collapsed={new Set()}
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    expect(on.onDelete).toHaveBeenCalledWith(revoked);
+  });
 });

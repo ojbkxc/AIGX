@@ -777,7 +777,8 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/provider-accounts/:id",
             get(api::admin::plugin_catalog::provider_accounts::get)
-                .patch(api::admin::plugin_catalog::provider_accounts::update),
+                .patch(api::admin::plugin_catalog::provider_accounts::update)
+                .delete(api::admin::plugin_catalog::provider_accounts::remove),
         )
         .route(
             "/api/plugins/provider-accounts/reorder",

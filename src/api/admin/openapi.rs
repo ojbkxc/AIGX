@@ -1668,7 +1668,8 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/provider-accounts/{id}": {
             "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")]),
-            "patch": plugin_provider_account_update_op()
+            "patch": plugin_provider_account_update_op(),
+            "delete": plugin_provider_account_action_op("物理删除上游供应账号、销毁当前代次凭据并清理其会话与排序槽位，记录 removed 审计事件")
         },
         "/api/plugins/provider-accounts/{id}/rpm-policy": {
             "get": op_params("插件", "读取关联账号的 RPM 限制、策略版本和存储启用能力，不调用上游", &[path_param("id")]),
@@ -2433,7 +2434,7 @@ mod tests {
             &["post"],
         );
         add("/api/plugins/provider-accounts/usage", &["get"]);
-        add("/api/plugins/provider-accounts/{id}", &["get", "patch"]);
+        add("/api/plugins/provider-accounts/{id}", &["get", "patch", "delete"]);
         add(
             "/api/plugins/provider-accounts/{id}/rpm-policy",
             &["get", "put"],
