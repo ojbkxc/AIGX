@@ -43,9 +43,11 @@ if (!rootElement) {
 }
 
 async function loadQuotaRate(): Promise<void> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 1500);
   try {
     const res = await fetch('/api/public/quota-rate', {
-      signal: AbortSignal.timeout(1500),
+      signal: controller.signal,
     });
     if (!res.ok) {
       settleInitialQuotaRate();
@@ -55,6 +57,8 @@ async function loadQuotaRate(): Promise<void> {
     settleInitialQuotaRate(json?.success === false ? undefined : json?.data?.quota_per_yuan);
   } catch {
     settleInitialQuotaRate();
+  } finally {
+    clearTimeout(timeout);
   }
 }
 

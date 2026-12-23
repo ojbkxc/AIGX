@@ -121,4 +121,38 @@ describe('Modal', () => {
     expect(onCloseB).toHaveBeenCalledTimes(1);
     expect(onCloseA).not.toHaveBeenCalled();
   });
+
+  it('嵌套弹窗乱序关闭时仍正确锁定并还原 body 滚动', () => {
+    document.body.style.overflow = '';
+    const onClose = vi.fn();
+    const { rerender } = render(
+      <>
+        <Modal open onClose={onClose}><div>A</div></Modal>
+      </>,
+    );
+    expect(document.body.style.overflow).toBe('hidden');
+    rerender(
+      <>
+        <Modal open onClose={onClose}><div>A</div></Modal>
+        <Modal open onClose={onClose}><div>B</div></Modal>
+      </>,
+    );
+    expect(document.body.style.overflow).toBe('hidden');
+    // 先关底层 A，B 仍打开 → 滚动必须保持锁定
+    rerender(
+      <>
+        <Modal open={false} onClose={onClose}><div>A</div></Modal>
+        <Modal open onClose={onClose}><div>B</div></Modal>
+      </>,
+    );
+    expect(document.body.style.overflow).toBe('hidden');
+    // 再关顶层 B → 全部关闭，滚动恢复初始值
+    rerender(
+      <>
+        <Modal open={false} onClose={onClose}><div>A</div></Modal>
+        <Modal open={false} onClose={onClose}><div>B</div></Modal>
+      </>,
+    );
+    expect(document.body.style.overflow).toBe('');
+  });
 });

@@ -45,6 +45,8 @@ const FOCUSABLE_SELECTOR =
 
 /** 模块级打开计数：z-index 按打开顺序叠加，与 Esc 栈同序 */
 let modalDepth = 0;
+/** 仅在第一层弹窗打开时记录原始 body overflow，最后一层关闭时才还原 */
+let savedBodyOverflow: string | null = null;
 
 /**
  * 供**非栈内**遮罩（如 ConfirmDialog，自绘 `.modal-overlay`）使用的层级：
@@ -87,8 +89,10 @@ export default function Modal({
     setDepth(d);
     restoreFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (d === 1) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
     const onKey = (e: KeyboardEvent): void => {
       // 焦点圈定：Tab 在弹窗内循环，焦点不会跑到背景页
       if (e.key !== 'Tab' || !panelRef.current) return;
@@ -114,8 +118,11 @@ export default function Modal({
     return () => {
       cancelAnimationFrame(raf);
       document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prevOverflow;
       modalDepth = Math.max(0, modalDepth - 1);
+      if (modalDepth === 0) {
+        document.body.style.overflow = savedBodyOverflow ?? '';
+        savedBodyOverflow = null;
+      }
       // 关闭时还原焦点
       restoreFocusRef.current?.focus?.();
       restoreFocusRef.current = null;

@@ -61,16 +61,38 @@ export default function ToolImageJobsPanel(): JSX.Element {
   const requestedRef = useRef<Set<string>>(new Set());
   /** 最新 previews（卸载时 revoke，避免闭包过期） */
   const previewsRef = useRef<Record<string, string>>({});
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+  const pollAbortRef = useRef<AbortController | null>(null);
+  const retryTimersRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const controller = new AbortController();
+    pollAbortRef.current = controller;
+    const retryTimers = retryTimersRef.current;
+    return () => {
+      mountedRef.current = false;
+      controller.abort();
+      for (const timer of retryTimers) window.clearTimeout(timer);
+      retryTimers.clear();
+    };
+  }, []);
 
   const load = useCallback(async (): Promise<void> => {
+    if (inFlightRef.current || !mountedRef.current) return;
+    inFlightRef.current = true;
     try {
       const next = await imageToolApi.listJobs();
+      if (!mountedRef.current) return;
       setData(next);
       setError('');
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      inFlightRef.current = false;
+      if (mountedRef.current) setLoading(false);
     }
   }, []);
 
@@ -109,9 +131,10 @@ export default function ToolImageJobsPanel(): JSX.Element {
       polledRef.current.add(job.job_id);
       void pollImageJob({
         jobId: job.job_id,
+        signal: pollAbortRef.current?.signal,
         list: () => imageToolApi.listJobs(),
         onUpdate: (next) => {
-          if (!next) return;
+          if (!next || !mountedRef.current) return;
           setData((prev) => {
             if (!prev) return prev;
             const at = prev.jobs.findIndex((item) => item.job_id === next.job_id);
@@ -122,6 +145,7 @@ export default function ToolImageJobsPanel(): JSX.Element {
           });
         },
       }).then((result) => {
+        if (!mountedRef.current || result.aborted) return;
         if (result.job && (result.phase === 'done' || result.phase === 'failed')) {
           addToast(result.phase === 'done' ? t('图片已生成') : t('生图失败：{{error}}', { error: result.error ?? result.job.error ?? '—' }), result.phase === 'done' ? 'success' : 'error');
         }
@@ -134,7 +158,11 @@ export default function ToolImageJobsPanel(): JSX.Element {
           // 必须先把 job_id 从已轮询集合里摘掉 —— 否则下一次 tick 会被
           // 「已经轮询过」判据直接跳过，重试永远不生效。
           polledRef.current.delete(job.job_id);
-          window.setTimeout(() => setPollTick((tick) => tick + 1), 30_000);
+          const timer = window.setTimeout(() => {
+            retryTimersRef.current.delete(timer);
+            if (mountedRef.current) setPollTick((tick) => tick + 1);
+          }, 30_000);
+          retryTimersRef.current.add(timer);
         }
         void load();
       });
@@ -161,6 +189,10 @@ export default function ToolImageJobsPanel(): JSX.Element {
           .fetchBlob(file)
           .then((blob) => {
             const url = URL.createObjectURL(blob);
+            if (!mountedRef.current) {
+              URL.revokeObjectURL(url);
+              return;
+            }
             setPreviews((prev) => ({ ...prev, [file.id]: url }));
           })
           .catch(() => {

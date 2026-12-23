@@ -270,8 +270,8 @@ export default function App(): JSX.Element {
         <Routes>
           <Route path="/login" element={<PublicRoute><Login /></PublicRoute>} />
           <Route path="/register" element={<PublicRoute><Register /></PublicRoute>} />
-          <Route path="/terms" element={<LegalPage key="terms" kind="terms" />} />
-          <Route path="/privacy" element={<LegalPage key="privacy" kind="privacy" />} />
+          <Route path="/terms" element={<Suspense fallback={<PageFallback />}><LegalPage key="terms" kind="terms" /></Suspense>} />
+          <Route path="/privacy" element={<Suspense fallback={<PageFallback />}><LegalPage key="privacy" kind="privacy" /></Suspense>} />
           <Route path="/" element={<ProtectedLayout><Dashboard /></ProtectedLayout>} />
           {/* 供应商页：统一列表（providers）+ 健康子 Tab；账号 tab 套「插件工作台」子 tab 壳 */}
           <Route path="/channels/checkins" element={<AdminRoute><PluginWorkspaceLayout><CheckinCenterPage batchMonitor={checkinBatchMonitor} /></PluginWorkspaceLayout></AdminRoute>} />
