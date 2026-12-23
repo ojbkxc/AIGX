@@ -92,6 +92,16 @@ pub fn build_snapshot(config: &AppConfig) -> ErrorPolicySnapshot {
         settings.resends = usage.retry_self_count as u64;
         settings.switches = usage.retry_switch_count as u64;
         settings.interval_seconds = usage.retry_interval_ms / 1000;
+        // 旧重试字段投影（对齐 v3.7.4 `from_raw` legacy 分支）：限流规则改为
+        // 10 分钟起、指数退避，避免旧设置下 429 冷却过短反复撞限。
+        if let Some(rule) = settings
+            .rules
+            .iter_mut()
+            .find(|rule| rule.kind == ErrorKind::RateLimit)
+        {
+            rule.fallback_seconds = 600;
+            rule.exponential = true;
+        }
         // 旧「直接换号状态码」名单投影成一条条 SwitchAccount 例外，与参考树同构。
         for status in usage
             .retry_on_status

@@ -430,7 +430,10 @@ pub fn decide_with_declared_body(
         scope,
         hard_stop: stopped,
         exception,
-        interval_ms: settings.interval_seconds.saturating_mul(1000),
+        interval_ms: rule
+            .interval_seconds
+            .unwrap_or(settings.interval_seconds)
+            .saturating_mul(1000),
         floor_ms: if matches!(kind, ErrorKind::RateLimit | ErrorKind::Quota) {
             settings.cooldown_floor_seconds.saturating_mul(1000)
         } else {
