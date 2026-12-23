@@ -1764,7 +1764,7 @@ pub(crate) async fn refresh_expiring(State(state): State<AppState>, request: Req
         let Some(driver) = provider_accounts::login_driver() else {
             return Err(runner_unavailable());
         };
-        let list = run_value(state.clone(), |accounts| {
+        let list = run_value(state.clone(), move |accounts| {
             let now = now_ms();
             let rows: Vec<Value> = accounts
                 .list(now)?
@@ -1894,8 +1894,9 @@ pub(crate) async fn usage_snapshot(State(state): State<AppState>, headers: Heade
     {
         let store = state.alert_store.clone();
         let data_dir = crate::crypto::secret::data_dir();
+        let task_store = store.clone();
         let list = tokio::task::spawn_blocking(move || {
-            ProviderAccounts::new(&store, data_dir)?.list(now_ms())
+            ProviderAccounts::new(&task_store, data_dir)?.list(now_ms())
         })
         .await
         .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?

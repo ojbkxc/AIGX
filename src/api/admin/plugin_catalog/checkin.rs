@@ -1573,14 +1573,14 @@ mod enabled {
                 }
             }
             checkin_platform::delete(store, plugin_id, expected_revision)?;
-            Ok(no_store(serde_json::json!({
+            Ok(Ok(no_store(serde_json::json!({
                 "mode": "admin_upstream_checkin_platform_schedule_delete",
                 "customer_checkin_separate": true,
                 "plugin_id": plugin_id,
                 "disabled_account_ids": disabled,
-            })))
+            }))))
         })()
-        .map_err(|error| map_error(&error))
+        .unwrap_or_else(|error| Err(map_error(&error)))
     }
 
     pub(super) fn settings(state: &AppState) -> Reply {
