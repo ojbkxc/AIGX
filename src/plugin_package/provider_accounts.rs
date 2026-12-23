@@ -642,6 +642,22 @@ impl Book {
         Ok(account)
     }
 
+    /// Drop the account from the book, clear the server-side credential ref,
+    /// every pending session and its slot in the admin order, and tombstone
+    /// the stored credential. The id can never be revived afterwards.
+    fn remove_account(&mut self, account_id: &str) -> anyhow::Result<Account> {
+        let index = self
+            .accounts
+            .iter()
+            .position(|account| account.id == account_id)
+            .ok_or(Refusal::NotFound)?;
+        let account = self.accounts.remove(index);
+        self.order.retain(|id| id != account_id);
+        self.sessions
+            .retain(|_, session| session.account_id != account_id);
+        Ok(account)
+    }
+
     fn expire_pending(&mut self, now_ms: u64) {
         for session in self.sessions.values_mut() {
             if session.phase == SessionPhase::Pending && now_ms >= session.expires_at_ms {
@@ -801,13 +817,18 @@ impl AccountView {
         self.credential.present
     }
 
-    #[cfg(test)]
+    /// Credential expiry timestamp (ms), when the runner reported one.
     pub(crate) fn credential_expires_at_ms(&self) -> Option<u64> {
         self.credential.expires_at_ms
     }
 
     pub(crate) fn dispatch_eligible(&self) -> bool {
         self.dispatch.eligible
+    }
+
+    /// Whether a login/renewal session is currently pending for this account.
+    pub(crate) fn login_session(&self) -> Option<&SessionView> {
+        self.login_session.as_ref()
     }
 
     fn from_book(book: &Book, account: &Account, now_ms: u64) -> Self {
@@ -893,6 +914,9 @@ pub(crate) enum BatchAction {
     Enable,
     Disable,
     Revoke,
+    /// Permanent deletion. Removes the account even from `PendingLogin`
+    /// (never logged in) and `Revoked`; a missing id is `NotFound`.
+    Remove,
 }
 
 pub(crate) struct BatchItemResult {
@@ -1054,6 +1078,11 @@ impl<'a> ProviderAccounts<'a> {
         let book = self.store.get::<Book>(KEY)?.unwrap_or_else(Book::new);
         book.validate()?;
         Ok(book)
+    }
+
+    /// Underlying metadata store (used by sibling projections such as sorting).
+    pub(crate) fn store(&self) -> &FileStore {
+        self.store
     }
 
     pub(crate) fn list(&self, now_ms: u64) -> anyhow::Result<Vec<AccountView>> {
@@ -1965,6 +1994,51 @@ impl<'a> ProviderAccounts<'a> {
         Ok(AccountView::from_book(&book, account, now_ms))
     }
 
+    /// Permanently delete an account. Not fenced by revision: a stale id from
+    /// a parallel tab still deletes the record (A2A parity — its protect list
+    /// only guards desktop live-login accounts, which AIGX does not host).
+    /// Credential material is tombstoned with the same sealed write that
+    /// removes the book entry, so the plaintext can never be read again.
+    pub(crate) fn remove(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        actor: String,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id) && canonical_uuid(account_id) && actor_valid(&actor),
+            Refusal::Input
+        );
+        let tenant = tenant_id.to_owned();
+        let removed_id = account_id.to_owned();
+        // Render the final view before the record disappears so the caller can
+        // return a tombstone-shaped receipt without a second read.
+        let before = {
+            let book = self.read_book()?;
+            let account = book.find_tenant_account(&tenant, &removed_id)?;
+            AccountView::from_book(&book, account, now_ms)
+        };
+        self.store
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let account = book
+                    .accounts
+                    .iter()
+                    .find(|account| account.id == removed_id)
+                    .cloned()
+                    .ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
+                let old_key = credential_key(&account.tenant_id, &account.id, account.generation);
+                book.remove_account(&removed_id)?;
+                let (audit_key, event) = audit_event(&account, &actor, "removed", json!({}));
+                Ok((book, vec![(old_key, tombstone()), (audit_key, event)]))
+            })?;
+        cancel_account_inflight(&removed_id);
+        Ok(before)
+    }
+
     /// Replace the admin display order. `queue` must be an exact permutation of
     /// the current account ids; the response is the reordered list.
     pub(crate) fn reorder(
@@ -2036,6 +2110,9 @@ impl<'a> ProviderAccounts<'a> {
                     BatchAction::Enable => self.enable(&tenant, &account_id, input, now_ms),
                     BatchAction::Disable => self.disable(&tenant, &account_id, input, now_ms),
                     BatchAction::Revoke => self.revoke(&tenant, &account_id, input, now_ms),
+                    BatchAction::Remove => {
+                        self.remove(&tenant, &account_id, input.actor.clone(), now_ms)
+                    }
                 }
             })();
             let result = match outcome {

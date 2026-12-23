@@ -1,0 +1,538 @@
+//! Server-side account sorting projection and append-only auto-sort rules.
+//!
+//! AIGX's provider-account book keeps a single flat admin order. This module
+//! exposes that order in the grouped shape the accounts page needs
+//! (`provider_order` + per-provider `account_order` + rank), adds a
+//! revision-shaped `move` primitive (swap with the adjacent account of the
+//! same provider) and stores admin-defined auto-sort rules that are
+//! **validated and persisted** but are not yet consumed by routing (the
+//! response says so explicitly via `applied: false`). Nothing here fabricates
+//! balances or credit states: sort keys the local book cannot observe are
+//! refused at save time.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::*;
+
+pub(crate) const RULES_KEY: &str = "plugin_provider_account_sort_rules:v1";
+pub(crate) const MAX_RULE_GROUPS: usize = 64;
+pub(crate) const MAX_RULES_PER_PROVIDER: usize = 12;
+
+/// One auto-sort rule. Only keys the local book can actually observe are
+/// accepted; `enabled` lets an operator keep a rule around while pinning the
+/// provider back to manual order.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SortRule {
+    pub(crate) key: RuleKey,
+    #[serde(default = "default_direction")]
+    pub(crate) direction: RuleDirection,
+    #[serde(default = "default_true")]
+    pub(crate) enabled: bool,
+}
+
+fn default_direction() -> RuleDirection {
+    RuleDirection::Desc
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RuleKey {
+    /// Admin manual order (the `reorder` queue) — the only key routing uses.
+    Manual,
+    /// Alias of `manual`, kept for A2A parity (`priority` in their rules).
+    Priority,
+    /// Soonest credential expiry first (observable from `credential.expires_at_ms`).
+    Expiry,
+    /// Missing the header comment would be a lie: balance is not observable
+    /// without a usage runner, so it is refused at save time.
+    Balance,
+    /// Credit is likewise not observable; refused at save time.
+    Credit,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RuleDirection {
+    Asc,
+    Desc,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SortRulesBook {
+    pub(crate) schema: u8,
+    pub(crate) revision: u64,
+    /// provider → ordered rule list. `BTreeMap` keeps the response stable.
+    #[serde(default)]
+    pub(crate) rules: std::collections::BTreeMap<String, Vec<SortRule>>,
+}
+
+impl Default for SortRulesBook {
+    fn default() -> Self {
+        Self {
+            schema: 1,
+            revision: 0,
+            rules: Default::default(),
+        }
+    }
+}
+
+impl SortRulesBook {
+    fn valid(&self) -> bool {
+        self.schema == 1
+            && self.rules.len() <= MAX_RULE_GROUPS
+            && self.rules.iter().all(|(provider, rules)| {
+                valid_provider(provider)
+                    && rules.len() <= MAX_RULES_PER_PROVIDER
+                    && rules.iter().all(|rule| rule_observable(rule.key))
+            })
+    }
+}
+
+fn rule_observable(key: RuleKey) -> bool {
+    !matches!(key, RuleKey::Balance | RuleKey::Credit)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpdateRulesRequest {
+    pub(crate) expected_revision: u64,
+    pub(crate) provider: String,
+    /// `None` clears the provider's rules (back to manual order).
+    #[serde(default)]
+    pub(crate) rules: Option<Vec<SortRule>>,
+}
+
+fn read_book(store: &FileStore) -> anyhow::Result<SortRulesBook> {
+    let book = store.get::<SortRulesBook>(RULES_KEY)?.unwrap_or_default();
+    anyhow::ensure!(book.valid(), Refusal::Corrupt);
+    Ok(book)
+}
+
+/// Grouped projection of the current admin order.
+pub(crate) fn view(accounts: &[&AccountView]) -> Value {
+    let mut provider_order: Vec<String> = Vec::new();
+    let mut account_order: serde_json::Map<String, Value> = serde_json::Map::new();
+    for account in accounts {
+        if !provider_order.iter().any(|p| p == account.provider()) {
+            provider_order.push(account.provider().to_owned());
+            account_order.insert(account.provider().to_owned(), json!([]));
+        }
+        if let Some(list) = account_order
+            .get_mut(account.provider())
+            .and_then(Value::as_array_mut)
+        {
+            list.push(json!(account.id()));
+        }
+    }
+    let ranks: serde_json::Map<String, Value> = provider_order
+        .iter()
+        .enumerate()
+        .map(|(index, provider)| (provider.clone(), json!(index + 1)))
+        .collect();
+    json!({
+        "provider_order": provider_order,
+        "account_order": account_order,
+        "provider_rank": ranks,
+        "mode": "manual",
+        "applied": true,
+        "source": "admin_reorder_queue",
+    })
+}
+
+fn rules_view(book: &SortRulesBook) -> Value {
+    json!({
+        "revision": book.revision,
+        "rules": book.rules,
+        // Rules are not enforced until `POST .../sorting/apply`; this flag
+        // tells the UI to surface "规则已保存，应用后生效" rather than "已生效".
+        "applied": false,
+        "apply_endpoint": "/api/plugins/provider-accounts/sorting/apply",
+        "unsupported_keys": ["balance", "credit"],
+        "max_rules_per_provider": MAX_RULES_PER_PROVIDER,
+    })
+}
+
+pub(crate) fn get(store: &FileStore, accounts: &[&AccountView]) -> anyhow::Result<Value> {
+    let book = read_book(store)?;
+    let mut out = view(accounts);
+    out["rules"] = rules_view(&book);
+    Ok(out)
+}
+
+pub(crate) fn save(
+    store: &FileStore,
+    accounts: &[&AccountView],
+    request: UpdateRulesRequest,
+    now_ms: u64,
+) -> anyhow::Result<Value> {
+    anyhow::ensure!(valid_provider(&request.provider), Refusal::Input);
+    if let Some(rules) = &request.rules {
+        anyhow::ensure!(
+            rules.len() <= MAX_RULES_PER_PROVIDER
+                && rules.iter().all(|rule| rule_observable(rule.key)),
+            Refusal::Input
+        );
+    }
+    let provider = request.provider.clone();
+    let rules = request.rules.clone();
+    let expected = request.expected_revision;
+    let book = store.mutate_with_replace_writes::<SortRulesBook, _>(RULES_KEY, move |prior| {
+        let mut book = prior.unwrap_or_default();
+        anyhow::ensure!(book.valid(), Refusal::Corrupt);
+        anyhow::ensure!(book.revision == expected, Refusal::Conflict);
+        match rules {
+            Some(list) => {
+                book.rules.insert(provider.clone(), list);
+            }
+            None => {
+                book.rules.remove(&provider);
+            }
+        }
+        book.revision = book.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+        let event_key = format!(
+            "plugin_provider_account_sort_audit:v1:{}:{}",
+            provider, book.revision
+        );
+        let event = json!({
+            "provider": provider,
+            "revision": book.revision,
+            "rules": book.rules.get(&provider),
+            "timestamp_utc_ms": now_ms,
+            "applied": false,
+        });
+        Ok((book, vec![(event_key, event)]))
+    })?;
+    let mut out = view(accounts);
+    out["rules"] = rules_view(&book);
+    Ok(out)
+}
+
+/// Per-account sorting view: `provider_rank` + within-provider `rank` (1-based)
+/// so the UI can show group order without re-deriving it from the queue.
+pub(crate) fn ranks(
+    accounts: &[AccountView],
+) -> std::collections::BTreeMap<String, (usize, usize)> {
+    let mut order: Vec<&str> = Vec::new();
+    let mut counters: std::collections::BTreeMap<&str, usize> = Default::default();
+    let mut out = std::collections::BTreeMap::new();
+    for account in accounts {
+        let provider = account.provider();
+        let provider_rank = match order.iter().position(|p| *p == provider) {
+            Some(index) => index + 1,
+            None => {
+                order.push(provider);
+                order.len()
+            }
+        };
+        let entry = counters.entry(provider).or_insert(0);
+        *entry += 1;
+        out.insert(account.id().to_owned(), (provider_rank, *entry));
+    }
+    out
+}
+
+/// Enforce the persisted auto-sort rules (enabled ones) and return every
+/// account id in the resulting full order — the queue a `reorder` call
+/// expects. Only `manual`/`priority` (the current order) and `expiry` are
+/// observable from the book; providers whose enabled rules are all
+/// unobservable keep their order and are reported under `skipped`. Rules only
+/// ever reorder inside a provider group.
+pub(crate) fn planned_queue(
+    store: &FileStore,
+    accounts: &[AccountView],
+) -> anyhow::Result<(Vec<String>, Value)> {
+    use crate::plugin_package::provider_accounts::Status;
+    let book = read_book(store)?;
+    let mut groups: std::collections::BTreeMap<&str, Vec<&AccountView>> =
+        std::collections::BTreeMap::new();
+    let mut provider_order: Vec<&str> = Vec::new();
+    for account in accounts {
+        if !groups.contains_key(account.provider()) {
+            provider_order.push(account.provider());
+        }
+        groups.entry(account.provider()).or_default().push(account);
+    }
+    let mut queue: Vec<String> = Vec::with_capacity(accounts.len());
+    let mut applied: serde_json::Map<String, Value> = serde_json::Map::new();
+    let mut skipped: serde_json::Map<String, Value> = serde_json::Map::new();
+    for provider in provider_order {
+        let mut members = groups.remove(provider).unwrap_or_default();
+        let rules: Vec<&SortRule> = book
+            .rules
+            .get(provider)
+            .map(|list| list.iter().filter(|rule| rule.enabled).collect())
+            .unwrap_or_default();
+        let observable: Vec<&SortRule> = rules
+            .iter()
+            .copied()
+            .filter(|rule| rule_observable(rule.key))
+            .collect();
+        if observable.is_empty() {
+            if !rules.is_empty() {
+                skipped.insert(provider.to_owned(), json!("no_observable_rules"));
+            }
+            queue.extend(members.iter().map(|a| a.id().to_owned()));
+            continue;
+        }
+        // Apply in reverse as stable tie-breakers (the first rule dominates).
+        for rule in observable.iter().rev() {
+            if matches!(rule.key, RuleKey::Expiry) {
+                members.sort_by(|left, right| {
+                    let l = left.credential_expires_at_ms().unwrap_or(u64::MAX);
+                    let r = right.credential_expires_at_ms().unwrap_or(u64::MAX);
+                    match rule.direction {
+                        RuleDirection::Asc => l.cmp(&r),
+                        RuleDirection::Desc => r.cmp(&l),
+                    }
+                });
+            }
+        }
+        applied.insert(
+            provider.to_owned(),
+            json!(observable.iter().map(|rule| rule.key).collect::<Vec<_>>()),
+        );
+        queue.extend(members.iter().map(|a| a.id().to_owned()));
+    }
+    let _ = Status::Active;
+    Ok((
+        queue,
+        json!({ "applied": applied, "skipped": skipped, "revision": book.revision }),
+    ))
+}
+
+/// Move one account up/down inside its provider group and persist the new
+/// flat order.
+pub(crate) fn move_account(
+    accounts: &ProviderAccounts<'_>,
+    id: &str,
+    direction: MoveDirection,
+    now_ms: u64,
+) -> anyhow::Result<Vec<AccountView>> {
+    let list = accounts.list(now_ms)?;
+    let mut queue: Vec<String> = list.iter().map(|a| a.id().to_owned()).collect();
+    let position = queue
+        .iter()
+        .position(|row| row == id)
+        .ok_or(Refusal::NotFound)?;
+    let provider = list[position].provider();
+    let siblings: Vec<usize> = list
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.provider() == provider)
+        .map(|(index, _)| index)
+        .collect();
+    let slot = siblings
+        .iter()
+        .position(|index| *index == position)
+        .ok_or(Refusal::NotFound)?;
+    let swap = match direction {
+        MoveDirection::Up if slot > 0 => Some(siblings[slot - 1]),
+        MoveDirection::Down if slot + 1 < siblings.len() => Some(siblings[slot + 1]),
+        MoveDirection::Up | MoveDirection::Down => None,
+    };
+    let Some(other) = swap else {
+        // Already at the edge: report success with unchanged order.
+        return Ok(list);
+    };
+    queue.swap(position, other);
+    accounts.reorder(queue, now_ms)
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MoveDirection {
+    Up,
+    Down,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MoveRequest {
+    pub(crate) direction: MoveDirection,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugin_package::provider_accounts::{CreateInput, Status};
+    use crate::storage::FileStore;
+
+    fn lock() -> crate::plugin_package::source_match::source_locks::Lock {
+        serde_json::from_value(json!({
+            "id": "agent2api-wasm-sort",
+            "version": "0.1.0",
+            "target": "wasm32-unknown-unknown",
+            "catalog_sha256": "a".repeat(64),
+            "archive_sha256": "b".repeat(64),
+            "archive_bytes": 10,
+        }))
+        .unwrap()
+    }
+
+    fn store(dir: &std::path::Path) -> std::sync::Arc<FileStore> {
+        let store = std::sync::Arc::new(FileStore::open(dir.to_path_buf()).unwrap());
+        store
+            .put(
+                "plugin_source_locks:v1",
+                &json!({"schema": 1, "entries": [lock()]}),
+            )
+            .unwrap();
+        store
+    }
+
+    fn create(accounts: &ProviderAccounts<'_>, provider: &str, now: u64) -> String {
+        accounts
+            .create_plugin_bound(
+                CreateInput {
+                    tenant_id: None,
+                    channel_id: String::new(),
+                    provider: provider.to_owned(),
+                    source_lock: lock(),
+                    pre_enroll_account_id: None,
+                },
+                None,
+                "fixture-admin".into(),
+                now,
+            )
+            .unwrap()
+            .id()
+            .to_owned()
+    }
+
+    #[test]
+    fn sorting_groups_follow_admin_order_and_move_swaps_within_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let accounts = ProviderAccounts::new(store.as_ref(), dir.path().to_path_buf()).unwrap();
+        let a1 = create(&accounts, "provider-a", 1_000);
+        let b1 = create(&accounts, "provider-b", 1_001);
+        let a2 = create(&accounts, "provider-a", 1_002);
+
+        let list = accounts.list(1_003).unwrap();
+        let refs: Vec<&AccountView> = list.iter().collect();
+        let listing = view(&refs);
+        assert_eq!(
+            listing["provider_order"],
+            json!(["provider-a", "provider-b"])
+        );
+        assert_eq!(listing["account_order"]["provider-a"], json!([a1, a2]));
+        assert_eq!(listing["account_order"]["provider-b"], json!([b1]));
+        assert_eq!(listing["provider_rank"]["provider-b"], json!(2));
+        assert_eq!(listing["applied"], json!(true));
+
+        // a2 (slot 1) moves up -> swaps with a1 only; b1 stays put.
+        let moved = move_account(&accounts, &a2, MoveDirection::Up, 1_004).unwrap();
+        let ids: Vec<&str> = moved.iter().map(|a| a.id()).collect();
+        assert_eq!(ids, vec![a2.as_str(), b1.as_str(), a1.as_str()]);
+
+        // Moving the first account up is a no-op that reports the same order.
+        let unchanged = move_account(&accounts, &a2, MoveDirection::Up, 1_005).unwrap();
+        let ids: Vec<&str> = unchanged.iter().map(|a| a.id()).collect();
+        assert_eq!(ids, vec![a2.as_str(), b1.as_str(), a1.as_str()]);
+    }
+
+    #[test]
+    fn rules_are_revision_fenced_and_refuse_unobservable_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let accounts = ProviderAccounts::new(store.as_ref(), dir.path().to_path_buf()).unwrap();
+        let _ = create(&accounts, "provider-a", 1_000);
+        let list = accounts.list(1_001).unwrap();
+        let refs: Vec<&AccountView> = list.iter().collect();
+
+        let saved = save(
+            store.as_ref(),
+            &refs,
+            UpdateRulesRequest {
+                expected_revision: 0,
+                provider: "provider-a".into(),
+                rules: Some(vec![SortRule {
+                    key: RuleKey::Expiry,
+                    direction: RuleDirection::Asc,
+                    enabled: true,
+                }]),
+            },
+            1_002,
+        )
+        .unwrap();
+        assert_eq!(saved["rules"]["revision"], json!(1));
+        assert_eq!(saved["rules"]["applied"], json!(false));
+        assert_eq!(
+            saved["rules"]["rules"]["provider-a"][0]["key"],
+            json!("expiry")
+        );
+
+        // Stale expected_revision is a Conflict, not an overwrite.
+        let stale = save(
+            store.as_ref(),
+            &refs,
+            UpdateRulesRequest {
+                expected_revision: 0,
+                provider: "provider-a".into(),
+                rules: None,
+            },
+            1_003,
+        );
+        assert!(matches!(
+            stale.unwrap_err().downcast::<Refusal>(),
+            Ok(Refusal::Conflict)
+        ));
+
+        // Balance needs a live usage runner; refuse rather than store a rule
+        // that could silently sort by a fabricated zero balance.
+        let refused = save(
+            store.as_ref(),
+            &refs,
+            UpdateRulesRequest {
+                expected_revision: 1,
+                provider: "provider-a".into(),
+                rules: Some(vec![SortRule {
+                    key: RuleKey::Balance,
+                    direction: RuleDirection::Desc,
+                    enabled: true,
+                }]),
+            },
+            1_004,
+        );
+        assert!(matches!(
+            refused.unwrap_err().downcast::<Refusal>(),
+            Ok(Refusal::Input)
+        ));
+
+        // Clearing rules bumps the revision and restores the manual view.
+        let cleared = save(
+            store.as_ref(),
+            &refs,
+            UpdateRulesRequest {
+                expected_revision: 1,
+                provider: "provider-a".into(),
+                rules: None,
+            },
+            1_005,
+        )
+        .unwrap();
+        assert_eq!(cleared["rules"]["revision"], json!(2));
+        assert!(cleared["rules"]["rules"].get("provider-a").is_none());
+    }
+
+    #[test]
+    fn freshly_created_account_is_pending_login() {
+        // Guards this module's dependency on the lifecycle: a new direct
+        // plugin binding starts pending, it is not silently active.
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let accounts = ProviderAccounts::new(store.as_ref(), dir.path().to_path_buf()).unwrap();
+        let id = create(&accounts, "provider-a", 1_000);
+        assert_eq!(
+            accounts.get(&id, 1_001).unwrap().status(),
+            Status::PendingLogin
+        );
+    }
+}

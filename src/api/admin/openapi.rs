@@ -281,7 +281,7 @@ fn plugin_provider_account_rpm_policy_op() -> Value {
 fn plugin_provider_account_update_op() -> Value {
     let mut endpoint = op_body(
         "插件",
-        "设置或清空上游供应账号的管理员备注名与自定义分组（label/group；null 或空串清空，≤64 字符；省略 group 则保持原分组），不触碰凭据与派发资格",
+        "设置或清空上游供应账号的管理员备注名与自定义分组（label/group；null 或空串清空，≤64 字符；省略 group 则保持原分组），不触碰凭据与派发资格。enabled/proxy/maxConcurrent/maxRpm/rpmWaitSeconds/usageQuery/userAgent/priority 需插件运行器支持，当前返回 501 unsupported（unsupported 字段列出原因），不静默忽略",
         "expected_revision: integer, label?: string | null, group?: string | null",
     );
     endpoint["parameters"] = json!([path_param("id")]);
@@ -1666,9 +1666,25 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/provider-accounts/usage": {
             "get": op("插件", "查询全部上游账号的余额/用量；通过已就绪的 provider 运行时调用 `usage.query`，未支持或无运行器时明确返回 supported=false（不返回假 0）")
         },
+        "/api/plugins/provider-accounts/usage/snapshot": {
+            "get": op("插件", "读取各账号最近一次持久化的用量回执（形状同批量 usage，source=persisted_usage_receipt）；不调用上游")
+        },
+        "/api/plugins/provider-accounts/selection": {
+            "post": op_body("插件", "按筛选条件（provider/status/q）返回命中的全部账号 id 与总数，供跨页多选；不返回账号记录", "provider?, status?, q?")
+        },
+        "/api/plugins/provider-accounts/refresh-expiring": {
+            "post": op_body("插件", "批量续期所有已过期/临期且无待处理登录会话的 ACTIVE 账号；逐账号返回结果，缺少登录运行时返回 runner_unavailable", "window_ms?（默认 24h，1min~30d）")
+        },
         "/api/plugins/provider-accounts/{id}": {
             "get": op_params("插件", "读取上游供应账号状态、凭据引用状态与派发资格", &[path_param("id")]),
-            "patch": plugin_provider_account_update_op()
+            "patch": plugin_provider_account_update_op(),
+            "delete": op_params("插件", "永久删除上游账号（不清空可选确认）；销毁服务端凭据引用、清理待处理会话与显示顺序槽位，删除后不可复活", &[path_param("id")])
+        },
+        "/api/plugins/provider-accounts/{id}/refresh": {
+            "post": op_params("插件", "续期单个账号的授权（与 renew 同一流程，A2A 命名别名）", &[path_param("id")])
+        },
+        "/api/plugins/provider-accounts/{id}/reveal-credentials": {
+            "post": op_body("插件", "按需查看单账号的明文凭据；需 confirm=true（probe=true 仅返回契约）。凭据仅在响应体返回、绝不进列表/详情", "confirm?: boolean, probe?: boolean")
         },
         "/api/plugins/provider-accounts/{id}/rpm-policy": {
             "get": op_params("插件", "读取关联账号的 RPM 限制、策略版本和存储启用能力，不调用上游", &[path_param("id")]),
@@ -1677,8 +1693,18 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/provider-accounts/reorder": {
             "post": op_body("插件", "按完整账号 id 排列整队显示顺序（queue 必须是当前全部账号 id 的排列）", "queue: [account_id, ...]")
         },
+        "/api/plugins/provider-accounts/sorting": {
+            "get": op("插件", "按提供商分组返回当前管理员显示顺序（provider_order / account_order / provider_rank）与已保存的自动排序规则"),
+            "put": op_body("插件", "按 expected_revision 栅栏保存某提供商的自动排序规则；balance/credit 无实时用量运行器，保存即拒绝（400），传 rules=null 恢复手动顺序", "expected_revision, provider, rules: [{key: manual|priority|expiry, direction: asc|desc, enabled}?] | null")
+        },
+        "/api/plugins/provider-accounts/sorting/apply": {
+            "post": op("插件", "把已保存且启用的自动排序规则落库为管理员显示顺序（仅同一提供商分组内重排，applied/skipped 逐提供商报告）；无规则时保持原顺序")
+        },
+        "/api/plugins/provider-accounts/{id}/move": {
+            "post": op_params("插件", "在同一提供商分组内与上方/下方相邻账号交换显示顺序（已到边界时返回原顺序）", &[path_param("id")])
+        },
         "/api/plugins/provider-accounts/batch": {
-            "post": op_body("插件", "批量启用/停用/撤销上游账号；逐项以 expected_revision 栅栏并逐项返回成功或错误码", "action: enable|disable|revoke, items: [{id, expected_revision}]")
+            "post": op_body("插件", "批量启用/停用/撤销/删除上游账号；逐项以 expected_revision 栅栏并逐项返回成功或错误码（删除项忽略栅栏，缺失 id 返回 not_found）", "action: enable|disable|revoke|remove, items: [{id, expected_revision}]")
         },
         "/api/plugins/provider-accounts/{id}/login": {
             "post": plugin_provider_account_action_op("开始授权登录（可选 method_index/inputs/mode/locale）；运行器未就绪时返回 plugin_login_failed/plugin_error_code=not_ready（缺少登录驱动时为 runner_unavailable）")
@@ -2433,12 +2459,26 @@ mod tests {
             &["post"],
         );
         add("/api/plugins/provider-accounts/usage", &["get"]);
-        add("/api/plugins/provider-accounts/{id}", &["get", "patch"]);
+        add("/api/plugins/provider-accounts/usage/snapshot", &["get"]);
+        add("/api/plugins/provider-accounts/selection", &["post"]);
+        add("/api/plugins/provider-accounts/refresh-expiring", &["post"]);
+        add(
+            "/api/plugins/provider-accounts/{id}",
+            &["get", "patch", "delete"],
+        );
+        add("/api/plugins/provider-accounts/{id}/refresh", &["post"]);
+        add(
+            "/api/plugins/provider-accounts/{id}/reveal-credentials",
+            &["post"],
+        );
         add(
             "/api/plugins/provider-accounts/{id}/rpm-policy",
             &["get", "put"],
         );
         add("/api/plugins/provider-accounts/reorder", &["post"]);
+        add("/api/plugins/provider-accounts/sorting", &["get", "put"]);
+        add("/api/plugins/provider-accounts/sorting/apply", &["post"]);
+        add("/api/plugins/provider-accounts/{id}/move", &["post"]);
         add("/api/plugins/provider-accounts/batch", &["post"]);
         add("/api/plugins/provider-accounts/{id}/login", &["post"]);
         add(
