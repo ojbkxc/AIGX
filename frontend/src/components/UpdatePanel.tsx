@@ -199,13 +199,26 @@ export default function UpdatePanel(): JSX.Element {
     return () => { mountedRef.current = false; };
   }, [loadCheckPlan, loadSettings, loadStatus]);
 
-  // 活跃阶段 2s、空闲 15s 轮询：重启后版本号能自动刷新
+  // 活跃阶段 2s、空闲 15s 轮询（仅页面可见时）：重启后版本号能自动刷新
+  const restartTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    if (restartTimerRef.current !== undefined) window.clearTimeout(restartTimerRef.current);
+  }, []);
   const active = Boolean(
     status?.checking || status?.applying || status?.download?.active || restarting,
   );
   useEffect(() => {
-    const timer = window.setInterval(() => { void loadStatus(false); }, active ? 2000 : 15000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) void loadStatus(false);
+    }, active ? 2000 : 15000);
+    const onVisibility = () => {
+      if (!document.hidden) void loadStatus(false);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [active, loadStatus]);
 
   const runCheck = async (): Promise<void> => {
@@ -256,7 +269,11 @@ export default function UpdatePanel(): JSX.Element {
           restartingRef.current = true;
           setRestarting(true);
           addToast(t('服务正在重启（约 2 秒），完成后界面自动刷新'));
-          window.setTimeout(() => { void loadStatus(false); }, 3000);
+          if (restartTimerRef.current !== undefined) window.clearTimeout(restartTimerRef.current);
+          restartTimerRef.current = window.setTimeout(() => {
+            restartTimerRef.current = undefined;
+            if (mountedRef.current) void loadStatus(false);
+          }, 3000);
         } catch (e) {
           setError(e instanceof Error ? e.message : String(e));
         }
@@ -298,7 +315,11 @@ export default function UpdatePanel(): JSX.Element {
             restartingRef.current = true;
             setRestarting(true);
             addToast(t('已回滚，服务正在重启'));
-            window.setTimeout(() => { void loadStatus(false); }, 3000);
+            if (restartTimerRef.current !== undefined) window.clearTimeout(restartTimerRef.current);
+          restartTimerRef.current = window.setTimeout(() => {
+            restartTimerRef.current = undefined;
+            if (mountedRef.current) void loadStatus(false);
+          }, 3000);
           } else {
             addToast(t('已回滚，请手动重启服务'));
             void loadStatus(false);

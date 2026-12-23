@@ -4,6 +4,7 @@
 # ── 阶段 1：前端构建 ──────────────────────────────────────────
 FROM node:22-alpine AS frontend
 WORKDIR /app/frontend
+COPY VERSION /app/VERSION
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ ./
@@ -47,8 +48,9 @@ RUN addgroup -S aigx && adduser -S aigx -G aigx
 WORKDIR /opt/aigx
 COPY --from=backend /app/target/release/aigx /opt/aigx/aigx
 COPY --from=frontend /app/static /opt/aigx/static
-# 数据目录（config.toml / SQLite KV）由挂载卷或匿名卷持久化
-RUN mkdir -p /home/aigx/.aigx && chown -R aigx:aigx /opt/aigx /home/aigx/.aigx
+# 数据目录（config.toml / SQLite KV）由挂载卷或匿名卷持久化；
+# 仅授权数据目录给运行用户，保持 /opt/aigx 只读且避免重写镜像层使体积翻倍。
+RUN mkdir -p /home/aigx/.aigx && chown aigx:aigx /home/aigx/.aigx
 # 容器内绑定 0.0.0.0（默认 127.0.0.1 无法从宿主机访问），端口可用
 # AIGX_SERVER__PORT 覆盖；data_dir 固定到卷内路径
 ENV AIGX_SERVER__HOST=0.0.0.0 \
@@ -57,4 +59,6 @@ USER aigx
 VOLUME ["/home/aigx/.aigx"]
 # 与 config.rs default_port() 一致；对外映射由 -p 决定
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -qO- "http://127.0.0.1:${AIGX_SERVER__PORT:-8080}/livez" >/dev/null || exit 1
 ENTRYPOINT ["/opt/aigx/aigx"]

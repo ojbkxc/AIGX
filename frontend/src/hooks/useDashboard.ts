@@ -5,7 +5,9 @@
 // - placeholderData=keepPreviousData：切时间档时旧数据留在屏上不闪骨架；
 // - 管理员报表刷新由页面任务统一驱动。个人报表保留一分钟刷新，状态栏独立刷新实时指标。
 import { keepPreviousData, useQuery, type UseQueryResult } from '@tanstack/react-query';
-import { api, type ReportWindow } from '../api';
+import type { ReportWindow } from '../api/client';
+import { endpoints as storageReportsApi } from '../api/endpoints/storage_reports';
+import { endpoints as usersModelsApi } from '../api/endpoints/users_models';
 import type { User } from '../types';
 
 /** 后端统一 {success,data} 外壳；unwrap 拿 data（缺失回退整包，兼容个别端点裸返回） */
@@ -209,61 +211,61 @@ export interface TodayTokens {
 // 各 hook 都接受透传 opts（enabled=false 用于个人视图禁用 admin 专属端点）。
 
 export const useOverview = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<OverviewData>('overview', win, () => api.getReportOverview(win), { staleSec: 100, ...opts });
+  usePanel<OverviewData>('overview', win, () => storageReportsApi.getReportOverview(win), { staleSec: 100, ...opts });
 
 export const useHeatmap = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<HeatmapCell[]>('heatmap', win, () => api.getReportHeatmap(win), { staleSec: 100, ...opts });
+  usePanel<HeatmapCell[]>('heatmap', win, () => storageReportsApi.getReportHeatmap(win), { staleSec: 100, ...opts });
 
 export const useTopSources = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<TopSource[]>('top_sources', win, () => api.getReportTopSources(win), { staleSec: 100, ...opts });
+  usePanel<TopSource[]>('top_sources', win, () => storageReportsApi.getReportTopSources(win), { staleSec: 100, ...opts });
 
 /** Top 客户端榜（管理员全站 / 普通用户个人；识别只读请求头，见 /api/client-id） */
 export const useTopClients = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<TopClient[]>('top_clients', win, () => api.getReportTopClients(win), { staleSec: 100, ...opts });
+  usePanel<TopClient[]>('top_clients', win, () => storageReportsApi.getReportTopClients(win), { staleSec: 100, ...opts });
 
 export const useTokenTrend = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<TokenTrendPoint[]>('token_trend', win, () => api.getReportTokenTrend(win), { staleSec: 100, ...opts });
+  usePanel<TokenTrendPoint[]>('token_trend', win, () => storageReportsApi.getReportTokenTrend(win), { staleSec: 100, ...opts });
 
 export const useDailyTrend = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<DailyTrendRow[]>('daily_trend', win, () => api.getReportDailyTrend(win), { staleSec: 100, ...opts });
+  usePanel<DailyTrendRow[]>('daily_trend', win, () => storageReportsApi.getReportDailyTrend(win), { staleSec: 100, ...opts });
 
 export const useCacheRates = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<CacheRateWindowData[]>('cache_rates', win, () => api.getReportCacheRates(win), { staleSec: 45, ...opts });
+  usePanel<CacheRateWindowData[]>('cache_rates', win, () => storageReportsApi.getReportCacheRates(win), { staleSec: 45, ...opts });
 
 export const useCacheTrend24h = (opts: PanelOpts = {}) =>
-  usePanel<CacheTrendHour[]>('cache_trend_24h', {}, () => api.getReportCacheTrend24h(), { staleSec: 45, ...opts });
+  usePanel<CacheTrendHour[]>('cache_trend_24h', {}, () => storageReportsApi.getReportCacheTrend24h(), { staleSec: 45, ...opts });
 
 export const useCacheSavings = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<CacheSavingsData>('cache_savings', win, () => api.getCacheSavings(win), { staleSec: 45, ...opts });
+  usePanel<CacheSavingsData>('cache_savings', win, () => storageReportsApi.getCacheSavings(win), { staleSec: 45, ...opts });
 
 export const useReportModels = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<ReportModelRow[]>('report_models', win, () => api.getReportModels(win), { staleSec: 100, ...opts });
+  usePanel<ReportModelRow[]>('report_models', win, () => storageReportsApi.getReportModels(win), { staleSec: 100, ...opts });
 
 export const useUserRanking = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<UserRankRow[]>('user_ranking', win, () => api.getUserRanking(win), { staleSec: 100, ...opts });
+  usePanel<UserRankRow[]>('user_ranking', win, () => storageReportsApi.getUserRanking(win), { staleSec: 100, ...opts });
 
 export const useChannelHealth = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<ChannelHealthRow[]>('channel_health', win, () => api.getChannelHealth(win), { staleSec: 45, ...opts });
+  usePanel<ChannelHealthRow[]>('channel_health', win, () => storageReportsApi.getChannelHealth(win), { staleSec: 45, ...opts });
 
 /** 状态栏负责实时轮询，仪表盘共享同一份缓存。 */
 export const useRealtime = (opts: PanelOpts = {}) =>
-  usePanel<RealtimeData>('realtime', {}, () => api.getRealtime(), { staleSec: 25, ...opts });
+  usePanel<RealtimeData>('realtime', {}, () => storageReportsApi.getRealtime(), { staleSec: 25, ...opts });
 
 /** 今日 / 总量 / 配额（非窗口驱动，进页刷新即可） */
 export const useTodayTokens = (opts: PanelOpts = {}) =>
-  usePanel<TodayTokens>('today_tokens', {}, () => api.getTodayTokens(), { staleSec: 45, ...opts });
+  usePanel<TodayTokens>('today_tokens', {}, () => storageReportsApi.getTodayTokens(), { staleSec: 45, ...opts });
 
 /** /usage/summary 瘦身：轮询传 lightweight=true，后端跳过 CF GraphQL 逐账号
  * 查询（前端只用本地 token 字段）；需要上游额度时手动刷新走 POST /usage/summary。 */
 export const useUsageSummary = (opts: PanelOpts = {}) =>
-  usePanel<UsageSummary>('usage_summary', {}, () => api.getUsageSummary(true), { staleSec: 60, ...opts });
+  usePanel<UsageSummary>('usage_summary', {}, () => storageReportsApi.getUsageSummary(true), { staleSec: 60, ...opts });
 
 export const useLimits = (opts: PanelOpts = {}) =>
-  usePanel<{ monthly_used?: number; monthly_limit?: number | null }>('limits', {}, () => api.getLimits(), { staleSec: 60, ...opts });
+  usePanel<{ monthly_used?: number; monthly_limit?: number | null }>('limits', {}, () => storageReportsApi.getLimits(), { staleSec: 60, ...opts });
 
 /** 个人配额（/users/me 全员可用）：used_quota 已用 / quota 总额（null=不限） */
 export const usePersonalMe = (opts: PanelOpts = {}) =>
   usePanel<Pick<User, 'id' | 'used_quota' | 'quota' | 'aff_code' | 'aff_count'>>('me', {}, async () => {
-    const response = await api.getMe();
+    const response = await usersModelsApi.getMe();
     return response?.success ? response : { data: null };
   }, { staleSec: 60, ...opts });

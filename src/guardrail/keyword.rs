@@ -82,7 +82,17 @@ impl KeywordBlocklist {
     }
 
     fn first_match(&self, text: &str) -> Option<&KeywordRule> {
-        self.rules.iter().find(|r| r.matches(text))
+        let mut text_lower: Option<String> = None;
+        self.rules.iter().find(|rule| match rule {
+            KeywordRule::Literal(needle) => {
+                if needle.is_empty() {
+                    return false;
+                }
+                let h = text_lower.get_or_insert_with(|| text.to_lowercase());
+                h.contains(&needle.to_lowercase())
+            }
+            KeywordRule::Regex(re) => re.is_match(text),
+        })
     }
 
     /// 文本命中第一条规则时返回规则描述（同步版，供流式增量扫描复用）。

@@ -540,6 +540,7 @@ static STORE: RwLock<Option<Arc<FileStore>>> = RwLock::new(None);
 struct CacheState {
     generation: u64,
     snapshots: HashMap<String, KeyUsageSnapshot>,
+    limits: HashMap<String, Option<KeyUsageLimit>>,
     in_flight: HashMap<String, i64>,
 }
 
@@ -577,6 +578,7 @@ pub fn invalidate() {
     let mut state = lock_cache();
     state.generation = state.generation.wrapping_add(1);
     state.snapshots.clear();
+    state.limits.clear();
 }
 
 /// 在途请求占额句柄：防止高并发下同时放行超出「请求次数」上限的多个请求。
@@ -754,6 +756,89 @@ pub fn record_request_log(
         return;
     }
     let _ = record_event(request_id, key_id, ts_ms, tokens, 1);
+}
+
+/// 批量写请求日志用量台账：SQLite 后端合并为单事务提交并单次更新缓存，
+/// 避免 512 条日志触发 512 次独立 autocommit 事务与本地时区查询。
+pub fn record_request_logs_batch(events: &[(String, String, i64, u64, u16)]) {
+    if events.is_empty() {
+        return;
+    }
+    let eligible: Vec<(&str, &str, i64, i64)> = events
+        .iter()
+        .filter_map(|(request_id, key_id, ts_ms, tokens, status_code)| {
+            if key_id.is_empty() {
+                return None;
+            }
+            let tok = *tokens as i64;
+            let succeeded = (200..300).contains(status_code);
+            if !succeeded && tok <= 0 {
+                return None;
+            }
+            Some((request_id.as_str(), key_id.as_str(), *ts_ms, tok))
+        })
+        .collect();
+    if eligible.is_empty() {
+        return;
+    }
+    #[cfg(feature = "sqlite-kv")]
+    {
+        if let Some(store) = current_store() {
+            if let Some(result) = store.with_sqlite(|conn| {
+                conn.execute("BEGIN IMMEDIATE", [])?;
+                let mut inserted = Vec::new();
+                let res: anyhow::Result<()> = (|| {
+                    let mut stmt = conn.prepare_cached(
+                        "INSERT OR IGNORE INTO api_key_usage_events \
+                         (id, key_id, ts, tokens, requests) VALUES (?1, ?2, ?3, ?4, 1)",
+                    )?;
+                    for &(request_id, key_id, ts_ms, tokens) in &eligible {
+                        let changed = stmt.execute(rusqlite::params![
+                            request_id,
+                            key_id,
+                            ts_ms,
+                            tokens.max(0),
+                        ])?;
+                        if changed == 1 {
+                            inserted.push((key_id.to_string(), ts_ms, tokens.max(0)));
+                        }
+                    }
+                    Ok(())
+                })();
+                match res {
+                    Ok(()) => {
+                        conn.execute("COMMIT", [])?;
+                        Ok::<Vec<(String, i64, i64)>, anyhow::Error>(inserted)
+                    }
+                    Err(e) => {
+                        let _ = conn.execute("ROLLBACK", []);
+                        Err(e)
+                    }
+                }
+            }) {
+                if let Ok(inserted) = result {
+                    if !inserted.is_empty() {
+                        let bounds = PeriodBounds::for_now(now_ms());
+                        let mut state = lock_cache();
+                        state.generation = state.generation.wrapping_add(1);
+                        for (key_id, ts_ms, tokens) in inserted {
+                            if let Some(snapshot) = state.snapshots.get_mut(&key_id) {
+                                if snapshot.bounds == bounds {
+                                    snapshot.apply_event(ts_ms, tokens, 1);
+                                } else {
+                                    state.snapshots.remove(&key_id);
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+    }
+    for (request_id, key_id, ts_ms, tokens, status_code) in events {
+        record_request_log(request_id, Some(key_id), *ts_ms, *tokens, 0, *status_code);
+    }
 }
 
 /// 按时间清理台账（保留策略 cron 调用）。返回删除总行数。
@@ -1156,16 +1241,27 @@ fn query_all_kv(store: &FileStore, bounds: PeriodBounds) -> HashMap<String, KeyU
 
 // ─── 用量限制配置（旁路 KV）────────────────────────────────────
 
-/// 读取单把 Key 的用量限制（缺失 / 损坏 → `None`，升级零破坏）。
+/// 读取单把 Key 的用量限制（内存缓存优先；缺失 / 损坏 → `None`，升级零破坏）。
 pub fn load_limit(key_id: &str) -> Option<KeyUsageLimit> {
     if key_id.is_empty() {
         return None;
     }
+    {
+        let state = lock_cache();
+        if let Some(cached) = state.limits.get(key_id) {
+            return cached.clone();
+        }
+    }
     let store = current_store()?;
-    let value = store
+    let loaded = store
         .get::<Value>(&format!("{LIMIT_PREFIX}{key_id}"))
-        .ok()??;
-    KeyUsageLimit::from_value(Some(&value))
+        .ok()
+        .flatten()
+        .and_then(|value| KeyUsageLimit::from_value(Some(&value)));
+    lock_cache()
+        .limits
+        .insert(key_id.to_string(), loaded.clone());
+    loaded
 }
 
 /// 批量读取全部 Key 的用量限制（列表聚合用，一次前缀扫描）。
@@ -1200,14 +1296,20 @@ pub fn save_limit(key_id: &str, limit: Option<&KeyUsageLimit>) -> Result<(), Str
         return Err("用量存储尚未就绪".to_string());
     };
     let key = format!("{LIMIT_PREFIX}{key_id}");
-    match limit {
+    let res = match limit {
         Some(limit) => store
             .put(&key, &limit.to_value())
             .map_err(|error| format!("保存用量限制失败：{error}")),
         None => store
             .delete(&key)
             .map_err(|error| format!("清除用量限制失败：{error}")),
+    };
+    if res.is_ok() {
+        lock_cache()
+            .limits
+            .insert(key_id.to_string(), limit.cloned());
     }
+    res
 }
 
 /// 删除单把 Key 的用量限制（删 Key 时调用）。
@@ -1218,6 +1320,7 @@ pub fn delete_limit(key_id: &str) {
     if let Some(store) = current_store() {
         let _ = store.delete(&format!("{LIMIT_PREFIX}{key_id}"));
     }
+    lock_cache().limits.insert(key_id.to_string(), None);
 }
 
 /// 删 Key 时清理限制与台账。

@@ -945,6 +945,37 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
       });
     };
 
+    let pendingContent = '';
+    let pendingReasoning = '';
+    let flushRaf: number | null = null;
+    const flushPendingText = (): void => {
+      if (flushRaf !== null) {
+        window.cancelAnimationFrame(flushRaf);
+        flushRaf = null;
+      }
+      if (!pendingContent && !pendingReasoning) return;
+      const contentChunk = pendingContent;
+      const reasoningChunk = pendingReasoning;
+      pendingContent = '';
+      pendingReasoning = '';
+      patchLast((last) => {
+        const next: DebugMessage = { ...last };
+        if (reasoningChunk) next.reasoning = (last.reasoning ?? '') + reasoningChunk;
+        if (contentChunk) {
+          const base = last.content === '…' ? '' : last.content;
+          next.content = base + contentChunk;
+        }
+        return next;
+      });
+    };
+    const scheduleFlush = (): void => {
+      if (flushRaf !== null) return;
+      flushRaf = window.requestAnimationFrame(() => {
+        flushRaf = null;
+        flushPendingText();
+      });
+    };
+
     try {
       await streamChat(
         body,
@@ -958,6 +989,7 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
           if (delta.kind === 'error' && delta.isEnd) {
             // Keep diagnostics outside the answer: they are not text to copy, save as
             // model output, or send back to a provider on the next turn.
+            flushPendingText();
             sawError = true;
             return;
           }
@@ -965,30 +997,45 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
           if (delta.kind === 'tool_call' ? Boolean(delta.toolCall) : delta.kind !== 'usage' && Boolean(delta.content?.trim())) {
             hasModelOutput = true;
           }
-          patchLast((last) => {
-            const next: DebugMessage = { ...last };
-            if (delta.kind === 'reasoning') {
-              // R4：记录首个 reasoning 帧时刻；末帧时刻在收尾处换算成用时。
-              if (!reasoningStartRef.current.has(assistantId)) {
-                reasoningStartRef.current.set(assistantId, Date.now());
-              }
-              next.reasoning = (last.reasoning ?? '') + delta.content;
-            } else if (delta.kind === 'tool_call' && delta.toolCall) {
-              next.toolCalls = mergeToolCallDelta(last.toolCalls ?? [], delta.toolCall);
-              next.toolState = 'streaming';
-            } else if (delta.kind === 'usage' && delta.usage) {
-              next.usage = delta.usage;
-            } else {
+          if (delta.kind === 'reasoning') {
+            // R4：记录首个 reasoning 帧时刻；末帧时刻在收尾处换算成用时。
+            if (!reasoningStartRef.current.has(assistantId)) {
+              reasoningStartRef.current.set(assistantId, Date.now());
+            }
+            pendingReasoning += delta.content;
+            scheduleFlush();
+            return;
+          }
+          if (delta.kind === 'tool_call' && delta.toolCall) {
+            flushPendingText();
+            patchLast((last) => ({
+              ...last,
+              toolCalls: mergeToolCallDelta(last.toolCalls ?? [], delta.toolCall!),
+              toolState: 'streaming',
+            }));
+            return;
+          }
+          if (delta.kind === 'usage' && delta.usage) {
+            flushPendingText();
+            patchLast((last) => ({ ...last, usage: delta.usage }));
+            return;
+          }
+          if (delta.isEnd) {
+            flushPendingText();
+            patchLast((last) => {
               const base = last.content === '…' ? '' : last.content;
               // 正则预设·receive：流式结束时对**完整累积串**跑一次（逐帧改写会破坏
               // 跨帧正则，故只在 isEnd 应用）。
-              next.content = delta.isEnd ? applyRegexPresets(base, 'receive') : base + delta.content;
-            }
-            return next;
-          });
+              return { ...last, content: applyRegexPresets(base, 'receive') };
+            });
+            return;
+          }
+          pendingContent += delta.content;
+          scheduleFlush();
         },
         controller.signal,
       );
+      flushPendingText();
       completeDraftHandoff();
       if (!isCastConversation && hasModelOutput && !sawError && !controller.signal.aborted && modelMemoryOwner && canRememberModels()) {
         changeChatModels(modelMemoryOwner, 'recent', model);
@@ -1991,6 +2038,7 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
                 ) : (
                   <div className="asst-flow" ref={contentRef}>
                     <AsstMessages
+                      key={activeId}
                       messages={displayMessages}
                       model={config.model ?? ''}
                       busy={busy}

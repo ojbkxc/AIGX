@@ -4,7 +4,7 @@ import { useBranding, resetBrandingCache } from './useBranding';
 
 const mocks = vi.hoisted(() => ({ getPublicBranding: vi.fn() }));
 
-vi.mock('../api', () => ({ api: { getPublicBranding: mocks.getPublicBranding } }));
+vi.mock('../api/endpoints/users_models', () => ({ endpoints: { getPublicBranding: mocks.getPublicBranding } }));
 
 function Brand() {
   const b = useBranding();

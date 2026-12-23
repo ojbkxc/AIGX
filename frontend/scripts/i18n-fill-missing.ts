@@ -43,24 +43,33 @@ const CALL_RE = /(?<![\w$.])t\(\s*(['"])((?:\\.|(?!\1)[\s\S])*?)\1/g;
 const ESCAPES: Record<string, string> = { "'": "'", '"': '"', '\\': '\\', n: '\n', r: '\r', t: '\t' };
 const unescapeLiteral = (s: string) => s.replace(/\\(['"\\nrt])/g, (_m, c: string) => ESCAPES[c]);
 
-/** 递归收集目录下的 .tsx 文件 */
+/** 递归收集目录下的 .ts / .tsx 文件（排除测试、类型声明与 i18n 目录） */
 function walk(dir: string, out: string[] = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) walk(full, out);
-    else if (entry.isFile() && entry.name.endsWith('.tsx')) out.push(full);
+    if (entry.isDirectory()) {
+      if (full.endsWith(`${path.sep}i18n`)) continue;
+      walk(full, out);
+    } else if (
+      entry.isFile()
+      && /\.(ts|tsx)$/.test(entry.name)
+      && !/\.test\.(ts|tsx)$/.test(entry.name)
+      && !entry.name.endsWith('.d.ts')
+    ) {
+      out.push(full);
+    }
   }
   return out;
 }
 
-/** 从所有 tsx 文件里抽取 t() 字面量 key */
+/** 从所有 ts/tsx 文件里抽取 t() 字面量 key */
 function extractKeys(files: string[]) {
   const keys = new Set<string>();
   for (const file of files) {
     const code = fs.readFileSync(file, 'utf8');
     for (const m of code.matchAll(CALL_RE)) {
       const key = unescapeLiteral(m[2]);
-      if (!key || key.includes('\n') || key.includes('\r')) continue;
+      if (!key || key === '…' || key.includes('\n') || key.includes('\r')) continue;
       keys.add(key);
     }
   }

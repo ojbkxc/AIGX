@@ -70,12 +70,17 @@ function ToastItem({ toast, onRemove }: ToastItemProps): JSX.Element {
   const [show, setShow] = useState(false);
 
   useEffect(() => {
-    requestAnimationFrame(() => setShow(true));
+    const raf = requestAnimationFrame(() => setShow(true));
+    let removeTimer: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
       setShow(false);
-      setTimeout(() => onRemove(toast.id), 300);
+      removeTimer = setTimeout(() => onRemove(toast.id), 300);
     }, toast.duration);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(timer);
+      if (removeTimer !== undefined) clearTimeout(removeTimer);
+    };
   }, [toast, onRemove]);
 
   return (

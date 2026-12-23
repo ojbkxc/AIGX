@@ -505,9 +505,7 @@ fn apply_ops(store: &FileStore, lock: &Mutex<()>, ops: &[LogOp]) -> Result<u64, 
     }
     // 本批落库成功后写 Key 用量独立台账（按请求 id 幂等；批量回队重试不双计）。
     // 失败不回滚已落库的 reqlog（丢统计不丢计费），仅告警。
-    for (request_id, key_id, ts_ms, tokens, status) in key_usage_events {
-        crate::key_usage::record_request_log(&request_id, Some(&key_id), ts_ms, tokens, 0, status);
-    }
+    crate::key_usage::record_request_logs_batch(&key_usage_events);
     Ok(reqlog_count)
 }
 

@@ -183,7 +183,7 @@ export function PluginsPage(): JSX.Element {
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
-    setData(INITIAL);
+    // 刷新期间保留已加载的列表，避免每次启停/刷新整页闪回骨架屏
     Promise.all([
       settle(listPluginSources(controller.signal)),
       settle(listPluginInstalls(controller.signal)),

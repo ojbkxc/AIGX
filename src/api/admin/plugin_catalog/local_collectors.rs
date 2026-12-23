@@ -443,10 +443,25 @@ pub(crate) async fn scan(
                     }
                 }
                 let candidate = Value::Object(cursor_map);
-                if serde_json::to_vec(&candidate)
-                    .is_ok_and(|bytes| bytes.len() <= MAX_FILE_STATES_BYTES)
-                {
-                    next_state.file_states = candidate;
+                match serde_json::to_vec(&candidate) {
+                    Ok(bytes) if bytes.len() <= MAX_FILE_STATES_BYTES => {
+                        next_state.file_states = candidate;
+                    }
+                    Ok(bytes) => {
+                        tracing::warn!(
+                            plugin_id = %plugin_id,
+                            size_bytes = bytes.len(),
+                            limit_bytes = MAX_FILE_STATES_BYTES,
+                            "collector file_states exceeded limit; dropping cursor update"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            plugin_id = %plugin_id,
+                            error = %e,
+                            "collector file_states serialization failed; dropping cursor update"
+                        );
+                    }
                 }
             } else if reset_cursor {
                 next_state.file_states = json!({});

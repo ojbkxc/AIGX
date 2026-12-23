@@ -13,6 +13,7 @@ import MakeupTab from './MakeupTab';
 import RecordsTab from './RecordsTab';
 import { CHECKIN_TABS, groupAccounts, readMasterEnabled, useCheckinIndex, type CheckinAccount, type CheckinIndex, type CheckinTabKey } from './types';
 import { accountIsDone, needsCheckinReconcile } from './shared';
+import { checkinBatchMonitor } from '../../api/checkinBatchMonitor';
 import './CheckinCenterPage.css';
 
 const ENABLED_SCHEDULE = new Set(['legacy_active', 'window_active']);
@@ -61,7 +62,7 @@ function AutoBadge({ index, accounts }: { index: CheckinIndex | null; accounts: 
   </Badge>;
 }
 
-export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: import('../../api/checkinBatch').BatchMonitor } = {}) {
+export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }: { batchMonitor?: import('../../api/checkinBatch').BatchMonitor } = {}) {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
   const { index, failed, reload, reloadIndexOnly, generation } = useCheckinIndex();

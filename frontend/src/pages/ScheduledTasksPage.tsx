@@ -251,14 +251,33 @@ export function ScheduledTasksPage(): JSX.Element {
     [jobs, pluginMap, search, pluginFilter, jobStatusFilter],
   );
 
+  const refreshJobsOnly = useCallback(async () => {
+    const seq = loadSeqRef.current;
+    try {
+      const result = await getTaskJobsPayload(loadAbortRef.current?.signal);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      setJobs(result.jobs);
+      setProxySupported(result.proxySupported);
+    } catch {
+      // 后台轮询失败保持既有列表，不打断用户当前操作
+    }
+  }, []);
+
   const hasRunning = jobs.some((job) => job.lastStatus === 'running');
   useEffect(() => {
     if (!hasRunning) return undefined;
     const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && !document.hidden) void load();
+      if (typeof document !== 'undefined' && !document.hidden) void refreshJobsOnly();
     }, 2000);
-    return () => window.clearInterval(timer);
-  }, [hasRunning, load]);
+    const onVisibility = () => {
+      if (!document.hidden) void refreshJobsOnly();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [hasRunning, refreshJobsOnly]);
 
   // A2A `openCreateForPlugin`：`/scheduled-tasks?plugin=<id>` 预填新建草稿（插件页 rail 跳转用）。
   const pluginParam = params.get('plugin');
@@ -270,13 +289,15 @@ export function ScheduledTasksPage(): JSX.Element {
     if (target) {
       setActionOutcome(null);
       setDraft(createDraftFromPlugin(target));
+    } else {
+      toast(tRef.current('未找到插件记录'), 'warning');
     }
     setParams((prev) => {
       const next = new URLSearchParams(prev);
       next.delete('plugin');
       return next;
     }, { replace: true });
-  }, [loaded, pluginParam, pluginList, setParams]);
+  }, [loaded, pluginParam, pluginList, setParams, toast]);
 
   // A2A 同款 260ms 防抖的 cron 预览（POST /api/task-jobs/cron-preview）。
   const configOpen = draft !== null;
@@ -314,9 +335,10 @@ export function ScheduledTasksPage(): JSX.Element {
   }, [configOpen, draftPluginId, draftCron, draftTimezone, formatError]);
 
   // 脚本编辑器打开时 300ms 防抖调用只读 `/api/task-plugins/parse` 预览头部校验。
+  const editorOpen = scriptEditor !== null;
   const editorScript = scriptEditor?.script ?? '';
   useEffect(() => {
-    if (!scriptEditor) return undefined;
+    if (!editorOpen) return undefined;
     if (!editorScript.trim()) {
       setScriptParsed(null);
       setScriptParseError(null);
@@ -340,7 +362,7 @@ export function ScheduledTasksPage(): JSX.Element {
       }
     }, 300);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [scriptEditor, editorScript, formatError]);
+  }, [editorOpen, editorScript, formatError]);
 
   const openNewJob = () => {
     if (enabledPlugins.length === 0) {
@@ -784,7 +806,7 @@ export function ScheduledTasksPage(): JSX.Element {
               onClick={() => setActiveTab('plugins')}
             >
               {t('任务插件')}
-              {pluginList.length > 0 ? <span className="scheduled-seg-count">{pluginList.length}</span> : null}
+              {pluginList.length + draftList.length > 0 ? <span className="scheduled-seg-count">{pluginList.length + draftList.length}</span> : null}
             </button>
           </div>
           {updatableCount > 0 ? (

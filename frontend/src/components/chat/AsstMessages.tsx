@@ -193,12 +193,12 @@ function MessageRowImpl({
                   <em>{message.character.avatar.trim()}</em>
                 )
               ) : null}
-              <span>{message.character.name || '角色'}</span>
+              <span>{message.character.name || t('角色')}</span>
             </b>
           ) : (
             <b>{message.model || model || t('助手')}</b>
           )}
-          <span>{timeLabel(message.createdAt ?? Date.now())}</span>
+          {message.createdAt != null ? <span>{timeLabel(message.createdAt)}</span> : null}
           {/* 中止标记只出现一处：有工具卡时由卡片「停止」徽标承担 */}
           {message.toolState === 'interrupted' && !message.toolCalls?.length && (
             <em className="asst-msg-flag stop" data-testid="msg-stopped">{t('已停止生成')}</em>

@@ -80,7 +80,11 @@ export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: ()
     return () => media.removeEventListener('change', update);
   }, []);
 
+  const loadAbortRef = useRef<AbortController | null>(null);
   const load = useCallback(async (quiet = false): Promise<void> => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     const ticket = ++seq.current;
     if (!quiet) setLoading(true);
     try {
@@ -92,8 +96,8 @@ export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: ()
         keyword: current.keyword || undefined,
         offset: current.offset ?? 0,
         limit: LIMIT,
-      });
-      if (!mounted.current || ticket !== seq.current) return;
+      }, controller.signal);
+      if (!mounted.current || controller.signal.aborted || ticket !== seq.current) return;
       const data = res?.data;
       if (!data || !Array.isArray(data.tasks) || !data.records || !Array.isArray(data.records.items)) {
         throw new Error('维护接口返回的数据格式无效');
@@ -103,7 +107,7 @@ export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: ()
       setStale(false);
       setLastOkAt(Date.now());
     } catch (failure) {
-      if (!mounted.current || ticket !== seq.current) return;
+      if (!mounted.current || controller.signal.aborted || ticket !== seq.current) return;
       const raw = failure instanceof Error ? failure.message : String(failure);
       const message = maintenanceMessage(t, raw);
       if (overviewRef.current) {
@@ -126,6 +130,7 @@ export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: ()
     return () => {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', visibility);
+      loadAbortRef.current?.abort();
       seq.current += 1;
     };
   }, [query, load]);
@@ -170,9 +175,9 @@ export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: ()
   }, [t]);
 
   useEffect(() => {
-    if (!openId) return;
+    if (!openId || details[openId]?.status !== 'running') return;
     const run = overview?.records?.items?.find((item) => item.id === openId);
-    if (details[openId]?.status === 'running' && run && run.status !== 'running') void fetchDetail(openId);
+    if (!run || run.status !== 'running') void fetchDetail(openId);
   }, [overview, openId, details, fetchDetail]);
 
   const toggleDetail = (id: string): void => {

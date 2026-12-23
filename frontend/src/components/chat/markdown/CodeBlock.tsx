@@ -32,15 +32,17 @@ function CodeBlockImpl({ code, lang, closed }: CodeBlockProps): JSX.Element {
   const [copied, setCopied] = useState(false);
   const [langReady, setLangReady] = useState(() => isLanguageReady(lang ?? ''));
 
-  // 语言语法按需加载：未注册则动态 import，成功后补一次渲染
+  // 语言语法按需加载：lang 变更时先同步就绪态（流式 ```py → ```python），未注册则动态 import
   useEffect(() => {
-    if (!lang || langReady) return;
+    const ready = isLanguageReady(lang ?? '');
+    setLangReady(ready);
+    if (!lang || ready) return;
     let alive = true;
     void ensureLanguage(lang).then((ok) => {
       if (alive && ok) setLangReady(true);
     });
     return () => { alive = false; };
-  }, [lang, langReady]);
+  }, [lang]);
 
   // 只有「已闭合 + 语言就绪」才高亮；否则纯文本
   const html = useMemo(() => {

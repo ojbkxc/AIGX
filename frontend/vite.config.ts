@@ -142,29 +142,33 @@ export default defineConfig({
         // 仍会被 Rollup 拆成几十个 1-2KB 的小 chunk；函数式按路径前缀可整组收拢。
         // 只对我们关心的包分组，其它模块返回 undefined 交回 Rollup 默认策略。
         manualChunks(id: string): string | undefined {
-          if (!id.includes('node_modules')) return undefined;
+          const norm = id.replace(/\\/g, '/');
+          if (!norm.includes('node_modules')) {
+            if (norm.includes('/src/components/ui/')) return 'ui-kit';
+            return undefined;
+          }
           // lucide 图标：逐图标子模块按路径前缀整组归入 vendor-icons
-          if (id.includes('/lucide-react/')) return 'vendor-icons';
+          if (norm.includes('/lucide-react/')) return 'vendor-icons';
           // @tanstack/react-query 及其 @tanstack/query-core 同组
-          if (id.includes('/@tanstack/')) return 'vendor-query';
+          if (norm.includes('/@tanstack/')) return 'vendor-query';
           // i18n 运行时连同其转译期依赖一起分组，避免它们落回主 chunk 反向依赖形成循环
           if (
-            id.includes('/i18next/') ||
-            id.includes('/react-i18next/') ||
-            id.includes('/@babel/runtime/') ||
-            id.includes('/html-parse-stringify/')
+            norm.includes('/i18next/') ||
+            norm.includes('/react-i18next/') ||
+            norm.includes('/@babel/runtime/') ||
+            norm.includes('/html-parse-stringify/')
           ) {
             return 'vendor-i18n';
           }
           // react 系连同 scheduler、@remix-run（react-router 的依赖）一起分组；
           // 这些依赖若落回主 chunk，会让主 chunk ⇄ vendor-react 形成循环依赖告警。
           if (
-            id.includes('/node_modules/react/') ||
-            id.includes('/node_modules/react-dom/') ||
-            id.includes('/node_modules/react-router/') ||
-            id.includes('/node_modules/react-router-dom/') ||
-            id.includes('/node_modules/scheduler/') ||
-            id.includes('/node_modules/@remix-run/')
+            norm.includes('/node_modules/react/') ||
+            norm.includes('/node_modules/react-dom/') ||
+            norm.includes('/node_modules/react-router/') ||
+            norm.includes('/node_modules/react-router-dom/') ||
+            norm.includes('/node_modules/scheduler/') ||
+            norm.includes('/node_modules/@remix-run/')
           ) {
             return 'vendor-react';
           }

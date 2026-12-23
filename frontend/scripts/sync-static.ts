@@ -110,3 +110,7 @@ console.log('    git commit -F <消息文件> -- static');
 console.log('');
 console.log('[sync-static] 提示：如果你的提交里也带了前端源码，把源码路径一起写进同一个 commit，');
 console.log('[sync-static]       让「源码 ↔ 产物」在同一个提交里对齐，CI 的 static 闸门才不会红。');
+
+if (checkOnly) {
+  process.exit(1);
+}

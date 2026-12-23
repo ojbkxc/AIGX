@@ -71,9 +71,18 @@ impl Default for NetworkLayerConfig {
     }
 }
 
-/// 加载网络层配置（无记录时用默认值；读失败降级默认并记录）
+static NETWORK_CONFIG_CACHE: parking_lot::RwLock<Option<(u64, NetworkLayerConfig)>> =
+    parking_lot::RwLock::new(None);
+
+/// 加载网络层配置（按 store cache_id 缓存，无记录时用默认值；读失败降级默认并记录）
 pub fn load_network_config(state: &AppState) -> NetworkLayerConfig {
-    match state
+    let cid = state.alert_store.cache_id();
+    if let Some((cached_id, ref cfg)) = *NETWORK_CONFIG_CACHE.read() {
+        if cached_id == cid {
+            return cfg.clone();
+        }
+    }
+    let cfg = match state
         .alert_store
         .get::<NetworkLayerConfig>(NETWORK_CONFIG_STORE_KEY)
     {
@@ -81,9 +90,11 @@ pub fn load_network_config(state: &AppState) -> NetworkLayerConfig {
         Ok(None) => NetworkLayerConfig::default(),
         Err(e) => {
             tracing::warn!("加载网络层配置失败，使用默认值: {e}");
-            NetworkLayerConfig::default()
+            return NetworkLayerConfig::default();
         }
-    }
+    };
+    *NETWORK_CONFIG_CACHE.write() = Some((cid, cfg.clone()));
+    cfg
 }
 
 /// 数据面闸门：网络层关闭时拒绝转发请求。
@@ -92,8 +103,13 @@ pub fn load_network_config(state: &AppState) -> NetworkLayerConfig {
 /// 管理面 /api/* 与监控端点不经过此闸门，保证关停状态下仍可管理。
 /// Err 装箱以压小 Result 体积（clippy result_large_err）。
 pub fn network_layer_gate(state: &AppState) -> Result<(), Box<Response>> {
-    let cfg = load_network_config(state);
-    if !cfg.enabled {
+    let cid = state.alert_store.cache_id();
+    let enabled = match *NETWORK_CONFIG_CACHE.read() {
+        Some((cached_id, ref cfg)) if cached_id == cid => Some(cfg.enabled),
+        _ => None,
+    }
+    .unwrap_or_else(|| load_network_config(state).enabled);
+    if !enabled {
         return Err(Box::new(
             (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -289,6 +305,7 @@ pub async fn update_network_config(
                 StatusCode::INTERNAL_SERVER_ERROR,
             )
         })?;
+    *NETWORK_CONFIG_CACHE.write() = Some((state.alert_store.cache_id(), cfg.clone()));
 
     tracing::info!(
         "网络层配置已更新: enabled={} strategy={} 池参数 连接={} 会话={}",

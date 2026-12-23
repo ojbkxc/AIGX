@@ -10,7 +10,7 @@ import { getLanguageCycle, setLanguage } from '../i18n';
 import { cycleTheme, useThemeMode } from '../lib/theme';
 import { useBranding } from '../hooks/useBranding';
 import type { BrandingData } from '../types';
-import { api } from '../api';
+import { endpoints as usersModelsApi } from '../api/endpoints/users_models';
 import { isAdmin } from '../lib/utils';
 import {
   ChevronDown, Menu,
@@ -117,7 +117,7 @@ function SidebarContent({ brand, collapsed, onToggleCollapsed, isDrawer, layout,
     saveLastSignIn(getString(STORAGE_KEYS.AUTH.EMAIL));
     // request() captures the old authorization header synchronously. Exiting
     // the local session doesn't have to wait for the server response.
-    void api.logout().catch(() => undefined);
+    void usersModelsApi.logout().catch(() => undefined);
     clearSession();
     queryClient.clear();
     navigate('/login', { replace: true });

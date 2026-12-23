@@ -33,9 +33,9 @@ concurrency:
 env:
   RUST_TOOLCHAIN: stable
 
-# workflow_dispatch 触发的 tag 重建也需要写 Release 的权限
+# 最小权限原则：仅 create-release / publish 提升 contents: write
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # -----------------------------------------------------------------
@@ -44,6 +44,7 @@ jobs:
   build-linux-amd64:
     name: Build Linux AMD64
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     # 在 Debian 12 (Bookworm, glibc 2.36) 容器内构建：
     # 产物最低要求 glibc 2.36，可在 Debian 12+ / Ubuntu 22.04+ 运行。
     # 若直接在 ubuntu-latest (24.04, glibc 2.39) 构建，产物无法在 Debian 11/12 上运行。
@@ -102,6 +103,7 @@ jobs:
   build-linux-arm64:
     name: Build Linux ARM64
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     # 与 AMD64 相同：Debian 12 (glibc 2.36) 容器内构建，保证旧系统可运行。
     container: debian:12
     env:
@@ -165,6 +167,7 @@ jobs:
   build-windows-amd64:
     name: Build Windows AMD64
     runs-on: windows-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout code
@@ -208,6 +211,7 @@ jobs:
   build-macos-intel:
     name: Build macOS Intel
     runs-on: macos-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout code
@@ -249,6 +253,7 @@ jobs:
   build-macos-arm64:
     name: Build macOS ARM64
     runs-on: macos-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout code
@@ -510,4 +515,6 @@ jobs:
 
   publish:
     needs: create-release
+    permissions:
+      contents: write
     uses: ./.github/workflows/release.yml

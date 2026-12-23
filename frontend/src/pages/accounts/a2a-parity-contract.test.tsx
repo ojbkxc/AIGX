@@ -1,10 +1,11 @@
+/// <reference types="vite/client" />
 import { describe, it, expect, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { render, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import AccountTable, { ACCOUNT_TABLE_COLUMNS, type RowActionHandlers } from './AccountTable';
 import type { Account } from './types';
+import page from './PluginAccountsPage.tsx?raw';
+import table from './AccountTable.tsx?raw';
 
 /**
  * A2A 1:1 账号页对照：AIGX 的账号模块必须覆盖 A2A accounts 页的每个可见区块。
@@ -14,9 +15,6 @@ import type { Account } from './types';
  * 代理 / 连接数 / 限流三列必须渲染并显示「—」+ title 说明原因，不许显示假 0。
  */
 
-const repo = join(__dirname, '..', '..', '..', '..');
-const page = readFileSync(join(repo, 'frontend/src/pages/accounts/PluginAccountsPage.tsx'), 'utf8');
-const table = readFileSync(join(repo, 'frontend/src/pages/accounts/AccountTable.tsx'), 'utf8');
 const pageAll = page + table;
 
 vi.mock('react-i18next', () => ({

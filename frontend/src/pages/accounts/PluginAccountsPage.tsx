@@ -7,6 +7,7 @@ import { Plus, RefreshCw, Search } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import Skeleton from '../../components/ui/Skeleton';
 import ConfirmDialog, { type ConfirmState } from '../../components/ConfirmDialog';
+import { useToast } from '../../components/Toast';
 import {
   batchAccounts, cancelSession, deleteProviderAccount, failureBlockers, failureStatus, discoverLoginMethods, getProviderAccount,
   importCredential, linkPrivateCatalog, listProviderAccounts, queryProviderUsage, reorderAccounts,
@@ -84,6 +85,7 @@ const STATUS_FILTERS = [
 
 export default function PluginAccountsPage() {
   const { t, i18n } = useTranslation();
+  const toast = useToast();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const mobile = useAccountMobile();
   const [providers, setProviders] = useState<string[]>([]);
@@ -180,7 +182,11 @@ export default function PluginAccountsPage() {
       const message = await action(signal);
       if (!signal.aborted && typeof message === 'string') setNotice(message);
     } catch (error) {
-      if (!signal.aborted) setNotice(describeFailure(error));
+      if (!signal.aborted) {
+        const message = describeFailure(error);
+        setNotice(message);
+        toast(message, 'error');
+      }
     } finally {
       // Keep the revision-bound action locked until its new session/account is visible.
       if (!signal.aborted) await load(signal);
@@ -470,14 +476,28 @@ export default function PluginAccountsPage() {
   };
 
   const requeryAccount = (account: Account) => {
-    void mutate(async signal => {
-      const fresh = await getProviderAccount(signal, account.id);
-      if (!signal.aborted) {
+    const signal = controller.current?.signal;
+    if (!signal || signal.aborted || working.current) return;
+    working.current = true;
+    setPending(true);
+    setNotice('');
+    void getProviderAccount(signal, account.id).then(
+      fresh => {
+        if (signal.aborted) return;
         setState(current => current.kind === 'ready'
           ? { ...current, accounts: current.accounts.map(row => row.id === fresh.id ? fresh : row) }
           : current);
-      }
-      return t('已重新读取该账号的服务端状态。');
+        setNotice(t('已重新读取该账号的服务端状态。'));
+      },
+      error => {
+        if (signal.aborted) return;
+        const message = describeFailure(error);
+        setNotice(message);
+        toast(message, 'error');
+      },
+    ).finally(() => {
+      working.current = false;
+      if (!signal.aborted) setPending(false);
     });
   };
 

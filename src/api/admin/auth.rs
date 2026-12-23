@@ -248,8 +248,25 @@ pub async fn handle_login(
     let config = state.config_manager.get().await;
     let session_ttl = config.admin.session_ttl_hours.max(1);
 
-    // 用户系统认证（唯一路径；旧 admin.password 遗留已移除，admin 由 ensure_default_admin 建号）
-    if let Some(u) = state.user_store.authenticate(&body.email, &body.password) {
+    // 用户系统认证（唯一路径；旧 admin.password 遗留已移除，admin 由 ensure_default_admin 建号）。
+    // `authenticate` 已按 email -> username 回退；仅当存在同邮箱的其他账号导致碰撞时
+    // 再按 username 复核一次，且两路共用同一个 2FA / rehash / 签发出口，杜绝绕过 2FA。
+    let authed_user = state
+        .user_store
+        .authenticate(&body.email, &body.password)
+        .or_else(|| {
+            let by_email_id = state.user_store.get_by_email(&body.email).map(|u| u.id);
+            let u = state.user_store.get_by_username(&body.email)?;
+            if by_email_id.as_deref() == Some(u.id.as_str()) {
+                return None;
+            }
+            if u.status == "active" && user::verify_password(&body.password, &u.password) {
+                Some(u)
+            } else {
+                None
+            }
+        });
+    if let Some(u) = authed_user {
         // 登录成功：清除失败计数
         state.login_failures.remove(&client_ip).await;
         // password_set 自愈：旧数据缺该字段按 false，一旦用密码成功登录过就
@@ -321,43 +338,6 @@ pub async fn handle_login(
                 "must_change_password": u.must_change_password
             }
         })));
-    }
-
-    // 用户名也是合法登录标识（与 user_store.authenticate 的 email 校验互补）
-    if let Some(u) = state.user_store.get_by_username(&body.email) {
-        // 与 email 分支同一口径：禁用/封禁账号不得登录。
-        // 原来这里只校验密码，被禁用的用户仍能签发会话。
-        if u.status == "active" && user::verify_password(&body.password, &u.password) {
-            // 登录成功：清除失败计数
-            state.login_failures.remove(&client_ip).await;
-            // password_set 自愈（同 email 分支）
-            if !u.password_set {
-                let _ = state
-                    .user_store
-                    .update(&u.id, |user| user.password_set = true);
-            }
-            let session_secret = if config.admin.session_secret.is_empty() {
-                Uuid::new_v4().to_string()
-            } else {
-                config.admin.session_secret.clone()
-            };
-            let session_store = SessionStore::new(&session_secret, session_ttl);
-            let session = session_store.create_session(&u.email);
-            state
-                .session_registry
-                .register(&u.email, &session.session_id);
-            return Ok(Json(serde_json::json!({
-                "success": true,
-                "data": {
-                    "token": session.token,
-                    "email": u.email,
-                    "username": u.username,
-                    "role": match u.role { Role::Admin => "admin", Role::User => "user" },
-                    "expires_at": session.expires_at,
-                    "must_change_password": u.must_change_password
-                }
-            })));
-        }
     }
 
     // 认证失败：累计失败计数（TTL=5 分钟，达阈值后锁定）

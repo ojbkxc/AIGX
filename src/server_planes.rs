@@ -292,8 +292,12 @@ pub(crate) async fn serve_recovering(
         let signal_tx = Arc::clone(&signal_tx);
         let close_rx = close_rx.clone();
         tokio::spawn(async move {
-            let builder =
+            let mut builder =
                 hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+            builder
+                .http1()
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(30));
             let conn = builder.serve_connection_with_upgrades(
                 hyper_util::rt::TokioIo::new(stream),
                 hyper_service,
@@ -386,7 +390,7 @@ pub fn is_data_path(path: &str) -> bool {
     // 带参数的无前缀路由 `/models/:model`：前缀匹配
     COMPAT_PATHS
         .iter()
-        .any(|p| path_matches(path, p) || path.starts_with(&format!("{p}/")))
+        .any(|p| path_matches(path, p) || path.strip_prefix(p).is_some_and(|r| r.starts_with('/')))
 }
 
 /// 该路径是否必须由数据面承载（含探针与外部回调）。

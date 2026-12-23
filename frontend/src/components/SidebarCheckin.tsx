@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { CalendarCheck } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { api } from '../api';
+import { endpoints as ticketsApi } from '../api/endpoints/tickets';
 import { getToken } from '../api/auth-session';
 import { formatNumber } from '../lib/format';
 
@@ -40,7 +40,7 @@ export default function SidebarCheckin({ open, onNavigate }: { open: boolean; on
     pendingRead.current = controller;
     setSnapshot({ token: session, view: LOADING });
     try {
-      const response = await api.checkinStatus({ eligibility: true, signal: controller.signal, skipAuthRedirect: true });
+      const response = await ticketsApi.checkinStatus({ eligibility: true, signal: controller.signal, skipAuthRedirect: true });
       if (!controller.signal.aborted && mounted.current && session === getToken()) {
         setSnapshot({ token: session, view: readCheckinView(response) });
       }
@@ -68,7 +68,7 @@ export default function SidebarCheckin({ open, onNavigate }: { open: boolean; on
     pendingRead.current?.abort();
     setAction({ token, kind: 'busy' });
     try {
-      const result = await api.doCheckin({ skipAuthRedirect: true });
+      const result = await ticketsApi.doCheckin({ skipAuthRedirect: true });
       if (!current(token)) return;
       const amount = result?.data?.quota_awarded;
       if (result?.success === true && typeof amount === 'number' && Number.isSafeInteger(amount) && amount > 0) {

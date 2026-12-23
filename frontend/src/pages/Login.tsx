@@ -93,6 +93,7 @@ export default function Login(): JSX.Element {
         setSuccess(t('验证码已发送至邮箱，5 分钟内有效'));
       }
       // 60 秒重发倒计时
+      if (codeTimerRef.current) clearInterval(codeTimerRef.current);
       setCodeCountdown(60);
       codeTimerRef.current = setInterval(() => {
         setCodeCountdown((c) => {

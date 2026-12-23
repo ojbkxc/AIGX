@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -23,10 +24,20 @@ function read(path: string): string {
   return readFileSync(resolve(ROOT, path), 'utf8');
 }
 
-function customerChunkSource(): string {
-  const name = readdirSync(ASSETS).find((n) => n.startsWith('CustomerDashboard-') && n.endsWith('.js'));
-  expect(name).toBeTruthy();
-  return readFileSync(resolve(ASSETS, name!), 'utf8');
+function customerDepsFromRouterChunk(): string[] {
+  const routerName = readdirSync(ASSETS).find((n) => {
+    if (!n.startsWith('Dashboard-') || !n.endsWith('.js')) return false;
+    const text = readFileSync(resolve(ASSETS, n), 'utf8');
+    return text.includes('import("./CustomerDashboard-') && text.includes('__vite__mapDeps');
+  });
+  expect(routerName).toBeTruthy();
+  const code = readFileSync(resolve(ASSETS, routerName!), 'utf8');
+  const tableMatch = code.match(/m\.f=\[(\[?[^\]]+)\]/);
+  expect(tableMatch).toBeTruthy();
+  const files = JSON.parse(`[${tableMatch![1]}]`) as string[];
+  const depMatch = code.match(/import\("\.\/CustomerDashboard-[^"]+\.js"\),__vite__mapDeps\(\[([^\]]+)\]\)/);
+  expect(depMatch).toBeTruthy();
+  return depMatch![1].split(',').map((idx) => files[Number(idx)]);
 }
 
 describe('customer dashboard keeps its base stylesheet', () => {
@@ -41,9 +52,9 @@ describe('customer dashboard keeps its base stylesheet', () => {
     expect(css.includes('.customer-home-card')).toBe(true);
   });
 
-  it('marks the customer module as the stylesheet owner in the build output', () => {
-    const code = customerChunkSource();
-    // Vite 对「直接 import 了 css 的模块」插入这条空注释；换主即消失
-    expect(code.includes('/* empty css')).toBe(true);
+  it('includes both base Dashboard CSS and CustomerDashboard CSS in the customer chunk deps', () => {
+    const deps = customerDepsFromRouterChunk();
+    expect(deps.some((d) => /^assets\/Dashboard-.*\.css$/.test(d))).toBe(true);
+    expect(deps.some((d) => /^assets\/CustomerDashboard-.*\.css$/.test(d))).toBe(true);
   });
 });

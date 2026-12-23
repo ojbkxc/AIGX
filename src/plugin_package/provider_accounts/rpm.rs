@@ -58,6 +58,19 @@ fn read(store: &FileStore, route: &str) -> anyhow::Result<Policy> {
 pub(crate) fn enabled(store: &FileStore, route: &str) -> anyhow::Result<bool> {
     Ok(read(store, route)?.limit != 0)
 }
+/// Clear a pre-enrollment's RPM policy when its owning account is deleted so a
+/// newly bound account reusing the same `pre_enroll_account_id` is not locked
+/// out with permanent `409 Conflict`.
+pub(crate) fn clear_for_owner(store: &FileStore, route: &str, owner: &str) -> anyhow::Result<()> {
+    let k = key(route)?;
+    let Some(p) = store.get::<Policy>(&k)? else {
+        return Ok(());
+    };
+    if p.owner == owner {
+        store.delete(&k)?;
+    }
+    Ok(())
+}
 impl ProviderAccounts<'_> {
     pub(crate) fn rpm_policy(
         &self,

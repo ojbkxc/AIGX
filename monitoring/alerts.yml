@@ -47,7 +47,7 @@ groups:
           component: availability
         annotations:
           summary: "AIGX 后端 /metrics 不可采集"
-          description: "Prometheus 连续 2 分钟无法采集 aigx-backend:9527/metrics（检查服务存活与 AIGX_METRICS_TOKEN 凭据）"
+          description: "Prometheus 连续 2 分钟无法采集 aigx-backend:8080/metrics（检查服务存活与 AIGX_METRICS_TOKEN 凭据）"
 
       # 无任何可用渠道：网关无法路由任何请求（业务可用性）
       - alert: AigxNoChannelsEnabled

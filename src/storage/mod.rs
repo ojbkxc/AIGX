@@ -104,6 +104,9 @@ pub(crate) struct JsonBatchWriteError {
 pub struct JsonFileStore {
     dir: PathBuf,
     cache: RwLock<HashMap<String, String>>,
+    /// 进程内唯一实例标识（与 `FileStore::cache_id` 同口径）。
+    #[allow(dead_code)]
+    cache_id: u64,
     /// 读-改-写事务锁（`put_if_absent` / `mutate` 的检查与落盘必须同处一段）。
     ///
     /// JSON 后端没有数据库事务，唯一的原子性来源就是这把锁：`put_if_absent`
@@ -202,8 +205,14 @@ impl JsonFileStore {
         Self {
             dir,
             cache: RwLock::new(HashMap::new()),
+            cache_id: next_file_store_cache_id(),
             write: parking_lot::Mutex::new(()),
         }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn cache_id(&self) -> u64 {
+        self.cache_id
     }
 
     /// 与 `SqliteStore::open` 同签名（无 rusqlite 构建下 `FileStore` 即本类型）。
@@ -494,11 +503,9 @@ impl JsonFileStore {
 ///   首次打开时自动将旧版 `*.json` 文件数据迁移进 SQLite。
 /// - `--no-default-features`（配合 SeaORM）：降级为 JSON 文件后端。
 /// - 同时启用 `postgres` + `database.url`：FileStore 内部改用 PgStore。
-#[cfg(feature = "sqlite-kv")]
 static NEXT_FILE_STORE_CACHE_ID: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(1);
 
-#[cfg(feature = "sqlite-kv")]
 fn next_file_store_cache_id() -> u64 {
     NEXT_FILE_STORE_CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

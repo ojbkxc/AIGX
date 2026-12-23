@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { memo, useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as networkApi from '../api/network';
 import { friendlyErrorMessage } from '../lib/utils';
@@ -88,20 +88,40 @@ interface StatusIndicatorProps {
 }
 
 function StatusIndicator({ status }: StatusIndicatorProps) {
-  const styles: Record<string, { bg: string; text: string; pulse: string }> = {
-    online: { bg: 'bg-green-500', text: 'text-green-500', pulse: 'pulse-green' },
-    offline: { bg: 'bg-gray-500', text: 'text-gray-500', pulse: '' },
-    syncing: { bg: 'bg-yellow-500', text: 'text-yellow-500', pulse: 'pulse-yellow' },
+  const { t } = useTranslation();
+  const styles: Record<string, { bg: string; text: string; pulse: string; label: string }> = {
+    online: { bg: 'bg-green-500', text: 'text-green-500', pulse: 'pulse-green', label: t('在线') },
+    offline: { bg: 'bg-gray-500', text: 'text-gray-500', pulse: '', label: t('离线') },
+    syncing: { bg: 'bg-yellow-500', text: 'text-yellow-500', pulse: 'pulse-yellow', label: t('同步中') },
   };
   const style = styles[status] || styles.offline;
 
   return (
     <div className={`flex items-center gap-2 ${style.pulse}`}>
       <div className={`w-2 h-2 rounded-full ${style.bg} ${style.pulse === 'pulse-green' ? 'animate-pulse' : ''}`} />
-      <span className={`text-xs font-medium ${style.text}`}>{status}</span>
+      <span className={`text-xs font-medium ${style.text}`}>{style.label}</span>
     </div>
   );
 }
+
+const LiveClock = memo(function LiveClock(): JSX.Element {
+  const [currentTime, setCurrentTime] = useState(() => new Date());
+  useEffect(() => {
+    const tick = (): void => {
+      if (!document.hidden) setCurrentTime(new Date());
+    };
+    const timer = window.setInterval(tick, 1000);
+    const onVisibility = (): void => {
+      if (!document.hidden) setCurrentTime(new Date());
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+  return <span className="current-time">{currentTime.toLocaleTimeString()}</span>;
+});
 
 export default function SystemMonitorPanel() {
   const { t } = useTranslation();
@@ -110,13 +130,15 @@ export default function SystemMonitorPanel() {
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   /** P2-12：读取失败不再「整块消失」——保留上次数据 + 错误横幅 + 重试 */
   const [error, setError] = useState('');
-  const [currentTime, setCurrentTime] = useState(new Date());
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
-    fetchMetrics();
-    return () => clearInterval(timer);
-    // 挂载即拉一次，之后由 1s 定时只更新 currentTime（不重取指标）。
+    mountedRef.current = true;
+    void fetchMetrics();
+    return () => {
+      mountedRef.current = false;
+    };
+    // 挂载即拉一次，时钟由独立的 LiveClock 组件更新并随标签页可见性暂停
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -124,6 +146,7 @@ export default function SystemMonitorPanel() {
     try {
       setLoading(true);
       const res = await networkApi.getNetworkMetrics();
+      if (!mountedRef.current) return;
       const data = res.data;
       // A-11：旧代理/桩可能缺 connection_pool 等字段，直接 toMetrics 会抛
       // TypeError 并把原始异常渲染给用户。先判形状，缺字段按「读取失败」处理。
@@ -138,11 +161,12 @@ export default function SystemMonitorPanel() {
       setMetrics(toMetrics(data));
       setError('');
     } catch (err) {
+      if (!mountedRef.current) return;
       // P2-12：失败保留上次数据；首次失败进入错误态（不再 return null 永久空白）。
       // A-11：原始 JS 异常不直接展示，统一回落友好文案。
       setError(friendlyErrorMessage(err, t('系统指标读取失败，请稍后重试')));
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   };
 
@@ -201,8 +225,10 @@ export default function SystemMonitorPanel() {
           <h2>{t('系统监控')}</h2>
         </div>
         <div className="header-right">
-          <span className="current-time">{currentTime.toLocaleTimeString()}</span>
+          <LiveClock />
           <button
+            type="button"
+            aria-label={t('刷新')}
             onClick={handleRefresh}
             className={`refresh-button ${refreshing ? 'refreshing' : ''}`}
             disabled={refreshing}
@@ -261,7 +287,7 @@ export default function SystemMonitorPanel() {
                 <Database className="metric-icon-bg" size={24} />
                 <div className="metric-details">
                   <div className="metric-title">{t('网络吞吐量')}</div>
-                  <div className="metric-value-large">{formatThroughput(metrics.networkTx + metrics.networkRx)}</div>
+                  <div className="metric-value-large">{formatCount(metrics.networkTx + metrics.networkRx)}</div>
                   <div className="metric-trend">
                     <TrendChart value={metrics.networkTx + metrics.networkRx} max={1000} label="Tx" />
                     <TrendChart value={metrics.networkRx} max={1000} label="Rx" />
@@ -286,20 +312,40 @@ export default function SystemMonitorPanel() {
           </div>
           <div className="performance-grid">
             {[
-              { title: t('平均延迟'), value: formatLatency(metrics.avgLatency), unit: "ms", color: "#22c55e" },
-              { title: t('请求成功率'), value: formatPercent(metrics.successRate), unit: "%", color: "#3b82f6" },
-              { title: t('错误率'), value: formatPercent(metrics.errorRate), unit: "%", color: "#ef4444" },
-              { title: t('吞吐量'), value: metrics.throughput, unit: t('累计请求数'), color: "#2f6fed" },
+              {
+                title: t('平均延迟'),
+                display: formatLatency(metrics.avgLatency),
+                pct: Math.max(8, Math.min(100, Math.round(((metrics.avgLatency ?? 0) / 2000) * 100))),
+                color: '#22c55e',
+              },
+              {
+                title: t('请求成功率'),
+                display: formatPercent(metrics.successRate),
+                pct: Math.max(8, Math.min(100, Math.round((metrics.successRate ?? 0) * 100))),
+                color: '#3b82f6',
+              },
+              {
+                title: t('错误率'),
+                display: formatPercent(metrics.errorRate),
+                pct: Math.max(8, Math.min(100, Math.round((metrics.errorRate ?? 0) * 100))),
+                color: '#ef4444',
+              },
+              {
+                title: t('吞吐量'),
+                display: formatCount(metrics.throughput),
+                pct: metrics.throughput > 0 ? 100 : 8,
+                color: '#2f6fed',
+              },
             ].map((metric, index) => (
               <div key={index} className="performance-item">
                 <div className="metric-bars">
-                  <div className="bar-vertical" style={{ height: `${metric.value}%`, borderColor: metric.color }}>
-                    <span className="bar-value">{metric.value}</span>
+                  <div className="bar-vertical" style={{ height: `${metric.pct}%`, borderColor: metric.color }}>
+                    <span className="bar-value">{metric.display}</span>
                   </div>
                 </div>
                 <div className="metric-info">
                   <div className="metric-title-small">{metric.title}</div>
-                  <div className="metric-value-mini">{metric.value} {metric.unit}</div>
+                  <div className="metric-value-mini">{metric.display}</div>
                 </div>
               </div>
             ))}
@@ -367,17 +413,7 @@ function formatPercent(value: number | null | undefined): string {
   return `${percent.toFixed(2)}%`;
 }
 
-function formatThroughput(bytes: number | null | undefined): string {
-  if (bytes === null || bytes === undefined || isNaN(bytes)) return '—';
-
-  if (bytes > 1024 * 1024 * 1024) {
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} TB`;
-  }
-  if (bytes >= 1024 * 1024) {
-    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  }
-  if (bytes >= 1024) {
-    return `${(bytes / 1024).toFixed(2)} KB`;
-  }
-  return `${bytes} B/s`;
+function formatCount(count: number | null | undefined): string {
+  if (count === null || count === undefined || isNaN(count)) return '—';
+  return count.toLocaleString();
 }

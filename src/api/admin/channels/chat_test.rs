@@ -2142,20 +2142,17 @@ pub async fn handle_channel_chat_test(
     }
 
     let (client, budget) = if explicit_channel {
-        let client = match reqwest::Client::builder()
-            .http1_only()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()
-        {
-            Ok(client) => client,
-            Err(error) => {
-                return error_response(
-                    &format!("HTTP client error: {error}"),
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                )
-                .into_response()
-            }
-        };
+        static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let client = CLIENT
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .http1_only()
+                    .connect_timeout(std::time::Duration::from_secs(10))
+                    .timeout(std::time::Duration::from_secs(120))
+                    .build()
+                    .expect("explicit channel chat test http client")
+            })
+            .clone();
         (client, None)
     } else {
         let budget = if body.stream {

@@ -18,9 +18,11 @@
 // 本模块的公开 API 覆盖 beta.2 的完整契约面，部分符号为后续接线/线表预留。
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use parking_lot::RwLock;
 use serde_json::{json, Value};
 
 /// 一条已发布的 Key 定义（映射自 `ApiKeyStore` 的 `ApiKey`）。
@@ -104,6 +106,8 @@ impl Definition {
 struct Published {
     authority: Arc<Authority>,
     definition: Definition,
+    /// 已启用 Key 明文 → records/definition.keys 下标（O(1) 鉴权查找，零克隆）。
+    active_index: HashMap<String, usize>,
 }
 
 struct State {
@@ -114,7 +118,7 @@ struct State {
     failed: bool,
 }
 
-static AUTHORITY: Mutex<State> = Mutex::new(State {
+static AUTHORITY: RwLock<State> = RwLock::new(State {
     generation: 0,
     revision: 0,
     current: None,
@@ -145,8 +149,12 @@ fn record_seen(keys: &[KeyDefinition]) {
 /// 并发越高越容易命中，且现象与真的被吊销完全无法区分（现场只能靠复现碰运气）。
 /// 中毒（panic 打断）按既有口径 `into_inner` 继续用，与 `publish_keys` /
 /// `status` 一致。
-fn lock_authority() -> std::sync::MutexGuard<'static, State> {
-    AUTHORITY.lock().unwrap_or_else(|error| error.into_inner())
+fn read_authority() -> parking_lot::RwLockReadGuard<'static, State> {
+    AUTHORITY.read()
+}
+
+fn write_authority() -> parking_lot::RwLockWriteGuard<'static, State> {
+    AUTHORITY.write()
 }
 
 /// 由真实鉴权成功路径签发的来源凭据；字段封闭且不可克隆/序列化。
@@ -169,7 +177,7 @@ impl Source {
 
     /// 当前是否仍是有效代（短同步核对）。
     pub fn is_current(&self) -> bool {
-        let state = lock_authority();
+        let state = read_authority();
         matches_current(
             &state,
             &self.authority,
@@ -220,43 +228,26 @@ pub fn authenticate_key(presented: &str) -> Option<Authenticated> {
     if presented.is_empty() {
         return None;
     }
-    let (authority, definition, index) = {
-        let state = lock_authority();
-        if state.failed || state.replacement {
-            return None;
-        }
-        let current = state.current.as_ref()?;
-        if current.authority.revoked.load(Ordering::Acquire) {
-            return None;
-        }
-        let index = current
-            .definition
-            .keys
-            .iter()
-            .position(|def| def.enabled && def.key == presented)?;
-        (
-            current.authority.clone(),
-            current.definition.keys.clone(),
-            index,
-        )
-    };
-    // 短门已释放；纯比较不触达 IO。
-    let record = authority.records.get(index)?.clone();
-    let scope = Definition::from_keys(definition.clone()).scope_for(index)?;
-    let (id, name) = definition
-        .get(index)
-        .map(|d| (d.id.clone(), d.name.clone()))
-        .unwrap_or_default();
-    let state = lock_authority();
-    if !matches_current(
-        &state,
-        &authority,
-        &record,
-        authority.generation,
-        record.revision,
-    ) {
+    let state = read_authority();
+    if state.failed || state.replacement {
         return None;
     }
+    let current = state.current.as_ref()?;
+    if current.authority.revoked.load(Ordering::Acquire) {
+        return None;
+    }
+    let index = *current.active_index.get(presented)?;
+    let record = current.authority.records.get(index)?.clone();
+    if record.revoked.load(Ordering::Acquire) {
+        return None;
+    }
+    let scope = current.definition.scope_for(index)?;
+    let def = current.definition.keys.get(index)?;
+    let identity = KeyIdentity {
+        id: def.id.clone(),
+        name: def.name.clone(),
+    };
+    let authority = current.authority.clone();
     Some(Authenticated {
         scope,
         source: Source {
@@ -264,7 +255,7 @@ pub fn authenticate_key(presented: &str) -> Option<Authenticated> {
             revision: record.revision,
             authority,
             record,
-            identity: KeyIdentity { id, name },
+            identity,
         },
     })
 }
@@ -291,11 +282,22 @@ impl Authenticated {
 /// - Key 曾在历史代出现过但现在不在（被删除/停用）→ 拒绝（撤销）；
 /// - Key 从未在任何代出现过（运维新加、尚未 refresh）→ 放行，避免误拒。
 pub fn check_current(presented: &str) -> bool {
-    if !is_initialized() {
-        return true;
-    }
-    if authenticate_key(presented).is_some() {
-        return true;
+    {
+        let state = read_authority();
+        if state.current.is_none() || state.failed || state.replacement {
+            return true;
+        }
+        let current = state.current.as_ref().expect("checked is_some");
+        if current.authority.revoked.load(Ordering::Acquire) {
+            return true;
+        }
+        if let Some(&index) = current.active_index.get(presented) {
+            if let Some(record) = current.authority.records.get(index) {
+                if !record.revoked.load(Ordering::Acquire) {
+                    return true;
+                }
+            }
+        }
     }
     if presented.is_empty() {
         return false;
@@ -310,10 +312,8 @@ pub fn check_current(presented: &str) -> bool {
 
 /// 是否已经发布过一代（闸门是否生效）。
 pub fn is_initialized() -> bool {
-    AUTHORITY
-        .lock()
-        .map(|state| state.current.is_some() && !state.failed && !state.replacement)
-        .unwrap_or(false)
+    let state = read_authority();
+    state.current.is_some() && !state.failed && !state.replacement
 }
 
 fn revoke_locked(state: &mut State) -> Option<Arc<Authority>> {
@@ -326,15 +326,7 @@ fn revoke_locked(state: &mut State) -> Option<Arc<Authority>> {
 }
 
 fn revoke(replacement: bool, failed: bool) -> bool {
-    let mut state = match AUTHORITY.lock() {
-        Ok(state) => state,
-        Err(error) => {
-            let mut state = error.into_inner();
-            state.failed = true;
-            let _ = revoke_locked(&mut state);
-            return false;
-        }
-    };
+    let mut state = write_authority();
     state.replacement |= replacement;
     state.failed |= failed;
     let _ = revoke_locked(&mut state);
@@ -367,15 +359,7 @@ pub fn before_change(previous: &[KeyDefinition], next: &[KeyDefinition]) {
 pub fn publish_keys(keys: Vec<KeyDefinition>, reloaded: bool) -> bool {
     let seen_keys = keys.clone();
     let definition = Definition::from_keys(keys);
-    let mut state = match AUTHORITY.lock() {
-        Ok(state) => state,
-        Err(error) => {
-            let mut state = error.into_inner();
-            state.failed = true;
-            let _ = revoke_locked(&mut state);
-            return false;
-        }
-    };
+    let mut state = write_authority();
     if state.failed {
         return false;
     }
@@ -415,6 +399,12 @@ pub fn publish_keys(keys: Vec<KeyDefinition>, reloaded: bool) -> bool {
             })
         })
         .collect();
+    let mut active_index = HashMap::new();
+    for (idx, def) in definition.keys.iter().enumerate() {
+        if def.enabled && !def.key.is_empty() {
+            active_index.entry(def.key.clone()).or_insert(idx);
+        }
+    }
     state.current = Some(Published {
         authority: Arc::new(Authority {
             generation: next_generation,
@@ -423,6 +413,7 @@ pub fn publish_keys(keys: Vec<KeyDefinition>, reloaded: bool) -> bool {
             records,
         }),
         definition,
+        active_index,
     });
     drop(state);
     record_seen(&seen_keys);
@@ -431,10 +422,7 @@ pub fn publish_keys(keys: Vec<KeyDefinition>, reloaded: bool) -> bool {
 
 /// 管理面只读状态。
 pub fn status() -> Value {
-    let state = match AUTHORITY.lock() {
-        Ok(state) => state,
-        Err(error) => error.into_inner(),
-    };
+    let state = read_authority();
     json!({
         "initialized": state.current.is_some() && !state.failed && !state.replacement,
         "failed": state.failed,

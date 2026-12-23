@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * 首屏体积预算回归门禁：读已入库的 static/index.html，检查「入口脚本 +
  * modulepreload」这一组首屏必载资源的大小，并确认按角色拆分的 chunk

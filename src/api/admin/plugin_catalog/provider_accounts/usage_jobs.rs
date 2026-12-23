@@ -84,6 +84,11 @@ pub(crate) fn spawn_schedule(state: AppState) {
 }
 
 #[cfg(feature = "sqlite-kv")]
+pub(crate) async fn remove_schedule(state: &AppState, account_id: &str) {
+    let _ = job::remove_schedule(state, account_id.to_owned()).await;
+}
+
+#[cfg(feature = "sqlite-kv")]
 mod job {
     use super::*;
     use crate::plugin_package::provider_accounts::{AccountView, Status};
@@ -232,6 +237,13 @@ mod job {
             self.reason = Some(reason.to_owned());
             self.policy_revision += 1;
         }
+    }
+    pub(super) async fn remove_schedule(s: &AppState, id: String) -> anyhow::Result<()> {
+        tx(s, move |l, _rows, _now| {
+            l.schedules.remove(&id);
+            Ok(())
+        })
+        .await
     }
     pub(super) async fn policy(
         s: AppState,

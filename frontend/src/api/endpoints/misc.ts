@@ -136,7 +136,7 @@ export const endpoints = {
     request<{ results: ToolInstallOutcome[] }>('POST', `${API_BASE}/tools/uninstall-mcp`, body),
 
   /** 维护任务总览（两类任务 + 最新执行 + 执行记录分页） */
-  getMaintenanceOverview: (params: MaintenanceQueryParams = {}): Promise<ApiResponse<MaintenanceOverviewView>> => {
+  getMaintenanceOverview: (params: MaintenanceQueryParams = {}, signal?: AbortSignal): Promise<ApiResponse<MaintenanceOverviewView>> => {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {
       if (value === undefined || value === null || value === '') continue;
@@ -146,6 +146,8 @@ export const endpoints = {
     return request<ApiResponse<MaintenanceOverviewView>>(
       'GET',
       `${API_BASE}/maintenance${suffix ? `?${suffix}` : ''}`,
+      null,
+      signal ? { signal } : undefined,
     );
   },
   /** 单次执行明细（带 results 数组） */

@@ -388,7 +388,7 @@ fn verify_api_key_full_with_lease(
     let ip = extract_client_ip(headers);
     // 全局 IP 过滤（批次3）：白名单/黑名单优先于 token 级校验
     if let Some(ip_str) = ip.as_deref() {
-        if let Err(ip_err) = crate::ip::check_ip(&state.ip_filter.get(), ip_str) {
+        if let Err(ip_err) = state.ip_filter.check_ip(ip_str) {
             return Err(openai_error_response(
                 "ip_blocked",
                 &ip_err.to_string(),
@@ -505,7 +505,7 @@ pub(crate) fn verify_api_key_catalog(
     })?;
     let ip = extract_client_ip(headers);
     if let Some(ip_str) = ip.as_deref() {
-        if let Err(ip_err) = crate::ip::check_ip(&state.ip_filter.get(), ip_str) {
+        if let Err(ip_err) = state.ip_filter.check_ip(ip_str) {
             return Err(openai_error_response(
                 "ip_blocked",
                 &ip_err.to_string(),

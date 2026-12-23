@@ -284,6 +284,11 @@ impl IpFilterStore {
         self.filter.read().clone()
     }
 
+    /// 检查 IP 是否允许访问（零克隆读锁快路径）
+    pub fn check_ip(&self, ip: &str) -> Result<(), IpFilterError> {
+        check_ip(&self.filter.read(), ip)
+    }
+
     /// 检查 IP 是否允许访问
     #[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
     pub fn allows_ip(&self, ip: &str) -> bool {

@@ -671,21 +671,32 @@ fn schedule_default_source_refresh(
     state: &AppState,
     sources: &[crate::plugin_package::center::SourceView],
 ) {
+    struct RefreshGuard(String);
+    impl Drop for RefreshGuard {
+        fn drop(&mut self) {
+            DEFAULT_SOURCE_REFRESH
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&self.0);
+        }
+    }
+
     for source in sources {
         if !crate::plugin_package::center::default_source_needs_refresh(source) {
             continue;
         }
-        let Ok(mut in_flight) = DEFAULT_SOURCE_REFRESH.lock() else {
-            continue;
-        };
+        let mut in_flight = DEFAULT_SOURCE_REFRESH
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         if !in_flight.insert(source.id.clone()) {
             continue;
         }
         drop(in_flight);
         let state = state.clone();
-        let id = source.id.clone();
+        let guard = RefreshGuard(source.id.clone());
         let expected_revision = source.revision;
         tokio::spawn(async move {
+            let id = guard.0.clone();
             let outcome = refresh_source_now(
                 &state,
                 id.clone(),
@@ -693,9 +704,7 @@ fn schedule_default_source_refresh(
                 crate::plugin_package::center::DEFAULT_SOURCE_ACTOR.to_owned(),
             )
             .await;
-            if let Ok(mut in_flight) = DEFAULT_SOURCE_REFRESH.lock() {
-                in_flight.remove(&id);
-            }
+            drop(guard);
             if let Err((status, Json(body))) = outcome {
                 tracing::warn!(
                     source_id = %id,

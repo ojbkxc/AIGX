@@ -55,18 +55,50 @@ const ALIASES: Record<string, string> = {
 };
 
 /**
- * 允许**动态加载**的语言 id 白名单。
+ * 允许**动态加载**的语言 id 静态 loader 映射。
  *
- * 只认白名单，绝不对任意 infostring 拼 `import()` 路径——避免上游内容影响
- * 模块解析面。清单来自 DEMO-SPEC §3.5 的 43 槽（扣掉随主包/静态已载的部分）。
+ * Vite / Rollup 无法静态分析裸包名的模板字面量 `import(\`prismjs/components/prism-${id}.js\`)`，
+ * 生产构建会漏发所有 chunk 并在运行时抛 TypeError。改用显式静态映射后，Rollup 会为
+ * 每种语言生成独立按需 lazy chunk；同时只认映射表内的白名单 key，避免上游内容影响解析面。
  */
-const DYNAMIC_LANGS = new Set([
-  'bash', 'c', 'cpp', 'csharp', 'dart', 'diff', 'docker', 'go', 'graphql',
-  'haskell', 'ini', 'java', 'jsx', 'kotlin', 'latex', 'lua', 'makefile',
-  'markdown', 'matlab', 'nginx', 'objectivec', 'perl', 'php', 'powershell',
-  'protobuf', 'python', 'r', 'ruby', 'rust', 'scala', 'scss', 'sql', 'swift',
-  'toml', 'tsx', 'yaml',
-]);
+const DYNAMIC_LOADERS: Record<string, () => Promise<unknown>> = {
+  bash: () => import('prismjs/components/prism-bash.js'),
+  c: () => import('prismjs/components/prism-c.js'),
+  cpp: () => import('prismjs/components/prism-cpp.js'),
+  csharp: () => import('prismjs/components/prism-csharp.js'),
+  dart: () => import('prismjs/components/prism-dart.js'),
+  diff: () => import('prismjs/components/prism-diff.js'),
+  docker: () => import('prismjs/components/prism-docker.js'),
+  go: () => import('prismjs/components/prism-go.js'),
+  graphql: () => import('prismjs/components/prism-graphql.js'),
+  haskell: () => import('prismjs/components/prism-haskell.js'),
+  ini: () => import('prismjs/components/prism-ini.js'),
+  java: () => import('prismjs/components/prism-java.js'),
+  jsx: () => import('prismjs/components/prism-jsx.js'),
+  kotlin: () => import('prismjs/components/prism-kotlin.js'),
+  latex: () => import('prismjs/components/prism-latex.js'),
+  lua: () => import('prismjs/components/prism-lua.js'),
+  makefile: () => import('prismjs/components/prism-makefile.js'),
+  markdown: () => import('prismjs/components/prism-markdown.js'),
+  matlab: () => import('prismjs/components/prism-matlab.js'),
+  nginx: () => import('prismjs/components/prism-nginx.js'),
+  objectivec: () => import('prismjs/components/prism-objectivec.js'),
+  perl: () => import('prismjs/components/prism-perl.js'),
+  php: () => import('prismjs/components/prism-php.js'),
+  powershell: () => import('prismjs/components/prism-powershell.js'),
+  protobuf: () => import('prismjs/components/prism-protobuf.js'),
+  python: () => import('prismjs/components/prism-python.js'),
+  r: () => import('prismjs/components/prism-r.js'),
+  ruby: () => import('prismjs/components/prism-ruby.js'),
+  rust: () => import('prismjs/components/prism-rust.js'),
+  scala: () => import('prismjs/components/prism-scala.js'),
+  scss: () => import('prismjs/components/prism-scss.js'),
+  sql: () => import('prismjs/components/prism-sql.js'),
+  swift: () => import('prismjs/components/prism-swift.js'),
+  toml: () => import('prismjs/components/prism-toml.js'),
+  tsx: () => import('prismjs/components/prism-tsx.js'),
+  yaml: () => import('prismjs/components/prism-yaml.js'),
+};
 
 /** 某些语言组件依赖别的语法先注册（否则 import 时抛错） */
 const DEPS: Record<string, string[]> = {
@@ -99,14 +131,16 @@ export async function ensureLanguage(raw: string): Promise<boolean> {
   const id = normalizeLang(raw);
   if (!id) return false;
   if (Prism.languages[id]) return true;
-  if (!DYNAMIC_LANGS.has(id)) return false;
+  const loader = Object.prototype.hasOwnProperty.call(DYNAMIC_LOADERS, id)
+    ? DYNAMIC_LOADERS[id]
+    : undefined;
+  if (!loader) return false;
   try {
     // 先补依赖（缺依赖的组件在 import 时会读 `Prism.languages.xxx` 而抛错）
     for (const dep of DEPS[id] ?? []) {
       if (!Prism.languages[dep]) await ensureLanguage(dep);
     }
-    // Vite 会把该目录下每个 prism-*.js 拆成独立 lazy chunk（模板字面量动态导入）
-    await import(`prismjs/components/prism-${id}.js`);
+    await loader();
     return Boolean(Prism.languages[id]);
   } catch {
     return false;
