@@ -227,7 +227,7 @@ test('cancels a login session and reports the unavailable runner blocker honestl
   await expect(start).toBeVisible();
   expect(writes).toHaveLength(1);
   await start.click();
-  await expect(page.getByText('运行器尚未就绪，无法完成该操作。')).toBeVisible();
+  await expect(page.locator('.pa-notice').getByText('运行器尚未就绪，无法完成该操作。')).toBeVisible();
   await expect(page.locator(`.pa-row[data-account-id="${accountId}"]`).getByText('待登录')).toBeVisible();
   expect(writes).toEqual([
     { path: `${root}/${accountId}/sessions/${sessionId}/cancel`, body: { expected_revision: 1 } },
