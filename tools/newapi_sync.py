@@ -1,37 +1,36 @@
 #!/usr/bin/env python3
-"""new-api → AIGX 配置同步助手
+"""new-api → AIGX 配置同步助手（历史一次性迁移参考脚本）
 
-从天翼云 new-api（MySQL）导出渠道/分组/定价，写入 AIGX 网关。
-凭据走环境变量，禁止硬编码（本文件入 git）。
+从 new-api（MySQL）导出渠道/分组/定价，写入 AIGX 网关。
+所有目标地址与凭据必须通过环境变量显式提供，禁止硬编码。
 
 用法：
-  AIGX_TARGET=http://host:9527 AIGX_ADMIN=admin AIGX_PASS=xxx \
-  NEWAPI_HOST=104.223.65.202 NEWAPI_SSH_PORT=10122 \
+  AIGX_TARGET=http://aigx.example.com:8080 AIGX_ADMIN=admin AIGX_PASS=xxx \
+  NEWAPI_HOST=source.example.com NEWAPI_SSH_PORT=22 \
   NEWAPI_SSH_USER=root NEWAPI_SSH_PASS=xxx \
+  NEWAPI_DB_USER=newapi NEWAPI_DB_NAME=newapi \
   python tools/newapi_sync.py
-
-已执行记录（2026-09-06）：渠道 23 条、分组 vip=0.9/svip=0.8、
-ModelPrice 73 条、ModelRatio 273 条（输入 $0.002/1K 基准 × 倍率，
-output 再乘 CompletionRatio）。
 """
 import csv
 import io
 import json
 import os
+import shlex
 import sys
 from urllib.parse import quote
 
 import paramiko
 import requests
 
-NEWAPI_SSH_HOST = os.environ.get("NEWAPI_HOST", "104.223.65.202")
-NEWAPI_SSH_PORT = int(os.environ.get("NEWAPI_SSH_PORT", "10122"))
-NEWAPI_SSH_USER = os.environ.get("NEWAPI_SSH_USER", "root")
+NEWAPI_SSH_HOST = os.environ["NEWAPI_HOST"]
+NEWAPI_SSH_PORT = int(os.environ.get("NEWAPI_SSH_PORT", "22"))
+NEWAPI_SSH_USER = os.environ["NEWAPI_SSH_USER"]
 NEWAPI_SSH_PASS = os.environ["NEWAPI_SSH_PASS"]
-NEWAPI_DB_USER = os.environ.get("NEWAPI_DB_USER", "tenant_agent")
-NEWAPI_DB_NAME = os.environ.get("NEWAPI_DB_NAME", "tenant_agent")
+NEWAPI_DB_USER = os.environ["NEWAPI_DB_USER"]
+NEWAPI_DB_NAME = os.environ["NEWAPI_DB_NAME"]
+NEWAPI_ENV_PATH = os.environ.get("NEWAPI_ENV_PATH", "/www/wwwroot/newapi/.env")
 
-AIGX = os.environ.get("AIGX_TARGET", "http://104.223.65.202:9527")
+AIGX = os.environ["AIGX_TARGET"].rstrip("/")
 AIGX_ADMIN = os.environ.get("AIGX_ADMIN", "admin")
 AIGX_PASS = os.environ["AIGX_PASS"]
 
@@ -43,7 +42,8 @@ TYPE_MAP = {1: "openai_compatible", 14: "anthropic", 24: "gemini",
 
 def main() -> int:
     client = paramiko.SSHClient()
-    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    client.load_system_host_keys()
+    client.set_missing_host_key_policy(paramiko.RejectPolicy())
     client.connect(NEWAPI_SSH_HOST, port=NEWAPI_SSH_PORT,
                    username=NEWAPI_SSH_USER, password=NEWAPI_SSH_PASS, timeout=20)
 
@@ -51,21 +51,27 @@ def main() -> int:
         _, stdout, _ = client.exec_command(cmd, timeout=timeout)
         return stdout.read().decode(errors="replace")
 
-    db_pass = run(f"grep DB_PASSWORD /www/wwwroot/newapi/.env").strip().split("=", 1)[1]
+    db_pass = run(f"grep '^DB_PASSWORD=' {shlex.quote(NEWAPI_ENV_PATH)}").strip().split("=", 1)[1]
+    mysql_prefix = (
+        f"MYSQL_PWD={shlex.quote(db_pass)} mysql "
+        f"-u {shlex.quote(NEWAPI_DB_USER)} {shlex.quote(NEWAPI_DB_NAME)}"
+    )
 
     # ── 渠道 ──
     sql = ("SELECT id, name, type, status, base_url, models, `key`, priority, weight, `group` "
            "FROM channels")
-    out = run(f"mysql -u {NEWAPI_DB_USER} -p'{db_pass}' {NEWAPI_DB_NAME} --batch -e '{sql}' 2>/dev/null")
+    out = run(f"{mysql_prefix} --batch -e {shlex.quote(sql)} 2>/dev/null")
     lines = out.splitlines()
     rows = list(csv.reader(io.StringIO("\n".join(lines[1:])), delimiter="\t"))
 
     # ── 倍率 ──
     ratios: dict[str, dict] = {}
     for key in ("ModelRatio", "ModelPrice", "CompletionRatio", "GroupRatio"):
-        raw = run(f"mysql -u {NEWAPI_DB_USER} -p'{db_pass}' {NEWAPI_DB_NAME} --batch -N -e "
-                  f"\"SELECT REPLACE(REPLACE(`value`, CHAR(10), ''), CHAR(13), '') "
-                  f"FROM options WHERE `key`='{key}'\" 2>/dev/null").strip()
+        query = (
+            "SELECT REPLACE(REPLACE(`value`, CHAR(10), ''), CHAR(13), '') "
+            f"FROM options WHERE `key`='{key}'"
+        )
+        raw = run(f"{mysql_prefix} --batch -N -e {shlex.quote(query)} 2>/dev/null").strip()
         try:
             ratios[key] = json.loads(raw)
         except json.JSONDecodeError:

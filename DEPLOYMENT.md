@@ -40,7 +40,7 @@
 
 ```bash
 # 克隆仓库
-git clone https://github.com/yourusername/aigx.git
+git clone https://github.com/ojbkxc/aigx.git
 cd aigx
 
 # 构建镜像
@@ -60,7 +60,7 @@ open http://localhost:3000
 
 ```bash
 # Linux (本地下载或编译)
-wget https://github.com/yourusername/aigx/releases/latest/aigx-linux-x86_64
+wget https://github.com/ojbkxc/aigx/releases/latest/aigx-linux-x86_64
 chmod +x aigx-linux-x86_64
 
 # 运行
@@ -114,10 +114,10 @@ version: '3.8'
 
 services:
   aigx:
-    image: aigx/aigx:latest
+    image: docker.io/ojbkxc/aigx:latest
     container_name: aigx
     ports:
-      - "9527:9527"
+      - "9527:8080"
     volumes:
       - aigx_data:/aigx/data
       - aigx_logs:/aigx/logs
@@ -130,7 +130,7 @@ services:
       - # ADMIN_PASSWORD=admin
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9527/healthz"]
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8080/livez"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -184,11 +184,11 @@ docker-compose logs -f
 
 ```bash
 # Linux AMD64
-wget https://github.com/yourusername/aigx/releases/latest/aigx-linux-x86_64
+wget https://github.com/ojbkxc/aigx/releases/latest/aigx-linux-x86_64
 chmod +x aigx-linux-x86_64
 
 # Linux ARM64
-wget https://github.com/yourusername/aigx/releases/latest/aigx-linux-arm64
+wget https://github.com/ojbkxc/aigx/releases/latest/aigx-linux-arm64
 chmod +x aigx-linux-arm64
 ```
 
@@ -253,10 +253,10 @@ sudo systemctl status aigx
 
 ```powershell
 # Windows AMD64
-Invoke-WebRequest -Uri "https://github.com/yourusername/aigx/releases/latest/aigx-windows-x86_64.exe" -OutFile "aigx.exe"
+Invoke-WebRequest -Uri "https://github.com/ojbkxc/aigx/releases/latest/aigx-windows-x86_64.exe" -OutFile "aigx.exe"
 
 # Windows ARM64
-Invoke-WebRequest -Uri "https://github.com/yourusername/aigx/releases/latest/aigx-windows-arm64.exe" -OutFile "aigx.exe"
+Invoke-WebRequest -Uri "https://github.com/ojbkxc/aigx/releases/latest/aigx-windows-arm64.exe" -OutFile "aigx.exe"
 ```
 
 #### 创建服务
@@ -287,7 +287,7 @@ nssm status AIGX
 
 ```bash
 # 添加 tap
-brew tap yourusername/aigx
+brew tap ojbkxc/aigx
 
 # 安装
 brew install aigx
@@ -303,11 +303,11 @@ brew services list | grep aigx
 
 ```bash
 # macOS Intel
-curl -L https://github.com/yourusername/aigx/releases/latest/aigx-macos-x86_64 -o aigx
+curl -L https://github.com/ojbkxc/aigx/releases/latest/aigx-macos-x86_64 -o aigx
 chmod +x aigx
 
 # macOS Apple Silicon
-curl -L https://github.com/yourusername/aigx/releases/latest/aigx-macos-arm64 -o aigx
+curl -L https://github.com/ojbkxc/aigx/releases/latest/aigx-macos-arm64 -o aigx
 chmod +x aigx
 
 # 使用 launchd 服务
@@ -345,7 +345,7 @@ sudo launchctl load -w /Library/LaunchDaemons/com.aigx.service.plist
 AIGX_NAME=AIGX-Gateway
 AIGX_VERSION=1.0.0
 SERVER_HOST=0.0.0.0
-SERVER_PORT=9527
+AIGX_SERVER__PORT=8080
 
 # 数据库配置
 DATABASE_URL=sqlite:///data/aigx.db
@@ -395,7 +395,7 @@ metadata:
   name: aigx-config
   namespace: aigx
 data:
-  SERVER_PORT: "9527"
+  AIGX_SERVER__PORT: "8080"
   WORKER_COUNT: "8"
   RUST_LOG: "info"
 ---
@@ -435,7 +435,7 @@ spec:
       - name: aigx
         image: aigx/aigx:1.0.0
         ports:
-        - containerPort: 9527
+        - containerPort: 8080
           name: http
         env:
         - name: RUST_LOG
@@ -460,14 +460,14 @@ spec:
             memory: 2Gi
         livenessProbe:
           httpGet:
-            path: /healthz
-            port: 9527
+            path: /livez
+            port: 8080
           initialDelaySeconds: 30
           periodSeconds: 10
         readinessProbe:
           httpGet:
-            path: /ready
-            port: 9527
+            path: /readyz
+            port: 8080
           initialDelaySeconds: 10
           periodSeconds: 5
       volumes:
@@ -485,7 +485,7 @@ spec:
     app: aigx
   ports:
   - port: 80
-    targetPort: 9527
+    targetPort: 8080
     protocol: TCP
   type: LoadBalancer
 ```
@@ -596,13 +596,13 @@ global:
 scrape_configs:
   - job_name: 'aigx'
     static_configs:
-      - targets: ['aigx:9527']
+      - targets: ['aigx:8080']
     metrics_path: '/metrics'
     scrape_interval: 10s
 
   - job_name: 'aigx_nodes'
     static_configs:
-      - targets: ['aigx:9527']
+      - targets: ['aigx:8080']
     metrics_path: '/api/network/metrics'
     scrape_interval: 30s
 ```
@@ -631,7 +631,7 @@ scrape_configs:
 
 | 数据 | 位置 | 备份方式 |
 |------|------|----------|
-| 业务数据（kv 表：渠道/定价/API Key/用户/告警规则等） | PostgreSQL（生产：127.0.0.1:5434 库 `aigx`） | `pg_dump`（脚本 / 面板） |
+| 业务数据（kv 表：渠道/定价/API Key/用户/告警规则等） | PostgreSQL（示例：127.0.0.1:5432 库 `aigx`） | `pg_dump`（脚本 / 面板） |
 | SQLite 降级库 | `~/.aigx/data/aigx.db` | `sqlite3 .backup`（脚本） |
 
 - **脚本**：[docs/backup/aigx-backup.sh](docs/backup/aigx-backup.sh)（仓库分发；`scripts/` 被 .gitignore 忽略故放 `docs/`）。三种模式：`backup`（默认）/ `list` / `restore <文件>`。
@@ -647,9 +647,9 @@ crontab -e   # root 的 crontab
 PG 主库（每天 3:00，保留 7 天，异地走 rsync）：
 
 ```cron
-0 3 * * *  PGHOST=127.0.0.1 PGPORT=5434 PGUSER=aigx PGPASSWORD='***' PGDATABASE=aigx \
-            AIGX_BACKUP_DIR=/root/aigx-pg-backups AIGX_BACKUP_RETENTION=7 \
-            AIGX_BACKUP_OFF_SITE='root@tianyi:/root/aigx-pg-backups' \
+0 3 * * *  PGHOST=127.0.0.1 PGPORT=5432 PGUSER=aigx PGPASSWORD='***' PGDATABASE=aigx \
+            AIGX_BACKUP_DIR=/var/backups/aigx-pg AIGX_BACKUP_RETENTION=7 \
+            AIGX_BACKUP_OFF_SITE='backup@backup.example.com:/var/backups/aigx-pg' \
             bash /path/to/docs/backup/aigx-backup.sh backup >> /var/log/aigx-backup.log 2>&1
 ```
 
@@ -663,7 +663,7 @@ PG 主库（每天 3:00，保留 7 天，异地走 rsync）：
 | `AIGX_BACKUP_MODE` | `auto` | `auto`：有 pg_dump 且配了 PG 环境变量走 PG，否则降级 SQLite；可显式 `pg`/`sqlite` |
 | `AIGX_DB_PATH` | 自动探测 | SQLite 库路径（探测 `~/.aigx/data/aigx.db` 等候选） |
 | `AIGX_BACKUP_OFF_SITE` | 空 | 异地 rsync 目标（`user@host:/path`），留空不同步 |
-| `AIGX_BACKUP_RSYNC_OPTS` | 空 | rsync 附加选项（隧道场景 `-e "ssh -p 10122"`） |
+| `AIGX_BACKUP_RSYNC_OPTS` | 空 | rsync 附加选项（非默认 SSH 端口示例 `-e "ssh -p 2222"`） |
 
 PG 不可用时脚本自动降级 SQLite（无 pg_dump 或未配 PG 环境变量）：
 
@@ -672,12 +672,12 @@ PG 不可用时脚本自动降级 SQLite（无 pg_dump 或未配 PG 环境变量
 0 3 * * *  bash /path/to/docs/backup/aigx-backup.sh backup >> /var/log/aigx-backup.log 2>&1
 ```
 
-异地容灾示例（orbien 隧道 + rsync，生产接线）：
+异地容灾示例（SSH 隧道 + rsync）：
 
 ```bash
-# 天翼云 22 被墙，经 orbien 穿透：美国机 10122 映射天翼云 22
-AIGX_BACKUP_OFF_SITE='root@127.0.0.1:/root/aigx-pg-backups' \
-AIGX_BACKUP_RSYNC_OPTS='-e ssh -p 10122' \
+# 若目标 SSH 经中继端口转发，可通过 AIGX_BACKUP_RSYNC_OPTS 指定端口
+AIGX_BACKUP_OFF_SITE='backup@127.0.0.1:/var/backups/aigx-pg' \
+AIGX_BACKUP_RSYNC_OPTS='-e ssh -p 2222' \
 bash docs/backup/aigx-backup.sh backup
 ```
 
@@ -725,7 +725,7 @@ journalctl -u aigx -n 50
 
 # 检查端口占用
 netstat -tlnp | grep 9527
-lsof -i :9527
+lsof -i :8080
 
 # 检查权限
 ls -la /usr/local/bin/aigx
@@ -744,7 +744,7 @@ free -m
 ss -antp | head
 
 # 请求延迟
-curl -w "@curl-format.txt" http://localhost:9527/healthz
+curl -w "@curl-format.txt" http://localhost:8080/livez
 ```
 
 ### 调试模式
@@ -770,11 +770,11 @@ dmesg -w | grep -E aigx|network
 
 ```bash
 # 查看当前更新状态（含备份可用性 backupAvailable）
-curl -s -H "Authorization: Bearer <token>" http://<host>:9527/api/update/status
+curl -s -H "Authorization: Bearer <token>" http://<host>:8080/api/update/status
 
 # 一键回滚上一版本（Linux 立即恢复并重启；Windows 下次启动生效）
 curl -s -X POST -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
-  http://<host>:9527/api/update/rollback
+  http://<host>:8080/api/update/rollback
 # → {"success":true,"data":{"restored":true,"needRestart":true}}
 ```
 

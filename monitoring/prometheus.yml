@@ -38,7 +38,7 @@ scrape_configs:
     metrics_path: '/metrics'
     bearer_token_file: /etc/prometheus/secrets/aigx-metrics-token
     static_configs:
-      - targets: ['aigx-backend:9527']
+      - targets: ['aigx-backend:8080']
         labels:
           service: 'aigx-backend'
           instance: 'aigx-backend-1'
@@ -50,7 +50,7 @@ scrape_configs:
   #   必败 → up=0。如需数据库/缓存监控，先部署 postgres_exporter /
   #   redis_exporter，再新增对应 job（如 postgres_exporter:9187、
   #   redis_exporter:9121）。
-  # - aigx-network job：与 aigx-backend 抓同一目标 aigx-backend:9527，
+  # - aigx-network job：与 aigx-backend 抓同一目标 aigx-backend:8080，
   #   属重复采集，已合并。
 
   # Prometheus 自监控
