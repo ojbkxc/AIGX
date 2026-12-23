@@ -1,10 +1,16 @@
 /// <reference types="vite/client" />
 import { describe, it, expect } from 'vitest';
-import page from '../Routing.tsx?raw';
-import config from './RoutingConfigView.tsx?raw';
-import workspace from '../../components/routing/RoutingWorkspace.tsx?raw';
-import parallel from './ParallelRequestsPanel.tsx?raw';
-import doc from '../../../../docs/a2a-routing-parity.md?raw';
+// 只读源码文本，不走真实模块：同批跑其它路由测试时能拿到干净的虚拟模块图。
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const readSource = (relative: string) =>
+  readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8');
+const page = readSource('../Routing.tsx');
+const config = readSource('./RoutingConfigView.tsx');
+const workspace = readSource('../../components/routing/RoutingWorkspace.tsx');
+const parallel = readSource('./ParallelRequestsPanel.tsx');
+const doc = readSource('../../../../docs/a2a-routing-parity.md');
 import zh from '../../i18n/zh.json';
 import en from '../../i18n/en.json';
 import zhHant from '../../i18n/zh-Hant.json';
@@ -41,7 +47,9 @@ describe('routing page 1:1 with A2A', () => {
   });
 
   it('keeps replay filters and request log', () => {
-    for (const marker of ['请求日志', '搜索请求、模型或账号', '仅失败', '仅在途', '全部模型', '重置筛选', '回放链接已复制']) {
+    // 回放左栏已切到 flow 端点（A2A 同端同参）：窗口 5/10/30/60 分钟 + 仅在途 + 模型下拉 + 搜索。
+    // 「仅失败」随 flow 口径移除（A2A flow 不提供失败过滤），不在标记里。
+    for (const marker of ['请求日志', '搜索请求、模型或账号', '仅在途', '全部模型', '重置筛选', '回放链接已复制']) {
       expect(page, marker).toContain(marker);
     }
   });
@@ -53,8 +61,10 @@ describe('routing page 1:1 with A2A', () => {
   });
 
   it('states honestly what the backend cannot do instead of faking it', () => {
-    // 并发多路发车：配置可存，数据面未执行 —— 必须明说
-    expect(config).toContain('数据面尚未执行并发多路发车');
+    // 并发多路发车：数据面已接通（executionWired）。旧版视图（无该字段）仍必须明说
+    // 「数据面尚未接入并发多路发车执行」，不把配置伪装成已执行。
+    expect(parallel).toContain('数据面尚未接入并发多路发车执行');
+    expect(parallel).toContain('executionWired');
     // 档案保存端点缺失 / 无版本校验：必须明说，不假装已保存
     expect(config).toContain('保存端点未就绪');
     expect(config).toContain('当前服务未提供版本校验');
