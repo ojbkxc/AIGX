@@ -15,6 +15,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -22,6 +25,7 @@ jobs:
   lint:
     name: lint (fmt + clippy)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Setup Rust toolchain
@@ -41,12 +45,13 @@ jobs:
   audit:
     name: cargo audit
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+        uses: taiki-e/install-action@cargo-audit
       - name: Audit dependencies
         # 显式豁免清单（#24 波次落地后 2026-11-15 更新）：
         # reqwest 0.13.5 → hickory 0.26.3（解 14 条）；sea-orm 2.0 → rsa 出树
@@ -103,6 +108,7 @@ jobs:
   route-inventory:
     name: route inventory gate
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - name: Setup Python
@@ -125,6 +131,7 @@ jobs:
   frontend:
     name: build frontend
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Setup Node.js
@@ -214,6 +221,7 @@ jobs:
   e2e:
     name: e2e (playwright)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Setup Node.js
@@ -225,9 +233,20 @@ jobs:
       - name: Install deps
         working-directory: frontend
         run: npm ci
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
       - name: Install Playwright browser
         working-directory: frontend
-        run: npx playwright install --with-deps chromium
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            npx playwright install-deps chromium
+          else
+            npx playwright install --with-deps chromium
+          fi
       # E2E 断言的是入库的构建产物，先确保 static/ 与源码一致地重建一遍
       - name: Build frontend
         working-directory: frontend
@@ -246,6 +265,7 @@ jobs:
   rust-matrix:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     strategy:
       # 每个 feature 组合都是独立产品面：SeaORM(PostgreSQL/MySQL) 后端
       # 编译失败不代表默认后端有问题，反之亦然，互不取消。
@@ -300,6 +320,7 @@ jobs:
       - name: Run tests
         run: cargo nextest run --locked --no-fail-fast
       - name: Verify release build
+        if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
         run: cargo build --release --locked
       - name: Verify offline custody CLI in isolated Linux namespaces
         if: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[offline-custody-cli]')) }}

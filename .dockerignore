@@ -1,6 +1,15 @@
 target/
+node_modules/
 frontend/node_modules/
 frontend/dist/
+frontend/e2e/
+frontend/test-results/
+frontend/.e2e-shots/
+frontend/playwright-report/
+tests/e2e/screenshots/
+docs/
+.claude/
+.deploy/
 static/
 .git/
 .github/
@@ -16,6 +25,9 @@ tools/
 !tools/a2a-codearts-preview-relay/main.rs
 scripts/
 frontend/tests/
+**/__pycache__/
 *.log
 .env
+.env.*
+**/account.key
 config.toml
