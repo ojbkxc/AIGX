@@ -58,6 +58,16 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
     if (request.method() === 'GET' && path === root) {
       return route.fulfill({ json: { success: true, data: { accounts: [current] } } });
     }
+    // 账号页首屏并发读取：连接数 / 用量快照 / 自定义分组（新接口，按真实契约应答）。
+    if (request.method() === 'GET' && path === `${root}/connections`) {
+      return route.fulfill({ json: { success: true, data: { connections: [] } } });
+    }
+    if (request.method() === 'GET' && path === `${root}/usage/snapshot`) {
+      return route.fulfill({ json: { success: true, data: { at: null, results: [] } } });
+    }
+    if (request.method() === 'GET' && path === `${root}/groups`) {
+      return route.fulfill({ json: { success: true, data: { groups: [] } } });
+    }
     if (request.method() === 'GET' && path === `${root}/${accountId}/login-methods`) {
       expect(request.postData()).toBeNull();
       calls.push('GET ' + path);
@@ -157,6 +167,16 @@ test('cancels a login session and reports the unavailable runner blocker honestl
     if (request.method() === 'GET' && path === root) {
       return route.fulfill({ json: { success: true, data: { accounts: [current] } } });
     }
+    // 账号页首屏并发读取：连接数 / 用量快照 / 自定义分组（新接口，按真实契约应答）。
+    if (request.method() === 'GET' && path === `${root}/connections`) {
+      return route.fulfill({ json: { success: true, data: { connections: [] } } });
+    }
+    if (request.method() === 'GET' && path === `${root}/usage/snapshot`) {
+      return route.fulfill({ json: { success: true, data: { at: null, results: [] } } });
+    }
+    if (request.method() === 'GET' && path === `${root}/groups`) {
+      return route.fulfill({ json: { success: true, data: { groups: [] } } });
+    }
     if (request.method() === 'GET' && path === `${root}/${accountId}/login-methods`) {
       expect(request.postData()).toBeNull();
       calls.push('GET ' + path);
@@ -202,7 +222,8 @@ test('cancels a login session and reports the unavailable runner blocker honestl
   await expect(start).toBeVisible();
   expect(writes).toHaveLength(1);
   await start.click();
-  await expect(page.getByText('运行器尚未就绪，无法完成该操作。')).toBeVisible();
+  // 该提示同时进页内 notice 与 toast（双通道反馈）：断言收敛到页内 notice，避免 strict mode 命中两个元素。
+  await expect(page.locator('.pa-notice').filter({ hasText: '运行器尚未就绪，无法完成该操作。' })).toBeVisible();
   await expect(page.locator(`.pa-row[data-account-id="${accountId}"]`).getByText('待登录')).toBeVisible();
   expect(writes).toEqual([
     { path: `${root}/${accountId}/sessions/${sessionId}/cancel`, body: { expected_revision: 1 } },
