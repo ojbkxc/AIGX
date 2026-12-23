@@ -69,11 +69,16 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 8px 6px 10px;
+  padding: 7px 9px 7px 12px;
   border: 1px solid var(--border-color);
   border-radius: 10px;
   background: var(--surface-bg);
   min-width: 0;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+.mpg-order-list li:hover {
+  border-color: color-mix(in srgb, var(--workspace-focus) 36%, var(--border-color));
+  background: color-mix(in srgb, var(--workspace-tint) 18%, var(--surface-bg));
 }
 .mpg-order-name {
   flex: 1 1 auto;
@@ -96,6 +101,7 @@
   background: var(--card-bg);
   color: var(--text-muted);
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 .mpg-order-icon-btn:hover:not(:disabled) { background: var(--hover-bg); color: var(--text-main); }
 .mpg-order-icon-btn:disabled { opacity: 0.4; cursor: default; }

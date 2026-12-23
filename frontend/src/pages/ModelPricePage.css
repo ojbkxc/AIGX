@@ -23,19 +23,42 @@
 .mpg-quote > p, .mpg-quote-result small { margin: 0; color: var(--text-muted); line-height: 1.5; }
 .mpg-quote-model { overflow-wrap: anywhere; }
 .mpg-quote-comparison { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr)); }
-.mpg-quote-comparison-item { min-width: 0; display: grid; gap: 5px; align-content: start; }
+.mpg-quote-comparison-item {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+  align-content: start;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--surface-bg);
+}
 .mpg-quote-comparison-item p { margin: 0; overflow-wrap: anywhere; }
 
 .mpg-quote-preset-section { display: grid; gap: 5px; }
 .mpg-quote-preset-section small { color: var(--text-muted); }
 .mpg-quote-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .mpg-quote-presets .btn { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-.mpg-quote-presets .btn[aria-pressed="true"] { border-color: var(--text-main); background: var(--surface-bg); }
+.mpg-quote-presets .btn[aria-pressed="true"] {
+  border-color: var(--workspace-focus);
+  background: var(--workspace-tint);
+  color: var(--workspace-ink);
+}
 .mpg-quote-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .mpg-quote-fields label, .mpg-quote-result { display: grid; gap: 6px; }
 .mpg-quote-fields input { min-width: 0; width: 100%; font-variant-numeric: tabular-nums; }
-.mpg-quote-result { padding: 12px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--surface-bg); }
-.mpg-quote-result strong { font-size: 1.4rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.mpg-quote-result {
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--workspace-focus) 30%, var(--border-color));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--workspace-tint) 36%, var(--card-bg));
+}
+.mpg-quote-result strong {
+  font-size: 1.45rem;
+  color: var(--workspace-ink);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
 @media (max-width: 767px) {
   .mpg-quote-action, .mpg-quote button { min-height: 44px; }
   .mpg-quote-fields input { font-size: 16px; }
@@ -80,23 +103,30 @@
   cursor: pointer;
   list-style: none;
   min-height: 40px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill, 999px);
+  transition: background-color 140ms ease;
 }
+.mpg-billing summary:hover { background: var(--hover-bg); }
 .mpg-billing summary::-webkit-details-marker { display: none; }
 .mpg-billing-tag {
   color: var(--workspace-ink);
   background: var(--workspace-tint);
   border-radius: 6px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   font-size: 12px;
+  font-weight: 500;
 }
-.mpg-billing-more { gap: 3px; }
+.mpg-billing-more { gap: 3px; transition: color 140ms ease; }
+.mpg-billing-more svg { transition: transform 180ms ease; }
 .mpg-billing-more:hover { color: var(--workspace-ink); }
 .mpg-billing details[open] .mpg-billing-more svg { transform: rotate(180deg); }
 .mpg-billing-info {
   background: var(--card-bg);
-  padding: 10px 14px;
+  padding: 12px 16px;
   border: 1px solid var(--border-color);
-  border-radius: var(--r-md);
+  border-radius: 14px;
+  box-shadow: var(--workspace-elevation);
   overflow-wrap: anywhere;
 }
 .mpg-billing-info .mpg-hints { flex-basis: 100%; margin-bottom: 0; }
@@ -195,6 +225,8 @@
   border-radius: var(--r-md);
   background: var(--card-bg);
   font-size: 14px;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 3%);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 .mpg-search > .form-input:focus {
   background: var(--card-bg);
@@ -266,6 +298,7 @@
   border-radius: var(--r-pill);
   cursor: pointer;
   white-space: nowrap;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
 }
 .mpg-seg-btn:hover {
   color: var(--text-main);
@@ -342,6 +375,7 @@
   color: var(--text-main);
   vertical-align: middle;
   overflow: hidden;
+  transition: background-color 120ms ease;
 }
 
 .mpg-table tbody tr:hover td {
@@ -558,9 +592,9 @@
   flex-shrink: 0;
   padding: 1px 7px;
   border-radius: 999px;
-  border: 1px solid rgba(217, 119, 6, 0.5);
-  background: rgba(245, 158, 11, 0.12);
-  color: #a16207;
+  border: 1px solid color-mix(in srgb, var(--warning-color, #d97706) 45%, transparent);
+  background: color-mix(in srgb, var(--warning-color, #d97706) 12%, transparent);
+  color: color-mix(in srgb, var(--warning-color, #b45309) 78%, var(--text-main));
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
@@ -737,8 +771,9 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  background: var(--surface-bg);
-  padding: 10px 14px;
+  background: color-mix(in srgb, var(--workspace-tint) 42%, var(--card-bg));
+  border-bottom: 1px solid color-mix(in srgb, var(--workspace-focus) 26%, var(--border-color));
+  padding: 10px 16px;
 }
 .mpg-compare-hint { color: var(--text-muted); font-size: 12px; }
 .mpg-per-call-plans { align-items: flex-end; gap: 3px; }
@@ -1037,6 +1072,10 @@
 }
 .mpg-sidebar-count { font-size: 11.5px; color: var(--text-muted); white-space: nowrap; }
 .mpg-facet { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.mpg-facet + .mpg-facet {
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
+}
 .mpg-facet-title {
   font-size: 11.5px;
   font-weight: 600;

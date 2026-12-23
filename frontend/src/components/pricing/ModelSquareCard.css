@@ -23,11 +23,11 @@
   min-width: 0;
   padding: 14px 14px 9px;
   color: var(--text-main);
-  border: 1px solid var(--border-color);
+  border: 1px solid color-mix(in srgb, var(--border-color) 88%, transparent);
   border-radius: 23px;
   background: var(--card-bg);
-  box-shadow: 0 2px 5px rgb(15 23 42 / 3%);
-  transition: border-color 140ms, box-shadow 140ms;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 4%), 0 4px 12px rgb(15 23 42 / 3%);
+  transition: transform 160ms ease, border-color 160ms ease, box-shadow 180ms ease, background-color 160ms ease;
   overflow-wrap: anywhere;
 }
 /* Align the first tariff within a row, without stretching short price blocks. */
@@ -41,12 +41,14 @@
 }
 .mpg-card:has(.mpg-card-edit) .mpg-card-prices { max-width: 540px; }
 .mpg-card:hover {
-  border-color: color-mix(in srgb, var(--workspace-focus) 38%, var(--border-color));
-  box-shadow: 0 4px 16px rgb(15 23 42 / 6%);
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--workspace-focus) 42%, var(--border-color));
+  box-shadow: 0 4px 10px rgb(15 23 42 / 6%), 0 12px 28px rgb(15 23 42 / 7%);
 }
 .mpg-card.is-selected {
   border-color: var(--workspace-focus);
-  box-shadow: 0 0 0 1px var(--workspace-focus) inset;
+  background: color-mix(in srgb, var(--workspace-tint) 22%, var(--card-bg));
+  box-shadow: 0 0 0 1px var(--workspace-focus) inset, 0 6px 18px rgb(52 79 165 / 9%);
 }
 .mpg-card.is-delisted .mpg-card-head { opacity: .78; }
 .mpg-card-body {
@@ -70,7 +72,7 @@
   height: 40px;
   background: white;
   border-radius: 14px;
-  box-shadow: 0 0 0 1px rgb(15 23 42 / 7%);
+  box-shadow: 0 1px 3px rgb(15 23 42 / 8%), 0 0 0 1px rgb(15 23 42 / 7%);
   font: 650 18px/1 var(--font-mono, monospace);
 }
 .mpg-card-mark img, .mpg-model-mark img { object-fit: contain; }
@@ -105,6 +107,7 @@
   border-radius: 50%;
   color: var(--text-muted);
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 .mpg-card :is(button, input):focus-visible {
   outline: 2px solid var(--workspace-focus);
@@ -143,8 +146,15 @@
   white-space: normal;
 }
 .mpg-card-sub .mpg-free-badge, .mpg-card[data-kind="free"] .mpg-card-prices {
-  color: color-mix(in srgb, var(--success-color) 55%, var(--text-main));
-  background: color-mix(in srgb, var(--success-color) 9%, var(--card-bg));
+  color: color-mix(in srgb, var(--success-color) 62%, var(--text-main));
+  background: color-mix(in srgb, var(--success-color) 10%, var(--card-bg));
+}
+.mpg-card[data-kind="free"] .mpg-card-prices {
+  border-color: color-mix(in srgb, var(--success-color) 28%, var(--border-color));
+}
+.mpg-card[data-kind="unpriced"] .mpg-card-prices {
+  background: color-mix(in srgb, var(--warning-color, #d97706) 7%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--warning-color, #d97706) 24%, var(--border-color));
 }
 .mpg-card-sub .mpg-official-badge {
   color: var(--workspace-ink);
@@ -174,9 +184,10 @@
   display: block;
   color: var(--text-2);
   background: var(--surface-2);
-  border: 1px solid transparent;
+  border: 1px solid color-mix(in srgb, var(--border-color) 55%, transparent);
   border-radius: 99px;
   padding: 2px 7px;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
 }
 .mpg-card .mpg-card-chip-btn:is(:hover, [aria-pressed="true"]) span {
   color: var(--workspace-ink);
@@ -194,7 +205,8 @@
   padding: 9px 11px;
   min-width: 0;
   border-radius: 15px;
-  background: color-mix(in srgb, var(--surface-2) 75%, var(--card-bg));
+  border: 1px solid color-mix(in srgb, var(--border-color) 65%, transparent);
+  background: color-mix(in srgb, var(--surface-2) 78%, var(--card-bg));
   font-variant-numeric: tabular-nums;
 }
 .mpg-card-price-block { display: grid; gap: 4px; min-width: 0; }
@@ -300,6 +312,7 @@
   font-size: 13px;
   color: var(--text-2);
   cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 .mpg-card-links .mpg-card-details { color: var(--workspace-ink); font-weight: 600; background: var(--workspace-tint); padding-inline: 10px 6px; }
 .mpg-card-copy:hover, .mpg-card-links button:hover { background: var(--workspace-tint); color: var(--workspace-ink); }
@@ -325,4 +338,23 @@
   .mpg-card-chip-btn span { padding-block: 4px; }
   .mpg-card-body { gap: 6px; }
   .mpg-card-foot { padding-top: 3px; }
+}
+
+:root[data-theme="dark"] .mpg-card {
+  box-shadow: 0 2px 6px rgb(0 0 0 / 24%);
+}
+:root[data-theme="dark"] .mpg-card:hover {
+  box-shadow: 0 8px 24px rgb(0 0 0 / 34%);
+}
+:root[data-theme="dark"] .mpg-card-prices {
+  background: color-mix(in srgb, var(--surface-2) 86%, var(--card-bg));
+}
+:root[data-theme="dark"] .mpg-card-mark {
+  box-shadow: 0 1px 4px rgb(0 0 0 / 30%), 0 0 0 1px rgb(255 255 255 / 10%);
+}
+@media (prefers-reduced-motion: reduce) {
+  .mpg-card, .mpg-card-copy, .mpg-card-chip-btn span, .mpg-card-links button {
+    transition: none;
+  }
+  .mpg-card:hover { transform: none; }
 }

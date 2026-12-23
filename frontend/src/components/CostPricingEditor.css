@@ -24,15 +24,18 @@
   width: 100%;
   padding: 6px 10px;
   border: 1px solid var(--border-color);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--card-bg, #fff);
   color: var(--text-main);
   font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
   outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .cpe-row input:focus {
-  border-color: var(--accent-color, #2f6fed);
+  border-color: var(--workspace-focus, var(--accent-color, #2f6fed));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--workspace-focus, #2f6fed) 16%, transparent);
 }
 
 .cpe-row input:disabled {
