@@ -2121,6 +2121,8 @@ impl<'a> ProviderAccounts<'a> {
                     .iter()
                     .position(|account| account.id == account_id_owned)
                     .ok_or(Refusal::NotFound)?;
+                // 先补登记账号自定义分组（需要 &mut Book），再取账号的可变借用，避免双重可变借用。
+                book.ensure_groups()?;
                 let account = &mut book.accounts[account_index];
                 anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
                 anyhow::ensure!(
@@ -2137,7 +2139,6 @@ impl<'a> ProviderAccounts<'a> {
                 account.updated_at_ms = now_ms;
                 let (audit_key, event) = audit_event(account, &input.actor, "revoked", json!({}));
                 book.cancel_pending_sessions(&account_id_owned, SessionPhase::Revoked);
-                book.ensure_groups()?;
                 Ok((book, vec![(previous_key, tombstone()), (audit_key, event)]))
             })?;
         let account = book.find_tenant_account(tenant_id, account_id)?;
@@ -2171,6 +2172,8 @@ impl<'a> ProviderAccounts<'a> {
                     .iter()
                     .position(|account| account.id == account_id_owned)
                     .ok_or(Refusal::NotFound)?;
+                // 先补登记账号自定义分组（需要 &mut Book），再取账号的可变借用，避免双重可变借用。
+                book.ensure_groups()?;
                 let account = &mut book.accounts[account_index];
                 anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
                 anyhow::ensure!(
@@ -2184,7 +2187,6 @@ impl<'a> ProviderAccounts<'a> {
                 account.updated_at_ms = now_ms;
                 let (audit_key, event) = audit_event(account, &input.actor, "disabled", json!({}));
                 book.cancel_pending_sessions(&account_id_owned, SessionPhase::Cancelled);
-                book.ensure_groups()?;
                 Ok((book, vec![(audit_key, event)]))
             })?;
         let account = book.find_tenant_account(tenant_id, account_id)?;
@@ -2218,6 +2220,8 @@ impl<'a> ProviderAccounts<'a> {
                     .iter()
                     .position(|account| account.id == account_id_owned)
                     .ok_or(Refusal::NotFound)?;
+                // 先补登记账号自定义分组（需要 &mut Book），再取账号的可变借用，避免双重可变借用。
+                book.ensure_groups()?;
                 let account = &mut book.accounts[account_index];
                 anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
                 anyhow::ensure!(
@@ -2229,7 +2233,6 @@ impl<'a> ProviderAccounts<'a> {
                 account.status = Status::Active;
                 account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
                 account.updated_at_ms = now_ms;
-                book.ensure_groups()?;
                 let (audit_key, event) = audit_event(account, &input.actor, "enabled", json!({}));
                 Ok((book, vec![(audit_key, event)]))
             })?;
@@ -2374,6 +2377,8 @@ impl<'a> ProviderAccounts<'a> {
                     .iter()
                     .position(|account| account.id == account_id_owned)
                     .ok_or(Refusal::NotFound)?;
+                // 先补登记账号自定义分组（需要 &mut Book），再取账号的可变借用，避免双重可变借用。
+                book.ensure_groups()?;
                 let account = &mut book.accounts[account_index];
                 anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
                 anyhow::ensure!(
@@ -2391,7 +2396,6 @@ impl<'a> ProviderAccounts<'a> {
                 account.updated_at_ms = now_ms;
                 // 本次写入新输入的分组名同样要立刻登记（上一次 ensure_groups
                 // 补的是旧数据里已有账号上的名字，这里补的是这次新落下的名字）。
-                book.ensure_groups()?;
                 let (audit_key, event) = audit_event(account, &input.actor, "labeled", json!({}));
                 Ok((book, vec![(audit_key, event)]))
             })?;
