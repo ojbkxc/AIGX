@@ -278,6 +278,12 @@ struct Plan {
     updated_utc_ms: i64,
 }
 
+/// Administrator participation preference for one account. Older ledgers
+/// predate the toggle and are treated as participating.
+fn default_participation() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Ledger {
@@ -290,6 +296,10 @@ struct Ledger {
     account_generation: u64,
     account_active: bool,
     checkin_enabled: bool,
+    /// Administrator opt-out from scheduled / bulk check-ins. Manual single
+    /// runs stay available while this is false.
+    #[serde(default = "default_participation")]
+    checkin_participation: bool,
     authority_revision: u64,
     capability: Option<DeclaredCapability>,
     #[serde(default)]
@@ -320,6 +330,7 @@ impl Ledger {
             account_generation: generation,
             account_active: authority.active,
             checkin_enabled: false,
+            checkin_participation: true,
             authority_revision: 1,
             capability: None,
             provider_account_id: authority.provider_account_id.clone().unwrap_or_default(),
@@ -462,6 +473,9 @@ pub(crate) struct AccountCheckinView {
     pub(crate) package_digest: String,
     pub(crate) account_revision: u64,
     pub(crate) account_active: bool,
+    /// Participation preference: when false the account is skipped by
+    /// scheduled and bulk check-ins (manual single runs stay available).
+    pub(crate) checkin_enabled: bool,
     pub(crate) capability: CapabilityView,
     pub(crate) plan: PlanView,
     pub(crate) latest: Option<OccurrenceView>,
@@ -2176,6 +2190,10 @@ pub(crate) fn set_schedule(
             !input.auto_enabled || (supported && ledger.account_active),
             Refusal::Unsupported
         );
+        anyhow::ensure!(
+            !input.auto_enabled || ledger.checkin_participation,
+            Refusal::Unsupported
+        );
         let unchanged = ledger.plan.as_ref().is_some_and(|plan| {
             plan.cron == cron
                 && plan.timezone == timezone
@@ -2208,6 +2226,40 @@ pub(crate) fn set_schedule(
             } else {
                 "auto_disabled"
             }),
+            actor.as_deref(),
+        );
+        ledger.updated_utc_ms = now_ms;
+        Ok(ledger.clone())
+    })?;
+    Ok(view_from(&updated, &auth))
+}
+
+/// Toggle the administrator participation preference. Disabling skips the
+/// account for scheduled and bulk check-ins; manual single runs stay allowed.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn set_participation(
+    store: &FileStore,
+    authority: &AccountAuthority,
+    enabled: bool,
+    actor: Option<String>,
+    now_ms: i64,
+) -> anyhow::Result<AccountCheckinView> {
+    anyhow::ensure!(valid_account_id(&authority.account_id), Refusal::Input);
+    let _ = sync_authority(store, authority, now_ms)?;
+    let auth = authority.clone();
+    let updated = mutate_ledger(store, &authority.account_id, move |ledger| {
+        if ledger.checkin_participation == enabled {
+            return Ok(ledger.clone());
+        }
+        ledger.checkin_participation = enabled;
+        ledger.authority_revision = ledger.authority_revision.saturating_add(1);
+        push_history(
+            ledger,
+            now_ms,
+            None,
+            None,
+            "participation_updated",
+            Some(if enabled { "enabled" } else { "disabled" }),
             actor.as_deref(),
         );
         ledger.updated_utc_ms = now_ms;
@@ -2281,6 +2333,7 @@ fn view_from(ledger: &Ledger, authority: &AccountAuthority) -> AccountCheckinVie
         package_digest: authority.package_digest.clone(),
         account_revision: authority.account_revision,
         account_active: authority.active,
+        checkin_enabled: ledger.checkin_participation,
         capability,
         plan: plan_view(ledger.plan.as_ref(), allowed),
         latest,
@@ -2362,6 +2415,9 @@ fn manual_preview_from_ledger(
     );
     if capability.state != "supported" {
         return Ok((capability.reason, None));
+    }
+    if !ledger.checkin_participation {
+        return Ok(("excluded", None));
     }
     let fence = manual_fence(ledger, authority, now_ms)?;
     if ledger.occurrences.contains_key(&fence.occurrence_day) {
@@ -2470,6 +2526,32 @@ pub(crate) fn history(
     ledger.validate()?;
     let limit = limit.clamp(1, MAX_HISTORY);
     Ok(ledger.history.iter().rev().take(limit).cloned().collect())
+}
+
+/// Clear the retained history of every check-in ledger. Returns how many
+/// ledgers actually had history removed. Occurrence state and plans are kept.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn clear_history(store: &FileStore) -> anyhow::Result<usize> {
+    let keys = store.list(KEY_PREFIX)?;
+    let mut cleared = 0usize;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    for key in keys {
+        let Some(ledger) = store.get::<Ledger>(&key)? else {
+            continue;
+        };
+        ledger.validate()?;
+        if ledger.history.is_empty() {
+            continue;
+        }
+        let account_id = ledger.account_id.clone();
+        mutate_ledger::<(), _>(store, &account_id, move |ledger| {
+            ledger.history.clear();
+            ledger.updated_utc_ms = now_ms;
+            Ok(())
+        })?;
+        cleared += 1;
+    }
+    Ok(cleared)
 }
 
 pub(crate) fn on_account_revoked(
@@ -2658,7 +2740,7 @@ where
         return Ok(false);
     };
     ledger.validate()?;
-    if !ledger.account_active || !ledger.checkin_enabled {
+    if !ledger.account_active || !ledger.checkin_enabled || !ledger.checkin_participation {
         return Ok(false);
     }
     let authority = authority_for(store.as_ref(), data_dir, &ledger, now_ms);
@@ -2726,6 +2808,10 @@ where
     F: Fn(&FileStore, &std::path::Path, &Ledger, i64) -> AccountAuthority + Send + Sync,
 {
     if !host.available() {
+        return Ok(0);
+    }
+    #[cfg(feature = "sqlite-kv")]
+    if !crate::plugin_package::checkin_settings::auto_enabled(store.as_ref()) {
         return Ok(0);
     }
     let keys = store.list(KEY_PREFIX)?;
