@@ -537,6 +537,22 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
     }
 
     /* ── 插件中心：源与目录 ── */
+    if (path === '/api/plugins/sources/refresh' && method === 'POST') {
+      // 逐源刷新：每个源修订 +1，逐源返回真实结果（无源时空表）。
+      const results = state.sources.map(source => {
+        source.revision += 1;
+        if (source.snapshot) source.snapshot = { ...source.snapshot, revision: source.snapshot.revision + 1, source_revision: source.revision };
+        return { id: source.id, ok: true, revision: source.revision, snapshot_revision: source.snapshot?.revision ?? null };
+      });
+      return ok(route, {
+        mode: 'plugin_source_catalog_snapshot',
+        install_approved: false,
+        runtime_authorized: false,
+        refreshed: results.length,
+        failed: 0,
+        results,
+      });
+    }
     if (path === '/api/plugins/sources' && method === 'GET') {
       return ok(route, {
         mode: 'plugin_source_configuration',
