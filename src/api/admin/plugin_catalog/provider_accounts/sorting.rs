@@ -370,7 +370,7 @@ pub(crate) struct MoveRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugin_package::provider_accounts::{CreateInput, Status};
+    use crate::plugin_package::provider_accounts::{ActionInput, CreateInput, Status};
     use crate::storage::FileStore;
 
     fn lock() -> crate::plugin_package::source_match::source_locks::Lock {
@@ -552,9 +552,11 @@ mod tests {
         let a1 = create(&accounts, "provider-a", 1_000);
         let b1 = create(&accounts, "provider-b", 1_001);
         let a2 = create(&accounts, "provider-a", 1_002);
-        let removed = accounts
-            .remove("default", &a2, "fixture-admin".into(), 1_003)
-            .unwrap();
+        let fixture = || ActionInput {
+            expected_revision: 1,
+            actor: "fixture-admin".into(),
+        };
+        let removed = accounts.remove("default", &a2, fixture(), 1_003).unwrap();
         assert_eq!(removed.id(), a2);
         let remaining: Vec<String> = accounts
             .list(1_004)
@@ -568,15 +570,13 @@ mod tests {
         // Deleting again is NotFound, never a silent success.
         assert!(matches!(
             accounts
-                .remove("default", &a2, "fixture-admin".into(), 1_006)
+                .remove("default", &a2, fixture(), 1_006)
                 .unwrap_err()
                 .downcast::<Refusal>(),
             Ok(Refusal::NotFound)
         ));
         // Wrong tenant cannot delete.
-        assert!(accounts
-            .remove("other", &b1, "fixture-admin".into(), 1_007)
-            .is_err());
+        assert!(accounts.remove("other", &b1, fixture(), 1_007).is_err());
     }
 
     #[test]

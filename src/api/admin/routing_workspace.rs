@@ -747,9 +747,7 @@ pub async fn handle_get_routing_flow(
         .map(|value| value.trim())
         .filter(|value| !value.is_empty());
     if search.as_deref().is_some_and(|value| value.len() > 1024)
-        || session_search
-            .as_deref()
-            .is_some_and(|value| value.len() > 1024)
+        || session_search.is_some_and(|value| value.len() > 1024)
     {
         return Err(bad_request("流向查询条件过长"));
     }
@@ -781,7 +779,7 @@ pub async fn handle_get_routing_flow(
     Ok(Json(json!({ "success": true, "data": data })))
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, Default)]
 pub(crate) struct FlowFilters {
     model: Option<String>,
     client: Option<String>,
@@ -2089,6 +2087,8 @@ mod tests {
             client: Some("claude code".to_string()),
             provider: Some("OPENAI_COMPATIBLE".to_string()),
             account: None,
+            search: None,
+            session_search: None,
         };
         assert_eq!(filter_flow_logs(&logs, &meta, &hit).len(), 1);
 

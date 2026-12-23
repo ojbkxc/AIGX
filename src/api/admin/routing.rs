@@ -1229,7 +1229,6 @@ mod tests {
     /// `newRevision` 指纹（空内容）即可新增。
     #[test]
     fn group_put_revision_cas_rejects_stale_and_accepts_matching() {
-        use crate::channel::routing_policy::RoutingPolicyStore;
         let policy_store = store();
         let draft = group("g1", Vec::new());
         let initial_revision = routing_group_revision(Some(&draft));
@@ -1379,6 +1378,8 @@ mod tests {
                         included: true,
                         accounts: (0..=caps::MAX_ACCOUNTS).map(|i| format!("a{i}")).collect(),
                         account_order_mode: None,
+                        account_scope: None,
+                        excluded_accounts: Vec::new(),
                     }],
                 )],
                 ..RoutingProfiles::default()

@@ -3297,7 +3297,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let authority = authority();
         let store = enabled_store(dir.path(), &authority);
-        let now = 1_800_000_000_000;
         assert!(!history(&store, &authority.account_id, MAX_HISTORY)
             .unwrap()
             .is_empty());

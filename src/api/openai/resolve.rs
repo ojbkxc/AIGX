@@ -4641,6 +4641,8 @@ mod tests {
                     included: true,
                     accounts: vec!["a1".into()],
                     account_order_mode: None,
+                    account_scope: None,
+                    excluded_accounts: Vec::new(),
                 },
                 RoutingMember {
                     provider: "xiaohuanxiong".into(),
@@ -4648,6 +4650,8 @@ mod tests {
                     included: true,
                     accounts: Vec::new(),
                     account_order_mode: None,
+                    account_scope: None,
+                    excluded_accounts: Vec::new(),
                 },
                 RoutingMember {
                     provider: "xiaohuanxiong".into(),
@@ -4655,6 +4659,8 @@ mod tests {
                     included: false,
                     accounts: Vec::new(),
                     account_order_mode: None,
+                    account_scope: None,
+                    excluded_accounts: Vec::new(),
                 },
             ],
         });

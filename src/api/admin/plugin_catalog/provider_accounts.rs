@@ -23,9 +23,8 @@ use crate::api::openai::AppState;
 use crate::channel::ChannelType;
 #[cfg(feature = "sqlite-kv")]
 use crate::plugin_package::provider_accounts::{
-    self, cancel_account_inflight, ActionInput, BatchAction, FlowError, FlowOptions, ImportSource,
-    LabelInput, LoginAction, LoginFlowResult, LoginStartOptions, ProviderAccounts, StepInput,
-    FLOW_DRIVER_TIMEOUT,
+    self, ActionInput, BatchAction, FlowError, FlowOptions, ImportSource, LabelInput, LoginAction,
+    LoginFlowResult, LoginStartOptions, ProviderAccounts, StepInput, FLOW_DRIVER_TIMEOUT,
 };
 
 type Reply =
@@ -692,9 +691,7 @@ fn provider_option_flags(
             (
                 option.provider.clone(),
                 serde_json::json!({
-                    "login_methods_endpoint": format!(
-                        "/api/plugins/provider-accounts/{{id}}/login-methods"
-                    ),
+                    "login_methods_endpoint": "/api/plugins/provider-accounts/{id}/login-methods",
                     "login_methods_shape_endpoint": "/api/plugins/provider-accounts/login-method-schema",
                     "dynamic_prompts": true,
                     "sms": true,
