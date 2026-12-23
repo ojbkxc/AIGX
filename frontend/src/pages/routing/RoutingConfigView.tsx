@@ -404,7 +404,13 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
                       </div>
                     );
                   })() : null}
-                  <GroupEditor groups={profiles.groups} onChange={patchGroupList} focusId={groupSel || null} />
+                  <GroupEditor
+                    groups={profiles.groups}
+                    onChange={patchGroupList}
+                    focusId={groupSel || null}
+                    globalPriority={inheritedProfile.priority ?? undefined}
+                    inheritedSticky={inheritedProfile.sticky}
+                  />
                 </>
               ) : null
             ) : currentProfile && profiles ? (

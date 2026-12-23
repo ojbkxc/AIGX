@@ -85,6 +85,7 @@
   "直接返回错误给客户端": "Return the error to the client directly",
   "立即重试，不额外等待。": "Retry immediately with no extra wait.",
   "累计等待上限": "Total wait cap",
+  "继承全局：{{value}}": "Inherit global: {{value}}",
   "编辑全局规则": "Edit global rule",
   "自定义状态码": "Custom status code",
   "规则单独重发次数必须是 0–10 的整数": "Rule-specific resend count must be an integer between 0–10",
