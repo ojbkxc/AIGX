@@ -510,24 +510,12 @@ pub async fn handle_playground_tts(
         payload["voice"] = json!(v);
     }
 
-    let client = match reqwest::Client::builder()
-        // 强制 HTTP/1.1：防 h2 PING 帧掩蔽读超时检测（同共享 client，见 main.rs）
-        .http1_only()
-        .timeout(std::time::Duration::from_secs(180))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return error_response(
-                &format!("HTTP client error: {e}"),
-                StatusCode::INTERNAL_SERVER_ERROR,
-            )
-            .into_response()
-        }
-    };
-
     let request_start = std::time::Instant::now();
-    let mut req = client.post(&url).json(&payload);
+    let mut req = state
+        .http_client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(180))
+        .json(&payload);
     if !api_key.is_empty() {
         req = req.bearer_auth(&api_key);
     }
@@ -683,22 +671,6 @@ pub async fn handle_playground_transcriptions(
         .first_or_octet_stream()
         .to_string();
 
-    let client = match reqwest::Client::builder()
-        // 强制 HTTP/1.1：防 h2 PING 帧掩蔽读超时检测（同共享 client，见 main.rs）
-        .http1_only()
-        .timeout(std::time::Duration::from_secs(180))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            return error_response(
-                &format!("HTTP client error: {e}"),
-                StatusCode::INTERNAL_SERVER_ERROR,
-            )
-            .into_response()
-        }
-    };
-
     let part = reqwest::multipart::Part::bytes(audio_data.to_vec())
         .file_name(filename)
         .mime_str(&mime_type)
@@ -710,7 +682,11 @@ pub async fn handle_playground_transcriptions(
         .part("file", part);
 
     let request_start = std::time::Instant::now();
-    let mut req = client.post(&url).multipart(form);
+    let mut req = state
+        .http_client
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(180))
+        .multipart(form);
     if !api_key.is_empty() {
         req = req.bearer_auth(&api_key);
     }

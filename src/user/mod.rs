@@ -2004,13 +2004,24 @@ fn is_valid_email(email: &str) -> bool {
     true
 }
 
+fn run_cpu_blocking<T>(f: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(f)
+        }
+        _ => f(),
+    }
+}
+
 /// Argon2 密码哈希
 pub fn hash_password(password: &str) -> String {
-    let salt = SaltString::generate(&mut OsRng);
-    Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
-        .expect("argon2 hash")
-        .to_string()
+    run_cpu_blocking(|| {
+        let salt = SaltString::generate(&mut OsRng);
+        Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .expect("argon2 hash")
+            .to_string()
+    })
 }
 
 /// 验证密码
@@ -2028,10 +2039,12 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
                 .fold(0u8, |acc, (a, b)| acc | (a ^ b))
                 == 0;
     }
-    // argon2 验证
-    PasswordHash::new(hash)
-        .and_then(|parsed| Argon2::default().verify_password(password.as_bytes(), &parsed))
-        .is_ok()
+    // argon2 验证（CPU 密集，多线程运行时走 block_in_place 避免阻塞 async worker）
+    run_cpu_blocking(|| {
+        PasswordHash::new(hash)
+            .and_then(|parsed| Argon2::default().verify_password(password.as_bytes(), &parsed))
+            .is_ok()
+    })
 }
 
 /// 生成 4 位随机邀请码（对齐 new-api GenAffCode：字母+数字）

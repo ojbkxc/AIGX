@@ -151,9 +151,9 @@ pub fn sanitize_text(text: &str) -> String {
 /// 剥离会动到同一段文本的其它位置）；cc_ 循环在裸键名缩写之前，是因为
 /// 缩写会把键名改掉、再清 cc_ 就认不出来了。
 /// 与参考的差异：结尾不做 `trim()`（最小改写原则，不触碰未命中段的首尾空白）。
-fn sanitize_text_builtin(text: &str) -> String {
+fn sanitize_text_builtin_if_changed(text: &str) -> Option<String> {
     if !has_fingerprint(text) {
-        return text.to_string();
+        return None;
     }
     // P2-11 命中统计：进入净化即计一次
     STATS_HITS.fetch_add(1, Ordering::Relaxed);
@@ -187,7 +187,39 @@ fn sanitize_text_builtin(text: &str) -> String {
             .replace_all(&out, BARE_HDR_REPLACEMENT)
             .into_owned();
     }
-    out
+    if out == text {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn sanitize_text_with_rules_if_changed(
+    rules: Option<&CompiledRules>,
+    role: &str,
+    text: &str,
+) -> Option<String> {
+    match rules {
+        None => sanitize_text_builtin_if_changed(text),
+        Some(set) => {
+            let mut out: Option<String> = None;
+            for rule in &set.compiled {
+                if !rule.applies(role) {
+                    continue;
+                }
+                let current = out.as_deref().unwrap_or(text);
+                if let Some(next) = rule.apply(current) {
+                    tracing::debug!("用户脱敏规则命中: {:?}", rule.pattern);
+                    STATS_REWRITES.fetch_add(1, Ordering::Relaxed);
+                    out = Some(next);
+                }
+            }
+            if out.is_some() {
+                STATS_HITS.fetch_add(1, Ordering::Relaxed);
+            }
+            out
+        }
+    }
 }
 
 /// 特征预检：先走 `contains` 快速路径（零分配）。`cc_entrypoint=` 是独立的
@@ -211,11 +243,14 @@ fn sanitize_content(value: &mut serde_json::Value) {
 
 /// 净化一段多模态 content：字符串，或数组（只动带 `text` 字符串字段的分片）。
 /// 与参考一致，**不判 `type`**：任何带 `text` 字符串的分片都过一遍。
-fn sanitize_content_scoped(provider: &str, role: &str, value: &mut serde_json::Value) {
+fn sanitize_content_with_rules(
+    rules: Option<&CompiledRules>,
+    role: &str,
+    value: &mut serde_json::Value,
+) {
     match value {
         serde_json::Value::String(text) => {
-            let next = sanitize_text_scoped(provider, role, text);
-            if next != *text {
+            if let Some(next) = sanitize_text_with_rules_if_changed(rules, role, text) {
                 *text = next;
             }
         }
@@ -225,8 +260,7 @@ fn sanitize_content_scoped(provider: &str, role: &str, value: &mut serde_json::V
                     continue;
                 };
                 if let Some(serde_json::Value::String(text)) = object.get_mut("text") {
-                    let next = sanitize_text_scoped(provider, role, text);
-                    if next != *text {
+                    if let Some(next) = sanitize_text_with_rules_if_changed(rules, role, text) {
                         *text = next;
                     }
                 }
@@ -234,6 +268,15 @@ fn sanitize_content_scoped(provider: &str, role: &str, value: &mut serde_json::V
         }
         _ => {}
     }
+}
+
+#[cfg(test)]
+fn sanitize_content_scoped(provider: &str, role: &str, value: &mut serde_json::Value) {
+    if !applies_to(provider) {
+        return;
+    }
+    let rules = active_rules();
+    sanitize_content_with_rules(rules.as_deref(), role, value);
 }
 
 /// 净化整个请求体（保留原签名；provider 缺省为空）。
@@ -249,6 +292,11 @@ pub fn strip(body: &mut serde_json::Value) {
 /// （arguments 是字符串化的 JSON，按文本净化即可）——与参考实现的作用面
 /// 一致：顶层 `system`、`input` 等不在规则集的作用面。
 pub fn strip_for_provider(provider: &str, body: &mut serde_json::Value) {
+    if !applies_to(provider) {
+        return;
+    }
+    let rules = active_rules();
+    let rules_ref = rules.as_deref();
     let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) else {
         return;
     };
@@ -265,12 +313,11 @@ pub fn strip_for_provider(provider: &str, body: &mut serde_json::Value) {
         // content 与 tool_calls 各自独立判断：content 可为 null（工具调用轮），
         // 不能因 content 缺失跳过整条消息。
         if let Some(content) = object.get_mut("content") {
-            sanitize_content_scoped(provider, &role, content);
+            sanitize_content_with_rules(rules_ref, &role, content);
         }
         // reasoning_content（思维链回填字段）实测同样携带指纹，同等净化。
         if let Some(serde_json::Value::String(reasoning)) = object.get_mut("reasoning_content") {
-            let next = sanitize_text_scoped(provider, &role, reasoning);
-            if next != *reasoning {
+            if let Some(next) = sanitize_text_with_rules_if_changed(rules_ref, &role, reasoning) {
                 *reasoning = next;
             }
         }
@@ -280,8 +327,9 @@ pub fn strip_for_provider(provider: &str, body: &mut serde_json::Value) {
                     .get_mut("function")
                     .and_then(|f| f.get_mut("arguments"))
                 {
-                    let next = sanitize_text_scoped(provider, &role, arguments);
-                    if next != *arguments {
+                    if let Some(next) =
+                        sanitize_text_with_rules_if_changed(rules_ref, &role, arguments)
+                    {
                         *arguments = next;
                     }
                 }
@@ -303,34 +351,37 @@ pub fn strip_chat_messages(messages: &mut [ChatMessage]) {
 /// tool_calls 参数——与 [`strip_for_provider`] 的作用面对齐。openai
 /// `chat_completions` 与 anthropic `messages` 两个主力端点共用本入口。
 pub fn sanitize_messages_for_provider(provider: &str, messages: &mut [ChatMessage]) {
+    if !applies_to(provider) {
+        return;
+    }
+    let rules = active_rules();
+    let rules_ref = rules.as_deref();
     for message in messages.iter_mut() {
         let role = role_str(message.role);
         if let Some(content) = message.content.as_deref() {
-            let next = sanitize_text_scoped(provider, role, content);
-            if next != content {
+            if let Some(next) = sanitize_text_with_rules_if_changed(rules_ref, role, content) {
                 message.content = Some(next);
             }
         }
         if let Some(blocks) = message.content_blocks.as_deref_mut() {
             for block in blocks.iter_mut() {
                 if let Some(serde_json::Value::String(text)) = block.get_mut("text") {
-                    let next = sanitize_text_scoped(provider, role, text);
-                    if next != *text {
+                    if let Some(next) = sanitize_text_with_rules_if_changed(rules_ref, role, text) {
                         *text = next;
                     }
                 }
             }
         }
         if let Some(reasoning) = message.reasoning.as_deref() {
-            let next = sanitize_text_scoped(provider, role, reasoning);
-            if next != reasoning {
+            if let Some(next) = sanitize_text_with_rules_if_changed(rules_ref, role, reasoning) {
                 message.reasoning = Some(next);
             }
         }
         if let Some(calls) = message.tool_calls.as_deref_mut() {
             for call in calls.iter_mut() {
-                let next = sanitize_text_scoped(provider, role, &call.arguments);
-                if next != call.arguments {
+                if let Some(next) =
+                    sanitize_text_with_rules_if_changed(rules_ref, role, &call.arguments)
+                {
                     call.arguments = next;
                 }
             }
@@ -544,33 +595,9 @@ fn sanitize_text_scoped(provider: &str, role: &str, text: &str) -> String {
     if !applies_to(provider) {
         return text.to_string();
     }
-    match active_rules() {
-        None => sanitize_text_builtin(text),
-        Some(set) => sanitize_text_with_rules(&set, role, text),
-    }
-}
-
-/// 按用户规则净化一段文本；无规则命中时原串返回（零改写）。
-fn sanitize_text_with_rules(set: &CompiledRules, role: &str, text: &str) -> String {
-    let mut out: Option<String> = None;
-    for rule in &set.compiled {
-        if !rule.applies(role) {
-            continue;
-        }
-        let current = out.as_deref().unwrap_or(text);
-        if let Some(next) = rule.apply(current) {
-            tracing::debug!("用户脱敏规则命中: {:?}", rule.pattern);
-            STATS_REWRITES.fetch_add(1, Ordering::Relaxed);
-            out = Some(next);
-        }
-    }
-    match out {
-        Some(next) => {
-            STATS_HITS.fetch_add(1, Ordering::Relaxed);
-            next
-        }
-        None => text.to_string(),
-    }
+    let rules = active_rules();
+    sanitize_text_with_rules_if_changed(rules.as_deref(), role, text)
+        .unwrap_or_else(|| text.to_string())
 }
 
 #[cfg(test)]

@@ -2544,21 +2544,15 @@ impl ChannelStore {
     /// 单 Key 探测（由 [`Self::test`] 逐候选调用；`ch.api_key` 已是待测明文）。
     async fn test_single_key(&self, ch: &Channel) -> ChannelTestResult {
         let start = std::time::Instant::now();
-        let client = match reqwest::Client::builder()
-            // 强制 HTTP/1.1：防 h2 PING 帧掩蔽读超时检测（同共享 client，见 main.rs）
-            .http1_only()
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                return ChannelTestResult {
-                    success: false,
-                    message: format!("HTTP client error: {e}"),
-                    latency_ms: 0,
-                }
-            }
-        };
+        static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let client = CLIENT.get_or_init(|| {
+            reqwest::Client::builder()
+                .http1_only()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(15))
+                .build()
+                .expect("channel test http client")
+        });
 
         let key = ch.decode_api_key();
         // B24：各分支返回 (是否成功, 消息)。401/403 是密钥认证失败，
