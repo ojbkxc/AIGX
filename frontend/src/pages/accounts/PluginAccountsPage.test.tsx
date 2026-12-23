@@ -32,7 +32,6 @@ vi.mock('./api', () => ({
   revealCredentials: vi.fn(),
   reorderAccounts: vi.fn(),
   batchAccounts: vi.fn(),
-  deleteProviderAccount: vi.fn(),
   failureStatus: (error: unknown) => (error as { status?: number } | undefined)?.status,
   failureBlockers: () => [],
 }));
@@ -280,16 +279,17 @@ describe('PluginAccountsPage', () => {
   });
 
   it('deletes an account through the ⋯ menu after confirmation', async () => {
-    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
-    vi.mocked(api.deleteProviderAccount).mockResolvedValue({ id: id(1), provider: 'WB' });
+    const target = account(id(1), 'WB', 'active');
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [target] });
+    vi.mocked(api.deleteProviderAccount).mockResolvedValue(target);
     renderPage();
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
     fireEvent.click(screen.getByRole('menuitem', { name: '删除账号' }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(/删除这条账号记录/)).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole('button', { name: '删除账号' }));
-    await waitFor(() => expect(api.deleteProviderAccount).toHaveBeenCalledWith(expect.anything(), id(1)));
+    expect(within(dialog).getByText(/账号记录与凭据一并销毁/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => expect(api.deleteProviderAccount).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: id(1) })));
     expect(await screen.findByText('账号已删除。')).toBeTruthy();
   });
 

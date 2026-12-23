@@ -11,7 +11,7 @@ import {
   batchAccounts, cancelSession, deleteProviderAccount, failureBlockers, failureStatus, discoverLoginMethods, getProviderAccount,
   importCredential, linkPrivateCatalog, listProviderAccounts, queryProviderUsage, reorderAccounts,
   runAccountAction, startLogin, stepSession, updateAccountMeta, type ProviderUsageItem,
-  deleteProviderAccount, refreshProviderAccount, refreshExpiringAccounts, exportAccountFiles,
+  refreshProviderAccount, refreshExpiringAccounts, exportAccountFiles,
   probeRevealCredentials, revealCredentials, getUsageSnapshot, type RevealedCredential,
 } from './api';
 import { isLoginMethod, readAccountList, type Account, type BatchActionKind } from './types';
@@ -618,29 +618,6 @@ export default function PluginAccountsPage() {
     );
   };
 
-  /** 删除账号（A2A remove）：二次确认，不可恢复。 */
-  const confirmDelete = (account: Account) => setConfirm({
-    title: t('删除账号'),
-    message: (
-      <>
-        <p>{t('删除这条账号记录（包括其登录态与已保存凭据），此操作不可恢复。')}</p>
-        <strong>{displayName(account)}</strong><br />
-        <code>{account.id}</code>
-      </>
-    ),
-    confirmText: t('删除账号'),
-    danger: true,
-    onConfirm: () => {
-      setConfirm(null);
-      setSettingsFor(null);
-      void mutate(async signal => {
-        await deleteProviderAccount(signal, account.id);
-        setSelected(current => { const next = new Set(current); next.delete(account.id); return next; });
-        return t('账号已删除。');
-      });
-    },
-  });
-
   /** 导出账号文件（含凭据；A2A export-files）。下载为 JSON 文件。 */
   const confirmExport = (account: Account) => setConfirm({
     title: t('导出账号'),
@@ -753,7 +730,6 @@ export default function PluginAccountsPage() {
       return t('账号授权已续期，服务端凭据版本已更新。');
     }),
     onRevoke: account => confirmRevoke(account),
-    onDelete: account => confirmDelete(account),
     onCancelLogin: account => {
       if (account.login_session) void mutate(async signal => {
         await cancelSession(signal, account, account.login_session!);

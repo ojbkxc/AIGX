@@ -82,8 +82,6 @@ export type RowActionHandlers = {
   onRequery: (account: Account) => void;
   /** A2A ⋯ 菜单：刷新 Token（POST /{id}/refresh，与 renew 同一流程）。 */
   onRefreshToken?: (account: Account) => void;
-  /** A2A ⋯ 菜单：删除账号（DELETE /{id}，不可恢复）。 */
-  onDelete?: (account: Account) => void;
   /** A2A ⋯ 菜单：导出账号文件（POST /export-files，含凭据）。 */
   onExport?: (account: Account) => void;
   /** A2A ⋯ 菜单：查看 / 复制凭据（POST /{id}/reveal-credentials）。 */

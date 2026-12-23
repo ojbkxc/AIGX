@@ -416,18 +416,6 @@ export async function batchAccounts(
   });
 }
 
-/** 删除单个账号（A2A remove；AIGX 清除凭据与全部会话，不可恢复）。 */
-export async function deleteProviderAccount(
-  signal: AbortSignal,
-  accountId: string,
-): Promise<{ id: string; provider: string }> {
-  if (!UUID.test(accountId)) throw new Error('Invalid account ID');
-  const { removed } = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(accountId)}`, undefined, 'DELETE');
-  const entry = object(removed);
-  if (!entry || entry.id !== accountId || typeof entry.provider !== 'string') throw new Error('Invalid delete receipt');
-  return { id: entry.id, provider: entry.provider };
-}
-
 /** 刷新单个账号 Token（A2A refresh；AIGX 与 renew 同一流程，要求当前 revision）。 */
 export async function refreshProviderAccount(
   signal: AbortSignal,

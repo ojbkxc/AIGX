@@ -13,7 +13,7 @@ vi.mock('../../api/pluginPreview', async importOriginal => ({
 }));
 
 import {
-  applyAccountSorting, deleteProviderAccount, exportAccountFiles, getAccountSorting, getProviderGroups,
+  applyAccountSorting, exportAccountFiles, getAccountSorting, getProviderGroups,
   getUsageSnapshot, listProviderAccounts, moveAccount, probeRevealCredentials, refreshExpiringAccounts,
   refreshProviderAccount, revealCredentials, saveAccountSorting, saveProviderGroups, selectAccountIds,
 } from './api';
@@ -32,15 +32,6 @@ const receipt = {
 const signal = () => new AbortController().signal;
 
 describe('provider account A2A-extended api (accounts-api contract)', () => {
-  it('deleteProviderAccount sends DELETE and validates the removed receipt', async () => {
-    const fetchMock = vi.fn(() => ok({ removed: { id: id1, provider: 'CodeArts' } }));
-    vi.stubGlobal('fetch', fetchMock);
-    await expect(deleteProviderAccount(signal(), id1)).resolves.toEqual({ id: id1, provider: 'CodeArts' });
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe(`/api/plugins/provider-accounts/${id1}`);
-    expect(init.method).toBe('DELETE');
-  });
-
   it('refreshProviderAccount posts expected_revision and rejects a different id', async () => {
     const fetchMock = vi.fn(() => ok({ account: receipt }));
     vi.stubGlobal('fetch', fetchMock);
