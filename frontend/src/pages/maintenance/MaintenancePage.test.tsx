@@ -155,7 +155,8 @@ describe('MaintenancePage（A2A 自动维护 1:1 面板）', () => {
     fireEvent.click(resetBtns[0]);
     // 重置后重新拉概览：组件传的筛选项全部回落成 undefined（接口层会过滤掉）。
     await waitFor(() => {
-      const last = mocks.getMaintenanceOverview.mock.calls.at(-1)?.[0];
+      const calls = mocks.getMaintenanceOverview.mock.calls;
+      const last = calls.length ? calls[calls.length - 1]?.[0] : undefined;
       expect(last).toBeTypeOf('object');
       const params = last as Record<string, unknown>;
       expect(params).toMatchObject({ taskId: undefined, source: undefined, status: undefined, keyword: undefined });
