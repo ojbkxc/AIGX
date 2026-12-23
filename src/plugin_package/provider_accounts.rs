@@ -397,7 +397,7 @@ fn valid_channel(value: &str) -> bool {
     valid_slug(value, 128, &[])
 }
 
-fn valid_provider(value: &str) -> bool {
+pub(crate) fn valid_provider(value: &str) -> bool {
     valid_slug(value, 128, b".:")
 }
 
@@ -801,13 +801,18 @@ impl AccountView {
         self.credential.present
     }
 
-    #[cfg(test)]
+    /// Credential expiry timestamp (ms), when the runner reported one.
     pub(crate) fn credential_expires_at_ms(&self) -> Option<u64> {
         self.credential.expires_at_ms
     }
 
     pub(crate) fn dispatch_eligible(&self) -> bool {
         self.dispatch.eligible
+    }
+
+    /// Whether a login/renewal session is currently pending for this account.
+    pub(crate) fn login_session(&self) -> Option<&SessionView> {
+        self.login_session.as_ref()
     }
 
     fn from_book(book: &Book, account: &Account, now_ms: u64) -> Self {
@@ -893,6 +898,9 @@ pub(crate) enum BatchAction {
     Enable,
     Disable,
     Revoke,
+    /// Permanent deletion. Removes the account even from `PendingLogin`
+    /// (never logged in) and `Revoked`; a missing id is `NotFound`.
+    Remove,
 }
 
 pub(crate) struct BatchItemResult {
@@ -1054,6 +1062,11 @@ impl<'a> ProviderAccounts<'a> {
         let book = self.store.get::<Book>(KEY)?.unwrap_or_else(Book::new);
         book.validate()?;
         Ok(book)
+    }
+
+    /// Underlying metadata store (used by sibling projections such as sorting).
+    pub(crate) fn store(&self) -> &FileStore {
+        self.store
     }
 
     pub(crate) fn list(&self, now_ms: u64) -> anyhow::Result<Vec<AccountView>> {
@@ -2112,6 +2125,7 @@ impl<'a> ProviderAccounts<'a> {
                     BatchAction::Enable => self.enable(&tenant, &account_id, input, now_ms),
                     BatchAction::Disable => self.disable(&tenant, &account_id, input, now_ms),
                     BatchAction::Revoke => self.revoke(&tenant, &account_id, input, now_ms),
+                    BatchAction::Remove => self.remove(&tenant, &account_id, input, now_ms),
                 }
             })();
             let result = match outcome {

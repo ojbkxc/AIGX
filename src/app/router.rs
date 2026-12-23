@@ -775,14 +775,60 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::provider_accounts::usage),
         )
         .route(
+            "/api/plugins/provider-accounts/usage/snapshot",
+            get(api::admin::plugin_catalog::provider_accounts::usage_snapshot),
+        )
+        .route(
+            "/api/plugins/provider-accounts/selection",
+            post(api::admin::plugin_catalog::provider_accounts::selection),
+        )
+        .route(
+            "/api/plugins/provider-accounts/refresh-expiring",
+            post(api::admin::plugin_catalog::provider_accounts::refresh_expiring),
+        )
+        .route(
+            "/api/plugins/provider-accounts/export-files",
+            post(api::admin::plugin_catalog::provider_accounts::export_files),
+        )
+        .route(
+            "/api/plugins/provider-accounts/login-method-schema",
+            get(api::admin::plugin_catalog::provider_accounts::login_method_schema),
+        )
+        .route(
             "/api/plugins/provider-accounts/:id",
             get(api::admin::plugin_catalog::provider_accounts::get)
                 .patch(api::admin::plugin_catalog::provider_accounts::update)
                 .delete(api::admin::plugin_catalog::provider_accounts::remove),
         )
         .route(
+            "/api/plugins/provider-accounts/:id/refresh",
+            post(api::admin::plugin_catalog::provider_accounts::refresh),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/reveal-credentials",
+            post(api::admin::plugin_catalog::provider_accounts::reveal_credentials),
+        )
+        .route(
             "/api/plugins/provider-accounts/reorder",
             post(api::admin::plugin_catalog::provider_accounts::reorder),
+        )
+        .route(
+            "/api/plugins/provider-accounts/sorting",
+            get(api::admin::plugin_catalog::provider_accounts::sorting_handlers::get_sorting)
+                .put(api::admin::plugin_catalog::provider_accounts::sorting_handlers::save_sorting),
+        )
+        .route(
+            "/api/plugins/provider-accounts/sorting/apply",
+            post(api::admin::plugin_catalog::provider_accounts::sorting_handlers::apply_sorting),
+        )
+        .route(
+            "/api/plugins/provider-accounts/provider-groups",
+            get(api::admin::plugin_catalog::provider_accounts::provider_groups::get)
+                .put(api::admin::plugin_catalog::provider_accounts::provider_groups::put),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/move",
+            post(api::admin::plugin_catalog::provider_accounts::sorting_handlers::move_account),
         )
         .route(
             "/api/plugins/provider-accounts/batch",
