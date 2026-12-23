@@ -156,6 +156,19 @@ export async function updatePlatformSchedule(
   return { schedule, results };
 }
 
+export async function deletePlatformSchedule(
+  signal: AbortSignal,
+  pluginId: string,
+  expectedRevision: number,
+): Promise<{ plugin_id: string; disabled_account_ids: string[] }> {
+  const data = await call(signal, `${BASE}/${encodeURIComponent(pluginId)}?expected_revision=${encodeURIComponent(String(expectedRevision))}`, undefined, 'DELETE');
+  if (typeof data.plugin_id !== 'string' || !Array.isArray(data.disabled_account_ids)
+      || !data.disabled_account_ids.every(id => typeof id === 'string')) {
+    throw new Error('Invalid plugin check-in platform schedule delete receipt');
+  }
+  return { plugin_id: data.plugin_id, disabled_account_ids: data.disabled_account_ids as string[] };
+}
+
 export async function getPlatformScheduleResults(
   signal: AbortSignal,
   pluginId: string,

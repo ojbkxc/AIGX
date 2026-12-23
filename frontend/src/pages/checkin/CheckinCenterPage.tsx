@@ -11,7 +11,7 @@ import CenterTab from './CenterTab';
 import ScheduleTab from './ScheduleTab';
 import MakeupTab from './MakeupTab';
 import RecordsTab from './RecordsTab';
-import { CHECKIN_TABS, groupAccounts, useCheckinIndex, type CheckinAccount, type CheckinIndex, type CheckinTabKey } from './types';
+import { CHECKIN_TABS, groupAccounts, readMasterEnabled, useCheckinIndex, type CheckinAccount, type CheckinIndex, type CheckinTabKey } from './types';
 import { accountIsDone, needsCheckinReconcile } from './shared';
 import './CheckinCenterPage.css';
 
@@ -29,18 +29,22 @@ function Stats({ index, accounts, onTab }: { index: CheckinIndex; accounts: Chec
       <span className="ck-metric-value">{accounts.length > 0 ? value : <span className="ck-pending">—</span>}</span>
       <span className="ck-metric-foot">{foot}</span>
     </button>;
+  const masterOn = readMasterEnabled(index);
   return <div className="ck-metrics">
     {cell(t('今日签到'), done, t('共 {{n}} 个账号', { n: accounts.length }), 'center')}
-    {cell(t('定时签到'), scheduled, t('已开启计划的账号数'), 'schedule')}
+    {cell(t('定时签到'), scheduled,
+      masterOn ? t('已开启计划的账号数') : t('总开关已关闭 · {{n}} 个账号已开启计划', { n: scheduled }), 'schedule')}
     {cell(t('待核对'), manual, t('结果待核对，不会自动补签'), 'makeup')}
     {cell(t('签到记录'), index.accounts.length === 0 ? 0 : accounts.reduce((sum, row) => sum + row.history_count, 0), t('每账号一条明细'), 'records')}
   </div>;
 }
 
 /** 顶栏自动签到徽标（照 A2A AutoBadge：执行中 / 已暂停 / 已开启）。 */
-function AutoBadge({ accounts }: { accounts: CheckinAccount[] }) {
+function AutoBadge({ index, accounts }: { index: CheckinIndex | null; accounts: CheckinAccount[] }) {
   const { t } = useTranslation();
   if (accounts.length === 0) return null;
+  // 总开关关闭时，无论账号级计划怎样都显示「已暂停」（照 A2A AutoBadge）。
+  if (!readMasterEnabled(index)) return <Badge>{t('自动执行已暂停')}</Badge>;
   const enabledAccounts = accounts.filter(row =>
     row.account_active
     && row.capability.state === 'supported'
@@ -124,7 +128,7 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
       <div className="ck-title-row">
         <h1>{t('签到中心')}</h1>
         <div className="ck-page-actions">
-          <AutoBadge accounts={accounts} />
+          <AutoBadge index={index} accounts={accounts} />
           <Button variant="ghost" size="sm" onClick={() => reload()}>{t('刷新')}</Button>
         </div>
       </div>
@@ -162,13 +166,13 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
                 hidden={tab !== 'records' || Boolean(selected)}>
                 <Card className="ck-task-panel-wrap">
                   <RecordsTab accounts={accounts} plugins={[...new Set(accounts.map(row => row.plugin_id))].sort()} visible={!selected}
-                    pluginContext={activePlugin} />
+                    pluginContext={activePlugin} onChanged={reloadIndexOnly} />
                 </Card>
               </div>
               <div role="tabpanel" id="ck-tab-panel-center" aria-labelledby="ck-tab-tab-center"
                 hidden={tab !== 'center' || Boolean(selected)}>
                 <Card className="ck-task-panel-wrap">
-                  <CenterTab index={index} scoped={scoped} filter={activePlugin} monitor={batchMonitor} />
+                  <CenterTab index={index} scoped={scoped} filter={activePlugin} monitor={batchMonitor} onChanged={reloadIndexOnly} />
                 </Card>
               </div>
               <div role="tabpanel" id="ck-tab-panel-schedule" aria-labelledby="ck-tab-tab-schedule"
@@ -180,7 +184,7 @@ export default function CheckinCenterPage({ batchMonitor }: { batchMonitor?: imp
               <div role="tabpanel" id="ck-tab-panel-makeup" aria-labelledby="ck-tab-tab-makeup"
                 hidden={tab !== 'makeup' || Boolean(selected)}>
                 <Card className="ck-task-panel-wrap">
-                  <MakeupTab index={index} scoped={scoped} activePlugin={activePlugin} />
+                  <MakeupTab index={index} scoped={scoped} activePlugin={activePlugin} onChanged={reloadIndexOnly} />
                 </Card>
               </div>
             </div>

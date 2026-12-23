@@ -5,10 +5,12 @@ import { Badge, Button, EmptyState, Input, Select, Switch } from '../../componen
 import { readCheckinSchedule } from '../../components/PluginAccountCheckin';
 import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificationLabel } from '../../lib/pluginStatus';
 import {
-  createPlatformSchedule, getPlatformScheduleResults, listPlatformSchedules, updatePlatformSchedule,
+  createPlatformSchedule, deletePlatformSchedule, getPlatformScheduleResults, listPlatformSchedules, updatePlatformSchedule,
   type PlatformApplyResult, type PlatformSchedule, type PlatformScheduleResultRow,
 } from '../../api/checkinPlatform';
 import type { CheckinAccount, CheckinIndex } from './types';
+import { readMasterEnabled, participates } from './types';
+import CheckinMasterSwitch from './MasterSwitch';
 import { formatShort, formatTime } from './shared';
 
 type ScheduleState = ReturnType<typeof readCheckinSchedule>;
@@ -172,6 +174,22 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
     });
   };
 
+  const remove = (schedule: PlatformSchedule) => {
+    // 删除即停用该插件所有已开启的账号计划（后端会先关闭再移除），所以必须二次确认。
+    const confirmed = typeof window !== 'undefined' && typeof window.confirm === 'function'
+      ? window.confirm(t('确定删除「{{name}}」的平台级计划？对应的账号级计划会一并关闭，签到记录保留。', { name: schedule.plugin_id }))
+      : true;
+    if (!confirmed) return;
+    void runAction(async signal => {
+      await deletePlatformSchedule(signal, schedule.plugin_id, schedule.revision);
+      if (signal.aborted) return;
+      setApplyResults(null);
+      setDetail(null);
+      setReloadToken(value => value + 1);
+      onChanged?.();
+    });
+  };
+
   const toggleResults = (pluginId: string) => {
     if (detail?.plugin_id === pluginId) {
       detailController.current?.abort();
@@ -206,8 +224,11 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
 
   const enabled = scoped.filter(row => ENABLED_STATES.includes(readCheckinSchedule(row).state));
   const rest = scoped.filter(row => !ENABLED_STATES.includes(readCheckinSchedule(row).state));
+  const masterOn = readMasterEnabled(index);
+  const participationOff = scoped.filter(row => !participates(row)).length;
 
   return <section className="ck-task-panel" aria-label={t('定时签到')}>
+    <CheckinMasterSwitch index={index} onChanged={onChanged} />
     <header className="ck-task-head">
       <div>
         <h2>{t('定时签到')}</h2>
@@ -219,6 +240,8 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
       </Button>
     </header>
     <p className="ck-task-lead">{t('平台级计划按 provider 插件统一设置 cron、时区与启停，应用到该插件的账号；账号级时区、日期与版本校验保留，自动签到默认关闭。')}</p>
+    {!masterOn && <p role="status" className="ck-warn">{t('自动执行总开关已关闭：计划配置保留，但不会按计划派发；开启总开关后恢复。手动单签与批量执行不受影响。')}</p>}
+    {participationOff > 0 && <p role="status" className="ck-account-time">{t('{{n}} 个账号已关闭参与签到，定时与批量会跳过。', { n: participationOff })}</p>}
     {!index.hostAvailable && <p role="status" className="ck-warn">{t('运行器未就绪：不会执行签到')}</p>}
     {notice && <p role="alert" className="ck-warn">{notice}</p>}
 
@@ -286,6 +309,8 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
           <Button size="xs" variant="ghost" disabled={busy}
             aria-expanded={detail?.plugin_id === schedule.plugin_id}
             onClick={() => toggleResults(schedule.plugin_id)}>{t('结果明细')}</Button>
+          <Button size="xs" variant="ghost" disabled={busy} className="btn-danger-text"
+            onClick={() => remove(schedule)}>{t('删除')}</Button>
         </div>
         {detail?.plugin_id === schedule.plugin_id && (
           <div className="ck-platform-detail">

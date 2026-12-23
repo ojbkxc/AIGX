@@ -89,6 +89,7 @@ export const TABLE_COLUMNS = {
     'security',
     'redemptions',
     'users',
+    'checkin',
   ] as const,
   /**
    * 旧键（公共层/页面 init 时的一次性搬迁源，迁完即删）。

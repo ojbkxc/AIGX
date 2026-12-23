@@ -5,6 +5,18 @@ import { deriveCheckinAccountStatus } from '../../lib/checkinAccountStatus';
 
 export type CheckinIndex = Awaited<ReturnType<typeof fetchCheckinIndex>>;
 export type CheckinAccount = CheckinIndex['accounts'][number];
+export type CheckinSettings = CheckinIndex['settings'];
+
+/** Scheduler master switch; absent in older snapshots means on. */
+export function readMasterEnabled(index: CheckinIndex | null): boolean {
+  const settings = index?.settings;
+  return settings ? settings.auto_enabled : true;
+}
+
+/** Participation preference; absent on older backends means participating. */
+export function participates(row: CheckinAccount): boolean {
+  return row.checkin_enabled !== false;
+}
 
 export type CheckinTabKey = 'center' | 'schedule' | 'makeup' | 'records';
 export const CHECKIN_TABS: readonly CheckinTabKey[] = ['center', 'schedule', 'makeup', 'records'];
