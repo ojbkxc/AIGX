@@ -101,22 +101,51 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
 
 /** Public control names and everyday phrases, never user-entered setting values. */
 const FIELD_TERMS: Record<string, readonly string[]> = {
-  'settings-sec-account': ['改密码', '账户资料', '密码', 'password', 'profile'],
-  'settings-sec-proxy-pool': ['代理池', '代理地址', 'proxy pool', 'SOCKS5', 'HTTP proxy'],
+  'settings-sec-account': ['改密码', '账户资料', '密码', 'password', 'profile', '头像', '昵称', '头像上传', 'avatar'],
+  'settings-sec-providers': ['渠道商', '上游', '供应商', 'api key', 'apikey', '秘钥', '密钥', 'upstream'],
+  'settings-link-routing-breaker': ['熔断', '熔断器', '失败重试', 'circuit breaker', 'breaker'],
+  'settings-sec-proxy-pool': ['代理池', '代理地址', 'proxy pool', 'SOCKS5', 'HTTP proxy', 'proxy', '出站代理', '代理出口'],
   'settings-sec-branding': ['站点名称', '站点图标', 'Logo', 'Favicon', '品牌名称', 'site name'],
-  'settings-sec-legal': ['使用条款', '隐私政策', '运营方所在地', '新加坡', 'terms of use', 'privacy policy', 'operator location', 'Singapore'],
-  'settings-sec-checkin': ['签到次数', '签到奖励', '成功调用', '每日签到条件', 'daily check-in', 'check-in rewards'],
-  'settings-sec-notify': ['SMTP', '邮件通知', 'Webhook', '邮箱通知', 'email notifications'],
-  'settings-sec-theme': ['深色模式', '浅色模式', '跟随系统', 'dark mode', 'light mode'],
-  'settings-sec-language': ['简体中文', 'English', '语言切换', 'locale'],
-  'settings-sec-network': ['连接池', 'DNS', '出站代理', 'HTTP 2', 'connection pool'],
+  'settings-sec-legal': ['使用条款', '隐私政策', '运营方所在地', '新加坡', 'terms of use', 'privacy policy', 'operator location', 'Singapore', '用户协议', '服务协议'],
+  'settings-sec-checkin': ['签到次数', '签到奖励', '成功调用', '每日签到条件', 'daily check-in', 'check-in rewards', 'checkin'],
+  'settings-sec-notify': ['SMTP', '邮件通知', 'Webhook', '邮箱通知', 'email notifications', '提醒', '消息通知'],
+  'settings-sec-theme': ['深色模式', '浅色模式', '跟随系统', 'dark mode', 'light mode', '暗色', '黑夜', '外观', '外貌', '皮肤'],
+  'settings-sec-language': ['简体中文', 'English', '语言切换', 'locale', 'i18n', '界面语言'],
+  'settings-sec-network': ['连接池', 'DNS', '出站代理', 'HTTP 2', 'connection pool', 'http2', 'http/2'],
   'settings-sec-limit': ['RPM', 'TPM', '每分钟请求', '并发数', '速率限制', 'rate limit'],
   'settings-sec-timeout': ['响应头超时', '首包超时', 'TTFT', 'stream timeout', '首字等待'],
-  'settings-sec-security-policy': ['验证码', '人机校验', 'ALTCHA', '登录尝试', 'CAPTCHA', '两步验证'],
-  'settings-sec-oauth': ['Client ID', 'Client Secret', 'OAuth 回调地址', 'redirect uri', 'redirect URL'],
-  'settings-sec-logretention': ['日志清理', '日志天数', '保留天数', 'retention days'],
+  'settings-sec-security-policy': ['验证码', '人机校验', 'ALTCHA', '登录尝试', 'CAPTCHA', '两步验证', '2FA', 'TOTP', '二次验证', '双因素', '两因素'],
+  'settings-sec-oauth': ['Client ID', 'Client Secret', 'OAuth 回调地址', 'redirect uri', 'redirect URL', 'google', 'github', '第三方登录'],
+  'settings-sec-logretention': ['日志清理', '日志天数', '保留天数', 'retention days', '日志保留', 'retention'],
   'settings-sec-cloudsync': ['备份同步', '同步配置', '远程备份', 'WebDAV', 'cloud sync'],
   'settings-sec-update': ['自动更新', '下载更新', '升级', 'auto update', 'check for updates'],
+  'settings-sec-guardrail': ['护栏', '敏感内容', 'guardrail', '内容审核'],
+  'settings-sec-prompt': ['提示词', 'system prompt', 'prompt'],
+  'settings-sec-prompt-rules': ['提示词规则', 'prompt rules', '系统提示词规则'],
+  'settings-sec-webtools': ['联网', '搜索工具', '工具调用', 'web tools', 'function calling'],
+  'settings-sec-debug': ['debug', '原始报文', '调试模式'],
+  'settings-sec-clientid': ['client id', 'clientid', '客户端标识'],
+  'settings-sec-clientcompat': ['compat', '客户端兼容'],
+  'settings-sec-queue': ['queue', '排队', '并发排队', '等待队列'],
+  'settings-sec-imagecompress': ['压缩', '图片压缩', 'image'],
+  'settings-sec-modelmeta': ['模型元数据', 'modelmeta', 'models.dev'],
+  'settings-sec-bodylimit': ['请求体', '上传大小', 'body limit', 'bodylimit', 'max body'],
+  'settings-sec-sanitize': ['脱敏', 'sanitize', '指纹脱敏'],
+  'settings-sec-gateway': ['gateway', '网关参数'],
+  'settings-sec-ip': ['ip', '白名单', '黑名单', 'ip 白名单', 'ip 黑名单'],
+  'settings-sec-security-monitor': ['监控', '告警', '异常告警', 'security monitor'],
+  'settings-sec-email-wl': ['邮箱白名单', '域名白名单', '注册限制', '邮箱后缀', '邮箱域名'],
+  'settings-sec-epay': ['支付', 'epay', '易支付接口', '支付通道'],
+  'settings-sec-fx': ['汇率', 'cny', 'usd', '计价汇率'],
+  'settings-sec-limits': ['配额', 'quota', '用户额度', '使用限额'],
+  'settings-sec-overview': ['总览', '配置总览', 'overview'],
+  'settings-sec-data-mgmt': ['数据', '清空数据', '导出数据'],
+  'settings-sec-regex': ['正则', 'regex', '正则表达式'],
+  'settings-sec-feedback': ['反馈', '需求', 'issue', 'feedback'],
+  'settings-sec-system': ['版本', '系统信息', 'about'],
+  'settings-link-ratios': ['倍率', '定价倍率', '价格', '定价'],
+  // `cron` 走整词匹配（见 SUBSTRING_UNSAFE_ALIASES），所以必须留在这里当别名。
+  [MAINTENANCE_SECTION]: ['维护', '定时任务', 'cron', '自动维护任务'],
 };
 
 const configTerms = new Map<string, string[]>();
@@ -124,6 +153,16 @@ for (const entry of CONFIG_INDEX) {
   const fields = configTerms.get(entry.path) ?? [];
   configTerms.set(entry.path, [...fields, entry.label, ...entry.aliases]);
 }
+
+/**
+ * 只按子串命中的别名：调度表达式这类拉丁缩写必须整词匹配，
+ * 否则 `cron` 会命中 `micro`/`synchronize` 这类毫不相关的字段名。
+ */
+const SUBSTRING_UNSAFE_ALIASES = new Set(['cron']);
+
+/** 把别名表切成整词集合（按空格与常见分隔符），供整词匹配判断。 */
+const fieldTokens = (aliases: readonly string[]): Set<string> =>
+  new Set(aliases.flatMap((alias) => alias.split(/[\s/._:，,、()-]+/)).filter(Boolean));
 
 const normalizeQuery = (value: string) => value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
 
@@ -166,7 +205,10 @@ export function searchSettings(
     const aliases = [...(sec.aliases ?? []), ...(configTerms.get(path) ?? []), ...(FIELD_TERMS[sec.id] ?? [])]
       .map(normalizeQuery);
     const hay = [...titles, description, sec.descKey ?? '', category, ...aliases].map(normalizeQuery).join(' ');
-    if (!tokens.every((tok) => hay.includes(tok))) continue;
+    // 短拉丁缩写（cron 这类）必须作为独立词出现，否则会子串命中 micro/synchronize。
+    if (!tokens.every((tok) => SUBSTRING_UNSAFE_ALIASES.has(tok)
+      ? fieldTokens(aliases).has(tok)
+      : hay.includes(tok))) continue;
 
     // A field alias should beat a broad category, but never an exact visible title.
     const rank = titles.includes(needle) ? 0
