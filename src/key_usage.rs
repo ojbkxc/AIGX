@@ -817,20 +817,20 @@ pub fn record_request_logs_batch(events: &[(String, String, i64, u64, u16)]) {
                 }
             }) {
                 if !inserted.is_empty() {
-                        let bounds = PeriodBounds::for_now(now_ms());
-                        let mut state = lock_cache();
-                        state.generation = state.generation.wrapping_add(1);
-                        for (key_id, ts_ms, tokens) in inserted {
-                            if let Some(snapshot) = state.snapshots.get_mut(&key_id) {
-                                if snapshot.bounds == bounds {
-                                    snapshot.apply_event(ts_ms, tokens, 1);
-                                } else {
-                                    state.snapshots.remove(&key_id);
-                                }
+                    let bounds = PeriodBounds::for_now(now_ms());
+                    let mut state = lock_cache();
+                    state.generation = state.generation.wrapping_add(1);
+                    for (key_id, ts_ms, tokens) in inserted {
+                        if let Some(snapshot) = state.snapshots.get_mut(&key_id) {
+                            if snapshot.bounds == bounds {
+                                snapshot.apply_event(ts_ms, tokens, 1);
+                            } else {
+                                state.snapshots.remove(&key_id);
                             }
-                         }
+                        }
                     }
-                    return;
+                }
+                return;
             }
         }
     }
