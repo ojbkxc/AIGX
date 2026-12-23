@@ -778,9 +778,9 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/plugins/provider-accounts/usage",
             get(api::admin::plugin_catalog::provider_accounts::usage),
         )
+        #[cfg(feature = "sqlite-kv")]
         .route(
             "/api/plugins/provider-accounts/usage/snapshot",
-            #[cfg(feature = "sqlite-kv")]
             get(api::admin::plugin_catalog::provider_accounts::usage_snapshot),
         )
         .route(
