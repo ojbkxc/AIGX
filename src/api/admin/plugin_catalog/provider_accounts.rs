@@ -4,10 +4,12 @@
 pub(crate) mod usage_jobs;
 
 use axum::{
-    extract::{Path, Query, Request, State},
+    extract::{Path, Request, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
+#[cfg(feature = "sqlite-kv")]
+use axum::extract::Query;
 #[cfg(feature = "sqlite-kv")]
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
