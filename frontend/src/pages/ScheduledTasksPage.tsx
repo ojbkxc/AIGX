@@ -9,11 +9,12 @@
  * - 任务插件 tab：状态分段（全部/已安装/官方商店/可更新）+ 插件卡片（新建任务/插件页查看）。
  * - 弹窗：配置与操作任务（双栏 + TaskDynamicForm + 按钮动作/结果）、运行记录（最近 50 条）、删除确认。
  * - 数据全部来自真实 `/api/task-plugins`、`/api/task-jobs*`；AIGX 没有的能力（任务代理、远端商店、
- *   在线编写脚本、系统通知通道）禁用并说明原因，不伪造数据。
+ *   在线编写脚本、系统通知通道）禁用并说明原因，不伪造数据。脚本编辑器三页签
+ *   （可视化 / 信息与权限 / 脚本代码）与沙箱试跑在 `ScheduledScriptDialog` 内完成。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import PageHeader from '../components/PageHeader';
 import { useToast } from '../components/Toast';
@@ -37,6 +38,7 @@ import {
   parseTaskPluginScript,
   patchTaskJob,
   previewTaskCron,
+  previewTaskPlugin,
   runTaskJob,
   stopTaskJob,
   triggerTaskJobAction,
@@ -118,6 +120,7 @@ export function ScheduledTasksPage(): JSX.Element {
   const toast = useToast();
   const lang = i18n?.language;
   const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
 
   const activeTab = parseScheduledTab(params.get('tab'));
   const setActiveTab = useCallback((next: ScheduledTab) => {
@@ -745,6 +748,7 @@ export function ScheduledTasksPage(): JSX.Element {
   };
 
   const updatableCount = payload?.updates.length ?? 0;
+  const previewSupported = payload?.previewSupported === true;
   const draftPlugin = draft ? pluginMap.get(draft.pluginId) : undefined;
 
   const emptyJobHint = enabledPlugins.length > 0
@@ -938,6 +942,9 @@ export function ScheduledTasksPage(): JSX.Element {
           }}
           onRefresh={() => void load()}
           onImportScript={openImportScript}
+          onInstallPlugin={() => {
+            navigate('/plugins?rail=scheduled');
+          }}
           onResetFilters={() => { setPluginQuery(''); setPluginStatus('all'); }}
           onEditDraft={openEditDraft}
           onManageVersions={(draft) => setVersionsDraftId(draft.id)}
@@ -967,6 +974,18 @@ export function ScheduledTasksPage(): JSX.Element {
             setDraft(createDraftFromPlugin(next));
           }
         }}
+        onEditPlugin={(plugin) => void (async () => {
+          // 已审批启用的插件不能原地编辑：导出为单文件脚本后在编辑器里作为新草稿打开。
+          try {
+            const res = await exportTaskPlugin(plugin.id);
+            setScriptParsed(null);
+            setScriptParseError(null);
+            setScriptParsing(false);
+            setScriptEditor({ mode: 'import', id: null, revision: null, script: res.content });
+          } catch (cause) {
+            toast(formatError(cause), 'error');
+          }
+        })()}
         onTriggerAction={handleTriggerAction}
         onSave={() => void handleSaveDraft()}
         onClose={() => { setDraft(null); setTemplateNotice(null); }}
@@ -993,6 +1012,12 @@ export function ScheduledTasksPage(): JSX.Element {
         parseError={scriptParseError}
         parsed={scriptParsed}
         saving={scriptSaving}
+        previewSupported={previewSupported}
+        previewReason={payload?.previewReason}
+        onPreview={async (rawScript, actionId, values) => {
+          const res = await previewTaskPlugin(rawScript, actionId, values);
+          return { outcome: res.outcome, storage: res.storage };
+        }}
         onChangeScript={(script) => setScriptEditor((prev) => (prev ? { ...prev, script } : prev))}
         onPickFile={handlePickScriptFile}
         onSave={handleSaveScript}

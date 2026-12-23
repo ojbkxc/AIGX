@@ -212,6 +212,10 @@ export type TaskPluginsPayload = {
   updates: { id?: string; latest?: string }[];
   /** True only when the deployment supports task proxy selection (AIGX: false). */
   proxySupported: boolean;
+  /** True when `/api/task-plugins/preview` (sandbox trial run) is available. */
+  previewSupported?: boolean;
+  /** Honest reason shown when the sandbox trial-run is unavailable. */
+  previewReason?: string;
 };
 
 /** `GET /api/task-jobs` payload, keeping A2A's `{jobs, proxies}` shape. */
@@ -549,6 +553,8 @@ export async function getTaskPluginsPayload(signal?: AbortSignal): Promise<TaskP
     store,
     updates,
     proxySupported: data.proxy_supported === true,
+    previewSupported: data.preview_supported === true,
+    previewReason: typeof data.preview_reason === 'string' ? data.preview_reason : undefined,
   };
 }
 
@@ -679,6 +685,40 @@ export async function parseTaskPluginScript(rawScript: string, signal?: AbortSig
     throw new Error('Invalid task plugin parse response');
   }
   return { plugin: data.plugin, rawScript: data.rawScript };
+}
+
+export type TaskPluginPreviewResult = {
+  outcome: TaskExecutionOutcome;
+  storage: Record<string, string>;
+};
+
+/**
+ * `POST /api/task-plugins/preview`: sandbox trial-run of an unsaved draft script
+ * (header + body). Never installs, approves or persists anything; no real
+ * notification or captcha channel is used.
+ */
+export async function previewTaskPlugin(
+  rawScript: string,
+  actionId: string | null,
+  values: Record<string, unknown>,
+  storage?: Record<string, string>,
+): Promise<TaskPluginPreviewResult> {
+  const body: Record<string, unknown> = {
+    rawScript,
+    actionId: actionId ?? null,
+    values,
+  };
+  if (storage && Object.keys(storage).length > 0) body.storage = storage;
+  const data = await requestData(`${PLUGINS_PATH}/preview`, jsonInit('POST', body));
+  if (!isOutcome(data.outcome)) throw new Error('Invalid task preview response');
+  const rawStorage = objectOf(data.storage);
+  const storageOut: Record<string, string> = {};
+  if (rawStorage) {
+    for (const [key, value] of Object.entries(rawStorage)) {
+      if (typeof value === 'string') storageOut[key] = value;
+    }
+  }
+  return { outcome: data.outcome, storage: storageOut };
 }
 
 function parseDraftPayload(data: Record<string, unknown>, key: 'plugin' | 'draft'): TaskPluginDraft {

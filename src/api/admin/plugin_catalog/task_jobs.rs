@@ -685,6 +685,10 @@ mod enabled {
             "proxy_supported": false,
             "notify_supported": false,
             "captcha_supported": false,
+            // AIGX never executes unapproved task scripts, so the editor's
+            // sandbox trial-run is disabled with an explicit reason.
+            "preview_supported": false,
+            "preview_reason": "AIGX 不试跑未审批脚本；请保存为停用草稿并经插件中心审批启用后再运行任务。",
             "plugins": entries,
             // Disabled draft versions (never approved, never runnable).
             "drafts": draft_entries,
