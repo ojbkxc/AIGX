@@ -60,12 +60,13 @@ describe('accounts page 1:1 with A2A', () => {
   });
 
   it('renders every A2A table column in A2A order', () => {
-    // A2A accounts-columns.ts 的 10 列语义（catalog 是 AIGX 自有列，插在有效期之后）
-    const a2aOrder = ['pick', 'order', 'account', 'proxy', 'connections', 'status', 'limits', 'expiry', 'usage', 'actions'];
+    // A2A accounts-columns.ts 的 11 列语义（catalog 是 AIGX 自有列，插在有效期之后；dailyburn 照 A2A 默认隐藏）
+    const a2aOrder = ['pick', 'order', 'account', 'proxy', 'connections', 'status', 'limits', 'expiry', 'usage', 'dailyburn', 'actions'];
     const keys = ACCOUNT_TABLE_COLUMNS.map(column => column.key);
     for (const col of a2aOrder) expect(keys, col).toContain(col);
     expect(keys.filter(key => a2aOrder.includes(key))).toEqual(a2aOrder);
-    for (const col of a2aOrder) expect(table, col).toContain(`key: '${col}'`);
+    const columnsSource = readFileSync(join(repo, 'frontend/src/pages/accounts/AccountColumns.ts'), 'utf8');
+    for (const col of a2aOrder) expect(columnsSource, col).toContain(`key: '${col}'`);
   });
 
   it('renders unsupported columns as an explained dash instead of a fake 0', () => {

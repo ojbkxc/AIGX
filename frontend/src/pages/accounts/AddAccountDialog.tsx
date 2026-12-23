@@ -228,6 +228,28 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
         <div className="pa-picker-step">
           <section className="pa-pick pa-provider-picker" aria-labelledby={titleId}>
             <h3 id={titleId}>{t('选择提供商')}</h3>
+            {(() => {
+              // A2A 第 1 步的「跨分类命中」提示：当前分段搜索没有命中、但其它分段有。
+              const kw = providerQuery.trim().toLowerCase();
+              const inSegment = providers.filter(item => {
+                if (segment === 'agent' && item.family !== 'agent') return false;
+                if (segment === 'web' && item.family !== 'web') return false;
+                return kw === '' || [item.label, item.provider].some(value => (value ?? '').toLowerCase().includes(kw));
+              });
+              if (kw === '' || inSegment.length > 0) return null;
+              const otherHit = providers.filter(item => [item.label, item.provider]
+                .some(value => (value ?? '').toLowerCase().includes(kw))).length;
+              return <p className="pa-picker-hint" role="status">
+                {otherHit > 0
+                  ? t('当前分类里没有「{{keyword}}」，其它分类有 {{n}} 个匹配', { keyword: providerQuery.trim(), n: otherHit })
+                  : t('没有匹配「{{keyword}}」的提供商', { keyword: providerQuery.trim() })}
+                {otherHit > 0 && (
+                  <Button size="xs" variant="ghost" onClick={() => { setSegment('all'); setProviderQuery(''); }}>
+                    {t('看全部匹配')}
+                  </Button>
+                )}
+              </p>;
+            })()}
             <div className="pa-picker-toolbar">
               <div className="pa-segments" role="group" aria-label={t('插件类型')}>
                 {(['all', 'agent', 'web'] as const).map(key => (

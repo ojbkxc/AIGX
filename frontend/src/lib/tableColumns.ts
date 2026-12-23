@@ -37,6 +37,8 @@ export interface TableColumnDef {
   width?: number;
   /** 锁定：恒显示（勾选框/名称/操作列），面板里不可关 */
   locked?: boolean;
+  /** 默认是否显示（缺省显示；照 A2A 的 `visible: false` 列，如「今日消耗」） */
+  visible?: boolean;
 }
 
 /** 一列的用户配置 */
@@ -70,7 +72,7 @@ const isPositiveInt = (v: unknown): v is number =>
 function itemOfDef(def: TableColumnDef): TableColumnItem {
   return {
     key: def.key,
-    visible: true,
+    visible: def.visible !== false,
     align: def.align ?? 'left',
     ...(def.width != null ? { width: def.width } : {}),
     ...(def.locked ? { locked: true } : {}),

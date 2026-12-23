@@ -23,6 +23,13 @@ vi.mock('./api', () => ({
   updateAccountMeta: vi.fn(),
   getProviderAccount: vi.fn(),
   queryProviderUsage: vi.fn(),
+  getUsageSnapshot: vi.fn(() => Promise.resolve({ kind: 'unsupported', reason: 'usage_never_queried' })),
+  deleteProviderAccount: vi.fn(),
+  refreshProviderAccount: vi.fn(),
+  refreshExpiringAccounts: vi.fn(),
+  exportAccountFiles: vi.fn(),
+  probeRevealCredentials: vi.fn(),
+  revealCredentials: vi.fn(),
   reorderAccounts: vi.fn(),
   batchAccounts: vi.fn(),
   failureStatus: (error: unknown) => (error as { status?: number } | undefined)?.status,
@@ -94,8 +101,11 @@ describe('PluginAccountsPage', () => {
     renderPage();
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
     fireEvent.click(screen.getByRole('checkbox', { name: /^选择 / }));
-    fireEvent.click(screen.getByRole('button', { name: '批量停用' }));
-    // 预览确认后才提交
+    fireEvent.click(screen.getByRole('button', { name: '批量操作' }));
+    // 中枢里选「批量停用」再执行；预览确认后才提交
+    const hub = await screen.findByRole('dialog');
+    fireEvent.click(within(hub).getByRole('button', { name: '批量停用' }));
+    fireEvent.click(within(hub).getByRole('button', { name: '确认并执行' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/将停用 \{\{n\}\} 个账号/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: '批量停用' }));
@@ -115,7 +125,10 @@ describe('PluginAccountsPage', () => {
       .mockResolvedValueOnce(b);
     renderPage();
     fireEvent.click(await screen.findByRole('checkbox', { name: '选择当前显示的账号' }));
-    fireEvent.click(screen.getByRole('button', { name: '逐个续期' }));
+    fireEvent.click(screen.getByRole('button', { name: '批量操作' }));
+    const hub = await screen.findByRole('dialog');
+    fireEvent.click(within(hub).getByRole('button', { name: '逐个续期' }));
+    fireEvent.click(within(hub).getByRole('button', { name: '确认并执行' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/仅处理下列/).textContent).toContain('"skip":1');
     expect(api.runAccountAction).not.toHaveBeenCalled();
@@ -204,8 +217,13 @@ describe('PluginAccountsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /^已停用/ }));
     expect(await screen.findByText(/另有.*个已选账号被当前筛选隐藏/)).toBeTruthy();
     expect(screen.getByText(/已选 \{\{n\}\} \/ 共 \{\{total\}\} 个/).textContent).toContain('"total":1');
-    const disable = screen.getByRole('button', { name: '批量停用' }) as HTMLButtonElement;
-    expect(disable.disabled).toBe(true);
+    const disable = screen.getByRole('button', { name: '批量操作' }) as HTMLButtonElement;
+    expect(disable.disabled).toBe(false);
+    // 中枢名单里只列出未隐藏的账号（id2），隐藏的 id1 不会被带进去
+    fireEvent.click(disable);
+    const hub = await screen.findByRole('dialog');
+    expect(within(hub).getByText(/作用 \{\{count\}\} 个账号/)).toBeTruthy();
+    fireEvent.click(within(hub).getByRole('button', { name: '取消' }));
     expect(api.batchAccounts).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '清空隐藏选择' }));
     await waitFor(() => expect(screen.queryByText(/已选账号被当前筛选隐藏/)).toBeNull());
@@ -241,13 +259,56 @@ describe('PluginAccountsPage', () => {
     });
     renderPage();
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
-    expect(screen.queryByRole('button', { name: '批量启用' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '批量停用' })).toBeNull();
-    expect(screen.queryByRole('button', { name: '批量撤销' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '批量操作' })).toBeNull();
     expect(screen.getByRole('checkbox', { name: '选择当前显示的账号' })).toBeTruthy();
     fireEvent.click(screen.getAllByRole('checkbox', { name: /^选择 / })[0]);
-    expect(screen.getByRole('button', { name: '批量启用' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '批量停用' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '批量撤销' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '批量操作' })).toBeTruthy();
+  });
+
+  it('refreshes expiring tokens via refresh-expiring and reports the summary', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
+    vi.mocked(api.refreshExpiringAccounts).mockResolvedValue({
+      results: [{ id: id(1), ok: true, account: account(id(1), 'WB', 'active') }],
+      candidates: 1, refreshed: 1, failed: 0, windowMs: 86_400_000,
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole('button', { name: '刷新临期令牌' }));
+    await waitFor(() => expect(api.refreshExpiringAccounts).toHaveBeenCalled());
+    expect(await screen.findByText(/刷新临期令牌完成/)).toBeTruthy();
+  });
+
+  it('deletes an account through the ⋯ menu after confirmation', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
+    vi.mocked(api.deleteProviderAccount).mockResolvedValue({ id: id(1), provider: 'WB' });
+    renderPage();
+    await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除账号' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/删除这条账号记录/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除账号' }));
+    await waitFor(() => expect(api.deleteProviderAccount).toHaveBeenCalledWith(expect.anything(), id(1)));
+    expect(await screen.findByText('账号已删除。')).toBeTruthy();
+  });
+
+  it('reveals credentials only after the confirm dialog and shows masked plaintext', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
+    vi.mocked(api.probeRevealCredentials).mockResolvedValue({ requiresPassword: false, requiresConfirm: true });
+    vi.mocked(api.revealCredentials).mockResolvedValue({
+      id: id(1), provider: 'WB', fields: [{ key: 'credential', label: 'Credential', value: 'sk-1234567890abcdef' }],
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '查看凭据' }));
+    await waitFor(() => expect(api.probeRevealCredentials).toHaveBeenCalledWith(expect.anything(), id(1)));
+    expect(api.revealCredentials).not.toHaveBeenCalled();
+    const confirm = await screen.findByRole('dialog');
+    fireEvent.click(within(confirm).getByRole('button', { name: '查看凭据' }));
+    await waitFor(() => expect(api.revealCredentials).toHaveBeenCalledWith(expect.anything(), id(1)));
+    const input = await screen.findByLabelText('Credential') as HTMLInputElement;
+    expect(input.value).not.toContain('1234567890');
+    expect(screen.getByRole('button', { name: '显示' })).toBeTruthy();
   });
 });
