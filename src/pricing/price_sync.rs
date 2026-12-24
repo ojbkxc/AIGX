@@ -355,7 +355,9 @@ impl PriceSyncService {
             .await
             .and_then(|r| r.error_for_status())
         {
-            Ok(response) => Ok(response.text().await?),
+            Ok(response) => crate::net_guard::read_text_bounded(response, 16 * 1024 * 1024)
+                .await
+                .map_err(anyhow::Error::msg),
             Err(e) => {
                 if let Some(fallback_url) = &self.config.remote_url_fallback {
                     tracing::warn!(
@@ -369,7 +371,9 @@ impl PriceSyncService {
                         .send()
                         .await?
                         .error_for_status()?;
-                    Ok(response.text().await?)
+                    crate::net_guard::read_text_bounded(response, 16 * 1024 * 1024)
+                        .await
+                        .map_err(anyhow::Error::msg)
                 } else {
                     Err(e.into())
                 }

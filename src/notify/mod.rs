@@ -231,7 +231,7 @@ impl NotifyService {
             .await
             .map_err(|e| format!("Telegram request failed: {}", e.without_url()))?;
         if !resp.status().is_success() {
-            let body = resp.text().await.unwrap_or_default();
+            let body = crate::net_guard::read_text_truncated(resp, 64 * 1024).await;
             return Err(format!("Telegram API error: {}", body));
         }
         Ok(())
@@ -349,7 +349,7 @@ impl NotifyService {
             .await
             .map_err(|e| format!("Bark request failed: {e}"))?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = crate::net_guard::read_text_truncated(resp, 64 * 1024).await;
         let parsed: Option<serde_json::Value> = serde_json::from_str(&text).ok();
         // Bark 约定：HTTP 200 但业务 code != 200 也算失败（如无效 device_key）
         let code_err = matches!(

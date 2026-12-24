@@ -169,6 +169,61 @@ pub fn validate_outbound_url(raw: &str, allow_internal: bool) -> Result<(), UrlR
     Ok(())
 }
 
+/// 以硬上限流式读取 HTTP 响应字节，防止异常/恶意上游返回超大响应触发 OOM。
+pub async fn read_bytes_bounded(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if let Some(len) = resp.content_length() {
+        if len > max_bytes as u64 {
+            return Err(format!("响应体超过上限（{len} > {max_bytes} 字节）"));
+        }
+    }
+    let initial = resp
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map(|n| n.min(max_bytes).min(64 * 1024))
+        .unwrap_or(0);
+    let mut out = Vec::with_capacity(initial);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("读取响应体失败: {}", e.without_url()))?
+    {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("响应体超过上限（{max_bytes} 字节）"));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// 以硬上限流式读取 UTF-8 响应文本（超限报错）。
+pub async fn read_text_bounded(
+    resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, String> {
+    let bytes = read_bytes_bounded(resp, max_bytes).await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// 读取最多 `max_bytes` 字节的错误/诊断响应文本（超限截断而非报错，安全用于错误分支）。
+pub async fn read_text_truncated(mut resp: reqwest::Response, max_bytes: usize) -> String {
+    let mut out = Vec::with_capacity(max_bytes.min(4096));
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let remaining = max_bytes.saturating_sub(out.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        out.extend_from_slice(&chunk[..take]);
+        if out.len() >= max_bytes {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

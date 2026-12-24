@@ -328,8 +328,7 @@ async fn download_bytes(
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status().as_u16()));
     }
-    let bytes = response.bytes().await.map_err(|e| describe_error(&e))?;
-    Ok(bytes.to_vec())
+    crate::net_guard::read_bytes_bounded(response, 32 * 1024 * 1024).await
 }
 
 enum SourceOutcome {

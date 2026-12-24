@@ -160,12 +160,30 @@ fn build_test_http_client(
     proxy: Option<&str>,
     timeout: Duration,
 ) -> Result<Arc<reqwest::Client>, String> {
+    let trimmed_proxy = proxy.map(str::trim).filter(|p| !p.is_empty());
+    if trimmed_proxy.is_none() {
+        static DIRECT_CLIENT: std::sync::OnceLock<Arc<reqwest::Client>> =
+            std::sync::OnceLock::new();
+        if let Some(cached) = DIRECT_CLIENT.get() {
+            return Ok(Arc::clone(cached));
+        }
+        let ceiling = Duration::from_secs(MAX_TEST_TIMEOUT_SECS + TEST_TIMEOUT_BUFFER_SECS);
+        let built = reqwest::Client::builder()
+            // 强制 HTTP/1.1：与共享 client 同口径（防 h2 PING 帧掩蔽读超时）；
+            // 具体单次超时由外层 tokio::time::timeout 精确控制，这里设总上限并复用连接池。
+            .http1_only()
+            .timeout(ceiling)
+            .build()
+            .map(Arc::new)
+            .map_err(|e| format!("HTTP client error: {e}"))?;
+        return Ok(Arc::clone(DIRECT_CLIENT.get_or_init(|| built)));
+    }
     let total = timeout.saturating_add(Duration::from_secs(TEST_TIMEOUT_BUFFER_SECS));
     let mut builder = reqwest::Client::builder()
         // 强制 HTTP/1.1：与共享 client 同口径（防 h2 PING 帧掩蔽读超时）
         .http1_only()
         .timeout(total);
-    if let Some(proxy) = proxy.map(str::trim).filter(|p| !p.is_empty()) {
+    if let Some(proxy) = trimmed_proxy {
         let normalized = match proxy.strip_prefix("socks5://") {
             Some(rest) => format!("socks5h://{rest}"),
             None => proxy.to_string(),

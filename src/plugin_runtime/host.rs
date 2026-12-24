@@ -562,7 +562,7 @@ impl ProviderHost {
             .and_then(Value::as_str)
             .ok_or_else(|| HostFailure::bad_params("http.open missing url"))?;
         let url = self.policy.authorize_provider_url(raw_url)?;
-        check_public_dns(&url).await?;
+        let (pinned_host, pinned_addrs) = check_public_dns(&url).await?;
         let method = reqwest::Method::from_bytes(
             params
                 .get("method")
@@ -571,10 +571,15 @@ impl ProviderHost {
                 .as_bytes(),
         )
         .map_err(|_| HostFailure::bad_params("http.open method is invalid"))?;
-        let client = reqwest::Client::builder()
+        let mut client_builder = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15).min(timeout))
-            .timeout(timeout)
+            .timeout(timeout);
+        if !pinned_addrs.is_empty() {
+            client_builder = client_builder.resolve_to_addrs(&pinned_host, &pinned_addrs);
+        }
+        let client = client_builder
             .build()
             .map_err(|_| HostFailure::failed("failed to build isolated HTTP client"))?;
         let mut request = client.request(method, url.clone());
@@ -1064,12 +1069,6 @@ impl ProviderHost {
                 "public image downloads per call exceed 64 MiB",
             ));
         }
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|_| HostFailure::failed("failed to build public image client"))?;
         let mut url = url::Url::parse(raw_url.trim())
             .map_err(|_| HostFailure::bad_params("public image url is invalid"))?;
         let mut downloaded = already;
@@ -1093,6 +1092,17 @@ impl ProviderHost {
                     if addrs.iter().any(|addr| !public_image_ip(addr.ip())) {
                         return Err(HostFailure::forbidden("public image host resolves to a non-public address"));
                     }
+                    let mut client_builder = reqwest::Client::builder()
+                        .no_proxy()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .connect_timeout(Duration::from_secs(10))
+                        .timeout(Duration::from_secs(30));
+                    if host.parse::<std::net::IpAddr>().is_err() {
+                        client_builder = client_builder.resolve_to_addrs(&host, &addrs);
+                    }
+                    let client = client_builder
+                        .build()
+                        .map_err(|_| HostFailure::failed("failed to build public image client"))?;
                     let mut response = client
                         .get(url.clone())
                         .header("user-agent", "Agent2API-PublicImages/1.0")
@@ -2348,14 +2358,19 @@ impl TaskHost {
                 Some(text.into_bytes())
             }
         };
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|_| HostFailure::failed("failed to build task HTTP client"))?;
         for hop in 0..=MAX_TASK_REDIRECTS {
-            check_public_dns(&url).await?;
+            let (pinned_host, pinned_addrs) = check_public_dns(&url).await?;
+            let mut client_builder = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(15))
+                .timeout(Duration::from_secs(30));
+            if !pinned_addrs.is_empty() {
+                client_builder = client_builder.resolve_to_addrs(&pinned_host, &pinned_addrs);
+            }
+            let client = client_builder
+                .build()
+                .map_err(|_| HostFailure::failed("failed to build task HTTP client"))?;
             let method = reqwest::Method::from_bytes(method_text.as_bytes())
                 .map_err(|_| HostFailure::bad_params("HTTP method is invalid"))?;
             let mut request = client.request(method, url.clone());
@@ -2743,7 +2758,9 @@ async fn wait_cancel(cancel: Option<&super::CancelHandle>) {
     }
 }
 
-async fn check_public_dns(url: &url::Url) -> Result<(), HostFailure> {
+async fn check_public_dns(
+    url: &url::Url,
+) -> Result<(String, Vec<std::net::SocketAddr>), HostFailure> {
     let host = url
         .host_str()
         .ok_or_else(|| HostFailure::bad_params("request URL misses host"))?;
@@ -2752,25 +2769,25 @@ async fn check_public_dns(url: &url::Url) -> Result<(), HostFailure> {
         if crate::net_guard::is_forbidden_ip(ip) {
             return Err(HostFailure::forbidden("request targets a private IP"));
         }
-        return Ok(());
+        return Ok((host.to_string(), Vec::new()));
     }
     let port = url.port_or_known_default().unwrap_or(443);
     let addrs = tokio::net::lookup_host((host, port))
         .await
         .map_err(|_| HostFailure::failed("request host DNS lookup failed"))?;
-    let mut any = false;
+    let mut resolved = Vec::new();
     for addr in addrs {
-        any = true;
         if crate::net_guard::is_forbidden_ip(addr.ip()) {
             return Err(HostFailure::forbidden(
                 "request host resolves to a private IP",
             ));
         }
+        resolved.push(addr);
     }
-    if !any {
+    if resolved.is_empty() {
         return Err(HostFailure::failed("request host has no addresses"));
     }
-    Ok(())
+    Ok((host.to_string(), resolved))
 }
 
 fn http_error_message(error: &reqwest::Error) -> String {

@@ -555,17 +555,15 @@ async fn fetch_prompts_chat(client: &reqwest::Client) -> Result<PromptList, Stri
 
 async fn fetch_awesome_prompts(client: &reqwest::Client) -> Result<PromptList, String> {
     const BASE: &str = "https://api.github.com/repos/ai-boost/awesome-prompts/contents/prompts";
-    let body = client
+    let resp = client
         .get(BASE)
         .header("User-Agent", "AIGX")
         .send()
         .await
         .map_err(|e| e.to_string())?
         .error_for_status()
-        .map_err(|e| e.to_string())?
-        .text()
-        .await
         .map_err(|e| e.to_string())?;
+    let body = crate::net_guard::read_text_bounded(resp, 8 * 1024 * 1024).await?;
     let list: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     let items = list.as_array().ok_or_else(|| "目录结构异常".to_string())?;
 
@@ -601,7 +599,10 @@ async fn fetch_awesome_prompts(client: &reqwest::Client) -> Result<PromptList, S
                     .send()
                     .await
                     .ok()?;
-                let content = resp.error_for_status().ok()?.text().await.ok()?;
+                let resp = resp.error_for_status().ok()?;
+                let content = crate::net_guard::read_text_bounded(resp, 4 * 1024 * 1024)
+                    .await
+                    .ok()?;
                 if content.trim().is_empty() {
                     return None;
                 }
@@ -629,17 +630,15 @@ async fn fetch_awesome_prompts(client: &reqwest::Client) -> Result<PromptList, S
 async fn fetch_big_prompt_library(client: &reqwest::Client) -> Result<PromptList, String> {
     const TREE: &str =
         "https://api.github.com/repos/0xeb/TheBigPromptLibrary/git/trees/main?recursive=1";
-    let body = client
+    let resp = client
         .get(TREE)
         .header("User-Agent", "AIGX")
         .send()
         .await
         .map_err(|e| e.to_string())?
         .error_for_status()
-        .map_err(|e| e.to_string())?
-        .text()
-        .await
         .map_err(|e| e.to_string())?;
+    let body = crate::net_guard::read_text_bounded(resp, 8 * 1024 * 1024).await?;
     let tree: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     let paths: Vec<String> = tree
         .get("tree")
@@ -672,7 +671,10 @@ async fn fetch_big_prompt_library(client: &reqwest::Client) -> Result<PromptList
                     .send()
                     .await
                     .ok()?;
-                let content = resp.error_for_status().ok()?.text().await.ok()?;
+                let resp = resp.error_for_status().ok()?;
+                let content = crate::net_guard::read_text_bounded(resp, 4 * 1024 * 1024)
+                    .await
+                    .ok()?;
                 if content.trim().is_empty() {
                     return None;
                 }
