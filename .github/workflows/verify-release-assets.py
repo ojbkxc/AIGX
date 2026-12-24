@@ -21,8 +21,10 @@ def expected_assets(version):
     return assets
 
 
-def verify(directory, version):
+def verify(directory, version, allow_missing_macos=False):
     names = expected_assets(version)
+    if allow_missing_macos:
+        names = [n for n in names if "-macos-" not in n]
     missing = [name for name in names if not (directory / name).is_file()
                or (directory / name).stat().st_size == 0]
     if missing:
@@ -45,9 +47,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("version")
+    parser.add_argument("--allow-missing-macos", action="store_true")
     args = parser.parse_args()
     try:
-        verify(args.directory, args.version)
+        verify(args.directory, args.version, allow_missing_macos=args.allow_missing_macos)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 

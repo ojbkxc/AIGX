@@ -32,6 +32,9 @@ concurrency:
 
 env:
   RUST_TOOLCHAIN: stable
+  # GitHub macOS 托管池持续零分配（排队 65+ 分钟无机器，ARM64 池 15 分钟被取消）；
+  # 暂不阻塞发版，macOS 二进制不随本轮发布。恢复 macOS 构建时改回 "true"。
+  ENABLE_MACOS_BUILD: "false"
 
 # 最小权限原则：仅 create-release / publish 提升 contents: write
 permissions:
@@ -210,6 +213,7 @@ jobs:
   # -----------------------------------------------------------------
   build-macos-intel:
     name: Build macOS Intel
+    if: env.ENABLE_MACOS_BUILD == 'true'
     # macos-latest 已切到 ARM64 (macos-15) 池：既与 ARM64 构建抢同一池、又需交叉编译 x86_64，
     # 且在持续排队满 15 分钟时被取消。改用 Intel x86_64 专用标签 macos-13 原生编译。
     runs-on: macos-13
@@ -254,6 +258,7 @@ jobs:
   # -----------------------------------------------------------------
   build-macos-arm64:
     name: Build macOS ARM64
+    if: env.ENABLE_MACOS_BUILD == 'true'
     # macos-latest (ARM64 池) 容量枯竭：排队整 15 分钟被平台取消。与 Intel 共用 macos-13 池交叉编译 aarch64。
     runs-on: macos-13
     timeout-minutes: 45
@@ -300,7 +305,8 @@ jobs:
     needs: [build-linux-amd64, build-linux-arm64, build-windows-amd64, build-macos-intel, build-macos-arm64]
     runs-on: ubuntu-latest
     # 只有完整矩阵才能形成同一轮构建的草稿；任何构建失败均禁止发布。
-    if: startsWith(github.ref, 'refs/tags/v')
+    # macOS 构建关闭（ENABLE_MACOS_BUILD=false）时不被排队的 macOS 拖住发布。
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build-linux-amd64.result == 'success' && needs.build-linux-arm64.result == 'success' && needs.build-windows-amd64.result == 'success' }}
     permissions:
       contents: write
 
@@ -500,9 +506,21 @@ jobs:
           ls -la
 
       - name: Verify complete release package before upload
+        env:
+          ALLOW_MISSING_MACOS: ${{ env.ENABLE_MACOS_BUILD != 'true' && '1' || '0' }}
         run: |
           python3 -B .github/workflows/test-release-assets.py
-          python3 .github/workflows/verify-release-assets.py release-package "$AIGX_VERSION"
+          if [ "$ALLOW_MISSING_MACOS" = "1" ]; then
+            python3 .github/workflows/verify-release-assets.py release-package "$AIGX_VERSION" --allow-missing-macos
+          else
+            python3 .github/workflows/verify-release-assets.py release-package "$AIGX_VERSION"
+          fi
+
+      - name: Prune macOS links when macOS builds are disabled
+        if: env.ENABLE_MACOS_BUILD != 'true'
+        run: |
+          sed -i '/macos-x86_64/d; /macos-arm64/d' release-notes.md
+          printf '\n> 本版本未附带 macOS 构建（GitHub macOS runner 容量不足，macOS 构建暂缓，恢复后单独补发）。\n' >> release-notes.md
 
       - name: Upload GitHub Release draft
         env:
@@ -521,3 +539,5 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml
+    with:
+      allow_missing_macos: ${{ env.ENABLE_MACOS_BUILD != 'true' }}
