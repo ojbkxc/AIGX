@@ -1,0 +1,124 @@
+.aigx-proxy-form,
+.aigx-limiter-section {
+  display: grid;
+  gap: 12px;
+}
+
+.aigx-proxy-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.aigx-proxy-modes label,
+.aigx-proxy-inline-check,
+.aigx-limiter-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.aigx-proxy-modes input[type='radio']:disabled,
+.aigx-proxy-inline-check input:disabled,
+.aigx-limiter-check input:disabled {
+  cursor: not-allowed;
+}
+
+.aigx-proxy-field {
+  display: grid;
+  gap: 6px;
+}
+
+.aigx-proxy-field-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.aigx-proxy-muted,
+.aigx-limiter-muted {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted, #8a93a2);
+}
+
+.aigx-proxy-error,
+.aigx-limiter-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--danger-color, #dc2626);
+}
+
+.aigx-proxy-success {
+  font-size: 12px;
+  color: var(--success-color, #16a34a);
+}
+
+.aigx-limiter-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.aigx-limiter-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.3));
+  border-radius: 8px;
+}
+
+.aigx-limiter-head,
+.aigx-limiter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.aigx-limiter-spacer {
+  flex: 1;
+}
+
+.aigx-limiter-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--bg-tertiary, rgba(148, 163, 184, 0.16));
+}
+
+.aigx-limiter-summary {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.aigx-limiter-default {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-secondary, rgba(148, 163, 184, 0.08));
+  display: grid;
+  gap: 6px;
+}
+
+.aigx-dialog-form {
+  display: grid;
+  gap: 12px;
+}
+
+.aigx-dialog-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.aigx-dialog-preview {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--bg-secondary, rgba(148, 163, 184, 0.1));
+  font-size: 13px;
+}
