@@ -1479,7 +1479,14 @@ impl<'a> ProviderAccounts<'a> {
         actor: String,
         now_ms: u64,
     ) -> anyhow::Result<AccountView> {
-        self.create_gated(input, expected, actor, now_ms, false, InitialDisplay::default())
+        self.create_gated(
+            input,
+            expected,
+            actor,
+            now_ms,
+            false,
+            InitialDisplay::default(),
+        )
     }
 
     /// Direct plugin binding: the API layer has already verified
@@ -1495,7 +1502,14 @@ impl<'a> ProviderAccounts<'a> {
         actor: String,
         now_ms: u64,
     ) -> anyhow::Result<AccountView> {
-        self.create_gated(input, expected, actor, now_ms, true, InitialDisplay::default())
+        self.create_gated(
+            input,
+            expected,
+            actor,
+            now_ms,
+            true,
+            InitialDisplay::default(),
+        )
     }
 
     pub(crate) fn create_gated(
@@ -1511,9 +1525,14 @@ impl<'a> ProviderAccounts<'a> {
             (None, None) => {
                 self.create_inner(input, None, actor, now_ms, installed_evidence, display)
             }
-            (Some(_), Some(revision)) if revision > 0 => {
-                self.create_inner(input, Some(revision), actor, now_ms, installed_evidence, display)
-            }
+            (Some(_), Some(revision)) if revision > 0 => self.create_inner(
+                input,
+                Some(revision),
+                actor,
+                now_ms,
+                installed_evidence,
+                display,
+            ),
             _ => Err(Refusal::Input.into()),
         }
     }

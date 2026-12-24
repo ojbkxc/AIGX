@@ -1580,7 +1580,9 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        use crate::plugin_package::provider_accounts::{CreateInput, CreateRequest, InitialDisplay};
+        use crate::plugin_package::provider_accounts::{
+            CreateInput, CreateRequest, InitialDisplay,
+        };
         let request: CreateRequest = read_json(request, 8 * 1024).await?;
         let channel_id = request.channel_id.unwrap_or_default();
         let (provider, direct_plugin_binding) = if channel_id.is_empty() {
