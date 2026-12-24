@@ -2767,7 +2767,7 @@ impl<'a> ProviderAccounts<'a> {
         if let Some(Some(usage_query)) = input.usage_query.as_ref() {
             anyhow::ensure!(usage_query.valid(), Refusal::Input);
         }
-        if let Some(Some(limiters)) = input.limiters.as_deref() {
+        if let Some(Some(limiters)) = input.limiters.as_ref() {
             anyhow::ensure!(valid_limiters(limiters), Refusal::Input);
         }
         let normalized_label: Option<Option<String>> = input.label.as_deref().map(|raw| {
