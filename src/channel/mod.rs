@@ -1753,7 +1753,8 @@ impl ChannelStore {
                     true
                 }
             })
-            .map(Arc::clone)
+            .cloned()
+            .map(Arc::new)
             .collect()
     }
 
