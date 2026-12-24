@@ -1,0 +1,96 @@
+import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
+import Button from '../../../components/ui/Button';
+import { apiExport } from './apiAccess';
+import { sourceLabel } from '../mappers';
+import type { Account } from '../types';
+import { ensureSettingsI18n } from './settingsI18n';
+
+export default function ProviderSettingsPane({
+  account,
+  dirty,
+  disabled,
+  dirtyHint,
+  onLinkCatalog,
+}: {
+  account: Account;
+  dirty: boolean;
+  disabled: boolean;
+  dirtyHint?: React.ReactNode;
+  onLinkCatalog: (account: Account) => void;
+}) {
+  const { t } = useTranslation();
+  ensureSettingsI18n();
+  const [catalogSummary, setCatalogSummary] = useState<{ loading: boolean; text: string } | null>(null);
+  const catalogId = account.pre_enroll_account_id ?? '';
+  useEffect(() => {
+    if (!catalogId) { setCatalogSummary(null); return; }
+    const readFn = apiExport('readCatalogSummary');
+    if (!readFn) { setCatalogSummary(null); return; }
+    const controller = new AbortController();
+    setCatalogSummary({ loading: true, text: '' });
+    void readFn(controller.signal, catalogId).then(
+      value => {
+        if (controller.signal.aborted) return;
+        const text = typeof value === 'string'
+          ? value
+          : value && typeof value === 'object'
+            ? JSON.stringify(value, (_key, val) => (typeof val === 'string' && val.length > 80 ? `${val.slice(0, 80)}…` : val), 2)
+            : String(value);
+        setCatalogSummary({ loading: false, text });
+      },
+      () => { if (!controller.signal.aborted) setCatalogSummary({ loading: false, text: '__error__' }); },
+    );
+    return () => controller.abort();
+  }, [catalogId]);
+
+  return (
+    <div className="pa-settings">
+      <dl className="pa-row-detail">
+        <div><dt>{t('来源')}</dt><dd>{sourceLabel(account.source_lock)}</dd></div>
+        <div><dt>{t('渠道 · 提供商')}</dt><dd>{[account.channel_id, account.provider].filter(Boolean).join(' · ')}</dd></div>
+        <div><dt>{t('租户')}</dt><dd>{account.tenant_id}</dd></div>
+        <div><dt>{t('修订号与代次')}</dt><dd>{account.revision} / {account.generation}</dd></div>
+        <div><dt>{t('原包摘要 SHA-256')}</dt><dd><code>{account.source_lock.archive_sha256}</code></dd></div>
+        <div><dt>{t('账号 ID')}</dt><dd><code>{account.id}</code></dd></div>
+        <div>
+          <dt>{t('模型目录')}</dt>
+          <dd>{account.pre_enroll_account_id
+            ? <Link className="pa-link" to={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</Link>
+            : t('未关联')}</dd>
+        </div>
+      </dl>
+
+      {catalogId && catalogSummary && (
+        <section className="pa-field-group" aria-label={t('模型目录摘要')}>
+          <h3 style={{ margin: 0, fontSize: 13 }}>{t('模型目录摘要')}</h3>
+          {catalogSummary.loading
+            ? <p className="pa-muted">{t('正在读取模型目录摘要…')}</p>
+            : catalogSummary.text === '__error__'
+              ? <p className="pa-muted" role="status">{t('模型目录摘要读取失败（不影响账号设置保存）。')}</p>
+              : <pre className="pa-muted" style={{ maxHeight: 160, overflow: 'auto', whiteSpace: 'pre-wrap', margin: 0 }}>{catalogSummary.text}</pre>}
+        </section>
+      )}
+
+      <p>{t('模型清单与映射在「模型管理」中维护。')}</p>
+      <p>
+        <Link className="pa-link" to="/routing?tab=proxy">{t('管理网络代理池')}</Link>
+        {' · '}{t('当前插件运行时无法验证此账号是否经过指定代理。此处不绑定账号。')}
+      </p>
+      <p>{account.pre_enroll_account_id
+        ? <Link className="pa-link" to={`/routing?${new URLSearchParams({ tab: 'plugins', account: account.pre_enroll_account_id })}`}>{t('前往插件路由配置本渠道的账号顺序')}</Link>
+        : t('此账号未关联模型目录，不能用于渠道派发顺序。')}</p>
+
+      {dirtyHint}
+      {!dirtyHint && dirty && <p className="pa-muted">{t('概览页有未保存修改，请先保存或放弃后再执行此操作。')}</p>}
+      <div className="pa-login-actions">
+        {!account.pre_enroll_account_id && account.status !== 'revoked' && account.login_session?.phase !== 'pending' && (
+          <Button type="button" size="sm" variant="outline" disabled={disabled || dirty} onClick={() => onLinkCatalog(account)}>
+            {t('创建并关联模型目录')}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
