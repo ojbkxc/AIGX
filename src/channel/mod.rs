@@ -851,18 +851,13 @@ impl Channel {
         visited.insert(model.to_ascii_lowercase());
         visited.insert(first.to_ascii_lowercase());
         visited.insert(current.to_ascii_lowercase());
-        loop {
-            match lookup(&current) {
-                Some(next) => {
-                    let next_lower = next.to_ascii_lowercase();
-                    if visited.contains(&next_lower) {
-                        return Some(current);
-                    }
-                    visited.insert(next_lower);
-                    current = next.to_string();
-                }
-                None => break,
+        while let Some(next) = lookup(&current) {
+            let next_lower = next.to_ascii_lowercase();
+            if visited.contains(&next_lower) {
+                return Some(current);
             }
+            visited.insert(next_lower);
+            current = next.to_string();
         }
         Some(current)
     }
