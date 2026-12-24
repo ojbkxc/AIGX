@@ -35,6 +35,9 @@ const DEFAULT_TENANT: &str = "default";
 const MAX_ACCOUNTS: usize = 128;
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_GROUPS: usize = 64;
+const MAX_ACCOUNT_CONCURRENT: u64 = 999;
+const MAX_USER_AGENT_CHARS: usize = 512;
+const MAX_ACCOUNT_LIMITERS: usize = 64;
 const MAX_SESSIONS: usize = 512;
 const MAX_FIELDS: usize = 16;
 const MAX_INSTRUCTIONS_CHARS: usize = 1024;
@@ -95,6 +98,148 @@ struct StoredCredential {
     envelope: String,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) enum AccountProxyMode {
+    #[serde(rename = "direct")]
+    Direct,
+    #[serde(rename = "pool")]
+    Pool,
+    #[serde(rename = "round-robin")]
+    RoundRobin,
+    #[serde(rename = "custom")]
+    Custom,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AccountProxyConfig {
+    pub(crate) mode: AccountProxyMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pool_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) subscription_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) use_system: Option<bool>,
+}
+
+impl AccountProxyConfig {
+    fn valid(&self) -> bool {
+        let clean_text = |value: &Option<String>, max_chars: usize| {
+            value.as_deref().is_none_or(|text| {
+                text.chars().count() <= max_chars && !text.chars().any(char::is_control)
+            })
+        };
+        clean_text(&self.url, 4096)
+            && clean_text(&self.pool_id, 128)
+            && clean_text(&self.subscription_url, 4096)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AccountUsageQueryConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) interval_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) timeout_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) retry_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) credential_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) credential_value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) low_balance_threshold: Option<f64>,
+}
+
+impl AccountUsageQueryConfig {
+    fn valid(&self) -> bool {
+        self.interval_seconds
+            .is_none_or(|seconds| seconds == 0 || (30..=86_400).contains(&seconds))
+            && self.credential_mode.as_deref().is_none_or(|mode| {
+                mode.chars().count() <= 128 && !mode.chars().any(char::is_control)
+            })
+            && self.credential_value.as_deref().is_none_or(|value| {
+                value.len() <= 16 * 1024 && !value.contains('\0')
+            })
+            && self
+                .low_balance_threshold
+                .is_none_or(|value| value.is_finite() && value >= 0.0)
+    }
+}
+
+/// Browser projection of `AccountUsageQueryConfig`: `credential_value` is
+/// persisted server-side only and replaced by `credential_configured`.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct AccountUsageQueryView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interval_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeout_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_mode: Option<String>,
+    credential_configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    low_balance_threshold: Option<f64>,
+}
+
+impl From<&AccountUsageQueryConfig> for AccountUsageQueryView {
+    fn from(config: &AccountUsageQueryConfig) -> Self {
+        Self {
+            interval_seconds: config.interval_seconds,
+            timeout_seconds: config.timeout_seconds,
+            retry_count: config.retry_count,
+            credential_mode: config.credential_mode.clone(),
+            credential_configured: config.credential_value.is_some(),
+            low_balance_threshold: config.low_balance_threshold,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AccountLimiterKind {
+    Token,
+    Request,
+    LowBalance,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AccountLimiterRule {
+    pub(crate) id: String,
+    pub(crate) enabled: bool,
+    pub(crate) kind: AccountLimiterKind,
+    pub(crate) threshold: f64,
+    pub(crate) window_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) condition: Option<String>,
+}
+
+impl AccountLimiterRule {
+    fn valid(&self) -> bool {
+        (1..=128).contains(&self.id.chars().count())
+            && !self.id.chars().any(char::is_control)
+            && self.threshold.is_finite()
+            && self.threshold >= 0.0
+            && self.condition.as_deref().is_none_or(|condition| {
+                condition.chars().count() <= 1024 && !condition.chars().any(char::is_control)
+            })
+    }
+}
+
+fn valid_user_agent(value: &str) -> bool {
+    value.chars().count() <= MAX_USER_AGENT_CHARS && !value.chars().any(char::is_control)
+}
+
+fn valid_limiters(rules: &[AccountLimiterRule]) -> bool {
+    rules.len() <= MAX_ACCOUNT_LIMITERS && rules.iter().all(AccountLimiterRule::valid)
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Account {
@@ -110,6 +255,47 @@ struct Account {
     /// Admin-assigned custom group; never part of routing or credential material.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proxy: Option<AccountProxyConfig>,
+    #[serde(
+        default,
+        rename = "maxConcurrent",
+        alias = "max_concurrent",
+        skip_serializing_if = "Option::is_none"
+    )]
+    max_concurrent: Option<u64>,
+    #[serde(
+        default,
+        rename = "maxRpm",
+        alias = "max_rpm",
+        skip_serializing_if = "Option::is_none"
+    )]
+    max_rpm: Option<u64>,
+    #[serde(
+        default,
+        rename = "rpmWaitSeconds",
+        alias = "rpm_wait_seconds",
+        skip_serializing_if = "Option::is_none"
+    )]
+    rpm_wait_seconds: Option<u64>,
+    #[serde(
+        default,
+        rename = "userAgent",
+        alias = "user_agent",
+        skip_serializing_if = "Option::is_none"
+    )]
+    user_agent: Option<String>,
+    #[serde(
+        default,
+        rename = "usageQuery",
+        alias = "usage_query",
+        skip_serializing_if = "Option::is_none"
+    )]
+    usage_query: Option<AccountUsageQueryConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    priority: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limiters: Option<Vec<AccountLimiterRule>>,
     source_lock: Lock,
     revision: u64,
     generation: u64,
@@ -117,6 +303,22 @@ struct Account {
     credential: Option<CredentialRef>,
     created_at_ms: u64,
     updated_at_ms: u64,
+}
+
+impl Account {
+    fn config_valid(&self) -> bool {
+        self.proxy.as_ref().is_none_or(AccountProxyConfig::valid)
+            && self.max_concurrent.is_none_or(|value| value <= MAX_ACCOUNT_CONCURRENT)
+            && self.user_agent.as_deref().is_none_or(valid_user_agent)
+            && self
+                .usage_query
+                .as_ref()
+                .is_none_or(AccountUsageQueryConfig::valid)
+            && self
+                .limiters
+                .as_deref()
+                .is_none_or(valid_limiters)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -627,7 +829,8 @@ impl Book {
                     && account.revision >= 1
                     && account.generation >= 1
                     && account.label.as_deref().is_none_or(valid_account_label)
-                    && account.group.as_deref().is_none_or(valid_account_label),
+                    && account.group.as_deref().is_none_or(valid_account_label)
+                    && account.config_valid(),
                 Refusal::Corrupt
             );
             match (&account.status, &account.credential) {
@@ -905,6 +1108,22 @@ pub(crate) struct AccountView {
     login_session: Option<SessionView>,
     created_at_ms: u64,
     updated_at_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proxy: Option<AccountProxyConfig>,
+    #[serde(rename = "maxConcurrent", skip_serializing_if = "Option::is_none")]
+    max_concurrent: Option<u64>,
+    #[serde(rename = "maxRpm", skip_serializing_if = "Option::is_none")]
+    max_rpm: Option<u64>,
+    #[serde(rename = "rpmWaitSeconds", skip_serializing_if = "Option::is_none")]
+    rpm_wait_seconds: Option<u64>,
+    #[serde(rename = "userAgent", skip_serializing_if = "Option::is_none")]
+    user_agent: Option<String>,
+    #[serde(rename = "usageQuery", skip_serializing_if = "Option::is_none")]
+    usage_query: Option<AccountUsageQueryView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limiters: Option<Vec<AccountLimiterRule>>,
 }
 
 impl AccountView {
@@ -1003,6 +1222,17 @@ impl AccountView {
                 .map(|session| SessionView::from_session(session, now_ms)),
             created_at_ms: account.created_at_ms,
             updated_at_ms: account.updated_at_ms,
+            proxy: account.proxy.clone(),
+            max_concurrent: account.max_concurrent,
+            max_rpm: account.max_rpm,
+            rpm_wait_seconds: account.rpm_wait_seconds,
+            user_agent: account.user_agent.clone(),
+            usage_query: account
+                .usage_query
+                .as_ref()
+                .map(AccountUsageQueryView::from),
+            priority: account.priority,
+            limiters: account.limiters.clone(),
         }
     }
 }
@@ -1066,6 +1296,26 @@ pub(crate) struct LabelInput {
     pub(crate) label: Option<String>,
     /// `None` leaves the stored custom group untouched; `Some("")` clears it.
     pub(crate) group: Option<String>,
+}
+
+/// Atomic account settings patch. Outer `None` leaves a field unchanged;
+/// `Some(None)` clears an optional config field; `Some(Some(value))` sets it.
+#[derive(Default)]
+pub(crate) struct ConfigInput {
+    pub(crate) expected_revision: u64,
+    pub(crate) actor: String,
+    /// `None` preserves the label; `Some("")` / whitespace clears it.
+    pub(crate) label: Option<String>,
+    /// `None` preserves the group; `Some("")` / whitespace clears it.
+    pub(crate) group: Option<String>,
+    pub(crate) proxy: Option<Option<AccountProxyConfig>>,
+    pub(crate) max_concurrent: Option<Option<u64>>,
+    pub(crate) max_rpm: Option<Option<u64>>,
+    pub(crate) rpm_wait_seconds: Option<Option<u64>>,
+    pub(crate) user_agent: Option<Option<String>>,
+    pub(crate) usage_query: Option<Option<AccountUsageQueryConfig>>,
+    pub(crate) priority: Option<Option<i64>>,
+    pub(crate) limiters: Option<Option<Vec<AccountLimiterRule>>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1552,6 +1802,14 @@ impl<'a> ProviderAccounts<'a> {
             pre_enroll_account_id: input.pre_enroll_account_id,
             label: initial_display_text(display.label)?,
             group: initial_display_text(display.group)?,
+            proxy: None,
+            max_concurrent: None,
+            max_rpm: None,
+            rpm_wait_seconds: None,
+            user_agent: None,
+            usage_query: None,
+            priority: None,
+            limiters: None,
             source_lock: input.source_lock,
             revision: 1,
             generation: 1,
@@ -2371,34 +2629,41 @@ impl<'a> ProviderAccounts<'a> {
         input: LabelInput,
         now_ms: u64,
     ) -> anyhow::Result<AccountView> {
-        anyhow::ensure!(
-            input.label.is_some() || input.group.is_some(),
-            Refusal::Input
-        );
-        let normalized = match input.label {
-            Some(raw) => {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    Some(None)
-                } else {
-                    anyhow::ensure!(valid_account_label(trimmed), Refusal::Input);
-                    Some(Some(trimmed.to_owned()))
-                }
-            }
-            None => None,
-        };
-        let normalized_group = match input.group {
-            Some(raw) => {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    Some(None)
-                } else {
-                    anyhow::ensure!(valid_account_label(trimmed), Refusal::Input);
-                    Some(Some(trimmed.to_owned()))
-                }
-            }
-            None => None,
-        };
+        self.set_config_inner(
+            tenant_id,
+            account_id,
+            ConfigInput {
+                expected_revision: input.expected_revision,
+                actor: input.actor,
+                label: input.label,
+                group: input.group,
+                ..ConfigInput::default()
+            },
+            now_ms,
+            "labeled",
+        )
+    }
+
+    /// Persist routing-shaping / usage-query / limiter settings (and optionally
+    /// label/group) atomically with a single revision bump and CAS fence.
+    pub(crate) fn set_config(
+        &self,
+        tenant: &str,
+        id: &str,
+        input: ConfigInput,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        self.set_config_inner(tenant, id, input, now_ms, "configured")
+    }
+
+    fn set_config_inner(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        input: ConfigInput,
+        now_ms: u64,
+        audit_action: &'static str,
+    ) -> anyhow::Result<AccountView> {
         anyhow::ensure!(
             valid_tenant(tenant_id)
                 && canonical_uuid(account_id)
@@ -2406,8 +2671,70 @@ impl<'a> ProviderAccounts<'a> {
                 && actor_valid(&input.actor),
             Refusal::Input
         );
+        anyhow::ensure!(
+            input.label.as_deref().is_none_or(|raw| {
+                raw.trim().is_empty() || valid_account_label(raw.trim())
+            }) && input.group.as_deref().is_none_or(|raw| {
+                raw.trim().is_empty() || valid_account_label(raw.trim())
+            }),
+            Refusal::Input
+        );
+        if let Some(Some(proxy)) = input.proxy.as_ref() {
+            anyhow::ensure!(proxy.valid(), Refusal::Input);
+        }
+        if let Some(Some(max_concurrent)) = input.max_concurrent {
+            anyhow::ensure!(max_concurrent <= MAX_ACCOUNT_CONCURRENT, Refusal::Input);
+        }
+        if let Some(Some(user_agent)) = input.user_agent.as_ref() {
+            anyhow::ensure!(valid_user_agent(user_agent), Refusal::Input);
+        }
+        if let Some(Some(usage_query)) = input.usage_query.as_ref() {
+            anyhow::ensure!(usage_query.valid(), Refusal::Input);
+        }
+        if let Some(Some(limiters)) = input.limiters.as_deref() {
+            anyhow::ensure!(valid_limiters(limiters), Refusal::Input);
+        }
+        let normalized_label: Option<Option<String>> = input.label.as_deref().map(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        });
+        let normalized_group: Option<Option<String>> = input.group.as_deref().map(|raw| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        });
+        anyhow::ensure!(
+            normalized_label.is_some()
+                || normalized_group.is_some()
+                || input.proxy.is_some()
+                || input.max_concurrent.is_some()
+                || input.max_rpm.is_some()
+                || input.rpm_wait_seconds.is_some()
+                || input.user_agent.is_some()
+                || input.usage_query.is_some()
+                || input.priority.is_some()
+                || input.limiters.is_some(),
+            Refusal::Input
+        );
         let tenant = tenant_id.to_owned();
         let account_id_owned = account_id.to_owned();
+        let expected_revision = input.expected_revision;
+        let actor = input.actor;
+        let proxy = input.proxy;
+        let max_concurrent = input.max_concurrent;
+        let max_rpm = input.max_rpm;
+        let rpm_wait_seconds = input.rpm_wait_seconds;
+        let user_agent = input.user_agent;
+        let usage_query = input.usage_query;
+        let priority = input.priority;
+        let limiters = input.limiters;
         let book = self
             .store
             .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
@@ -2422,30 +2749,89 @@ impl<'a> ProviderAccounts<'a> {
                     .iter()
                     .position(|account| account.id == account_id_owned)
                     .ok_or(Refusal::NotFound)?;
-                // 先补登记账号自定义分组（需要 &mut Book），再取账号的可变借用，避免双重可变借用。
-                book.ensure_groups()?;
                 // 账号字段写入与校验收进作用域：结束后借用消失，才能再次借 &mut Book
                 // 补登记这次新落下的分组名（必须在写 account.group 之后补）。
+                let mut changed_fields: Vec<&'static str> = Vec::new();
                 {
                     let account = &mut book.accounts[account_index];
                     anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
                     anyhow::ensure!(
-                        account.revision == input.expected_revision
+                        account.revision == expected_revision
                             && account.status != Status::Revoked,
                         Refusal::Conflict
                     );
-                    if let Some(label) = normalized {
+                    if let Some(label) = normalized_label {
                         account.label = label;
+                        changed_fields.push("label");
                     }
                     if let Some(group) = normalized_group {
                         account.group = group;
+                        changed_fields.push("group");
+                    }
+                    if let Some(value) = proxy {
+                        account.proxy = value;
+                        changed_fields.push("proxy");
+                    }
+                    if let Some(value) = max_concurrent {
+                        account.max_concurrent = value;
+                        changed_fields.push("maxConcurrent");
+                    }
+                    if let Some(value) = max_rpm {
+                        account.max_rpm = value;
+                        changed_fields.push("maxRpm");
+                    }
+                    if let Some(value) = rpm_wait_seconds {
+                        account.rpm_wait_seconds = value;
+                        changed_fields.push("rpmWaitSeconds");
+                    }
+                    if let Some(value) = user_agent {
+                        account.user_agent = value;
+                        changed_fields.push("userAgent");
+                    }
+                    if let Some(value) = usage_query {
+                        match value {
+                            None => {
+                                account.usage_query = None;
+                            }
+                            Some(mut next) => {
+                                // Frontend sends credential_value only when the
+                                // operator types a new one; "" explicitly clears
+                                // it; an omitted field keeps the stored secret.
+                                let replacement = match next.credential_value.take() {
+                                    Some(value) if !value.is_empty() => Some(value),
+                                    Some(_) => None,
+                                    None => account
+                                        .usage_query
+                                        .as_ref()
+                                        .and_then(|old| old.credential_value.clone()),
+                                };
+                                next.credential_value = replacement;
+                                account.usage_query = Some(next);
+                            }
+                        }
+                        changed_fields.push("usageQuery");
+                    }
+                    if let Some(value) = priority {
+                        account.priority = value;
+                        changed_fields.push("priority");
+                    }
+                    if let Some(value) = limiters {
+                        account.limiters = value;
+                        changed_fields.push("limiters");
                     }
                     account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
                     account.updated_at_ms = now_ms;
                 }
                 book.ensure_groups()?;
-                let account = &mut book.accounts[account_index];
-                let (audit_key, event) = audit_event(account, &input.actor, "labeled", json!({}));
+                let account = &book.accounts[account_index];
+                // Audit only the field names that changed — never userAgent or
+                // usageQuery credential values.
+                let (audit_key, event) = audit_event(
+                    account,
+                    &actor,
+                    audit_action,
+                    json!({"fields": changed_fields}),
+                );
                 Ok((book, vec![(audit_key, event)]))
             })?;
         let account = book.find_tenant_account(tenant_id, account_id)?;

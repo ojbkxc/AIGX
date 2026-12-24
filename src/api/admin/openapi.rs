@@ -281,8 +281,8 @@ fn plugin_provider_account_rpm_policy_op() -> Value {
 fn plugin_provider_account_update_op() -> Value {
     let mut endpoint = op_body(
         "插件",
-        "设置或清空上游供应账号的管理员备注名与自定义分组（label/group；null 或空串清空，≤64 字符；省略 group 则保持原分组），不触碰凭据与派发资格。enabled/proxy/maxConcurrent/maxRpm/rpmWaitSeconds/usageQuery/userAgent/priority 需插件运行器支持，当前返回 501 unsupported（unsupported 字段列出原因），不静默忽略",
-        "expected_revision: integer, label?: string | null, group?: string | null",
+        "一次原子保存上游供应账号的备注/分组与路由塑形配置（label/group/proxy/maxConcurrent/maxRpm/rpmWaitSeconds/userAgent/usageQuery/priority/limiters），仅递增一次 revision；省略字段保持不变，proxy/maxConcurrent/maxRpm/rpmWaitSeconds/userAgent/usageQuery/priority/limiters 传 null 清空，label/group 传 null 或空串清空。proxy.mode 限 direct|pool|round-robin|custom，maxConcurrent 0..=999（0=不限），limiters 最多 64 条且 kind 限 token|request|low_balance。usageQuery.credential_value 仅服务端存储，响应以 credential_configured 布尔替代，不回显明文；不触碰凭据与派发资格。enabled 仍返回 501，请用 enable/disable 端点",
+        "expected_revision: integer, label?: string | null, group?: string | null, proxy?: {mode, url?, pool_id?, subscription_url?, use_system?} | null, maxConcurrent?: integer(0..999) | null, maxRpm?: integer | null, rpmWaitSeconds?: integer | null, userAgent?: string(≤512) | null, usageQuery?: {interval_seconds?, timeout_seconds?, retry_count?, credential_mode?, credential_value?, low_balance_threshold?} | null, priority?: integer | null, limiters?: [{id, enabled, kind, threshold, window_seconds, condition?}] | null",
     );
     endpoint["parameters"] = json!([path_param("id")]);
     endpoint

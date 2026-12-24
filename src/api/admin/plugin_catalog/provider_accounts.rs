@@ -23,8 +23,9 @@ use crate::api::openai::AppState;
 use crate::channel::ChannelType;
 #[cfg(feature = "sqlite-kv")]
 use crate::plugin_package::provider_accounts::{
-    self, ActionInput, BatchAction, FlowError, FlowOptions, ImportSource, LabelInput, LoginAction,
-    LoginFlowResult, LoginStartOptions, ProviderAccounts, StepInput, FLOW_DRIVER_TIMEOUT,
+    self, AccountLimiterRule, AccountProxyConfig, AccountUsageQueryConfig, ActionInput, BatchAction,
+    ConfigInput, FlowError, FlowOptions, ImportSource, LoginAction, LoginFlowResult, LoginStartOptions,
+    ProviderAccounts, StepInput, FLOW_DRIVER_TIMEOUT,
 };
 
 type Reply =
@@ -96,25 +97,9 @@ pub(crate) fn summary_view(
     })
 }
 
-/// Account fields the plugin runner cannot honour yet. Kept for documentation
-/// and `UNSUPPORTED_PATCH_FIELDS`-based client hints; the authoritative check
-/// is [`UpdateRequest::unsupported_field`].
+/// Account fields the plugin runner still cannot honour through `PATCH /:id`.
 #[cfg(feature = "sqlite-kv")]
-pub(crate) const UNSUPPORTED_PATCH_FIELDS: &[&str] = &[
-    "enabled",
-    "proxy",
-    "maxConcurrent",
-    "max_concurrent",
-    "maxRpm",
-    "max_rpm",
-    "rpmWaitSeconds",
-    "rpm_wait_seconds",
-    "userAgent",
-    "user_agent",
-    "usageQuery",
-    "usage_query",
-    "priority",
-];
+pub(crate) const UNSUPPORTED_PATCH_FIELDS: &[&str] = &["enabled"];
 
 #[cfg(feature = "sqlite-kv")]
 #[derive(Deserialize)]
@@ -133,60 +118,50 @@ struct UpdateRequest {
     label: Option<String>,
     #[serde(default, deserialize_with = "metadata_patch_field")]
     group: Option<String>,
-    /// Present-but-unsupported fields. Captured (not ignored) so the handler
-    /// can refuse with a precise reason instead of pretending to save.
+    /// Lifecycle transitions still go through the dedicated enable/disable endpoints.
     #[serde(default)]
     enabled: Option<Value>,
-    #[serde(default)]
-    proxy: Option<Value>,
-    #[serde(default, rename = "maxConcurrent")]
-    max_concurrent: Option<Value>,
-    #[serde(default, rename = "max_concurrent")]
-    max_concurrent_legacy: Option<Value>,
-    #[serde(default, rename = "maxRpm")]
-    max_rpm: Option<Value>,
-    #[serde(default, rename = "max_rpm")]
-    max_rpm_legacy: Option<Value>,
-    #[serde(default, rename = "rpmWaitSeconds")]
-    rpm_wait_seconds: Option<Value>,
-    #[serde(default, rename = "rpm_wait_seconds")]
-    rpm_wait_seconds_legacy: Option<Value>,
-    #[serde(default, rename = "userAgent")]
-    user_agent: Option<Value>,
-    #[serde(default, rename = "user_agent")]
-    user_agent_legacy: Option<Value>,
-    #[serde(default, rename = "usageQuery")]
-    usage_query: Option<Value>,
-    #[serde(default, rename = "usage_query")]
-    usage_query_legacy: Option<Value>,
-    #[serde(default)]
-    priority: Option<Value>,
-}
-
-#[cfg(feature = "sqlite-kv")]
-impl UpdateRequest {
-    /// First present unsupported field, using the wire name for the message.
-    fn unsupported_field(&self) -> Option<&'static str> {
-        let checks: [(&Option<Value>, &'static str); 13] = [
-            (&self.enabled, "enabled"),
-            (&self.proxy, "proxy"),
-            (&self.max_concurrent, "maxConcurrent"),
-            (&self.max_concurrent_legacy, "max_concurrent"),
-            (&self.max_rpm, "maxRpm"),
-            (&self.max_rpm_legacy, "max_rpm"),
-            (&self.rpm_wait_seconds, "rpmWaitSeconds"),
-            (&self.rpm_wait_seconds_legacy, "rpm_wait_seconds"),
-            (&self.user_agent, "userAgent"),
-            (&self.user_agent_legacy, "user_agent"),
-            (&self.usage_query, "usageQuery"),
-            (&self.usage_query_legacy, "usage_query"),
-            (&self.priority, "priority"),
-        ];
-        checks
-            .iter()
-            .find(|(value, _)| value.is_some())
-            .map(|(_, name)| *name)
-    }
+    #[serde(default, deserialize_with = "double_option_field")]
+    proxy: Option<Option<AccountProxyConfig>>,
+    #[serde(
+        default,
+        rename = "maxConcurrent",
+        alias = "max_concurrent",
+        deserialize_with = "double_option_field"
+    )]
+    max_concurrent: Option<Option<u64>>,
+    #[serde(
+        default,
+        rename = "maxRpm",
+        alias = "max_rpm",
+        deserialize_with = "double_option_field"
+    )]
+    max_rpm: Option<Option<u64>>,
+    #[serde(
+        default,
+        rename = "rpmWaitSeconds",
+        alias = "rpm_wait_seconds",
+        deserialize_with = "double_option_field"
+    )]
+    rpm_wait_seconds: Option<Option<u64>>,
+    #[serde(
+        default,
+        rename = "userAgent",
+        alias = "user_agent",
+        deserialize_with = "double_option_field"
+    )]
+    user_agent: Option<Option<String>>,
+    #[serde(
+        default,
+        rename = "usageQuery",
+        alias = "usage_query",
+        deserialize_with = "double_option_field"
+    )]
+    usage_query: Option<Option<AccountUsageQueryConfig>>,
+    #[serde(default, deserialize_with = "double_option_field")]
+    priority: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "double_option_field")]
+    limiters: Option<Option<Vec<AccountLimiterRule>>>,
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -195,6 +170,16 @@ fn metadata_patch_field<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<String>, D::Error> {
     // Only called for a present key; default (missing) stays None.
     Option::<String>::deserialize(deserializer).map(|value| Some(value.unwrap_or_default()))
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn double_option_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::de::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    // Missing key -> outer None via `#[serde(default)]`; present `null` -> `Some(None)`.
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -2401,33 +2386,40 @@ pub(crate) async fn update(
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        let input: UpdateRequest = read_json(request, 8 * 1024).await?;
-        // Routing-shaping fields (concurrency / proxy / user agent / per-account
-        // usage query) are accepted by A2A's PATCH but AIGX has no runtime
-        // executor for them; refuse explicitly instead of silently ignoring so
-        // the UI can show "unsupported" rather than a false "saved".
-        if let Some(reason) = input.unsupported_field() {
+        let input: UpdateRequest = read_json(request, 64 * 1024).await?;
+        if input.enabled.is_some() {
             return Err((
                 StatusCode::NOT_IMPLEMENTED,
                 Json(serde_json::json!({
                     "success": false,
-                    "error": format!("Field '{reason}' is not supported by the plugin account runner"),
-                    "unsupported": [reason],
+                    "error": "Field 'enabled' is not supported on PATCH; use the enable/disable endpoints",
+                    "unsupported": ["enabled"],
                     "unsupported_fields": UNSUPPORTED_PATCH_FIELDS,
-                    "supported": ["label", "group"],
+                    "supported": [
+                        "label", "group", "proxy", "maxConcurrent", "maxRpm",
+                        "rpmWaitSeconds", "userAgent", "usageQuery", "priority", "limiters"
+                    ],
                 })),
             ));
         }
         run(state, move |accounts| {
             let tenant = accounts.tenant_of(&id)?;
-            let account = accounts.set_label(
+            let account = accounts.set_config(
                 &tenant,
                 &id,
-                LabelInput {
+                ConfigInput {
                     expected_revision: input.expected_revision,
                     actor,
                     label: input.label,
                     group: input.group,
+                    proxy: input.proxy,
+                    max_concurrent: input.max_concurrent,
+                    max_rpm: input.max_rpm,
+                    rpm_wait_seconds: input.rpm_wait_seconds,
+                    user_agent: input.user_agent,
+                    usage_query: input.usage_query,
+                    priority: input.priority,
+                    limiters: input.limiters,
                 },
                 now_ms(),
             )?;
@@ -2880,12 +2872,17 @@ mod tests {
             serde_json::json!({"expected_revision":1,"group":42})
         )
         .is_err());
-        // Unsupported routing-shaping fields are captured so the handler can
-        // answer 501 instead of silently dropping them.
+        // Config fields distinguish omitted (None), null (Some(None)) and value.
         let concurrency = parse(serde_json::json!({"expected_revision":1,"maxConcurrent":4}));
-        assert_eq!(concurrency.unsupported_field(), Some("maxConcurrent"));
-        let plain = parse(serde_json::json!({"expected_revision":1,"label":"x"}));
-        assert!(plain.unsupported_field().is_none());
+        assert_eq!(concurrency.max_concurrent, Some(Some(4)));
+        let cleared = parse(serde_json::json!({"expected_revision":1,"max_concurrent":null}));
+        assert_eq!(cleared.max_concurrent, Some(None));
+        let omitted = parse(serde_json::json!({"expected_revision":1,"label":"x"}));
+        assert_eq!(omitted.max_concurrent, None);
+        assert!(parse(serde_json::json!({
+            "expected_revision":1,"proxy":{"mode":"invalid"}
+        }))
+        .is_err());
     }
 
     #[test]

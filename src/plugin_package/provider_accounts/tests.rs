@@ -4805,4 +4805,425 @@ fn initial_display_is_committed_with_pending_account_and_group() {
     assert_eq!(account.status, Status::PendingLogin);
     assert_eq!(book.groups.len(), 1);
     assert_eq!(book.groups[0].name, "测试");
+
+}
+
+#[test]
+fn set_config_persists_fields_and_redacts_usage_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(&registry, Some("tenant-a"), "channel-a", "provider-a", 1_000);
+    let secret_marker = "usage-credential-plaintext-marker-77";
+
+    let configured = registry
+        .set_config(
+            "tenant-a",
+            &a.id,
+            ConfigInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                proxy: Some(Some(AccountProxyConfig {
+                    mode: AccountProxyMode::RoundRobin,
+                    url: None,
+                    pool_id: Some("pool-1".into()),
+                    subscription_url: None,
+                    use_system: Some(false),
+                })),
+                max_concurrent: Some(Some(0)),
+                max_rpm: Some(Some(120)),
+                rpm_wait_seconds: Some(Some(5)),
+                user_agent: Some(Some("CustomAgent/1.0".into())),
+                usage_query: Some(Some(AccountUsageQueryConfig {
+                    interval_seconds: Some(60),
+                    timeout_seconds: Some(15),
+                    retry_count: Some(2),
+                    credential_mode: Some("custom".into()),
+                    credential_value: Some(secret_marker.into()),
+                    low_balance_threshold: Some(3.5),
+                })),
+                priority: Some(Some(-3)),
+                limiters: Some(Some(vec![AccountLimiterRule {
+                    id: "rl-token".into(),
+                    enabled: true,
+                    kind: AccountLimiterKind::Token,
+                    threshold: 1000.0,
+                    window_seconds: 60,
+                    condition: None,
+                }])),
+                ..ConfigInput::default()
+            },
+            1_500,
+        )
+        .unwrap();
+    assert_eq!(configured.revision, 2);
+    assert_eq!(configured.updated_at_ms, 1_500);
+    assert_eq!(configured.max_concurrent, Some(0));
+    assert_eq!(configured.max_rpm, Some(120));
+
+    // Reload from disk and verify camelCase wire names + credential redaction.
+    let reloaded = registry.get(&a.id, 1_600).unwrap();
+    assert_eq!(reloaded.proxy, configured.proxy);
+    assert_eq!(reloaded.limiters, configured.limiters);
+    let view_json = serde_json::to_value(&reloaded).unwrap();
+    assert_eq!(view_json["maxConcurrent"], json!(0));
+    assert_eq!(view_json["maxRpm"], json!(120));
+    assert_eq!(view_json["rpmWaitSeconds"], json!(5));
+    assert_eq!(view_json["userAgent"], json!("CustomAgent/1.0"));
+    assert_eq!(view_json["proxy"]["mode"], json!("round-robin"));
+    assert_eq!(view_json["usageQuery"]["credential_configured"], json!(true));
+    assert!(view_json["usageQuery"].get("credential_value").is_none());
+    assert_eq!(view_json["priority"], json!(-3));
+    assert_eq!(view_json["limiters"][0]["kind"], json!("token"));
+
+    // Stored book keeps the credential server-side and uses camelCase keys.
+    let stored_value = store.get::<Value>(KEY).unwrap().unwrap();
+    let stored_row = &stored_value["accounts"][0];
+    assert!(stored_row.get("maxConcurrent").is_some());
+    assert!(stored_row.get("max_concurrent").is_none());
+    assert!(stored_row.get("usageQuery").is_some());
+    let stored_book: Book = serde_json::from_value(stored_value).unwrap();
+    assert_eq!(
+        stored_book.accounts[0]
+            .usage_query
+            .as_ref()
+            .and_then(|q| q.credential_value.as_deref()),
+        Some(secret_marker)
+    );
+
+    // Updating only interval_seconds (credential_value omitted) keeps the secret.
+    let merged = registry
+        .set_config(
+            "tenant-a",
+            &a.id,
+            ConfigInput {
+                expected_revision: 2,
+                actor: ACTOR.into(),
+                usage_query: Some(Some(AccountUsageQueryConfig {
+                    interval_seconds: Some(120),
+                    timeout_seconds: None,
+                    retry_count: None,
+                    credential_mode: None,
+                    credential_value: None,
+                    low_balance_threshold: None,
+                })),
+                ..ConfigInput::default()
+            },
+            1_650,
+        )
+        .unwrap();
+    assert_eq!(merged.revision, 3);
+    let merged_json = serde_json::to_value(&merged).unwrap();
+    assert_eq!(merged_json["usageQuery"]["interval_seconds"], json!(120));
+    assert_eq!(merged_json["usageQuery"]["credential_configured"], json!(true));
+    assert!(merged_json["usageQuery"].get("credential_value").is_none());
+    let stored_book: Book = serde_json::from_value(store.get::<Value>(KEY).unwrap().unwrap()).unwrap();
+    assert_eq!(
+        stored_book.accounts[0]
+            .usage_query
+            .as_ref()
+            .and_then(|q| q.credential_value.as_deref()),
+        Some(secret_marker)
+    );
+
+    // Explicit empty string clears the stored credential.
+    let cleared_credential = registry
+        .set_config(
+            "tenant-a",
+            &a.id,
+            ConfigInput {
+                expected_revision: 3,
+                actor: ACTOR.into(),
+                usage_query: Some(Some(AccountUsageQueryConfig {
+                    interval_seconds: Some(120),
+                    timeout_seconds: None,
+                    retry_count: None,
+                    credential_mode: None,
+                    credential_value: Some(String::new()),
+                    low_balance_threshold: None,
+                })),
+                ..ConfigInput::default()
+            },
+            1_660,
+        )
+        .unwrap();
+    assert_eq!(cleared_credential.revision, 4);
+    let cleared_uq = serde_json::to_value(&cleared_credential).unwrap();
+    assert_eq!(
+        cleared_uq["usageQuery"]["credential_configured"],
+        json!(false)
+    );
+    assert!(cleared_uq["usageQuery"].get("credential_value").is_none());
+    let stored_book: Book = serde_json::from_value(store.get::<Value>(KEY).unwrap().unwrap()).unwrap();
+    assert_eq!(
+        stored_book.accounts[0]
+            .usage_query
+            .as_ref()
+            .and_then(|q| q.credential_value.as_deref()),
+        None
+    );
+
+    // Audit records field names only, never userAgent or credential values.
+    let audit_keys = store.list(AUDIT).unwrap();
+    let mut found_configured = false;
+    for key in audit_keys {
+        let event = store.get::<Value>(&key).unwrap().unwrap();
+        let text = event.to_string();
+        assert!(!text.contains(secret_marker), "audit leaked credential: {text}");
+        if event["action"] == json!("configured") {
+            found_configured = true;
+            assert!(!text.contains("CustomAgent/1.0"), "audit leaked UA: {text}");
+            assert!(event["fields"]
+                .as_array()
+                .is_some_and(|fields| fields.iter().any(|name| name == "usageQuery")));
+        }
+    }
+    assert!(found_configured);
+
+    // CAS fence and cross-tenant isolation still hold.
+    refusal(
+        registry.set_config(
+            "tenant-a",
+            &a.id,
+            ConfigInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                priority: Some(Some(1)),
+                ..ConfigInput::default()
+            },
+            1_700,
+        ),
+        is_conflict,
+    );
+    refusal(
+        registry.set_config(
+            "tenant-b",
+            &a.id,
+            ConfigInput {
+                expected_revision: 4,
+                actor: ACTOR.into(),
+                priority: Some(Some(1)),
+                ..ConfigInput::default()
+            },
+            1_700,
+        ),
+        is_not_found,
+    );
+    assert_eq!(registry.get(&a.id, 1_700).unwrap().revision, 4);
+}
+
+#[test]
+fn set_config_null_clears_fields_and_label_shares_one_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(&registry, Some("tenant-a"), "channel-a", "provider-a", 1_000);
+
+    let initial = registry
+        .set_config(
+            "tenant-a",
+            &a.id,
+            ConfigInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                label: Some("  主力  ".into()),
+                group: Some("  分组A  ".into()),
+                max_rpm: Some(Some(50)),
+                user_agent: Some(Some("UA".into())),
+                proxy: Some(Some(AccountProxyConfig {
+                    mode: AccountProxyMode::Direct,
+                    url: None,
+                    pool_id: None,
+                    subscription_url: None,
+                    use_system: None,
+                })),
+                ..ConfigInput::default()
+            },
+            1_100,
+        )
+        .unwrap();
+    assert_eq!(initial.revision, 2);
+    assert_eq!(initial.label.as_deref(), Some("主力"));
+    assert_eq!(initial.group.as_deref(), Some("分组A"));
+    assert!(registry
+        .list_groups()
+        .unwrap()
+        .iter()
+        .any(|group| group.name == "分组A" && group.account_count == 1));
+
+    // Legacy records without the new keys still deserialize and validate.
+    let mut legacy_value = store.get::<Value>(KEY).unwrap().unwrap();
+    for key in [
+        "proxy",
+        "maxConcurrent",
+        "maxRpm",
+        "rpmWaitSeconds",
+        "userAgent",
+        "usageQuery",
+        "priority",
+        "limiters",
+    ] {
+        legacy_value["accounts"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+    }
+    let legacy_book: Book = serde_json::from_value(legacy_value).unwrap();
+    assert!(legacy_book.validate().is_ok());
+
+    // Label + clear-all config in a single set_config bumps revision exactly once.
+    let cleared = registry
+        .set_config(
+            "tenant-a",
+            &a.id,
+            ConfigInput {
+                expected_revision: initial.revision,
+                actor: ACTOR.into(),
+                label: Some("  新备注  ".into()),
+                proxy: Some(None),
+                max_concurrent: Some(None),
+                max_rpm: Some(None),
+                rpm_wait_seconds: Some(None),
+                user_agent: Some(None),
+                usage_query: Some(None),
+                priority: Some(None),
+                limiters: Some(None),
+                ..ConfigInput::default()
+            },
+            1_200,
+        )
+        .unwrap();
+    assert_eq!(cleared.revision, 3);
+    assert_eq!(cleared.label.as_deref(), Some("新备注"));
+    assert_eq!(cleared.group.as_deref(), Some("分组A"));
+    assert!(cleared.proxy.is_none());
+    assert!(cleared.max_rpm.is_none());
+    assert!(cleared.user_agent.is_none());
+    let cleared_json = serde_json::to_value(&cleared).unwrap();
+    assert!(cleared_json.get("proxy").is_none());
+    assert!(cleared_json.get("maxRpm").is_none());
+    assert!(cleared_json.get("userAgent").is_none());
+    assert!(cleared_json.get("usageQuery").is_none());
+
+    // Existing set_label shares the same path and preserves config semantics.
+    let relabeled = registry
+        .set_label(
+            "tenant-a",
+            &a.id,
+            LabelInput {
+                expected_revision: 3,
+                actor: ACTOR.into(),
+                label: None,
+                group: Some(String::new()),
+            },
+            1_300,
+        )
+        .unwrap();
+    assert_eq!(relabeled.revision, 4);
+    assert_eq!(relabeled.label.as_deref(), Some("新备注"));
+    assert_eq!(relabeled.group, None);
+}
+
+#[test]
+fn set_config_rejects_invalid_proxy_limiter_and_ranges() {
+    // Enum + unknown-field validation happens at deserialization too.
+    assert!(serde_json::from_value::<AccountProxyConfig>(json!({"mode": "bogus"})).is_err());
+    assert!(serde_json::from_value::<AccountProxyConfig>(json!({"mode": "round_robin"})).is_err());
+    assert!(serde_json::from_value::<AccountProxyConfig>(json!({})).is_err());
+    assert!(
+        serde_json::from_value::<AccountProxyConfig>(json!({"mode": "direct", "extra": 1})).is_err()
+    );
+    assert!(serde_json::from_value::<AccountLimiterRule>(json!({
+        "id": "r1", "enabled": true, "kind": "bogus", "threshold": 1, "window_seconds": 60
+    }))
+    .is_err());
+    assert!(serde_json::from_value::<AccountLimiterRule>(json!({
+        "id": "r1", "enabled": true, "kind": "request", "threshold": 1, "window_seconds": 60, "extra": 1
+    }))
+    .is_err());
+    assert!(serde_json::from_value::<AccountUsageQueryConfig>(json!({"extra": 1})).is_err());
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(&registry, Some("tenant-a"), "channel-a", "provider-a", 1_000);
+
+    refusal(
+        registry.set_config(
+            "tenant-a",
+            &a.id,
+            ConfigInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                max_concurrent: Some(Some(1000)),
+                ..ConfigInput::default()
+            },
+            1_100,
+        ),
+        is_input,
+    );
+    refusal(
+        registry.set_config(
+            "tenant-a",
+            &a.id,
+            ConfigInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                usage_query: Some(Some(AccountUsageQueryConfig {
+                    interval_seconds: Some(15),
+                    timeout_seconds: None,
+                    retry_count: None,
+                    credential_mode: None,
+                    credential_value: None,
+                    low_balance_threshold: None,
+                })),
+                ..ConfigInput::default()
+            },
+            1_100,
+        ),
+        is_input,
+    );
+    refusal(
+        registry.set_config(
+            "tenant-a",
+            &a.id,
+            ConfigInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                user_agent: Some(Some("x".repeat(513))),
+                ..ConfigInput::default()
+            },
+            1_100,
+        ),
+        is_input,
+    );
+    refusal(
+        registry.set_config(
+            "tenant-a",
+            &a.id,
+            ConfigInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                limiters: Some(Some(
+                    (0..65)
+                        .map(|index| AccountLimiterRule {
+                            id: format!("r{index}"),
+                            enabled: true,
+                            kind: AccountLimiterKind::LowBalance,
+                            threshold: -1.0,
+                            window_seconds: 0,
+                            condition: None,
+                        })
+                        .collect(),
+                )),
+                ..ConfigInput::default()
+            },
+            1_100,
+        ),
+        is_input,
+    );
+    let unchanged = registry.get(&a.id, 1_200).unwrap();
+    assert_eq!(unchanged.revision, 1);
+    assert!(unchanged.max_concurrent.is_none());
+    assert!(unchanged.usage_query.is_none());
 }
