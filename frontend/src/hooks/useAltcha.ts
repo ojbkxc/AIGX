@@ -39,16 +39,20 @@ export function useAltcha(): {
   // 求解代次：reset / 重新领题 +1，旧的一轮跑完直接丢弃结果
   const generation = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const controllerRef = useRef<AbortController | null>(null);
   // 指向最新一轮的 start：定时器到点自动重领时用它，避免闭包引用过期函数
   const startRef = useRef<() => void>(() => {});
 
   const start = useCallback(async (): Promise<void> => {
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
     const gen = ++generation.current;
     setPayload(null);
     setState('verifying');
     let raw: (AltchaChallenge & { provider?: string; siteKey?: string }) | null = null;
     try {
-      const res = await fetch(CHALLENGE_URL);
+      const res = await fetch(CHALLENGE_URL, { signal: controller.signal });
       if (res.status === 400) {
         // 开关关闭：接口明确回 400，页面隐藏校验块
         if (gen === generation.current) setState('disabled');
@@ -57,10 +61,13 @@ export function useAltcha(): {
       if (!res.ok) throw new Error(`领题失败（HTTP ${res.status}）`);
       raw = (await res.json()) as AltchaChallenge & { provider?: string; siteKey?: string };
     } catch {
-      if (gen === generation.current) setState('error');
+      if (controller.signal.aborted || gen !== generation.current) return;
+      setState('error');
       return;
+    } finally {
+      if (controllerRef.current === controller) controllerRef.current = null;
     }
-    if (gen !== generation.current) return;
+    if (controller.signal.aborted || gen !== generation.current) return;
     const next: CaptchaProvider = raw.provider === 'turnstile' ? 'turnstile' : 'altcha';
     setProvider(next);
     if (next === 'turnstile') {
@@ -108,6 +115,7 @@ export function useAltcha(): {
     void start();
     return () => {
       generation.current += 1;
+      controllerRef.current?.abort();
       if (timer.current) clearTimeout(timer.current);
     };
   }, [start]);

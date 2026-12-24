@@ -14,6 +14,7 @@
  * 不套 `{ success, data }` 外壳（与后端 Json(...) 一致）。
  */
 
+import { handleUnauthorized } from '../auth-session';
 import { API_BASE, authHeaders, request } from '../client';
 import type {
   ImageConfigView,
@@ -25,6 +26,9 @@ import type {
 /** 带管理员 Bearer 拉取二进制图片（<img> 无法自带 Authorization 头）。 */
 async function fetchImageBlob(url: string): Promise<Blob> {
   const res = await fetch(url, { headers: authHeaders() });
+  if (res.status === 401) {
+    handleUnauthorized();
+  }
   if (!res.ok) {
     throw new Error(`图片下载失败（HTTP ${res.status}）`);
   }

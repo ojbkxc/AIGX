@@ -9,7 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 import { Trash2, Eraser, EyeOff, Eye, Search, RefreshCw, KeyRound, MoreHorizontal } from 'lucide-react';
 import { api } from '../api';
-import { getToken } from '../api/auth-session';
+import { authHeaders, getToken, handleUnauthorized } from '../api/auth-session';
 import { asArray, isAdmin } from '../lib/utils';
 import { fmtTokens, fmtCost, formatDateTime } from '../lib/format';
 import { getFilter, setFilter } from '../lib/filterMemory';
@@ -1046,10 +1046,12 @@ export default function Logs(): JSX.Element {
       const query = requestLogFiltersQuery(appliedFilters, admin);
       const qs = new URLSearchParams({ format });
       for (const [field, value] of Object.entries(query)) qs.set(field, String(value));
-      const token = getToken();
       const res = await fetch(`/api/logs/requests/export?${qs.toString()}`, {
-        headers: { 'Authorization': `Bearer ${token}` },
+        headers: authHeaders(),
       });
+      if (res.status === 401) {
+        handleUnauthorized();
+      }
       if (!res.ok) {
         const errData = await res.json().catch(() => null);
         throw new Error(errData?.error || errData?.message || `${t('导出失败')} (${res.status})`);

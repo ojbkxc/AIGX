@@ -14,7 +14,14 @@ import { STORAGE_KEYS } from '../lib/storage-keys';
 const { AUTH } = STORAGE_KEYS;
 
 /** 登录态键清单（与 clearSession / handleUnauthorized 的清除范围一致） */
-const SESSION_KEYS = [AUTH.TOKEN, AUTH.EMAIL, AUTH.USERNAME, AUTH.ROLE, AUTH.EXPIRES_AT] as const;
+const SESSION_KEYS = [
+  AUTH.TOKEN,
+  AUTH.EMAIL,
+  AUTH.USERNAME,
+  AUTH.ROLE,
+  AUTH.EXPIRES_AT,
+  AUTH.MUST_CHANGE_PASSWORD,
+] as const;
 
 /** 写入一套完整登录态 */
 function seedSession(): void {
@@ -24,6 +31,7 @@ function seedSession(): void {
     [AUTH.USERNAME]: 'admin',
     [AUTH.ROLE]: 'admin',
     [AUTH.EXPIRES_AT]: '9999999999999',
+    [AUTH.MUST_CHANGE_PASSWORD]: '1',
   };
   SESSION_KEYS.forEach((key) => localStorage.setItem(key, values[key]));
 }

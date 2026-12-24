@@ -37,9 +37,10 @@ export function restoreHiddenQueueSlots(all: readonly { id: string }[], moved: r
 }
 
 export function useAccountPluginAvailability(accounts: readonly Account[]) {
-  const [snapshot, setSnapshot] = useState<{ accounts: readonly Account[]; installs: ReadonlyMap<string, PluginInstall> } | null>(null);
+  const hasAccounts = accounts.length > 0;
+  const [snapshot, setSnapshot] = useState<ReadonlyMap<string, PluginInstall> | null>(null);
   useEffect(() => {
-    if (!accounts.length) return;
+    if (!hasAccounts) return;
     let active: AbortController | undefined;
     const refresh = () => {
       if (active || document.hidden) return;
@@ -48,7 +49,7 @@ export function useAccountPluginAvailability(accounts: readonly Account[]) {
       void listPluginInstalls(request.signal).then(installs => {
         if (request.signal.aborted) return;
         const byId = new Map(installs.map(row => [row.plugin_id, row]));
-        setSnapshot(byId.size === installs.length ? { accounts, installs: byId } : null);
+        setSnapshot(byId.size === installs.length ? byId : null);
       }).catch(() => {
         // Unknown status must never hide an account.
         if (!request.signal.aborted) setSnapshot(null);
@@ -65,11 +66,11 @@ export function useAccountPluginAvailability(accounts: readonly Account[]) {
       document.removeEventListener('visibilitychange', refresh);
       window.removeEventListener('focus', refresh);
     };
-  }, [accounts]);
+  }, [hasAccounts]);
   return useMemo(() => {
     const shown: Account[] = [], hidden: Hidden[] = [];
     for (const account of accounts) {
-      const reason = snapshot ? hiddenReason(account, snapshot.installs) : null;
+      const reason = snapshot ? hiddenReason(account, snapshot) : null;
       if (reason) hidden.push({ account, reason });
       else shown.push(account);
     }

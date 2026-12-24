@@ -321,6 +321,9 @@ export const endpoints = {
       `${API_BASE}/backup/download?file=${encodeURIComponent(file)}`,
       { headers: authHeaders() },
     );
+    if (res.status === 401) {
+      handleUnauthorized();
+    }
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       let msg = text;
@@ -347,6 +350,9 @@ export const endpoints = {
       headers: authHeaders(),
       body: form,
     });
+    if (res.status === 401) {
+      handleUnauthorized();
+    }
     const j = (await res.json().catch(() => null)) as
       | {
           success?: boolean;

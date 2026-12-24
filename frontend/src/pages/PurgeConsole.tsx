@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import type { TFunction } from 'i18next';
 import { api } from '../api';
+import { handleUnauthorized } from '../api/auth-session';
 import { API_BASE, authHeaders } from '../api/client';
 import type {
   PurgeAppliedDetail,
@@ -2533,6 +2534,9 @@ export default function PurgeConsole(): JSX.Element {
   const exportStatsCsv = useCallback(async (): Promise<void> => {
     try {
       const res = await fetch(`${API_BASE}/purge/stats.csv`, { headers: authHeaders() });
+      if (res.status === 401) {
+        handleUnauthorized();
+      }
       if (!res.ok) throw new Error(`status ${res.status}`);
       const text = await res.text();
       downloadText(

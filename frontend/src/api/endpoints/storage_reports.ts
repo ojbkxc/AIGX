@@ -24,6 +24,7 @@ import type {
   TrendItem,
   DashboardItem,
 } from '@/types';
+import { handleUnauthorized } from '../auth-session';
 import { API_BASE, authHeaders, buildQuery, reportWindowQs, request, ReportWindow } from '../client';
 
 /** 注册选项（GET /api/auth/register/options 公共端点返回） */
@@ -153,8 +154,6 @@ export const endpoints = {
   /** 管理端归档充值订单（DELETE /api/orders/:trade_no，verify_admin；不存在时 404） */
   archiveOrder: (tradeNo: string): Promise<ApiResponse<null>> =>
     request<ApiResponse<null>>('DELETE', `${API_BASE}/orders/${encodeURIComponent(tradeNo)}`),
-  chatCompletions: (payload: Record<string, unknown>): Promise<ApiResponse<DashboardItem>> =>
-    request<ApiResponse<DashboardItem>>('POST', '/v1/chat/completions', payload),
   listPrices: (): Promise<ApiList<PriceEntry>> =>
     request<ApiList<PriceEntry>>('GET', `${API_BASE}/prices`),
   listRedemptions: (params: Record<string, string | number> = {}): Promise<ApiList<RedemptionItem> & { counts?: Record<string, number>; retention_days?: number }> =>
@@ -163,8 +162,13 @@ export const endpoints = {
     request<ApiResponse<{ archived: number; failed: number }>>('POST', `${API_BASE}/redemptions/archive-used?scope=${scope}`, {}),
   setRedemptionRetention: (days: number): Promise<ApiResponse<{ retention_days: number }>> =>
     request('POST', `${API_BASE}/redemptions/archive-used?retention_days=${days}`, {}),
-  exportRedemptions: (archived: boolean, filters: Record<string, string> = {}): Promise<Response> =>
-    fetch(`${API_BASE}/redemptions/export?${buildQuery({ archived: String(archived), ...filters })}`, { headers: authHeaders() }),
+  exportRedemptions: async (archived: boolean, filters: Record<string, string> = {}): Promise<Response> => {
+    const res = await fetch(`${API_BASE}/redemptions/export?${buildQuery({ archived: String(archived), ...filters })}`, { headers: authHeaders() });
+    if (res.status === 401) {
+      handleUnauthorized();
+    }
+    return res;
+  },
   // 套餐管理（按量套餐：模板 CRUD + 按套餐发放 API Key）
   listPlans: (): Promise<ApiList<PlanItem>> =>
     request<ApiList<PlanItem>>('GET', `${API_BASE}/plans`),

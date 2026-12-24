@@ -69,10 +69,20 @@ export function nextPollDelayMs(job: ImageJob | undefined, attempt: number): num
   return Math.min(10_000, 1_000 * 2 ** Math.min(4, safeAttempt));
 }
 
-const sleepDefault = (ms: number): Promise<void> =>
-  new Promise((resolve) => {
-    window.setTimeout(resolve, ms);
+const sleepDefault = (ms: number, signal?: AbortSignal): Promise<void> => {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
+};
 
 export interface PollImageJobOptions {
   /** 取任务列表（生产传 `imageToolApi.listJobs`） */
@@ -88,7 +98,7 @@ export interface PollImageJobOptions {
   maxMisses?: number;
   /** 时钟注入（单测用） */
   now?: () => number;
-  sleep?: (ms: number) => Promise<void>;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
 export interface PollImageJobResult {
@@ -169,7 +179,7 @@ export async function pollImageJob(options: PollImageJobOptions): Promise<PollIm
       onUpdate?.(job, phase);
     }
     if (signal?.aborted) return { job, phase, attempts, aborted: true };
-    await sleep(nextPollDelayMs(job, attempts));
+    await sleep(nextPollDelayMs(job, attempts), signal);
   }
 }
 
