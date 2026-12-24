@@ -8,6 +8,7 @@ import { credentialView, displayName, formatDateTime, sourceLabel } from './mapp
 import type { Account } from './types';
 import AccountRpmPolicy from './AccountRpmPolicy';
 import AccountUsageDetail from './AccountUsageDetail';
+import BuiltinAccountModelsPane from './BuiltinAccountModelsPane';
 import AccountLimiterPane, { AccountExportPane, AccountProxyPane, AccountUsageWindowPane } from './AccountSettingsPanes';
 import { getAccountDetailReadings } from './api';
 import Switch from '../../components/ui/Switch';
@@ -43,6 +44,7 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
   const [enabled, setEnabled] = useState(false);
   const labels = ['概览','凭据','查询','提供商','代理','限流','用量窗口','导出'] as const;
   const [pane, setPane] = useState(0);
+  const [modelsOpenedFor, setModelsOpenedFor] = useState<string | null>(null);
   const [rpmSaving, setRpmSaving] = useState(false);
   const tabRefs = useRef<Array<HTMLButtonElement|null>>([]);
   const id = useId();
@@ -50,7 +52,7 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
   const [discard, setDiscard] = useState(false);
   const [usageFields, setUsageFields] = useState<{ key: string; status: 'ready' | 'error'; reason?: string; fields: Record<string, unknown> | null } | null>(null);
   const [readAttempt, setReadAttempt] = useState(0);
-  useEffect(() => { setPane(0); setDiscard(false); }, [account?.id]);
+  useEffect(() => { setPane(0); setDiscard(false); setModelsOpenedFor(null); }, [account?.id]);
   useEffect(() => {
     setLabel(account?.label ?? '');
     setGroup(account?.group ?? '');
@@ -72,6 +74,11 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
     // pane 切换时才重读；账号标识变化由 usageScope 带入
   }, [pane, usageScope]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!account) return null;
+  const changePane = (index: number) => {
+    if (rpmSaving) return;
+    if (index === 3) setModelsOpenedFor(account.id);
+    setPane(index);
+  };
   const view = credentialView(account.credential, Date.now());
   const locale = i18n.language || 'zh';
   const dirty = label.trim() !== (account.label ?? '') || group.trim() !== (account.group ?? '')
@@ -106,12 +113,12 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
           {labels.map((item,index) => <button type="button" role="tab" key={item} disabled={rpmSaving}
             id={id+'-tab-'+index} aria-controls={id+'-panel-'+index} aria-selected={pane===index}
             ref={element=>{tabRefs.current[index]=element;}} tabIndex={pane===index?0:-1}
-            className={'btn btn-sm '+(pane===index?'btn-primary':'btn-ghost')} onClick={()=>setPane(index)}
+            className={'btn btn-sm '+(pane===index?'btn-primary':'btn-ghost')} onClick={()=>changePane(index)}
             onKeyDown={e=>{
               const last=labels.length-1;
               const next=e.key==='ArrowRight'?(index+1)%labels.length:e.key==='ArrowLeft'?(index+last)%labels.length:
                 e.key==='Home'?0:e.key==='End'?last:null;
-              if(next===null)return; e.preventDefault(); setPane(next); tabRefs.current[next]?.focus();
+              if(next===null)return; e.preventDefault(); changePane(next); tabRefs.current[next]?.focus();
             }}>{t(item)}</button>)}
         </div>
         <section role="tabpanel" id={id+'-panel-0'} aria-labelledby={id+'-tab-0'} hidden={pane!==0}>
@@ -200,9 +207,7 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
           <div><dt>{t('修订号与代次')}</dt><dd>{account.revision} / {account.generation}</dd></div>
           <div><dt>{t('原包摘要 SHA-256')}</dt><dd><code>{account.source_lock.archive_sha256}</code></dd></div>
           <div><dt>{t('账号 ID')}</dt><dd><code>{account.id}</code></dd></div>
-          <div><dt>{t('模型目录')}</dt><dd>{account.pre_enroll_account_id
-            ? <Link className="pa-link" to={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</Link>
-            : t('未关联')}</dd></div>
+          <div><dt>{t('模型目录')}</dt><dd>{account.pre_enroll_account_id ? t('已关联') : t('未关联')}</dd></div>
         </dl>
 
         <p><Link className="pa-link" to="/routing?tab=proxy">{t('管理网络代理池')}</Link> · {t('当前插件运行时无法验证此账号是否经过指定代理。此处不绑定账号。')}</p>
@@ -210,6 +215,8 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
           ? <Link className="pa-link" to={`/routing?${new URLSearchParams({tab:'plugins',account:account.pre_enroll_account_id})}`}>{t('前往插件路由配置本渠道的账号顺序')}</Link>
           : t('此账号未关联模型目录，不能用于渠道派发顺序。')}</p>
         {dirtyHint}
+        {modelsOpenedFor === account.id && account.pre_enroll_account_id && <BuiltinAccountModelsPane
+          account={account} disabled={pending || dirty || rpmSaving} onSaving={setRpmSaving} />}
 
         <div className="pa-login-actions">
           {!account.pre_enroll_account_id && account.status !== 'revoked' && account.login_session?.phase !== 'pending' && (

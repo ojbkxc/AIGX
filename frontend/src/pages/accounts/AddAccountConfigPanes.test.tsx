@@ -51,3 +51,17 @@ it('reopening the created account limiter reads a fresh local receipt for that e
   expect(send).toHaveBeenNthCalledWith(1,url,expect.objectContaining({method:'GET'}));
   expect(send).toHaveBeenNthCalledWith(2,url,expect.objectContaining({method:'GET'}));
 });
+
+it('mounts the model pane only after opening it and preserves its draft when changing tabs',()=>{
+  render(<AddAccountConfigPanes account={null} onSaving={()=>{}} disabled={false}
+    models={<input aria-label="model-draft" defaultValue=""/>}>
+    <p>basic</p>
+  </AddAccountConfigPanes>);
+  expect(document.querySelector('[aria-label="model-draft"]')).toBeNull();
+  fireEvent.click(screen.getByRole('tab',{name:'模型目录'}));
+  fireEvent.change(screen.getByRole('textbox',{name:'model-draft'}),{target:{value:'fixture-model'}});
+  fireEvent.click(screen.getByRole('tab',{name:'基本设置'}));
+  expect(screen.queryByRole('textbox',{name:'model-draft'})).toBeNull();
+  fireEvent.click(screen.getByRole('tab',{name:'模型目录'}));
+  expect((screen.getByRole('textbox',{name:'model-draft'}) as HTMLInputElement).value).toBe('fixture-model');
+});

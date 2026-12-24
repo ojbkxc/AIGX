@@ -30,3 +30,14 @@ Run the focused mobileAccountFacets and PluginAccountsPage unit suites, then plu
 - Usage windows and local native-attempt observations show scoped recorded readings, units and timestamps. Unknown never means zero; overlapping windows are not summed. Historical daily consumption still requires longitudinal evidence.
 - Account-name masking in the list, keyboard row actions and private catalog linkage are usable entry points. Masking is a presentation setting, not a credential-security boundary. Private catalog creation does not publish models or activate an executor.
 - Outstanding: system-wide provider grouping and persisted sorting controls, provider-specific live login/desktop capabilities, complete usage history, cross-instance logical concurrency and verified network transport. Do not claim complete A2A parity on the strength of this checklist or a mock browser test alone.
+
+### Model pane acceptance split (A2A 50281f8)
+
+The upstream Add Account model pane has two separate workflows; a review link or catalog association alone is not parity.
+
+| Workflow | Required acceptance |
+| --- | --- |
+| Custom API supplier model selection | Open the supplier draft from the plugin account picker. Add model IDs manually or explicitly fetch via the supported connection contract; search, select and remove IDs; save the draft through the ordinary supplier creation form and reopen to verify the same selection. Cancel must not create a supplier. Do not silently change publication or prices. |
+| Built-in provider model management | Inspect the exact selected installation/account scope; read the saved model list, stage individual or filtered-batch actions, preview/apply an explicit write, and reload. AIGX private draft staging is not A2A provider-wide enable/disable. Keep the private catalog, provider/channel model state, customer publication, and automatic-enable policy separate. If no exact provider-wide contract is available, preserve that as a distinct gap. |
+
+The desktop/mobile account-menu smoke is an entry and cancellation check, not a model-save or live-provider login certification. Exercise a selectable provider and persisted draft independently.

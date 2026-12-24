@@ -12,6 +12,7 @@ import { sameEvidence } from '../../api/pluginPreview';
 import { createProviderAccount, listCreateProviders } from './api';
 import type { DeclaredMethod } from './addAccountDeclaredFields';
 import AddAccountConfigPanes from './AddAccountConfigPanes';
+import BuiltinAccountModelsPane from './BuiltinAccountModelsPane';
 import DeclaredLoginFields from './AddAccountDeclaredFieldsPane';
 import { sourceLabel } from './mappers';
 import ProviderIcon from './ProviderIcon';
@@ -229,8 +230,8 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
     >
       {authorization && (
         <div className="pa-add-form" key={authorization.accountId}>
-          <AddAccountConfigPanes account={configAccount} disabled={authorization.busy} onSaving={setConfigSaving}
-            models={configAccount?.pre_enroll_account_id ? <Link to={'/model-manage?tab=review&'+new URLSearchParams({
+          <AddAccountConfigPanes account={configAccount} disabled={authorization.busy || configSaving} onSaving={setConfigSaving}
+            models={currentAccount?.pre_enroll_account_id ? <BuiltinAccountModelsPane account={currentAccount} disabled={authorization.busy || configSaving} onSaving={setConfigSaving}/> : configAccount?.pre_enroll_account_id ? <Link to={'/model-manage?tab=review&'+new URLSearchParams({
               account: configAccount.pre_enroll_account_id, fromProvider: configAccount.id,
             })}>{t('查看审核模型')}</Link> : currentAccount && onLinkCatalog ? <>
               <p>{t('为此账号创建新的私有模型目录。保留现有凭据，不会启用插件或发布模型。')}</p>
