@@ -145,8 +145,10 @@ fn build_client(
         .pool_idle_timeout(Duration::from_secs(30))
         .tcp_nodelay(true);
     if !proxy.is_empty() {
-        let parsed =
-            reqwest::Proxy::all(proxy).map_err(|e| format!("invalid proxy '{proxy}': {e}"))?;
+        let parsed = reqwest::Proxy::all(proxy).map_err(|e| {
+            let safe = crate::config::redact_url_credentials(proxy);
+            format!("invalid proxy '{safe}': {e}")
+        })?;
         builder = builder.proxy(parsed);
     }
     builder

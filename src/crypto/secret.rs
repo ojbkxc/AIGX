@@ -121,20 +121,45 @@ fn secret_key_readonly(data_dir: &Path) -> Result<[u8; KEY_LEN], String> {
     Ok(key)
 }
 
-/// 生成并写入密钥文件（0600）。
+/// 生成并写入密钥文件（原子 create_new + Unix 0600）。
 fn create_key_file(path: &Path) -> Result<[u8; KEY_LEN], String> {
+    use std::io::Write as _;
     let mut key = [0u8; KEY_LEN];
     getrandom::getrandom(&mut key).map_err(|e| format!("系统随机源不可用：{e}"))?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("创建数据目录失败：{e}"))?;
     }
-    std::fs::write(path, key).map_err(|e| format!("写入密钥文件 {} 失败：{e}", path.display()))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
     }
-    Ok(key)
+    match opts.open(path) {
+        Ok(mut file) => {
+            file.write_all(&key)
+                .map_err(|e| format!("写入密钥文件 {} 失败：{e}", path.display()))?;
+            file.sync_all()
+                .map_err(|e| format!("刷盘密钥文件 {} 失败：{e}", path.display()))?;
+            Ok(key)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            // 并发首次创建：另一线程已原子写入，回读现有密钥确保全局一致。
+            let bytes = std::fs::read(path)
+                .map_err(|re| format!("读取密钥文件 {} 失败：{re}", path.display()))?;
+            if bytes.len() != KEY_LEN {
+                return Err(format!(
+                    "密钥文件 {} 长度异常（应为 {KEY_LEN} 字节）",
+                    path.display()
+                ));
+            }
+            let mut existing = [0u8; KEY_LEN];
+            existing.copy_from_slice(&bytes);
+            Ok(existing)
+        }
+        Err(e) => Err(format!("写入密钥文件 {} 失败：{e}", path.display())),
+    }
 }
 
 /// 只读地取当前生效的密钥指纹（十六进制前 16 位）。
@@ -290,7 +315,10 @@ pub fn seal_or_keep(value: &str, data_dir: &Path) -> String {
         Ok(sealed) => sealed,
         // 加密失败时不能把明文写回存储 —— 那等于把「加密」变成摆设。
         // 退回到旧的可逆混淆，至少不是明文；并留下可见的失败痕迹。
-        Err(_) => crate::channel::Channel::encode_api_key(value),
+        Err(e) => {
+            tracing::error!("seal_secret failed, falling back to legacy obfuscation: {e}");
+            crate::channel::Channel::encode_api_key(value)
+        }
     }
 }
 

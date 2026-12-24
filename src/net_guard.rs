@@ -72,26 +72,37 @@ pub fn is_forbidden_ip(ip: IpAddr) -> bool {
 }
 
 fn is_forbidden_v4(v4: Ipv4Addr) -> bool {
+    let octets = v4.octets();
     v4.is_loopback()          // 127.0.0.0/8
         || v4.is_private()    // 10/8, 172.16/12, 192.168/16
         || v4.is_link_local() // 169.254.0.0/16（含云元数据 169.254.169.254）
         || v4.is_broadcast()  // 255.255.255.255
         || v4.is_documentation()
         || v4.is_unspecified() // 0.0.0.0
+        || octets[0] == 0     // 0.0.0.0/8 ("this network")
         // 共享地址段 100.64.0.0/10（CGNAT，也常被内网使用）
-        || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
+        || (octets[0] == 100 && (64..128).contains(&octets[1]))
+        // 基准测试地址段 198.18.0.0/15
+        || (octets[0] == 198 && (18..=19).contains(&octets[1]))
+        // 保留地址段 240.0.0.0/4（不含前面已命中的广播地址）
+        || octets[0] >= 240
         // 组播 224.0.0.0/4
         || v4.is_multicast()
 }
 
 fn is_forbidden_v6(v6: Ipv6Addr) -> bool {
+    let seg = v6.segments();
     v6.is_loopback()               // ::1
         || v6.is_unspecified()     // ::
         || v6.is_multicast()
         // 唯一本地地址 fc00::/7
-        || (v6.segments()[0] & 0xfe00) == 0xfc00
+        || (seg[0] & 0xfe00) == 0xfc00
         // 链路本地 fe80::/10
-        || (v6.segments()[0] & 0xffc0) == 0xfe80
+        || (seg[0] & 0xffc0) == 0xfe80
+        // IPv4 兼容地址 ::/96（除 :: / ::1 外非零低 32 位）
+        || (seg[0..6] == [0; 6] && (seg[6] != 0 || seg[7] != 0))
+        // NAT64 well-known 前缀 64:ff9b::/96
+        || (seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2..6] == [0; 4])
         // IPv4 映射地址 ::ffff:a.b.c.d —— 按内嵌的 v4 判定，
         // 否则 ::ffff:127.0.0.1 会绕过
         || match v6.to_ipv4_mapped() {
@@ -125,8 +136,9 @@ pub fn validate_outbound_url(raw: &str, allow_internal: bool) -> Result<(), UrlR
         return Ok(());
     }
 
-    // 字面量 IP：直接判定，不必解析
-    if let Ok(ip) = host.parse::<IpAddr>() {
+    // 字面量 IP：剥离 IPv6 URL 方括号后直接判定，不必走同步 DNS 解析
+    let literal_host = host.trim_matches(['[', ']']);
+    if let Ok(ip) = literal_host.parse::<IpAddr>() {
         return if is_forbidden_ip(ip) {
             Err(UrlRejection::InternalAddress {
                 host: host.to_string(),
@@ -220,5 +232,26 @@ mod tests {
         // 边界外是公网
         assert!(validate_outbound_url("http://100.63.255.255", false).is_ok());
         assert!(validate_outbound_url("http://100.128.0.1", false).is_ok());
+    }
+
+    #[test]
+    fn ipv6_brackets_and_reserved_ranges() {
+        for url in [
+            "http://[::1]:8080/v1",
+            "http://0.1.2.3/v1",
+            "http://198.18.0.1/v1",
+            "http://240.0.0.1/v1",
+            "http://[64:ff9b::127.0.0.1]/v1",
+            "http://[::127.0.0.1]/v1",
+        ] {
+            assert!(
+                matches!(
+                    validate_outbound_url(url, false),
+                    Err(UrlRejection::InternalAddress { .. })
+                ),
+                "{url} 应按字面量保留/内网地址拒绝"
+            );
+        }
+        assert!(validate_outbound_url("https://[2001:4860:4860::8888]/v1", false).is_ok());
     }
 }

@@ -179,11 +179,11 @@ pub fn verify(secret: &[u8], code: &str, window: u64) -> bool {
     // 常量时间比较：逐字节异或累计，避免短路泄长度/前缀信息
     let eq_const = |a: &str, b: &str| -> bool {
         let (a, b) = (a.as_bytes(), b.as_bytes());
-        let mut diff = (a.len() ^ b.len()) as u8;
+        let mut diff: usize = a.len() ^ b.len();
         for i in 0..a.len().max(b.len()) {
             let x = a.get(i).copied().unwrap_or(0);
             let y = b.get(i).copied().unwrap_or(0);
-            diff |= x ^ y;
+            diff |= usize::from(x ^ y);
         }
         diff == 0
     };
@@ -382,6 +382,10 @@ mod tests {
         // 相邻步在 window=1 下应通过（模拟时钟偏移 30s）
         let next_code = totp_at(secret, now_step + 1, 6);
         assert!(verify(secret, &next_code, 1));
+        // 长度差为 256 的整数倍不得因 u8 截断绕过比较
+        let mut padded = code.clone();
+        padded.extend(std::iter::repeat_n('\0', 256));
+        assert!(!verify(secret, &padded, 0));
     }
 
     #[test]

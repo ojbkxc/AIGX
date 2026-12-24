@@ -262,23 +262,65 @@ pub(crate) async fn snapshot_current(
     };
     let data_dir = crate::config::expand_path(&state.config_manager.get().await.server.data_dir);
     let backups_dir = data_dir.join("backups");
-    std::fs::create_dir_all(&backups_dir).map_err(|e| {
-        error_response(
-            &format!("创建备份目录失败: {e}"),
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-        )
-    })?;
-    let pre_path = backups_dir.join(format!(
-        "pre-import-{}.json",
-        chrono::Utc::now().format("%Y%m%d-%H%M%S")
-    ));
     let pre_content = serde_json::to_string(&pre_doc).map_err(|e| {
         error_response(
             &format!("序列化恢复前备份失败: {e}"),
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         )
     })?;
-    std::fs::write(&pre_path, pre_content).map_err(|e| {
+    let pre_path = tokio::task::spawn_blocking(move || -> std::io::Result<std::path::PathBuf> {
+        use std::io::Write as _;
+        std::fs::create_dir_all(&backups_dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&backups_dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let path = backups_dir.join(format!(
+            "pre-import-{}.json",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+        ));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        let mut file = match opts.open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let fallback = backups_dir.join(format!(
+                    "pre-import-{}-{}.json",
+                    chrono::Utc::now().format("%Y%m%d-%H%M%S"),
+                    uuid::Uuid::new_v4().simple()
+                ));
+                let mut f_opts = std::fs::OpenOptions::new();
+                f_opts.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt as _;
+                    f_opts.mode(0o600);
+                }
+                let mut f = f_opts.open(&fallback)?;
+                f.write_all(pre_content.as_bytes())?;
+                f.sync_all()?;
+                return Ok(fallback);
+            }
+            Err(e) => return Err(e),
+        };
+        file.write_all(pre_content.as_bytes())?;
+        file.sync_all()?;
+        Ok(path)
+    })
+    .await
+    .map_err(|e| {
+        error_response(
+            &format!("写入恢复前备份任务失败: {e}"),
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        )
+    })?
+    .map_err(|e| {
         error_response(
             &format!("写入恢复前备份失败: {e}"),
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,

@@ -153,6 +153,7 @@ impl NotifyService {
     pub fn new(config: NotifyConfig) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -228,7 +229,7 @@ impl NotifyService {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| format!("Telegram request failed: {}", e))?;
+            .map_err(|e| format!("Telegram request failed: {}", e.without_url()))?;
         if !resp.status().is_success() {
             let body = resp.text().await.unwrap_or_default();
             return Err(format!("Telegram API error: {}", body));
@@ -422,10 +423,18 @@ impl NotifyService {
         }
     }
 
-    /// 异步触发通知（spawn，不阻塞调用方）
+    /// 异步触发通知（spawn，不阻塞调用方；信号量限流防并发通知风暴）
     pub fn notify_spawn(self: &Arc<Self>, event: NotifyEvent) {
+        static NOTIFY_LIMIT: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> =
+            std::sync::OnceLock::new();
+        let sem = NOTIFY_LIMIT.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(16)));
+        let Ok(permit) = Arc::clone(sem).try_acquire_owned() else {
+            warn!("Notify concurrency limit reached (16); dropping event");
+            return;
+        };
         let svc = self.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             svc.notify(&event).await;
         });
     }
@@ -604,19 +613,44 @@ impl SmtpTransport {
             .map_err(|e| format!("SMTP non-utf8: {e}"))
     }
 
-    /// 读取多行 SMTP 响应（直到最后一行以 "code " 而非 "code-" 结束）
+    /// 读取多行 SMTP 响应（直到最后一行以 "code " 而非 "code-" 结束，最多 64 行）
     async fn read_multiline(&mut self) -> Result<String, String> {
+        const MAX_SMTP_MULTILINE: usize = 64;
         let mut last: String;
+        let mut lines = 0usize;
         loop {
             let line = self.read_line().await?;
+            lines += 1;
             let is_last = line.len() >= 4 && line.as_bytes()[3] == b' ';
             last = line;
             if is_last {
                 break;
             }
+            if lines >= MAX_SMTP_MULTILINE {
+                return Err("SMTP multiline response exceeded 64 lines".into());
+            }
         }
         Ok(last)
     }
+}
+
+fn validate_smtp_envelope(from: &str, to: &str, subject: &str) -> Result<(), String> {
+    if to.is_empty() {
+        return Err("Recipient is empty".into());
+    }
+    let has_ctrl = |s: &str| s.chars().any(|c| matches!(c, '\r' | '\n' | '\0'));
+    let bad_addr =
+        |s: &str| has_ctrl(s) || s.chars().any(|c| c == '<' || c == '>' || c.is_whitespace());
+    if bad_addr(from) {
+        return Err("SMTP sender address contains invalid characters".into());
+    }
+    if bad_addr(to) {
+        return Err("SMTP recipient address contains invalid characters".into());
+    }
+    if has_ctrl(subject) {
+        return Err("SMTP subject contains invalid control characters".into());
+    }
+    Ok(())
 }
 
 /// 原生 TCP SMTP 发送（AUTH LOGIN，可选 STARTTLS / 465 SSL 直连）
@@ -640,15 +674,27 @@ async fn send_smtp_raw(
     if !cfg.smtp_ready() {
         return Err("SMTP host/port not configured".into());
     }
-    if to.is_empty() {
-        return Err("Recipient is empty".into());
-    }
+    validate_smtp_envelope(&cfg.smtp_from, to, subject)?;
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        send_smtp_session(cfg, to, subject, body),
+    )
+    .await
+    .map_err(|_| "SMTP session timed out after 30s".to_string())?
+}
 
+async fn send_smtp_session(
+    cfg: &NotifyConfig,
+    to: &str,
+    subject: &str,
+    body: &str,
+) -> Result<(), String> {
     let addr = format!("{}:{}", cfg.smtp_host, cfg.smtp_port);
-    let stream = TcpStream::connect(&addr)
+    let stream = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(&addr))
         .await
+        .map_err(|_| "SMTP connect timed out after 10s".to_string())?
         .map_err(|e| format!("SMTP connect failed: {}", e))?;
-    // 设置读写超时（避免挂死）
+    // 禁用 Nagle（整体会话超时由外层 send_smtp_raw 兜底）
     let _ = stream.set_nodelay(true);
     // 465 SSL 直连：TCP 连接建立后立即 TLS（域名验证用 smtp_host）
     let mut transport = if cfg.smtp_ssl {
@@ -963,5 +1009,34 @@ mod tests {
         let plain = strip_html_tags("<b>✅ 充值成功</b>\n\n用户: u@x.com");
         assert_eq!(plain, "✅ 充值成功\n\n用户: u@x.com");
         assert_eq!(strip_html_tags("无标签"), "无标签");
+    }
+
+    #[test]
+    fn smtp_envelope_rejects_injection() {
+        assert!(
+            validate_smtp_envelope("noreply@example.com", "user@example.com", "AIGX 通知").is_ok()
+        );
+        for bad_to in [
+            "",
+            "a@b.com\r\nRCPT TO:<evil@x.com>",
+            "a@b.com\nX-Inject: 1",
+            "a@b.com\0",
+            "a@b.com>",
+            "<a@b.com",
+            "a b@example.com",
+        ] {
+            assert!(
+                validate_smtp_envelope("noreply@example.com", bad_to, "ok").is_err(),
+                "to={bad_to:?} should be rejected"
+            );
+        }
+        assert!(
+            validate_smtp_envelope("from@example.com\r\nBcc: x@y.com", "u@example.com", "ok")
+                .is_err()
+        );
+        assert!(
+            validate_smtp_envelope("from@example.com", "u@example.com", "hi\r\nBcc: x@y.com")
+                .is_err()
+        );
     }
 }
