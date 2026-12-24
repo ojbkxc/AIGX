@@ -72,6 +72,7 @@ const PluginRouting = lazy(() => import('../components/routing/PluginRouting'));
 const PluginsRoutingView = lazy(() => import('./routing/PluginsRoutingView'));
 const ProxyPool = lazy(() => import('./ProxyPool'));
 const ParallelRequestsPanel = lazy(() => import('./routing/ParallelRequestsPanel'));
+const GroupParallelDialog = lazy(() => import('./routing/GroupParallelDialog'));
 import {
   EMPTY_NEEDS,
   EMPTY_SCOPE,
@@ -141,11 +142,6 @@ function replayNum(v: unknown): number | undefined {
  * （`api/admin/logs.rs` 的 admin 分支不剥离），名字比 `#id` 可读；
  * 没有名字才回落 `provider` → `#channel_id`。**不编造账号名。**
  */
-function replayChannelText(row: Record<string, unknown>): string | undefined {
-  if (typeof row.channel_name === 'string' && row.channel_name.trim()) return row.channel_name;
-  if (typeof row.provider === 'string' && row.provider.trim()) return row.provider;
-  return row.channel_id != null ? `#${String(row.channel_id)}` : undefined;
-}
 
 /**
  * 回放左栏的行形状（列集照 A2A routing-request-list 的 ReplayRow 落地）。
@@ -171,8 +167,10 @@ interface ReplayLogRow {
   running?: boolean;
 }
 
-/** 时间范围档位（A2A：5 / 10 / 30 / 60 分钟；本仓多一档「全部时间」，因为日志是历史归档） */
+/** 时间范围档位（A2A：5 / 10 / 30 / 60 分钟，后端 flow 只接受这四档） */
 const REPLAY_WINDOWS = [5, 10, 30, 60] as const;
+/** 缺省窗口（「全部时间」落在 60 分钟档 —— flow 没有更长窗口；长历史走请求日志页） */
+const REPLAY_DEFAULT_MINUTES = 60;
 /** 每页条数（A2A 固定 30） */
 const REPLAY_PAGE_SIZE = 30;
 
@@ -238,46 +236,35 @@ export default function Routing(): JSX.Element {
   };
   const panelIsActive = (target: ConfigPanel): boolean => mode === 'config' && panel === target;
   /**
-   * 回放左栏「最近请求」的行。
+   * 回放左栏「最近请求」的行（A2A routing-request-list）。
    *
-   * 列集照 A2A routing-request-list 的行来：模型 / 状态 / 时间 / 账号（提供商）+
-   * 耗时。数据源是本仓 `/request-logs`（服务端支持 keyword / model / status /
-   * start / size 过滤），不是 A2A 的 flow 端点 —— 列结构按 A2A 落，取不到的
-   * 字段（账号名、在途标记）先留空/占位，缺口记在交付清单里。
+   * 数据源：`GET /api/routing/flow?detail=requests`（与 A2A 同端），行字段
+   * id / model / status（0 = 在途）/ ts / durationMs / channelName。窗口
+   * 5/10/30/60 分钟，与 A2A 完全同口径（长历史走请求日志页）。
    */
   const [replayRows, setReplayRows] = useState<ReplayLogRow[]>([]);
   const openSpecialReplay = (requestId?: string): void => {
     if (requestId) selectReplay(requestId);
     else setMode('replay');
   };
-  /** 回放左栏筛选（对齐 A2A RoutingRequestList：搜索 + 请求模型 + 时间范围 + 仅失败 + 翻页） */
+  /** 回放左栏筛选（A2A RoutingRequestList：搜索 + 请求模型 + 时间范围 + 仅在途 + 翻页） */
   const [replaySearch, setReplaySearch] = useState('');
   const [replayModel, setReplayModel] = useState('');
-  const [replayStatus, setReplayStatus] = useState('');
-  const [replayMinutes, setReplayMinutes] = useState<number>(0);
-  /**
-   * 「仅在途」档（对齐 A2A `routing-request-list.tsx` 的 `scope: running`）。
-   *
-   * A2A 的该档查的是 `/routing/flow?scope=running`（进程内在途表）；AIGX 的
-   * 回放左栏走的是自己的请求日志归档（历史），在途不在那份归档里 —— 故这里
-   * 用同一语义的 `/api/logs/inflight`（管理面既有的在途表，日志页「终止」按钮
-   * 的数据源），渲染成同一列结构并标「在途」。
-   *
-   * 为什么不是把数据源整体换成 `/routing/flow`：那份端点只覆盖 5/10/30/60 分钟
-   * 窗口，而本仓日志是**历史归档**（有「全部时间」档），换过去会丢掉长历史；
-   * 差异记在交付清单里，语义（在途 / 已完成、同一列结构）两边一致。
-   */
+  const [replayMinutes, setReplayMinutes] = useState<number>(REPLAY_DEFAULT_MINUTES);
+  /** 「仅在途」：`scope=running`（进程内在途表，A2A 同端同参）。 */
   const [replayRunningOnly, setReplayRunningOnly] = useState(false);
   const [replayPage, setReplayPage] = useState(0);
   const [replayMatched, setReplayMatched] = useState(0);
   const [replayLoading, setReplayLoading] = useState(false);
   const [replayRefresh, setReplayRefresh] = useState(0);
-  // Only the small in-flight table and the unfiltered newest page are live.
-  // Historical filters may scan every retained row, so refresh them on demand.
-  const replayAutoRefresh = replayRunningOnly || (
-    replayPage === 0 && !replaySearch && !replayModel && !replayStatus && !replayMinutes
-  );
+  const [replayError, setReplayError] = useState('');
+  // 模型下拉候选（A2A：`/routing/flow?detail=models` 的窗口内真实请求过的模型）
+  const [replayFlowModels, setReplayFlowModels] = useState<string[]>([]);
   const [searchDraft, setSearchDraft] = useState('');
+  // 回放轮询 effect 里的错误文案用 ref 取 t：把 t 放进依赖会让 effect 每次渲染重跑
+  // （测试/切换语言时尤其明显），错误码 → 文案的映射在 effect 内完成。
+  const replayTRef = useRef(t);
+  replayTRef.current = t;
   useEffect(() => {
     if (searchDraft.trim() === replaySearch) return;
     const timer = window.setTimeout(() => {
@@ -286,7 +273,6 @@ export default function Routing(): JSX.Element {
     }, 250);
     return () => window.clearTimeout(timer);
   }, [searchDraft, replaySearch]);
-  const [replayError, setReplayError] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [policy, setPolicy] = useState<RoutingPolicyWithProfiles | null>(null);
@@ -314,6 +300,25 @@ export default function Routing(): JSX.Element {
   /** 错误处理、并发请求与特殊路由草稿状态；切页内区块保持已打开的编辑器。 */
   const [errorsDirty, setErrorsDirty] = useState(false);
   const [parallelDirty, setParallelDirty] = useState(false);
+
+
+  /** 打开组级并发弹窗（数据来自组件内 useParallelTargetConfig，保存经它 PUT 合并）。 */
+  const openParallelTarget = (target: {
+    id: string;
+    label: string;
+    providerCount: number;
+    accountCount: number;
+  }): void => {
+    setParallelTargetDialog({ kind: 'group', ...target });
+  };
+  /** 组卡片「并发请求 · 配置」的弹窗目标（A2A RoutingGroupPanel → RoutingParallelTargetDialog） */
+  const [parallelTargetDialog, setParallelTargetDialog] = useState<{
+    id: string;
+    kind: 'model' | 'group';
+    label: string;
+    providerCount: number;
+    accountCount: number;
+  } | null>(null);
   const [compactDirty, setCompactDirty] = useState(false);
   const [titleDirty, setTitleDirty] = useState(false);
   const [visionDirty, setVisionDirty] = useState(false);
@@ -418,99 +423,92 @@ export default function Routing(): JSX.Element {
     });
   }, [mode, policyRevision, profileConflict, profileHistory?.revision]);
 
-  // 进入回放模式（或改筛选）时拉「最近请求」：列结构对齐 A2A routing-request-list，
-  // 过滤交给服务端（keyword / model / status / start / size），不前端假装筛选。
+  /**
+   * 回放左栏（对齐 A2A `routing-request-list.tsx`）：`GET /api/routing/flow`
+   * `detail=requests`（请求行）/ `detail=models`（模型候选）。窗口取 5/10/30/60 分钟
+   * （A2A 同档）；`仅在途` = `scope=running`（进程内在途表），与 A2A 同端同参。
+   *
+   * 轮询：列表 3s 静默刷新，失败保留上次结果（A2A 同口径）；筛选/翻页变化立即
+   * 拉一次；`replayRefresh` 是手动「刷新」的触发器。后端 `search` 过滤 ID /
+   * 请求号 / 模型 / 渠道名 / 客户端 / 供应商。
+   */
   useEffect(() => {
     if (mode !== 'replay') return undefined;
     let alive = true;
-    // 上一轮结束后再排下一轮，慢请求也能完成。筛选变化立即取消旧请求。
-    const controller = new AbortController();
-    let timer: number | undefined;
+    let controller = new AbortController();
+    let timer = 0;
     let pending = false;
-    let needsVisibleRead = true;
+    let needsVisibleRead = false;
+    const minutes = replayMinutes > 0 ? replayMinutes : REPLAY_DEFAULT_MINUTES;
+    const scope = replayRunningOnly ? 'running' : 'window';
     const read = async (silent: boolean): Promise<void> => {
-      if (pending || !alive || document.hidden) return;
+      if (pending) return;
       pending = true;
-      if (!silent) {
-        setReplayLoading(true);
-        setReplayError('');
-      }
+      if (!silent) setReplayLoading(true);
       try {
-        // 「仅在途」档走在途表（A2A 同一档位语义：还没落终态的请求）。
-        // 在途表后端只提供全量列表，筛选在前端做（条数天然很少：进程内正在跑的）。
-        if (replayRunningOnly) {
-          const res = await api.listInflightRequests(controller.signal);
-          if (!alive || document.hidden) {
-            needsVisibleRead = true;
-            return;
-          }
-          needsVisibleRead = false;
-          const inflight = (res?.data ?? []) as unknown as Array<Record<string, unknown>>;
-          const cutoff = replayMinutes > 0
-            ? Math.floor(Date.now() / 1000) - replayMinutes * 60
-            : null;
-          const query = replaySearch.trim().toLowerCase();
-          const all: ReplayLogRow[] = inflight
-            .map((row) => ({
-              id: String(row.id ?? ''),
-              request_id: typeof row.request_id === 'string' ? row.request_id : undefined,
-              model: typeof row.model === 'string' ? row.model : undefined,
-              // 在途没有终态状态码：0 = 未定论（与日志的 `未记录` 同一口径）
-              status_code: 0,
-              latency_ms: replayNum(row.elapsed_ms),
-              // 在途表的时刻是 unix 秒；列结构同日志行（ms 由 toMillis 适配）
-              created_at: replayNum(row.started_at),
-              channel_id: row.channel_id != null ? String(row.channel_id) : undefined,
-              provider: replayChannelText(row),
-              running: true,
-            }))
-            .filter((x) => x.id)
-            .filter((x) => cutoff == null || (x.created_at != null && x.created_at >= cutoff))
-            .filter((x) => !replayModel || x.model === replayModel)
-            .filter((x) => !query || `${x.model ?? ''} ${x.id} ${x.request_id ?? ''} ${x.provider ?? ''}`.toLowerCase().includes(query));
-          setReplayError('');
-          setReplayRows(all.slice(replayPage * REPLAY_PAGE_SIZE, (replayPage + 1) * REPLAY_PAGE_SIZE));
-          setReplayMatched(all.length);
-          return;
-        }
-        const params: Record<string, string | number> = {
-          page: replayPage + 1,
-          size: REPLAY_PAGE_SIZE,
-        };
-        if (replaySearch.trim()) params.keyword = replaySearch.trim();
-        if (replayModel) params.model = replayModel;
-        if (replayStatus) params.status = replayStatus;
-        if (replayMinutes > 0) {
-          params.start = Math.floor((Date.now() - replayMinutes * 60_000) / 1000);
-        }
-        const res = await api.listRequestLogs(params, controller.signal);
+        const res = await api.getRoutingFlow({
+          minutes,
+          scope,
+          detail: 'requests',
+          offset: replayPage * REPLAY_PAGE_SIZE,
+          limit: REPLAY_PAGE_SIZE,
+          model: replayModel || undefined,
+          search: replaySearch || undefined,
+        });
         if (!alive || document.hidden) {
           needsVisibleRead = true;
           return;
         }
         needsVisibleRead = false;
-        const rows: ReplayLogRow[] = (res?.data ?? [])
+        if (res?.success !== true || !res.data) throw new Error('flow-incomplete');
+        const data = res.data;
+        if (data.available === false) throw new Error('flow-unavailable');
+        const entries = Array.isArray(data.entries) ? data.entries : [];
+        const rows: ReplayLogRow[] = entries
           .map((raw) => {
-            const row = raw as Record<string, unknown>;
+            const row = raw as unknown as Record<string, unknown>;
+            const status = replayNum(row.status);
+            const tsMs = replayNum(row.ts);
             return {
-              id: String(row.id ?? row.request_id ?? ''),
-              request_id: typeof row.request_id === 'string' ? row.request_id : undefined,
+              id: String(row.id ?? ''),
+              request_id: typeof row.requestId === 'string' ? row.requestId : undefined,
               model: typeof row.model === 'string' ? row.model : undefined,
-              status_code: replayNum(row.status_code),
-              latency_ms: replayNum(row.latency_ms),
-              created_at: replayNum(row.created_at),
-              channel_id: row.channel_id != null ? String(row.channel_id) : undefined,
-              provider: replayChannelText(row),
+              // status 0 = 在途/未定论（与 flow 行同口径，不当作失败）
+              status_code: status,
+              latency_ms: replayNum(row.durationMs),
+              // flow 行 ts 是毫秒；toMillis 自适应（<1e11 视为秒）
+              created_at: tsMs,
+              channel_id: row.channelId != null ? String(row.channelId) : undefined,
+              provider: row.channelName != null && String(row.channelName).trim()
+                ? String(row.channelName)
+                : (row.providerLabel != null ? String(row.providerLabel) : (row.provider != null ? String(row.provider) : undefined)),
+              // 在途判定：running scope 的行，或后端标了 phase=running（status 0 也可能是「未记录」的旧日志）
+              running: scope === 'running' || row.phase === 'running',
             };
           })
-          .filter((x) => x.id);
-        setReplayError('');
+          .filter((row) => row.id);
+        const matched = typeof data.matched === 'number' ? data.matched : rows.length;
+        const lastOffset = Math.max(0, Math.ceil(matched / REPLAY_PAGE_SIZE) - 1) * REPLAY_PAGE_SIZE;
+        if (replayPage * REPLAY_PAGE_SIZE > lastOffset) {
+          setReplayPage(lastOffset / REPLAY_PAGE_SIZE);
+          return;
+        }
         setReplayRows(rows);
-        setReplayMatched(typeof res?.total === 'number' ? res.total : rows.length);
+        setReplayMatched(matched);
+        setReplayError('');
       } catch (err) {
         if (alive && !document.hidden) {
           needsVisibleRead = false;
-          setReplayError(err instanceof Error ? err.message : String(err));
+          // 轮询失败保留上次结果，只在手动/首拉时显示错误
+          if (!silent) {
+            const message = err instanceof Error ? err.message : String(err);
+            const tr = replayTRef.current;
+            setReplayError(
+              message === 'flow-incomplete' ? tr('流向接口返回了不完整的数据')
+                : message === 'flow-unavailable' ? tr('请求记录数据库不可用')
+                  : message,
+            );
+          }
         } else {
           needsVisibleRead = true;
         }
@@ -518,17 +516,32 @@ export default function Routing(): JSX.Element {
         pending = false;
         if (alive && !document.hidden) {
           setReplayLoading(false);
-          if (replayAutoRefresh) timer = window.setTimeout(() => void read(true), 3000);
+          timer = window.setTimeout(() => {
+            // 隐藏页不轮询（A2A 同口径：interval 回调里先判 hidden）；恢复可见时
+            // visibilitychange 会补拉一次并重新排下一拍。
+            if (document.hidden) needsVisibleRead = true;
+            else void read(true);
+          }, 3000);
         }
       }
     };
+    const readModels = async (): Promise<void> => {
+      try {
+        const res = await api.getRoutingFlow({ minutes, scope, detail: 'models' });
+        if (!alive || res?.success !== true) return;
+        const models = Array.isArray(res.data?.models) ? res.data.models.filter((m): m is string => typeof m === 'string') : [];
+        setReplayFlowModels(models);
+      } catch { /* 候选清单失败不影响列表，保留上次结果 */ }
+    };
     const onVisibility = (): void => {
       window.clearTimeout(timer);
-      if (!document.hidden && (replayAutoRefresh || needsVisibleRead)) {
-        void read(!needsVisibleRead);
+      if (!document.hidden && needsVisibleRead) {
+        controller = new AbortController();
+        void read(false);
       }
     };
     void read(false);
+    void readModels();
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       alive = false;
@@ -536,15 +549,11 @@ export default function Routing(): JSX.Element {
       window.clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [mode, replayPage, replaySearch, replayModel, replayStatus, replayMinutes, replayRunningOnly, replayRefresh, replayAutoRefresh]);
+  }, [mode, replayPage, replaySearch, replayModel, replayMinutes, replayRunningOnly, replayRefresh]);
 
   /**
    * 进入回放模式后自动选中最新一条（对齐 A2A `routing-request-list.tsx`：
    * `!selectedKey && entries.length → onOpenRequest(entries[0])`）。
-   *
-   * 为什么要有：右栏在没选中时只显示一句「选择左侧请求查看选路过程」——
-   * 而「打开回放」的人几乎总是先看最近一次，让他在空态里再点一下是白跑的
-   * 一步（A2A 已经把它省掉）。
    */
   useEffect(() => {
     // Auto-selection replaces the placeholder entry; Back then returns to
@@ -553,6 +562,7 @@ export default function Routing(): JSX.Element {
     const first = replayRows.find((row) => validReplayId(row.id));
     if (first) writeRoutingLocation('request', first.id, true);
   }, [mode, replayId, replayViewParam, replayLoading, replayRows, writeRoutingLocation]);
+
 
   /** 总开关：PUT /api/routing 是读-改-写，只传 enabled 不碰其他字段 */
   const toggleEnabled = async (next: boolean): Promise<void> => {
@@ -633,12 +643,11 @@ export default function Routing(): JSX.Element {
    * 「窗口内请求过的模型」，没出现过的不列出）。过滤本身在服务端做。
    */
   const replayModels = useMemo(() => {
-    const seen = new Set<string>();
-    replayRows.forEach((r) => { if (r.model) seen.add(r.model); });
-    // Keep the active selection visible even when the filtered page has no row for it.
+    const seen = new Set<string>(replayFlowModels);
+    // Keep the active selection visible even when the window has no row for it.
     if (replayModel) seen.add(replayModel);
     return [...seen].sort((a, b) => a.localeCompare(b));
-  }, [replayRows, replayModel]);
+  }, [replayFlowModels, replayModel]);
 
   /** 翻页：A2A 是 30 条一页 + 上一页/下一页 + 「n / m」 */
   const replayPages = Math.max(1, Math.ceil(replayMatched / REPLAY_PAGE_SIZE));
@@ -1207,6 +1216,10 @@ export default function Routing(): JSX.Element {
       if (!profiles) return;
       setProfiles({ ...profiles, provider_balance_order: next });
     },
+    // 组层的「并发请求 · 配置」（A2A RoutingGroupPanel 的 RoutingParallelTargetDialog）
+    onConfigureGroupParallel: (target) => {
+      openParallelTarget(target);
+    },
   };
   const configView = <RoutingConfigView {...configViewProps} />;
   /**
@@ -1227,12 +1240,13 @@ export default function Routing(): JSX.Element {
     setSearchDraft('');
     setReplaySearch('');
     setReplayModel('');
-    setReplayMinutes(0);
-    setReplayStatus('');
+    setReplayMinutes(REPLAY_DEFAULT_MINUTES);
     setReplayRunningOnly(false);
     setReplayPage(0);
   };
-  const hasReplayFilter = Boolean(searchDraft.trim() || replaySearch || replayModel || replayStatus || replayMinutes > 0 || replayRunningOnly);
+  const hasReplayFilter = Boolean(
+    searchDraft.trim() || replaySearch || replayModel || replayMinutes !== REPLAY_DEFAULT_MINUTES || replayRunningOnly,
+  );
 
   const replayView = (
     <div className="rt-replay-layout">
@@ -1244,14 +1258,13 @@ export default function Routing(): JSX.Element {
           {replayLoading ? <Loader2 size={12} className="spin" /> : null}
         </div>
         {/*
-          筛选（对齐 A2A routing-request-tools 的四件套 + 翻页）：
-            搜索请求 / 请求模型 / 时间范围 / 仅失败。
-          A2A 的「仅在途」在本仓没有在途标记，改落为「仅失败」（服务端 status=error 过滤）；
-          该项与 A2A 语义不同，已记入交付清单。
+          筛选（对齐 A2A routing-request-list 的请求工具条）：
+            搜索请求 / 请求模型 / 时间范围 / 仅在途。
+          数据源是 flow 端点（A2A 同端同参），窗口只有 5/10/30/60 分钟，长历史走请求日志页。
         */}
         <FilterDisclosure
           onResetAdvanced={resetReplayFilters}
-          panelClassName="rt-replay-tools" activeCount={[replayModel, replayMinutes > 0, replayStatus, replayRunningOnly].filter(Boolean).length}
+          panelClassName="rt-replay-tools" activeCount={[replayModel, replayMinutes !== REPLAY_DEFAULT_MINUTES, replayRunningOnly].filter(Boolean).length}
           primary={<>
               <input
                 className="form-input"
@@ -1276,27 +1289,16 @@ export default function Routing(): JSX.Element {
           <select
             className="form-input"
             aria-label={t('已完成请求时间范围')}
-            value={String(replayMinutes)}
+            value={String(replayMinutes > 0 ? replayMinutes : REPLAY_DEFAULT_MINUTES)}
             onChange={(e) => { setReplayMinutes(Number(e.target.value)); setReplayPage(0); }}
           >
-            <option value="0">{t('全部时间')}</option>
             {REPLAY_WINDOWS.map((m) => (
               <option key={m} value={m}>{t('最近 {{n}} 分钟', { n: m })}</option>
             ))}
           </select>
-          <label className="rt-replay-only">
-            <input
-              type="checkbox"
-              checked={replayStatus === 'error'}
-              disabled={replayRunningOnly}
-              onChange={(e) => { setReplayStatus(e.target.checked ? 'error' : ''); setReplayPage(0); }}
-            />
-            <span>{t('仅失败')}</span>
-          </label>
           {/*
-            「仅在途」（对齐 A2A routing-request-list 的 `Switch「仅在途」`）：
-            在途 = 还没落终态的请求，与「仅失败」互斥（同一行不可能既在途又失败）。
-            开时另一个置灰，避免出现「两个都开 = 空列表」的死组合。
+            「仅在途」（对齐 A2A routing-request-list 的 Switch「仅在途」）：
+            `scope=running` 查进程内在途表；行状态显示「在途」（status=0）。
           */}
           <label className="rt-replay-only">
             <input
@@ -1304,16 +1306,12 @@ export default function Routing(): JSX.Element {
               checked={replayRunningOnly}
               onChange={(e) => {
                 setReplayRunningOnly(e.target.checked);
-                if (e.target.checked) setReplayStatus('');
                 setReplayPage(0);
               }}
             />
             <span>{t('仅在途')}</span>
           </label>
         </FilterDisclosure>
-        {!replayAutoRefresh && (
-          <p className="rt-replay-refresh-note">{t('已筛选或翻页的结果不会自动刷新。')}</p>
-        )}
         {replayError ? (
           <div className="rt-replay-empty" role="alert">{t('列表读取失败：{{msg}}', { msg: replayError })}</div>
         ) : replayRows.length === 0 ? (
@@ -1509,7 +1507,7 @@ export default function Routing(): JSX.Element {
               : panel === 'errors'
                 ? t('全局错误处理规则')
                 : panel === 'parallel'
-                  ? t('并发请求 · 配置可保存，数据面尚未执行并发多路发车')
+                  ? t('并发请求 · 按需为指定模型或路由组多路发车')
                   : canvasActive ? policyLine : t('仅影响对应类型的请求。')}
         </span>
 
@@ -1851,6 +1849,11 @@ export default function Routing(): JSX.Element {
       </RoutingConfigShell>
       )}
       </div>
+      {parallelTargetDialog ? (
+        <Suspense fallback={null}>
+          <GroupParallelDialog target={parallelTargetDialog} onClose={() => setParallelTargetDialog(null)} />
+        </Suspense>
+      ) : null}
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>
   );

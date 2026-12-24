@@ -1410,6 +1410,147 @@ function handle(req: http.IncomingMessage, res: http.ServerResponse, p: string, 
       return sendJson(res, { success: true, items: proxyPool });
     }
 
+    // 路由工作台 flow 端点桩（A2A 同端；回放左栏数据源）：
+    //   detail=requests → 请求行（来自 REQUEST_LOGS；scope=running 时取在途行）
+    //   detail=models   → 窗口内模型清单
+    //   search / model 过滤与后端同口径（大小写不敏感）。
+    if (p === '/api/routing/flow' && req.method === 'GET') {
+      const params = new URL(req.url ?? '/', 'http://x').searchParams;
+      const detail = params.get('detail') || '';
+      const scope = params.get('scope') || 'window';
+      const model = (params.get('model') || '').trim().toLowerCase();
+      const search = (params.get('search') || '').trim().toLowerCase();
+      const offset = Math.max(0, Number(params.get('offset') || 0) || 0);
+      const limit = Math.max(1, Number(params.get('limit') || 30) || 30);
+      const nowMs = Date.now();
+      const nowSec = Math.floor(nowMs / 1000);
+      const source = scope === 'running'
+        ? [{
+          id: 'inflight-1', model: 'glm-4.7-flash', channel_id: 'ch-1', channel_name: 'lxchat-glm',
+          started_at: nowSec - 12, elapsed_ms: 12000, stream: true,
+        }].map((row) => ({
+          id: row.id, requestId: null, model: row.model, status: 0,
+          durationMs: row.elapsed_ms, ts: row.started_at * 1000,
+          channelId: row.channel_id, channelName: row.channel_name,
+          provider: 'openai_compatible', providerLabel: 'OpenAI 兼容', phase: 'running',
+        }))
+        : REQUEST_LOGS.map((row) => {
+          const extra = row as unknown as { request_id?: string; phase?: string };
+          return {
+            id: row.id, requestId: extra.request_id ?? null, model: row.model,
+            status: row.status_code, durationMs: row.latency_ms, ts: row.created_at * 1000,
+            channelId: row.channel_id, channelName: row.channel_name,
+            provider: 'openai_compatible', providerLabel: 'OpenAI 兼容',
+            phase: extra.phase ?? '',
+          };
+        });
+      const filtered = source.filter((row) => {
+        if (model && String(row.model || '').toLowerCase() !== model) return false;
+        if (search) {
+          const hay = `${row.id} ${row.requestId ?? ''} ${row.model ?? ''} ${row.channelName ?? ''}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      });
+      if (detail === 'models') {
+        const models = Array.from(new Set(filtered.map((row) => row.model).filter(Boolean)));
+        return sendJson(res, { success: true, data: { available: true, models, now: nowMs } });
+      }
+      if (detail === 'requests') {
+        return sendJson(res, {
+          success: true,
+          data: {
+            available: true,
+            entries: filtered.slice(offset, offset + limit),
+            matched: filtered.length,
+            now: nowMs,
+          },
+        });
+      }
+      return sendJson(res, {
+        success: true,
+        data: {
+          available: true, paths: [], pathCount: 0, truncated: false,
+          requests: filtered.length, running: scope === 'running' ? filtered.length : 0,
+          sessions: 0, unknownRequests: 0, now: nowMs, since: nowMs - 600_000,
+        },
+      });
+    }
+
+    // 并发请求配置桩（A2A 同端；配置卡/组卡读摘要、弹窗 PUT 走同一份内存态）。
+    if (p === '/api/routing/parallel' && (req.method === 'GET' || req.method === 'PUT')) {
+      const defaults = {
+        enabled: false, concurrency: 2, refillAttempts: 4, refillIntervalSeconds: 0,
+        spreadMode: 'queue_order', triggerMode: 'immediate', hedgeDelaySeconds: 3,
+        bypassWhenStickyHit: true, enabledTargets: [], overrides: {},
+      };
+      const view = (settings: unknown) => ({
+        success: true,
+        data: {
+          settings,
+          defaults,
+          revision: 'parallel-r1',
+          configured: false,
+          targets: [],
+          executionWired: true,
+        },
+      });
+      if (req.method === 'GET') return sendJson(res, view(defaults));
+      const body = JSON.parse(bodyText || '{}');
+      return sendJson(res, view(body.settings ?? defaults));
+    }
+
+    // 粘滞改绑候选/改绑桩（A2A v3.7.4 sticky/candidates + sticky/rebind）。
+    if (p === '/api/routing/sticky/candidates' && req.method === 'GET') {
+      const id = new URL(req.url ?? '/', 'http://x').searchParams.get('id') || '';
+      const entry = stickyEntries.find((e) => e.id === id);
+      if (!entry) return sendJson(res, { success: false, error: { message: '该会话粘滞已过期或已解除' } }, 404);
+      const sep = id.indexOf('\u001f');
+      const model = sep >= 0 ? id.slice(sep + 1) : '';
+      return sendJson(res, {
+        success: true,
+        data: {
+          id,
+          model,
+          currentCandidateId: entry.channel_id,
+          version: entry.version ?? 1,
+          tenant: { apiKeyId: 'key-e2e-1', apiKeyName: 'E2E Key', status: 'active' },
+          notice: null,
+          candidates: [
+            { candidateId: 'ch-1', channelId: 'ch-1', channelName: 'lxchat-glm', provider: 'openai_compatible', providerLabel: 'OpenAI 兼容', current: entry.channel_id === 'ch-1', selectable: true, state: 'usable', reason: '' },
+            { candidateId: 'ch-2', channelId: 'ch-2', channelName: '备用渠道', provider: 'anthropic', providerLabel: 'Anthropic', current: entry.channel_id === 'ch-2', selectable: true, state: 'usable', reason: '' },
+            { candidateId: 'ch-3', channelId: 'ch-3', channelName: '冷却渠道', provider: 'anthropic', providerLabel: 'Anthropic', current: false, selectable: false, state: 'cooldown', reason: '渠道冷却中' },
+          ],
+        },
+      });
+    }
+    if (p === '/api/routing/sticky/rebind' && req.method === 'POST') {
+      const body = JSON.parse(bodyText || '{}');
+      const entry = stickyEntries.find((e) => e.id === body.id);
+      if (!entry) return sendJson(res, { success: false, error: { message: '该会话粘滞已过期或已解除' } }, 404);
+      if (typeof body.expectedVersion === 'number' && entry.version !== body.expectedVersion) {
+        return sendJson(res, { success: false, error: { message: '粘滞绑定版本已变化，请重新读取后再改绑' } }, 409);
+      }
+      const names: Record<string, string> = { 'ch-1': 'lxchat-glm', 'ch-2': '备用渠道', 'ch-3': '冷却渠道' };
+      entry.channel_id = body.candidateId;
+      entry.channel_name = names[body.candidateId] || body.candidateId;
+      entry.version = (entry.version ?? 1) + 1;
+      const sep = String(body.id).indexOf('\u001f');
+      return sendJson(res, {
+        success: true,
+        data: {
+          id: body.id,
+          model: sep >= 0 ? String(body.id).slice(sep + 1) : '',
+          channelId: body.candidateId,
+          channelName: entry.channel_name,
+          provider: body.candidateId === 'ch-2' || body.candidateId === 'ch-3' ? 'anthropic' : 'openai_compatible',
+          providerLabel: body.candidateId === 'ch-2' || body.candidateId === 'ch-3' ? 'Anthropic' : 'OpenAI 兼容',
+          version: entry.version,
+          same: false,
+        },
+      });
+    }
+
     // 粘滞会话管理面（#38；形状对齐 admin/routing.rs handle_get_route_sticky /
     // handle_clear_route_sticky）。query 对 id/渠道名/channel_id 小写包含过滤。
     if (p === '/api/routing/sticky' && req.method === 'GET') {

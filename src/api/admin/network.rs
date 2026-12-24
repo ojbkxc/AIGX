@@ -104,11 +104,17 @@ pub fn load_network_config(state: &AppState) -> NetworkLayerConfig {
 /// Err 装箱以压小 Result 体积（clippy result_large_err）。
 pub fn network_layer_gate(state: &AppState) -> Result<(), Box<Response>> {
     let cid = state.alert_store.cache_id();
-    let enabled = match *NETWORK_CONFIG_CACHE.read() {
-        Some((cached_id, ref cfg)) if cached_id == cid => Some(cfg.enabled),
-        _ => None,
-    }
-    .unwrap_or_else(|| load_network_config(state).enabled);
+    // 读锁必须先释放再回落 load_network_config：后者在未命中时要拿同一把
+    // RwLock 的写锁，若把读守卫带进 unwrap_or_else 会自锁死（首次数据面
+    // 请求即挂死，parking_lot 的 RwLock 不可重入）。
+    let cached = {
+        let guard = NETWORK_CONFIG_CACHE.read();
+        match *guard {
+            Some((cached_id, ref cfg)) if cached_id == cid => Some(cfg.enabled),
+            _ => None,
+        }
+    };
+    let enabled = cached.unwrap_or_else(|| load_network_config(state).enabled);
     if !enabled {
         return Err(Box::new(
             (

@@ -4,6 +4,7 @@ import {
   refreshMagpieCatalog,
   type MagpieCatalog,
 } from '../../api/magpieCatalog';
+import { request } from '../../api/client';
 
 /** 首次 GET 可能返回 entries: [] + refreshing:true；有界轮询，不做无限重试。 */
 export const MAGPIE_CATALOG_POLL_MS = 1500;
@@ -14,6 +15,70 @@ export type MagpieCatalogResource =
   | { kind: 'ready'; catalog: MagpieCatalog }
   | { kind: 'unavailable'; status?: number }
   | { kind: 'error'; status?: number };
+
+/** 脚本宿主运行环境状态（`GET /api/plugins/scripts/runtime`）。 */
+export type ScriptRuntimeStatus = {
+  supported: boolean;
+  host: string;
+  reason: string;
+  message: string;
+  capabilities: Record<string, boolean>;
+};
+
+export type ScriptRuntimeResource =
+  | { kind: 'loading' }
+  | { kind: 'ready'; status: ScriptRuntimeStatus }
+  | { kind: 'unavailable'; status?: number }
+  | { kind: 'error'; status?: number };
+
+function parseRuntimeStatus(data: Record<string, unknown>): ScriptRuntimeStatus {
+  const capabilities = (typeof data.capabilities === 'object' && data.capabilities !== null)
+    ? Object.fromEntries(
+      Object.entries(data.capabilities as Record<string, unknown>)
+        .filter(([, value]) => typeof value === 'boolean'),
+    ) as Record<string, boolean>
+    : {};
+  return {
+    supported: data.supported === true,
+    host: typeof data.host === 'string' ? data.host : 'unknown',
+    reason: typeof data.reason === 'string' ? data.reason : '',
+    message: typeof data.message === 'string' ? data.message : '',
+    capabilities,
+  };
+}
+
+/**
+ * 读取脚本宿主运行环境状态。接口 503/失败如实返回，不假设「不支持」；
+ * 只有真实 supported=false 才据此禁用脚本安装/运行按钮。
+ */
+export function useScriptRuntime(enabled = true): readonly [ScriptRuntimeResource, () => void] {
+  const [resource, setResource] = useState<ScriptRuntimeResource>({ kind: 'loading' });
+  const [generation, setGeneration] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    setResource({ kind: 'loading' });
+    request<{ success?: boolean; data?: Record<string, unknown> }>(
+      'GET', '/api/plugins/scripts/runtime', null, { signal: controller.signal },
+    ).then(
+      (payload) => {
+        if (controller.signal.aborted) return;
+        const data = payload?.data;
+        if (!data || typeof data !== 'object') {
+          setResource({ kind: 'error' });
+          return;
+        }
+        setResource({ kind: 'ready', status: parseRuntimeStatus(data) });
+      },
+      (error: unknown) => {
+        if (controller.signal.aborted) return;
+        setResource({ kind: 'unavailable', status: statusOf(error) });
+      },
+    );
+    return () => controller.abort();
+  }, [enabled, generation]);
+  return [resource, () => setGeneration((value) => value + 1)] as const;
+}
 
 function statusOf(error: unknown): number | undefined {
   if (typeof error !== 'object' || error === null || !('status' in error)) return undefined;

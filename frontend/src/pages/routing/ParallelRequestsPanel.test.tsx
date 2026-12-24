@@ -10,13 +10,16 @@ afterEach(() => { cleanup(); request.mockReset(); });
 const settings = { enabled: false, concurrency: 3, refillAttempts: 2, refillIntervalSeconds: 1,
   spreadMode: 'queue_order', triggerMode: 'hedged', hedgeDelaySeconds: 4,
   bypassWhenStickyHit: true, enabledTargets: [], overrides: {} };
-const view = (revision: string) => ({ success: true, data: { settings, revision, targets: [] } });
+const view = (revision: string) => ({ success: true, data: { settings, revision, targets: [], executionWired: true } });
+const legacyView = (revision: string) => ({ success: true, data: { settings, revision, targets: [] } });
 
 it('keeps dirty edits, blocks stale writes during reload, and warns when execution is unconfirmed', async () => {
   let finish!: (value: ReturnType<typeof view>) => void;
-  request.mockResolvedValueOnce(view('R1')).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+  request.mockResolvedValueOnce(legacyView('R1')).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
     .mockRejectedValueOnce(Object.assign(new Error('revision conflict'), { status: 409 }));
   render(<ParallelRequestsPanel />);
+  // 数据面未回执 executionWired（旧版网关）时才提示「不会改变实际行为」——
+  // 正常网关（executionWired: true）不得再显示这句（否则等于谎报功能未接通）。
   expect(await screen.findByText(/保存不会改变实际请求行为/)).toBeTruthy();
   const input = screen.getByRole('spinbutton', { name: '同时发起路数（2–10）' }) as HTMLInputElement;
   const reload = screen.getByRole('button', { name: '重新读取' }) as HTMLButtonElement;
@@ -42,12 +45,13 @@ it('keeps dirty edits, blocks stale writes during reload, and warns when executi
 it('edits only the selected target, submits the revision, and keeps the draft on conflict', async () => {
   const settings = {enabled: false, concurrency: 3, refillAttempts: 2, refillIntervalSeconds: 1, spreadMode: 'queue_order',
     triggerMode: 'hedged', hedgeDelaySeconds: 4, bypassWhenStickyHit: true, enabledTargets: ['g1','g2'], overrides: {}};
-  request.mockResolvedValueOnce({success:true, data:{settings, revision:'R7', targets:['g1','g2'].map(id => ({
+  request.mockResolvedValueOnce({success:true, data:{settings, revision:'R7', executionWired:true, targets:['g1','g2'].map(id => ({
     id, kind:'group', label:id, providerCount:1, accountCount:2,
   }))}}).mockRejectedValueOnce(Object.assign(new Error('revision conflict'), {status:409}));
   render(<ParallelRequestsPanel />);
   const target = within(await screen.findByRole('group', {name:'g1'}));
-  expect(screen.getByText(/保存不会改变实际请求行为/)).toBeTruthy();
+  // executionWired：true → 不再显示「配置不改变行为」的旧提示
+  expect(screen.queryByText(/保存不会改变实际请求行为/)).toBeNull();
   fireEvent.click(target.getByRole('checkbox', {name:'自定义'}));
   const input = target.getByRole('spinbutton', {name:'同时发起路数（2–10）'}) as HTMLInputElement;
   expect(input.value).toBe('3');
@@ -75,4 +79,11 @@ it('clamps out-of-range or cleared numeric inputs and reports dirty state', asyn
   fireEvent.change(input, { target: { value: '99' } });
   expect(input.value).toBe('10');
   expect(onDirtyChange).toHaveBeenCalledWith(true);
+});
+
+it('executionWired=true suppresses the stale "does not change behaviour" notice', async () => {
+  request.mockResolvedValueOnce(view('R1'));
+  render(<ParallelRequestsPanel />);
+  expect(await screen.findByRole('spinbutton', { name: '同时发起路数（2–10）' })).toBeTruthy();
+  expect(screen.queryByText(/保存不会改变实际请求行为/)).toBeNull();
 });

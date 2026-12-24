@@ -278,6 +278,12 @@ struct Plan {
     updated_utc_ms: i64,
 }
 
+/// Administrator participation preference for one account. Older ledgers
+/// predate the toggle and are treated as participating.
+fn default_participation() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Ledger {
@@ -290,6 +296,10 @@ struct Ledger {
     account_generation: u64,
     account_active: bool,
     checkin_enabled: bool,
+    /// Administrator opt-out from scheduled / bulk check-ins. Manual single
+    /// runs stay available while this is false.
+    #[serde(default = "default_participation")]
+    checkin_participation: bool,
     authority_revision: u64,
     capability: Option<DeclaredCapability>,
     #[serde(default)]
@@ -320,6 +330,7 @@ impl Ledger {
             account_generation: generation,
             account_active: authority.active,
             checkin_enabled: false,
+            checkin_participation: true,
             authority_revision: 1,
             capability: None,
             provider_account_id: authority.provider_account_id.clone().unwrap_or_default(),
@@ -462,6 +473,9 @@ pub(crate) struct AccountCheckinView {
     pub(crate) package_digest: String,
     pub(crate) account_revision: u64,
     pub(crate) account_active: bool,
+    /// Participation preference: when false the account is skipped by
+    /// scheduled and bulk check-ins (manual single runs stay available).
+    pub(crate) checkin_enabled: bool,
     pub(crate) capability: CapabilityView,
     pub(crate) plan: PlanView,
     pub(crate) latest: Option<OccurrenceView>,
@@ -2176,6 +2190,10 @@ pub(crate) fn set_schedule(
             !input.auto_enabled || (supported && ledger.account_active),
             Refusal::Unsupported
         );
+        anyhow::ensure!(
+            !input.auto_enabled || ledger.checkin_participation,
+            Refusal::Unsupported
+        );
         let unchanged = ledger.plan.as_ref().is_some_and(|plan| {
             plan.cron == cron
                 && plan.timezone == timezone
@@ -2208,6 +2226,40 @@ pub(crate) fn set_schedule(
             } else {
                 "auto_disabled"
             }),
+            actor.as_deref(),
+        );
+        ledger.updated_utc_ms = now_ms;
+        Ok(ledger.clone())
+    })?;
+    Ok(view_from(&updated, &auth))
+}
+
+/// Toggle the administrator participation preference. Disabling skips the
+/// account for scheduled and bulk check-ins; manual single runs stay allowed.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn set_participation(
+    store: &FileStore,
+    authority: &AccountAuthority,
+    enabled: bool,
+    actor: Option<String>,
+    now_ms: i64,
+) -> anyhow::Result<AccountCheckinView> {
+    anyhow::ensure!(valid_account_id(&authority.account_id), Refusal::Input);
+    let _ = sync_authority(store, authority, now_ms)?;
+    let auth = authority.clone();
+    let updated = mutate_ledger(store, &authority.account_id, move |ledger| {
+        if ledger.checkin_participation == enabled {
+            return Ok(ledger.clone());
+        }
+        ledger.checkin_participation = enabled;
+        ledger.authority_revision = ledger.authority_revision.saturating_add(1);
+        push_history(
+            ledger,
+            now_ms,
+            None,
+            None,
+            "participation_updated",
+            Some(if enabled { "enabled" } else { "disabled" }),
             actor.as_deref(),
         );
         ledger.updated_utc_ms = now_ms;
@@ -2281,6 +2333,7 @@ fn view_from(ledger: &Ledger, authority: &AccountAuthority) -> AccountCheckinVie
         package_digest: authority.package_digest.clone(),
         account_revision: authority.account_revision,
         account_active: authority.active,
+        checkin_enabled: ledger.checkin_participation,
         capability,
         plan: plan_view(ledger.plan.as_ref(), allowed),
         latest,
@@ -2336,6 +2389,16 @@ pub(crate) fn manual_preview(
     authority: &AccountAuthority,
     now_ms: i64,
 ) -> anyhow::Result<(&'static str, Option<ManualFence>)> {
+    manual_preview_with_host(store, authority, host().as_ref(), now_ms)
+}
+
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn manual_preview_with_host(
+    store: &FileStore,
+    authority: &AccountAuthority,
+    host: &dyn CheckinHost,
+    now_ms: i64,
+) -> anyhow::Result<(&'static str, Option<ManualFence>)> {
     if !authority.active {
         return Ok(("account_inactive", None));
     }
@@ -2346,13 +2409,14 @@ pub(crate) fn manual_preview(
     if !manual_evidence_matches(&ledger, authority) {
         return Ok(("authority_changed", None));
     }
-    manual_preview_from_ledger(&ledger, authority, now_ms)
+    manual_preview_from_ledger(&ledger, authority, host, now_ms)
 }
 
 #[cfg(feature = "sqlite-kv")]
 fn manual_preview_from_ledger(
     ledger: &Ledger,
     authority: &AccountAuthority,
+    host: &dyn CheckinHost,
     now_ms: i64,
 ) -> anyhow::Result<(&'static str, Option<ManualFence>)> {
     let capability = capability_view(
@@ -2363,11 +2427,14 @@ fn manual_preview_from_ledger(
     if capability.state != "supported" {
         return Ok((capability.reason, None));
     }
+    if !ledger.checkin_participation {
+        return Ok(("excluded", None));
+    }
     let fence = manual_fence(ledger, authority, now_ms)?;
     if ledger.occurrences.contains_key(&fence.occurrence_day) {
         return Ok(("already_claimed", None));
     }
-    if !host().ready_for(
+    if !host.ready_for(
         &authority.plugin_id,
         &authority.plugin_version,
         &authority.package_digest,
@@ -2408,7 +2475,8 @@ pub(crate) fn daily_operations_view(
     if !manual_evidence_matches(&ledger, authority) {
         return Ok(blocked("authority_changed"));
     }
-    let (manual_preview, _) = manual_preview_from_ledger(&ledger, authority, now_ms)?;
+    let (manual_preview, _) =
+        manual_preview_from_ledger(&ledger, authority, host().as_ref(), now_ms)?;
     let capability_evidence = if ledger.capability.is_some() {
         "admin_recorded"
     } else {
@@ -2470,6 +2538,32 @@ pub(crate) fn history(
     ledger.validate()?;
     let limit = limit.clamp(1, MAX_HISTORY);
     Ok(ledger.history.iter().rev().take(limit).cloned().collect())
+}
+
+/// Clear the retained history of every check-in ledger. Returns how many
+/// ledgers actually had history removed. Occurrence state and plans are kept.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn clear_history(store: &FileStore) -> anyhow::Result<usize> {
+    let keys = store.list(KEY_PREFIX)?;
+    let mut cleared = 0usize;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    for key in keys {
+        let Some(ledger) = store.get::<Ledger>(&key)? else {
+            continue;
+        };
+        ledger.validate()?;
+        if ledger.history.is_empty() {
+            continue;
+        }
+        let account_id = ledger.account_id.clone();
+        mutate_ledger::<(), _>(store, &account_id, move |ledger| {
+            ledger.history.clear();
+            ledger.updated_utc_ms = now_ms;
+            Ok(())
+        })?;
+        cleared += 1;
+    }
+    Ok(cleared)
 }
 
 pub(crate) fn on_account_revoked(
@@ -2658,7 +2752,7 @@ where
         return Ok(false);
     };
     ledger.validate()?;
-    if !ledger.account_active || !ledger.checkin_enabled {
+    if !ledger.account_active || !ledger.checkin_enabled || !ledger.checkin_participation {
         return Ok(false);
     }
     let authority = authority_for(store.as_ref(), data_dir, &ledger, now_ms);
@@ -2726,6 +2820,10 @@ where
     F: Fn(&FileStore, &std::path::Path, &Ledger, i64) -> AccountAuthority + Send + Sync,
 {
     if !host.available() {
+        return Ok(0);
+    }
+    #[cfg(feature = "sqlite-kv")]
+    if !crate::plugin_package::checkin_settings::auto_enabled(store.as_ref()) {
         return Ok(0);
     }
     let keys = store.list(KEY_PREFIX)?;
@@ -3107,6 +3205,122 @@ mod tests {
         assert_eq!(again.outcome, "already_claimed");
         assert!(!again.checked_in);
         assert_eq!(host.claims.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn participation_toggle_blocks_bulk_preview_and_auto_but_keeps_manual_single() {
+        let dir = tempfile::tempdir().unwrap();
+        let authority = authority();
+        let store = enabled_store(dir.path(), &authority);
+        let now = 1_800_000_000_000;
+        let host = FakeHost::new(UpstreamOutcome::Confirmed, VerificationOutcome::CheckedIn);
+        // Default: participating, preview is eligible, auto plan can be enabled.
+        let view = account_view(&store, &authority).unwrap();
+        assert!(view.checkin_enabled);
+        let (outcome, _) = manual_preview_with_host(&store, &authority, &host, now).unwrap();
+        assert_eq!(outcome, "eligible");
+        let enabled = set_schedule(
+            &store,
+            &authority,
+            ScheduleInput {
+                expected_plan_revision: 0,
+                cron: "0 8 * * *".to_owned(),
+                timezone: "Asia/Shanghai".to_owned(),
+                auto_enabled: true,
+            },
+            None,
+            now,
+        )
+        .unwrap();
+        assert!(enabled.plan.auto_enabled);
+
+        // Opt out: view reflects it, auto plan can no longer be enabled, and
+        // the reviewed-batch preview refuses the account.
+        let paused = set_participation(&store, &authority, false, None, now + 1).unwrap();
+        assert!(!paused.checkin_enabled);
+        // Opting out appends exactly one history row (capability + schedule
+        // already recorded two before it).
+        assert_eq!(paused.history_count, enabled.history_count + 1);
+        let (outcome, fence) =
+            manual_preview_with_host(&store, &authority, &host, now + 2).unwrap();
+        assert_eq!(outcome, "excluded");
+        assert!(fence.is_none());
+        let refused = set_schedule(
+            &store,
+            &authority,
+            ScheduleInput {
+                expected_plan_revision: paused.plan.revision,
+                cron: "0 8 * * *".to_owned(),
+                timezone: "Asia/Shanghai".to_owned(),
+                auto_enabled: true,
+            },
+            None,
+            now + 3,
+        );
+        assert!(refused.is_err());
+
+        // Turning participation back on re-enables preview.
+        let resumed = set_participation(&store, &authority, true, None, now + 4).unwrap();
+        assert!(resumed.checkin_enabled);
+        let (outcome, _) = manual_preview_with_host(&store, &authority, &host, now + 5).unwrap();
+        assert_eq!(outcome, "eligible");
+    }
+
+    #[tokio::test]
+    async fn manual_single_run_still_executes_after_participation_opt_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let authority = authority();
+        let store = Arc::new(enabled_store(dir.path(), &authority));
+        let host = Arc::new(FakeHost::new(
+            UpstreamOutcome::Confirmed,
+            VerificationOutcome::CheckedIn,
+        ));
+        let now = 1_800_000_000_000i64;
+        set_participation(&store, &authority, false, None, now).unwrap();
+        let result = run_checkin(
+            store.clone(),
+            host.clone(),
+            authority.clone(),
+            Trigger::Manual,
+            Some("admin".to_owned()),
+            now + MINUTE_MS,
+        )
+        .await
+        .unwrap();
+        // Manual single is intentionally not gated by the participation
+        // preference; the account still checks in when an admin asks directly.
+        assert_eq!(result.outcome, "confirmed");
+        assert!(result.checked_in);
+        // The scheduled worker skips an opted-out account, so no second claim.
+        assert!(!process_worker_ledger(
+            store.clone(),
+            dir.path(),
+            host.clone(),
+            &ledger_key(&authority.account_id),
+            now + 2 * MINUTE_MS,
+            &|_, _, _, _| unreachable!("opted-out account must not reach authority"),
+        )
+        .await
+        .unwrap());
+        assert_eq!(host.claims.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn clear_history_removes_retained_events_and_keeps_occurrences() {
+        let dir = tempfile::tempdir().unwrap();
+        let authority = authority();
+        let store = enabled_store(dir.path(), &authority);
+        assert!(!history(&store, &authority.account_id, MAX_HISTORY)
+            .unwrap()
+            .is_empty());
+        let cleared = clear_history(&store).unwrap();
+        assert_eq!(cleared, 1);
+        assert!(history(&store, &authority.account_id, MAX_HISTORY)
+            .unwrap()
+            .is_empty());
+        // A second clear is a no-op; the ledger still validates.
+        assert_eq!(clear_history(&store).unwrap(), 0);
+        assert!(account_view(&store, &authority).is_ok());
     }
 
     #[tokio::test]

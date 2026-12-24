@@ -29,7 +29,12 @@ import type {
   RoutingPolicyItem,
   RoutingQueueItem,
 } from '@/types';
-import type { RouteReplaySnapshot, RouteStickyList } from '@/types/routing-replay';
+import type {
+  RouteReplaySnapshot,
+  RouteStickyList,
+  StickyCandidatesResponse,
+  StickyRebindResult,
+} from '@/types/routing-replay';
 import type {
   RoutingPreviewItem,
   RoutingPreviewRequest,
@@ -351,6 +356,22 @@ export const endpoints = {
     all?: boolean;
   }): Promise<ApiResponse<{ cleared: number }>> =>
     request<ApiResponse<{ cleared: number }>>('POST', `${API_BASE}/routing/sticky/clear`, body),
+  // 强制改绑（对照 A2A v3.7.4 routing-sticky.tsx 的 StickyRebindDialog）：
+  //   GET  /api/routing/sticky/candidates?id=… → 同租户/同模型/渠道资格过滤后的候选
+  //   POST /api/routing/sticky/rebind          → {id, candidateId, expectedVersion}（版本 CAS，冲突 409）
+  // id 是列表原样回传的内部编码 `session\u{1f}model`；expectedVersion 取候选列表回执的 version。
+  getRouteStickyCandidates: (id: string): Promise<ApiResponse<StickyCandidatesResponse>> =>
+    request<ApiResponse<StickyCandidatesResponse>>(
+      'GET',
+      `${API_BASE}/routing/sticky/candidates?id=${encodeURIComponent(id)}`,
+    ),
+  rebindRouteSticky: (body: {
+    id: string;
+    candidateId: string;
+    expectedVersion: number;
+    expectedTenant?: string;
+  }): Promise<ApiResponse<StickyRebindResult>> =>
+    request<ApiResponse<StickyRebindResult>>('POST', `${API_BASE}/routing/sticky/rebind`, body),
 };
 
 /**

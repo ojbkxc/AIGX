@@ -46,10 +46,33 @@ describe('路由组卡片（对齐 A2A routing-group-panel）', () => {
     expect(screen.getByRole('heading', { level: 2 }).textContent).toBe('快速组');
     const alias = container.querySelector('.rt-config-alias code');
     expect(alias?.textContent).toBe('fast-chat');
-    // 策略 / 粘滞 / 生效优先级都在，且「继承上层」档给到了（三态不许退化成两态）
+    // 策略 / 粘滞两列保留「继承上层」档（三态不许退化成两态）；生效优先级
+    // 改为 A2A 的摘要行 + 排序弹窗（RoutingPriorityRow），不再是下拉框。
     const selects = container.querySelectorAll<HTMLSelectElement>('.rt-config-rules select');
-    expect(selects.length).toBe(3);
+    expect(selects.length).toBeGreaterThanOrEqual(2);
+    expect([...selects].every((sel) => sel.getAttribute('aria-label') !== '生效优先级')).toBe(true);
     expect(Array.from(selects[0].options).map((o) => o.textContent)).toContain('继承上层（不覆盖）');
+  });
+
+  it('生效优先级：摘要行显示继承 / 调整打开排序弹窗并写回组优先级', () => {
+    const onChange = vi.fn();
+    const { container } = renderEditor([group()], onChange);
+    const summary = container.querySelector('.rt-priority-summary') as HTMLElement;
+    expect(summary).toBeTruthy();
+    // 组未表态 → 「继承全局：…」（测试环境无 i18next 实例时插值原样保留）
+    expect(summary.textContent).toContain('生效优先级');
+    expect(summary.textContent).toContain('继承全局：');
+    fireEvent.click(within(summary).getByRole('button', { name: '调整' }));
+    const dialog = screen.getByRole('dialog', { name: /生效优先级/ });
+    expect(dialog.textContent).toContain('会话粘滞');
+    expect(dialog.textContent).toContain('消耗顺序');
+    // 第 2 行上移到第 1 位 → 消耗顺序优先
+    const ups = within(dialog).getAllByRole('button', { name: '提高优先级' });
+    const enabledUp = ups.find((btn) => !(btn as HTMLButtonElement).disabled);
+    expect(enabledUp).toBeTruthy();
+    fireEvent.click(enabledUp as HTMLButtonElement);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect((onChange.mock.calls[0][0] as RoutingGroup[])[0].priority).toBe('consumption');
   });
 
   it('成员卡：两位序号 + 提供商 · 模型副标题 + 参与开关 + 更多菜单', () => {

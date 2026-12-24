@@ -69,8 +69,11 @@ it('renders the proxy, limiter and export groups as read-only explanations, neve
 
   fireEvent.click(screen.getByRole('tab',{name:'导出'}));
   const exported=screen.getByRole('tabpanel',{name:'导出'});
-  expect(within(exported).getByText(/AIGX 没有 \/api\/accounts\/export/)).toBeTruthy();
-  expect(within(exported).getByText(/不提供：凭据只保存在服务端/)).toBeTruthy();
+  expect(within(exported).getByText(/可用：导出单个账号文件/)).toBeTruthy();
+  expect(within(exported).getByText(/可用：查看服务端保存的凭据明文/)).toBeTruthy();
+  // 导出页的按钮由页面回调驱动；未传回调时禁用（不摆假控件）
+  expect((within(exported).getByRole('button',{name:'导出账号'}) as HTMLButtonElement).disabled).toBe(true);
+  expect((within(exported).getByRole('button',{name:'查看凭据'}) as HTMLButtonElement).disabled).toBe(true);
 });
 
 it('reads the saved reading only when the usage-window pane opens and shows the real fields',async()=>{

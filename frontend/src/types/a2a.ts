@@ -237,6 +237,8 @@ export interface MaintenanceTaskView {
   autoUpdate?: boolean;
   /** 改配置时后端是否已写盘（PATCH 响应携带；GET 概览没有该字段）。 */
   saved?: boolean;
+  /** 调度摘要（A2A 任务卡字段；AIGX 的「定时任务」任务卡暂不提供时缺省）。 */
+  scheduleSummary?: string | null;
 }
 
 /** 维护任务配置补丁（PATCH /api/scheduled-tasks/{id}）。 */

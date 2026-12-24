@@ -1245,6 +1245,160 @@ pub(crate) async fn list_installs(State(state): State<AppState>, headers: Header
     }
 }
 
+/// `GET /api/plugins/update` — aggregate update check over the current install
+/// book and source snapshots. Read-only: it never fetches a source, never
+/// approves and never installs anything. Callers that want a fresh assessment
+/// first `POST /api/plugins/sources/refresh`.
+pub(crate) async fn check_update(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let installs = call_registry(&state, None, |registry| {
+            registry.list_installs_with_updates()
+        })
+        .await?;
+        let rows: Vec<Value> = installs
+            .iter()
+            .filter_map(|row| serde_json::to_value(row).ok())
+            .collect();
+        let (updates, assessments) = summarize_update_rows(&rows);
+        let (_, runtime_authorized) = global_runner_flags();
+        let checked_at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
+        Ok(reply(json!({
+            "mode": "plugin_update_check",
+            "refreshed": false,
+            "install_approved": false,
+            "runtime_authorized": runtime_authorized,
+            "checked_at_utc_ms": checked_at,
+            "error": false,
+            "updates": updates,
+            "assessments": assessments,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        Err(unavailable())
+    }
+}
+
+/// Flatten install rows into A2A-shaped `updates` (`id/current/latest`) plus a
+/// per-install status table. Pure so it can be tested without `AppState`.
+#[cfg(feature = "sqlite-kv")]
+fn summarize_update_rows(rows: &[Value]) -> (Vec<Value>, Vec<Value>) {
+    let mut updates = Vec::new();
+    let mut assessments = Vec::new();
+    for row in rows {
+        let Some(id) = row.get("plugin_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let status = row
+            .get("update_status")
+            .and_then(Value::as_str)
+            .unwrap_or("undetermined");
+        assessments.push(json!({ "id": id, "status": status }));
+        if row.get("updatable").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        let Some(update) = row.get("update").filter(|value| value.is_object()) else {
+            continue;
+        };
+        let Some(current) = update.get("current_version").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(latest) = update.get("candidate_version").and_then(Value::as_str) else {
+            continue;
+        };
+        updates.push(json!({
+            "id": id,
+            "name": id,
+            "current": current,
+            "latest": latest,
+            "source_id": update.get("source_id").cloned().unwrap_or(Value::Null),
+            "archive_sha256": update.get("archive_sha256").cloned().unwrap_or(Value::Null),
+            "archive_bytes": update.get("archive_bytes").cloned().unwrap_or(Value::Null),
+            "already_approved": update.get("already_approved").cloned().unwrap_or(Value::Bool(false)),
+        }));
+    }
+    (updates, assessments)
+}
+
+/// Summarize one bulk-refresh outcome into a JSON row. Success carries the
+/// new revision/snapshot revision; failure keeps the real HTTP status and
+/// error message so the caller never reports a failed source as refreshed.
+#[cfg(feature = "sqlite-kv")]
+fn refresh_outcome_row(
+    id: &str,
+    outcome: Result<crate::plugin_package::center::SourceView, ReplyError>,
+) -> Value {
+    match outcome {
+        Ok(view) => json!({
+            "id": id,
+            "ok": true,
+            "revision": view.revision,
+            "snapshot_revision": view.snapshot.as_ref().map(|snapshot| snapshot.revision),
+        }),
+        Err((status, Json(body))) => json!({
+            "id": id,
+            "ok": false,
+            "status": status.as_u16(),
+            "error": body.get("error").cloned().unwrap_or(Value::Null),
+            "code": body.get("code").cloned().unwrap_or(Value::Null),
+        }),
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn count_refresh_failures(results: &[Value]) -> usize {
+    results
+        .iter()
+        .filter(|row| row.get("ok").and_then(Value::as_bool) != Some(true))
+        .count()
+}
+
+/// `POST /api/plugins/sources/refresh` — refresh every configured source once.
+/// Failures are reported per source and never abort the remaining sources;
+/// nothing is approved or installed by this call.
+pub(crate) async fn refresh_all_sources(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Reply {
+    let actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let sources = call_registry(&state, None, |registry| {
+            if default_sources_enabled() {
+                registry.ensure_default_sources()?;
+            }
+            registry.list_sources()
+        })
+        .await?;
+        let mut results = Vec::with_capacity(sources.len());
+        for source in sources {
+            let id = source.id.clone();
+            let input = crate::plugin_package::center::RefreshInput {
+                expected_revision: source.revision,
+            };
+            let outcome = refresh_source_now(&state, id.clone(), input, actor.clone()).await;
+            results.push(refresh_outcome_row(&id, outcome));
+        }
+        let failed = count_refresh_failures(&results);
+        let (_, runtime_authorized) = global_runner_flags();
+        Ok(reply(json!({
+            "mode": "plugin_source_catalog_snapshot",
+            "install_approved": false,
+            "runtime_authorized": runtime_authorized,
+            "refreshed": results.len() - failed,
+            "failed": failed,
+            "results": results,
+        })))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = actor;
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn approve_install(
     State(state): State<AppState>,
     Path(plugin_id): Path<String>,
@@ -1592,5 +1746,77 @@ mod tests {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(body["success"], false);
         assert!(!body.to_string().contains("private"));
+    }
+
+    #[cfg(feature = "sqlite-kv")]
+    #[test]
+    fn summarize_update_rows_flattens_only_real_candidates() {
+        let rows = vec![
+            json!({
+                "plugin_id": "alpha",
+                "updatable": true,
+                "update_status": "updatable",
+                "update": {
+                    "current_version": "1.0.0",
+                    "candidate_version": "1.1.0",
+                    "source_id": "a2a-official",
+                    "archive_sha256": "a".repeat(64),
+                    "archive_bytes": 10,
+                    "already_approved": false
+                }
+            }),
+            json!({ "plugin_id": "beta", "updatable": false, "update_status": "up_to_date" }),
+            json!({ "plugin_id": "gamma", "updatable": false, "update_status": "not_enabled" }),
+            // Malformed candidate (missing candidate_version) must not be reported as an update.
+            json!({
+                "plugin_id": "delta",
+                "updatable": true,
+                "update_status": "updatable",
+                "update": { "current_version": "2.0.0" }
+            }),
+            json!({ "updatable": true, "update_status": "updatable" }),
+        ];
+        let (updates, assessments) = summarize_update_rows(&rows);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0]["id"], "alpha");
+        assert_eq!(updates[0]["current"], "1.0.0");
+        assert_eq!(updates[0]["latest"], "1.1.0");
+        assert_eq!(updates[0]["source_id"], "a2a-official");
+        assert_eq!(updates[0]["already_approved"], false);
+        assert_eq!(assessments.len(), 4);
+        assert_eq!(assessments[1]["status"], "up_to_date");
+        assert_eq!(assessments[2]["status"], "not_enabled");
+    }
+
+    #[cfg(feature = "sqlite-kv")]
+    #[test]
+    fn refresh_outcome_rows_keep_real_failure_status() {
+        let view = crate::plugin_package::center::SourceView {
+            id: "ok-source".into(),
+            url: "https://plugins.example.test/catalog.json".into(),
+            revision: 3,
+            trusted_keys: Vec::new(),
+            signature_format: crate::plugin_package::center::SourceSignatureFormat::default(),
+            snapshot: None,
+        };
+        let success = refresh_outcome_row("ok-source", Ok(view));
+        assert_eq!(success["ok"], true);
+        assert_eq!(success["revision"], 3);
+        assert!(success["snapshot_revision"].is_null());
+
+        let failure = refresh_outcome_row(
+            "bad-source",
+            Err(error_response(
+                "Source revision conflict",
+                StatusCode::CONFLICT,
+            )),
+        );
+        assert_eq!(failure["ok"], false);
+        assert_eq!(failure["status"], 409);
+        assert_eq!(failure["error"], "Source revision conflict");
+
+        let results = vec![success, failure];
+        assert_eq!(count_refresh_failures(&results), 1);
+        assert_eq!(results.len() - count_refresh_failures(&results), 1);
     }
 }

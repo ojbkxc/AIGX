@@ -1,42 +1,61 @@
 # 路由菜单（/routing）前端 1:1 —— 差距矩阵（对照 A2A v3.7.4 `routing-page.tsx`）
 
-> **证据口径**：本轮执行环境没有 A2A 参照源码（`D:\tmp\a2a-beta4\...\islands\` 不存在），
-> 只能依据 `docs/PLUGIN-A2A-FRONTEND-PARITY.md`（路由行：分组、规则、成员排序、执行过程、请求回放）与
-> `docs/PLUGIN-ROUTE-PLAN-AUTHORITY.md` 审计 AIGX 现状。下表的「A2A 能力」来自这两份文档的描述，
-> **不是**逐行源码比对；有源码后需复核「已有」列。未核实项一律标「待复核」，不宣称 1:1。
+> **证据口径**：本仓 2026-12-23 起已用 `git archive` 导出 A2A v3.7.4（tag `ba2afa3`）参照树逐文件比对
+> （`ui-islands/src/islands/routing-*.tsx`、`ui-shared/routing-errors-*`、
+> `server/src/server/{api,config,core}`）。下表中标「已对齐 v3.7.4」的行均按源码核对过；
+> 仍标「待复核」的行才是仅凭文档推断的旧结论。
 
 范围：`frontend/src/pages/Routing.tsx`、`pages/routing/*`、`components/routing/*`。
 
 | A2A 能力 | AIGX 现状 | 状态 |
 |---|---|---|
 | 模式切换：配置 / 回放 / 插件 / 网络 | `RoutingMode = config｜replay｜plugins｜proxy` | 已有 |
-| 路由分组（自定义路由组）增删改、成员排序 | `ProviderGroupsColumn`、`GroupEditor`、`routing-drag`、`routing-priority-dialog` | 已有 |
-| 路由规则：策略（加权/轮询/顺序/粘滞）、会话粘滞、消耗顺序 | `RoutingConfigView` 策略与粘性档位 | 已有 |
+| 路由分组（自定义路由组）增删改、成员排序 | `ProviderGroupsColumn`、`GroupEditor`、`routing-drag` | 已对齐 v3.7.4 |
+| 生效优先级（会话粘滞 vs 消耗顺序） | `RoutingPriorityRow` 摘要行 + `RoutingPriorityDialog` 排序弹窗（组/模型/全局），「继承全局：…」「恢复跟随全局」 | 已对齐 v3.7.4 |
+| 路由规则：策略（加权/轮询/顺序/粘滞）、会话粘滞 | `RoutingConfigView` 策略与粘性档位（三态） | 已有 |
 | 分层档案（全局默认 / 模型覆盖）、能力需求、参与名单 | `ProfileForm`、`TriStateField`、`profileChanges` | 已有 |
 | 模型覆盖对比（逐字段来源层） | `RoutingWorkspace` | 已有（端点缺失时明示） |
 | 路由关系图（画布） | `RoutingCanvas*` | 已有 |
 | 候选预演 / 高级预演（指定组） | `PreviewEvidence` + 预演面板 | 已有（服务不支持时明示） |
 | 保存前影响检查、回滚上一版档案 | `RoutingChanges`、回滚确认 | 已有 |
-| 错误处理规则（全局） | `RoutingErrorsPanel` | 已有 |
+| 错误处理：规则预设 / 场景 / 429 匹配范围 / 规则级重发 / 附加类型 / 安全边界 / 保护校验 | `RoutingErrorsPanel` + `RoutingErrorsFeatures` | 已对齐 v3.7.4（见下） |
 | 特殊请求路由（紧凑/标题/图片理解）与命中 | `components/routing/special/*` | 已有 |
-| 请求回放：筛选（时间/模型/失败/在途）、分页、链接复制、执行过程 | `Routing.tsx` replay | 已有 |
+| 请求回放：筛选（时间 5/10/30/60/模型/在途）、分页、链接复制、执行过程 | `Routing.tsx` replay 走 flow 端点（A2A 同端同参）+ `trace-exec-model` | 已对齐 v3.7.4（「仅失败」随 flow 口径移除） |
 | 插件路由（候选/主备/影响预览/历史/回滚） | `PluginRouting`、`PluginsRoutingView`、`PluginRouteHistory` | 已有 |
 | 网络代理池 | `ProxyPool` | 已有 |
-| 并发请求配置 | `ParallelRequestsPanel` | 配置可存；**数据面不执行**（文案已明示） |
-| 逐行 UI 细节（间距、文案、快捷键、空态） | 未对照源码 | 待复核（缺参照源） |
+| 并发请求按目标配置（全局 / 模型 / 组） | `ParallelRequestsPanel` + `RoutingParallelTargetDialog` + `GroupParallelDialog` | 已对齐 v3.7.4 |
+| 会话粘滞强制改绑（候选 / 租户 / CAS） | `StickyRebindDialog` + `RouteSticky` | 已对齐 v3.7.4 |
+| 组成员账号范围（all/selected + 排除账号） | 后端 `RoutingMember.account_scope/excluded_accounts` 契约字段已补；账号池下线，数据面不按成员账号裁候选 | 字段兼容；数据面不生效（有意偏差） |
+| 逐行 UI 细节（间距、文案、快捷键、空态） | 已按源码对照主结构 | 已对齐 v3.7.4（细节微调除外） |
 
-## 本轮收口
+## 后端差异与有意偏差（2026-12-23）
 
-- 前端侧未发现可在不伪造数据前提下补齐的缺口；没有改动运行时代码，避免无依据的"仿制"。
-- 新增守卫测试 `frontend/src/pages/routing/a2a-parity-contract.test.tsx`：锁定模式切换、配置面板、策略/档案/预演控件、回放筛选、覆盖对比，
-  并断言后端缺失能力的诚实说明文案不被删除。
-- i18n：本轮无新增 key（所用中文原文 key 在 zh/en/zh-Hant 均已存在，守卫测试校验）。
+- **错误策略**：`ErrorRule` 已补 `extraKinds`（≤4、去重、不得与主类型相同）、规则级
+  `resends`（0–10）/ `intervalSeconds`（0–300），校验与默认值对齐 v3.7.4
+  （余额不足 = 指数退避 600s 起、封顶 21600s；提供商例外上限 200）；决策沿用规则级重发间隔；
+  v2 默认余额规则按 v3.7.4 `migrate_untouched_v1_defaults` 升级。
+- **组保存 CAS**：`PUT /api/routing/profiles/group/:id` 接受 A2A `GroupSave` 形状
+  `{id?, group, revision}`，`revision` 为 `GET /api/routing/profiles/groups` 返回的组内容指纹，
+  失配 409（草稿不动）；旧裸 `RoutingGroup` 形状仍可用（无 CAS，有意兼容）。
+- **flow search**：`GET /api/routing/flow` 支持 `search` / `sessionSearch` 过滤；`sessionSearch`
+  无会话级数据源，恒不命中（数据面未建会话索引，有意不伪造）。
+- **并发多路发车**：AIGX 数据面已接通（`executionWired: true`）；仅在旧版视图（无该字段）时
+  面板明示「数据面尚未接入并发多路发车执行」。
+- **组成员账号范围**：字段保留供契约/存档，数据面不生效（账号池下线）。
+- **状态码归类**：AIGX 数据面决策入口（`error_policy::decide`）尚未接入上游正文证据层
+  （余额信号升级、候选码集合），目前只按状态码/业务码归类；属于后续独立工作项。
+
+## 本轮收口（2026-12-23）
+
+- 全覆盖补齐：错误处理面板（预设/场景/高级选项/安全边界浮层/仿真），路由组生效优先级排序弹窗，
+  并发按目标配置，回放切流端点，粘滞强制改绑，组保存 CAS，成员账号范围契约字段。
+- 守卫测试 `frontend/src/pages/routing/a2a-parity-contract.test.tsx` 已更新为 v3.7.4 口径
+  （flow 回放筛选、`executionWired` 诚实文案），并改为直接读源码文本，避免 `?raw` 把运行时代码
+  带进同批测试的模块图。
 
 ## 需要后端的缺口
 
 | 缺口 | 说明 |
 |---|---|
-| 并发多路发车执行 | 数据面未实现；前端只保存配置并明示 |
-| 路由档案保存端点 / 版本校验（CAS） | 缺失时前端只存草稿并禁止保存，不假装生效 |
-| 路由工作台 `workspace.profile` | 端点未就绪时覆盖对比显示原因 |
-| 候选预演端点 | 不支持时显示「当前服务不支持候选预演」 |
+| 错误策略正文证据层 | 数据面 `decide` 未吃上游正文（余额信号/候选码），仅状态码归类 |
+| 回放 `sessionSearch` | 无会话索引数据源，恒不命中 |

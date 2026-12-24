@@ -31,6 +31,11 @@ vi.mock('../../components/plugins/useMagpieCatalog', () => ({
     refresh: () => undefined,
     reload: () => undefined,
   }),
+  // 脚本宿主状态：测试里显式返回「不支持」，与生产 AIGX（无 Bun 宿主）一致。
+  useScriptRuntime: () => ([
+    { kind: 'ready', status: { supported: false, host: 'none', reason: 'no_bun_host', message: '', capabilities: {} } },
+    () => undefined,
+  ] as const),
 }));
 
 const pluginMocks = vi.hoisted(() => ({
@@ -116,6 +121,7 @@ vi.mock('../../api/pluginCenter', async (importOriginal) => {
       },
     ]),
     refreshPluginSource: () => Promise.resolve({}),
+    refreshAllPluginSources: () => Promise.resolve({ refreshed: 1, failed: 0, results: [] }),
     listPluginInstalls: () => Promise.resolve([
       { plugin_id: installedProviderId, revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },
       { plugin_id: 'col-a', revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },

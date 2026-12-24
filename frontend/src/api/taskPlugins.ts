@@ -10,6 +10,8 @@ import { authHeaders, handleUnauthorized } from './auth-session';
 
 const PLUGINS_PATH = '/api/task-plugins';
 const JOBS_PATH = '/api/task-jobs';
+/** 已安装脚本更新评估（插件中心脚本清单接口，非 task-plugins 命名空间）。 */
+const SCRIPTS_UPDATE_CHECK_PATH = '/api/plugins/scripts/update-check';
 
 export type TaskPluginField = {
   key: string;
@@ -212,6 +214,10 @@ export type TaskPluginsPayload = {
   updates: { id?: string; latest?: string }[];
   /** True only when the deployment supports task proxy selection (AIGX: false). */
   proxySupported: boolean;
+  /** True when `/api/task-plugins/preview` (sandbox trial run) is available. */
+  previewSupported?: boolean;
+  /** Honest reason shown when the sandbox trial-run is unavailable. */
+  previewReason?: string;
 };
 
 /** `GET /api/task-jobs` payload, keeping A2A's `{jobs, proxies}` shape. */
@@ -549,6 +555,8 @@ export async function getTaskPluginsPayload(signal?: AbortSignal): Promise<TaskP
     store,
     updates,
     proxySupported: data.proxy_supported === true,
+    previewSupported: data.preview_supported === true,
+    previewReason: typeof data.preview_reason === 'string' ? data.preview_reason : undefined,
   };
 }
 
@@ -681,6 +689,40 @@ export async function parseTaskPluginScript(rawScript: string, signal?: AbortSig
   return { plugin: data.plugin, rawScript: data.rawScript };
 }
 
+export type TaskPluginPreviewResult = {
+  outcome: TaskExecutionOutcome;
+  storage: Record<string, string>;
+};
+
+/**
+ * `POST /api/task-plugins/preview`: sandbox trial-run of an unsaved draft script
+ * (header + body). Never installs, approves or persists anything; no real
+ * notification or captcha channel is used.
+ */
+export async function previewTaskPlugin(
+  rawScript: string,
+  actionId: string | null,
+  values: Record<string, unknown>,
+  storage?: Record<string, string>,
+): Promise<TaskPluginPreviewResult> {
+  const body: Record<string, unknown> = {
+    rawScript,
+    actionId: actionId ?? null,
+    values,
+  };
+  if (storage && Object.keys(storage).length > 0) body.storage = storage;
+  const data = await requestData(`${PLUGINS_PATH}/preview`, jsonInit('POST', body));
+  if (!isOutcome(data.outcome)) throw new Error('Invalid task preview response');
+  const rawStorage = objectOf(data.storage);
+  const storageOut: Record<string, string> = {};
+  if (rawStorage) {
+    for (const [key, value] of Object.entries(rawStorage)) {
+      if (typeof value === 'string') storageOut[key] = value;
+    }
+  }
+  return { outcome: data.outcome, storage: storageOut };
+}
+
 function parseDraftPayload(data: Record<string, unknown>, key: 'plugin' | 'draft'): TaskPluginDraft {
   const value = data[key];
   if (!isDraft(value)) throw new Error('Invalid task plugin draft response');
@@ -782,4 +824,41 @@ export async function validateTaskJobTemplate(template: TaskJobTemplate): Promis
     versionMismatch: data.versionMismatch === true,
     draft: draft as TaskJobTemplateValidation['draft'],
   };
+}
+
+export type InstalledScriptUpdateOutcome = {
+  id: string;
+  name: string;
+  current: string;
+  latest: string;
+  sourceLabel: string;
+  available: boolean;
+  error: string | null;
+};
+
+/**
+ * `POST /api/plugins/scripts/update-check`: evaluate every installed QuickJS
+ * task script against the current catalog snapshots. Read-only — nothing is
+ * approved or installed. Per-script assessment failures are surfaced in `error`.
+ */
+export async function checkInstalledScriptUpdates(signal?: AbortSignal): Promise<InstalledScriptUpdateOutcome[]> {
+  const data = await requestData(SCRIPTS_UPDATE_CHECK_PATH, jsonInit('POST', {}), signal);
+  if (!Array.isArray(data.outcomes)) throw new Error('Invalid script update-check response');
+  return data.outcomes.map((row) => {
+    if (typeof row !== 'object' || row === null) throw new Error('Invalid script update-check row');
+    const item = row as Record<string, unknown>;
+    if (typeof item.id !== 'string' || typeof item.current !== 'string'
+        || typeof item.latest !== 'string' || typeof item.available !== 'boolean') {
+      throw new Error('Invalid script update-check row');
+    }
+    return {
+      id: item.id,
+      name: typeof item.name === 'string' ? item.name : item.id,
+      current: item.current,
+      latest: item.latest,
+      sourceLabel: typeof item.source_label === 'string' ? item.source_label : '',
+      available: item.available,
+      error: typeof item.error === 'string' ? item.error : null,
+    };
+  });
 }

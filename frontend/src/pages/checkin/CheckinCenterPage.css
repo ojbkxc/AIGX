@@ -445,3 +445,36 @@
   border-top: 1px solid var(--border-color, #e5e7eb);
   margin: 4px 0;
 }
+
+/* 自动执行总控（定时签到 tab 顶部，照 A2A ck-sched-master-pill） */
+.ck-sched-master {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 10px;
+  background: var(--surface-2, #f8fafc);
+}
+
+.ck-sched-master-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ck-sched-master-hint {
+  font-size: 0.78rem;
+  color: var(--text-secondary, #6b7280);
+}
+
+/* 账号行上的参与签到开关 */
+.ck-participation {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}

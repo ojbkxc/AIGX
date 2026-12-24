@@ -64,6 +64,35 @@ fn view(state: &AppState, snapshot: &ParallelPolicySnapshot) -> Value {
             .iter()
             .filter(|c| providers.contains(c.channel_type.as_str()))
             .count();
+        // candidates：组成员模型在启用渠道里的 (provider × model) 清单，供前端推演/
+        // 弹窗展示真实候选（A2A 同键）。AIGX 无账号池 → `name` 用渠道名。
+        let member_models: Vec<&str> = group
+            .members
+            .iter()
+            .filter(|m| m.included && !m.model.trim().is_empty())
+            .map(|m| m.model.trim())
+            .collect();
+        let candidates: Vec<Value> = enabled
+            .iter()
+            .filter(|c| providers.contains(c.channel_type.as_str()))
+            .filter(|c| {
+                member_models.iter().any(|wanted| {
+                    c.models
+                        .iter()
+                        .any(|m| m.trim().eq_ignore_ascii_case(wanted))
+                        || c.models.is_empty()
+                })
+            })
+            .map(|c| {
+                let provider = c.channel_type.as_str();
+                json!({
+                    "id": c.id,
+                    "name": c.name,
+                    "providerId": provider,
+                    "providerLabel": super::routing_workspace::provider_label(provider),
+                })
+            })
+            .collect();
         targets.push(json!({
             "id": id,
             "kind": "group",
@@ -72,7 +101,7 @@ fn view(state: &AppState, snapshot: &ParallelPolicySnapshot) -> Value {
             "modelId": group.model,
             "providerCount": providers.len(),
             "accountCount": account_count,
-            "candidates": [],
+            "candidates": candidates,
         }));
     }
 

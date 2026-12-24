@@ -118,7 +118,7 @@ export type Account = {
   created_at_ms: number;
   updated_at_ms: number;
 };
-export type BatchActionKind = 'enable' | 'disable' | 'revoke';
+export type BatchActionKind = 'enable' | 'disable' | 'revoke' | 'remove';
 export type BatchItemOutcome = {
   id: string;
   ok: boolean;

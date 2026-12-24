@@ -129,8 +129,8 @@ impl ErrorPolicyConfig {
                 return Err(format!("{name}必须是 {min}–{max} 的整数"));
             }
         }
-        if self.rules.len() != 9 || self.overrides.len() > 100 {
-            return Err("全局错误规则必须完整，提供商例外最多 100 条".into());
+        if self.rules.len() != 9 || self.overrides.len() > 200 {
+            return Err("全局错误规则必须完整，提供商例外最多 200 条".into());
         }
         let mut ids = std::collections::HashSet::new();
         let mut kinds = std::collections::HashSet::new();
@@ -141,7 +141,7 @@ impl ErrorPolicyConfig {
             .chain(self.overrides.iter().map(|rule| (rule, false)))
         {
             for (text, max, name) in [
-                (&rule.id, 80, "规则标识"),
+                (&rule.id, 128, "规则标识"),
                 (&rule.name, 100, "规则名称"),
                 (&rule.provider, 256, "提供商"),
                 (&rule.model, 256, "模型"),
@@ -164,11 +164,34 @@ impl ErrorPolicyConfig {
                     || !kinds.insert(rule.kind.id())
                     || rule.provider != "*"
                     || !rule.model.is_empty()
-                    || !rule.code.is_empty())
+                    || !rule.code.is_empty()
+                    || !rule.extra_kinds.is_empty()
+                    || rule.resends.is_some()
+                    || rule.interval_seconds.is_some())
             {
                 return Err(
-                    "全局规则按错误类型唯一，提供商、模型和业务码条件请使用例外规则".into(),
+                    "全局规则按错误类型唯一，提供商、模型、业务码与单独重发条件请使用例外规则"
+                        .into(),
                 );
+            }
+            if rule.extra_kinds.len() > 4 {
+                return Err("附加错误类型最多 4 项".into());
+            }
+            let mut seen_extra = std::collections::HashSet::new();
+            for extra in &rule.extra_kinds {
+                if *extra == rule.kind || !seen_extra.insert(extra.id()) {
+                    return Err("附加错误类型不能重复或与主错误类型相同".into());
+                }
+            }
+            if let Some(resends) = rule.resends {
+                if !(0..=10).contains(&resends) {
+                    return Err("规则单独重发次数必须是 0–10 的整数".into());
+                }
+            }
+            if let Some(interval) = rule.interval_seconds {
+                if !(0..=300).contains(&interval) {
+                    return Err("规则单独重发间隔必须是 0–300 的整数".into());
+                }
             }
             if rule.statuses.len() > 50
                 || rule
@@ -225,7 +248,7 @@ impl ErrorPolicyConfig {
         model: &str,
     ) -> (&'a ErrorRule, RuleSource) {
         if let Some(rule) = self.overrides.iter().find(|rule| {
-            rule.kind == kind && rule_matches_condition(rule, status, code, provider, model)
+            rule.matches_kind(kind) && rule_matches_condition(rule, status, code, provider, model)
         }) {
             return (rule, RuleSource::Override);
         }
@@ -234,7 +257,8 @@ impl ErrorPolicyConfig {
         let mut best_score = (false, false, false);
         for item in plugin_rules {
             let rule = &item.rule;
-            if rule.kind != kind || overridden(&rule.id) || overridden(&item.plugin_rule_id) {
+            if !rule.matches_kind(kind) || overridden(&rule.id) || overridden(&item.plugin_rule_id)
+            {
                 continue;
             }
             if !rule_matches_condition(rule, status, code, provider, model) {

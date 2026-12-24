@@ -6,7 +6,7 @@
 //!   `ErrorSettings` 全字段、9 条全局 [`ErrorRule`]、提供商例外 `overrides`；
 //! - 默认值 [`default_rules`] 与参考树逐条一致（限流 429 / 额度 429 / 登录 401 /
 //!   余额 402 / 连接 5xx / 能力 501 / 请求 400·413·422 / 内容 / 其它兜底）；
-//! - 校验 [`ErrorPolicyConfig::validate`]：区间钳制 + 9 条全局规则唯一 + 例外 ≤100；
+//! - 校验 [`ErrorPolicyConfig::validate`]：区间钳制 + 9 条全局规则唯一 + 例外 ≤200；
 //! - 旧字段迁移：缺 `[error_policy]` 段时按既有 `[usage]` 重试字段投影成 legacy 快照；
 //! - 决策：[`decide`] 把 状态码/业务码 → [`ErrorKind`] → 命中规则 → `action`/`cooldown`，
 //!   供数据面路由/冷却链路消费；
@@ -191,7 +191,7 @@ mod tests {
                 ErrorAction::SwitchAccount,
                 CooldownMode::Upstream,
                 600,
-                false,
+                true,
                 CooldownScope::Account,
             ),
             (
@@ -287,12 +287,15 @@ mod tests {
             id: "x".into(),
             name: "x".into(),
             kind: ErrorKind::Quota,
+            extra_kinds: Vec::new(),
             statuses: vec![],
             code: String::new(),
             provider: "*".into(),
             model: String::new(),
             enabled: true,
             action: ErrorAction::SwitchAccount,
+            resends: None,
+            interval_seconds: None,
             cooldown: CooldownMode::Upstream,
             fallback_seconds: 60,
             exponential: true,
@@ -374,12 +377,15 @@ mod tests {
                 id: format!("plugin:acme:{id}"),
                 name: format!("插件规则 {id}"),
                 kind,
+                extra_kinds: Vec::new(),
                 statuses: vec![429],
                 code: String::new(),
                 provider: "acme".into(),
                 model: String::new(),
                 enabled: true,
                 action,
+                resends: None,
+                interval_seconds: None,
                 cooldown: CooldownMode::Upstream,
                 fallback_seconds: 300,
                 exponential: false,
@@ -417,12 +423,15 @@ mod tests {
             id: "plugin:acme:rl".into(),
             name: "我改过的".into(),
             kind: ErrorKind::RateLimit,
+            extra_kinds: Vec::new(),
             statuses: vec![429],
             code: String::new(),
             provider: "acme".into(),
             model: String::new(),
             enabled: true,
             action: ErrorAction::SwitchProvider,
+            resends: None,
+            interval_seconds: None,
             cooldown: CooldownMode::None,
             fallback_seconds: 60,
             exponential: false,
@@ -514,6 +523,93 @@ mod tests {
     }
 
     #[test]
+    fn extra_kinds_and_rule_retry_overrides_validate_and_resolve() {
+        let mut cfg = ErrorPolicyConfig::default();
+        let mut over = cfg
+            .rules
+            .iter()
+            .find(|r| r.kind == ErrorKind::RateLimit)
+            .cloned()
+            .unwrap();
+        over.id = "rule-agentrouter-429".into();
+        over.name = "AgentRouter · 429 持续重试".into();
+        over.provider = "agentrouter".into();
+        over.extra_kinds = vec![ErrorKind::Quota];
+        over.action = ErrorAction::RetryThenSwitch;
+        over.resends = Some(10);
+        over.interval_seconds = Some(1);
+        over.cooldown = CooldownMode::None;
+        cfg.overrides.push(over);
+
+        assert!(cfg.validate().is_ok(), "附加类型与规则级重发参数合法");
+        // 同一条 429 规则同时命中 rate_limit 与 quota
+        let (hit, source) =
+            cfg.resolve_with(&[], ErrorKind::RateLimit, 429, "", "agentrouter", "m");
+        assert_eq!(hit.id, "rule-agentrouter-429");
+        assert_eq!(source, RuleSource::Override);
+        let (hit, _) = cfg.resolve_with(&[], ErrorKind::Quota, 429, "", "agentrouter", "m");
+        assert_eq!(hit.id, "rule-agentrouter-429");
+        assert_eq!(hit.resends, Some(10));
+        assert_eq!(hit.interval_seconds, Some(1));
+
+        // 决策沿用规则级重发间隔
+        let snap = ErrorPolicySnapshot {
+            settings: cfg.clone(),
+            configured: true,
+            legacy: false,
+        };
+        let d = decide_with(&snap, "agentrouter", "m", 429, "");
+        assert_eq!(d.interval_ms, 1_000);
+        assert_eq!(d.rule.id, "rule-agentrouter-429");
+
+        // 校验边界：附加类型不能与主类型相同或重复，规则级重发越界拒绝
+        let mut bad = cfg.clone();
+        bad.overrides[0].extra_kinds = vec![ErrorKind::RateLimit];
+        assert!(bad.validate().is_err());
+        let mut dup = cfg.clone();
+        dup.overrides[0].extra_kinds = vec![ErrorKind::Quota, ErrorKind::Quota];
+        assert!(dup.validate().is_err());
+        let mut over_resends = cfg.clone();
+        over_resends.overrides[0].resends = Some(11);
+        assert!(over_resends.validate().is_err());
+        let mut over_interval = cfg.clone();
+        over_interval.overrides[0].interval_seconds = Some(301);
+        assert!(over_interval.validate().is_err());
+        // 全局规则不允许附加类型或单独重发条件
+        let mut global_extra = ErrorPolicyConfig::default();
+        global_extra.rules[0].extra_kinds = vec![ErrorKind::Quota];
+        assert!(global_extra.validate().is_err());
+        let mut global_retry = ErrorPolicyConfig::default();
+        global_retry.rules[0].resends = Some(1);
+        assert!(global_retry.validate().is_err());
+    }
+
+    #[test]
+    fn v2_balance_default_migrates_to_latest() {
+        let mut cfg = ErrorPolicyConfig::default();
+        cfg.rules[3] = v2_default_balance_rule();
+        assert_eq!(cfg.rules[3].kind, ErrorKind::Balance);
+        migrate_untouched_v1_defaults(&mut cfg);
+        let balance = cfg
+            .rules
+            .iter()
+            .find(|r| r.kind == ErrorKind::Balance)
+            .unwrap();
+        assert!(
+            balance.exponential,
+            "未改过的 v2 余额不足规则升级为指数退避"
+        );
+        assert_eq!(balance.fallback_cap_seconds, 21_600);
+        // 用户改过的余额不足规则保持原样
+        let mut touched = ErrorPolicyConfig::default();
+        touched.rules[3] = v2_default_balance_rule();
+        touched.rules[3].fallback_seconds = 42;
+        migrate_untouched_v1_defaults(&mut touched);
+        assert_eq!(touched.rules[3].fallback_seconds, 42);
+        assert!(!touched.rules[3].exponential);
+    }
+
+    #[test]
     fn plugin_hard_stop_ignored_when_user_overrode() {
         let mut snap = ErrorPolicySnapshot::default();
         // 用户对同一插件规则 id 建了例外 → 插件的 hard_stop 不再压过用户选择。
@@ -521,12 +617,15 @@ mod tests {
             id: "plugin:acme:rl".into(),
             name: "用户例外".into(),
             kind: ErrorKind::RateLimit,
+            extra_kinds: Vec::new(),
             statuses: vec![418],
             code: String::new(),
             provider: "acme".into(),
             model: String::new(),
             enabled: true,
             action: ErrorAction::SwitchAccount,
+            resends: None,
+            interval_seconds: None,
             cooldown: CooldownMode::None,
             fallback_seconds: 60,
             exponential: false,

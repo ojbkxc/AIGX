@@ -12,14 +12,16 @@ import {
   batchAccounts, cancelSession, deleteProviderAccount, failureBlockers, failureStatus, discoverLoginMethods, getProviderAccount,
   importCredential, linkPrivateCatalog, listProviderAccounts, queryProviderUsage, reorderAccounts,
   runAccountAction, startLogin, stepSession, updateAccountMeta, type ProviderUsageItem,
-  getUsageSnapshot, listAccountConnections, listAccountGroups, type AccountGroup, type UsageSnapshot,
+  refreshProviderAccount, refreshExpiringAccounts, exportAccountFiles,
+  probeRevealCredentials, revealCredentials, getUsageSnapshot, type RevealedCredential,
+  listAccountConnections, listAccountGroups, type AccountGroup, type UsageSnapshot,
 } from './api';
 import { isLoginMethod, readAccountList, type Account, type BatchActionKind } from './types';
 import {
   customGroups, displayName, formatDateTime, groupByProvider, hiddenSelectionIds, matchesAccount, moveToAccountAnchor, moveWithinProviderGroup,
   rowsByProvider, selectionSummary, statusCounts,
 } from './mappers';
-import { AccountMobileFilters, useAccountMobile } from './AccountMobileView';
+import { AccountMobileEmpty, AccountMobileFilters, useAccountMobile } from './AccountMobileView';
 import AccountTable, { type RowActionHandlers } from './AccountTable';
 import { canRenew, renewSelected } from './renewSelected';
 import { deleteSelected } from './deleteSelected';
@@ -28,12 +30,21 @@ import { downloadAccountMetadata } from './accountMetadataExport';
 import SelectedUsageQuery from './SelectedUsageQuery';
 import AccountSettingsDialog from './AccountSettingsDialog';
 import AddAccountDialog from './AddAccountDialog';
+import BatchActionsDialog from './BatchActionsDialog';
 import GroupSettingsDialog from './GroupSettingsDialog';
-import type { DeclaredMethod } from './addAccountDeclaredFields';
-import { declaredMethodList } from './addAccountDeclaredFields';
+import RevealCredentialsDialog from './RevealCredentialsDialog';
+import { declaredMethodList, type DeclaredMethod } from './addAccountDeclaredFields';
 import LoginPanel, { type LoginPanelState } from './LoginPanel';
 import { matchedUsage, usageReason, usageSummary } from './safeUsageReadings';
 import './accounts.css';
+
+/** 自动刷新间隔（A2A 有 SSE；AIGX 后端未提供事件流，按 accounts-api 契约 5–10s 轮询）。 */
+const AUTO_REFRESH_MS = 10_000;
+const AUTO_REFRESH_KEY = 'aigx-accounts-auto-refresh';
+
+function readAutoRefresh(): boolean {
+  try { return localStorage.getItem(AUTO_REFRESH_KEY) !== '0'; } catch { return true; }
+}
 
 type LoadState =
   | { kind: 'loading' }
@@ -105,8 +116,11 @@ export default function PluginAccountsPage() {
   const [lastBatch, setLastBatch] = useState<BatchOutcomeSummary | null>(null);
   const [notice, setNotice] = useState('');
   const [addOpen, setAddOpen] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
   const [declaredLogin, setDeclaredLogin] = useState<{ provider: string; methods: DeclaredMethod[] } | null>(null);
   const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
+  const [reveal, setReveal] = useState<RevealedCredential | null>(null);
+  const [autoRefresh, setAutoRefresh] = useState(readAutoRefresh);
   const [addLoginId, setAddLoginId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [login, setLogin] = useState<LoginPanelState>({ kind: 'idle' });
@@ -166,8 +180,29 @@ export default function PluginAccountsPage() {
     const active = new AbortController();
     controller.current = active;
     void load(active.signal);
+    // 余额列：load() 里读到的最近一轮快照已经回填到 usage 列（snapshotRows），
+    // 不在这里再发一次同样的请求。
     return () => { active.abort(); discoveryRequest.current?.abort(); controller.current = null; };
   }, [load]);
+
+  // 自动刷新（A2A 有 SSE；AIGX 后端未提供事件流，按契约 10s 轮询列表；页面隐藏时不刷）。
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || working.current) return;
+      const signal = controller.current?.signal;
+      if (signal && !signal.aborted) void load(signal);
+    }, AUTO_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [autoRefresh, load]);
+
+  const toggleAutoRefresh = () => {
+    setAutoRefresh(current => {
+      const next = !current;
+      try { localStorage.setItem(AUTO_REFRESH_KEY, next ? '1' : '0'); } catch { /* 存储不可用只影响下次打开 */ }
+      return next;
+    });
+  };
 
   const refresh = () => {
     const signal = controller.current?.signal;
@@ -332,13 +367,20 @@ export default function PluginAccountsPage() {
    */
   const requestBatch = (action: BatchActionKind) => {
     const visibleIds = new Set(visible.map(account => account.id));
-    const targets = accounts.filter(account => selected.has(account.id) && visibleIds.has(account.id));
+    requestBatchFor(action, accounts.filter(account => selected.has(account.id) && visibleIds.has(account.id)));
+  };
+
+  /** 批量预览：列出将受影响的具体账号与数量；被当前筛选隐藏的已选账号绝不静默执行。 */
+  const requestBatchFor = (action: BatchActionKind, items: Account[]) => {
+    const targets = items.filter(account => account.id !== undefined);
     if (!targets.length) return;
     const hidden = hiddenSelectionIds(visible, selected);
-    const label = action === 'revoke' ? t('批量撤销') : action === 'disable' ? t('批量停用') : t('批量启用');
+    const label = action === 'revoke' ? t('批量撤销') : action === 'disable' ? t('批量停用')
+      : action === 'remove' ? t('批量删除') : t('批量启用');
     const first = action === 'revoke' ? t('将撤销 {{n}} 个账号：服务端凭据被销毁、取消新派发资格，且不可恢复。', { n: targets.length })
       : action === 'disable' ? t('将停用 {{n}} 个账号：立即取消新派发资格。', { n: targets.length })
-        : t('将启用 {{n}} 个账号：恢复已停用账号的派发资格。', { n: targets.length });
+        : action === 'remove' ? t('将永久删除 {{n}} 个账号及其登录态与已保存凭据，且不可恢复。', { n: targets.length })
+          : t('将启用 {{n}} 个账号：恢复已停用账号的派发资格。', { n: targets.length });
     setConfirm({
       title: label,
       message: (
@@ -351,7 +393,7 @@ export default function PluginAccountsPage() {
         </>
       ),
       confirmText: label,
-      danger: action === 'revoke',
+      danger: action === 'revoke' || action === 'remove',
       onConfirm: () => {
         setConfirm(null);
         runBatch(action, targets, hidden.length);
@@ -389,11 +431,10 @@ export default function PluginAccountsPage() {
 
   // Snapshot the preview: filtering changes or a later server revision must not
   // cause different accounts or newer revisions to be sent on confirmation.
-  const renewTargets = visible.filter(a => selected.has(a.id) && canRenew(a));
-  const requestRenew = () => {
-    const targets = [...renewTargets];
+  const requestRenewFor =(renewable: Account[], skippedOutside: number) => {
+    const targets = [...renewable];
     if (pending || !targets.length) return;
-    const skipped = selected.size - targets.length;
+    const skipped = skippedOutside;
     let completed = 0;
     setConfirm({
       title: t('逐个续期'), confirmText: t('逐个续期'),
@@ -513,8 +554,15 @@ export default function PluginAccountsPage() {
         label: label.trim() === '' ? null : label.trim(),
         group: group.trim() === '' ? null : group.trim(),
       });
-      setSettingsFor(null);
       return t('账号信息已保存。');
+    });
+  };
+
+  const saveEnabled = (account: Account, enabled: boolean) => {
+    if ((account.status === 'active') === enabled) return;
+    void mutate(async signal => {
+      await runAccountAction(signal, account, enabled ? 'enable' : 'disable');
+      return enabled ? t('账号已重新启用。') : t('账号已停用，新派发资格已取消。');
     });
   };
 
@@ -637,14 +685,118 @@ export default function PluginAccountsPage() {
     );
   };
 
+  /** 导出账号文件（含凭据；A2A export-files）。下载为 JSON 文件。 */
+  const confirmExport = (account: Account) => setConfirm({
+    title: t('导出账号'),
+    message: (
+      <>
+        <p>{t('导出文件包含登录凭证，可直接用于登录。请妥善保管，不要外传或上传到公共位置。')}</p>
+        <strong>{displayName(account)}</strong><br />
+        <code>{account.id}</code>
+      </>
+    ),
+    confirmText: t('导出'),
+    onConfirm: () => {
+      setConfirm(null);
+      void mutate(async signal => {
+        const result = await exportAccountFiles(signal, { id: account.id });
+        const blob = new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `aigx-account-${account.id}.json`;
+        link.click();
+        URL.revokeObjectURL(url);
+        const missing = result.accounts.filter(item => item.credential === null).length;
+        return missing > 0
+          ? t('已导出 {{n}} 个账号文件；其中 {{m}} 个没有可导出的凭据（非已授权状态）。', { n: result.accounts.length, m: missing })
+          : t('已导出 {{n}} 个账号文件。', { n: result.accounts.length });
+      });
+    },
+  });
+
+  /** 查看凭据（A2A reveal-credentials）：先 probe 再确认，明文只在弹窗里显示。 */
+  const confirmReveal = (account: Account) => {
+    const signal = controller.current?.signal;
+    if (!signal || signal.aborted || working.current) return;
+    working.current = true;
+    setPending(true);
+    setNotice('');
+    void probeRevealCredentials(signal, account.id).then(
+      probe => {
+        if (signal.aborted) return;
+        setPending(false);
+        working.current = false;
+        setConfirm({
+          title: t('查看凭据'),
+          message: (
+            <>
+              <p>{t('将向服务端请求该账号的凭据明文，明文只在本次弹窗里显示，不写入浏览器存储或日志。')}</p>
+              {probe.requiresPassword && <p role="status">{t('该操作需要再次输入管理员密码。')}</p>}
+              <strong>{displayName(account)}</strong><br />
+              <code>{account.id}</code>
+            </>
+          ),
+          confirmText: t('查看凭据'),
+          onConfirm: () => {
+            setConfirm(null);
+            const active = controller.current?.signal;
+            if (!active || active.aborted || working.current) return;
+            working.current = true;
+            setPending(true);
+            void revealCredentials(active, account.id).then(
+              revealed => {
+                if (active.aborted) return;
+                setPending(false);
+                working.current = false;
+                setReveal(revealed);
+              },
+              error => {
+                if (active.aborted) return;
+                setPending(false);
+                working.current = false;
+                setNotice(describeFailure(error));
+              },
+            );
+          },
+        });
+      },
+      error => {
+        if (signal.aborted) return;
+        setPending(false);
+        working.current = false;
+        setNotice(describeFailure(error));
+      },
+    );
+  };
+
+  /** 批量刷新临期令牌（A2A refresh-expiring，默认 24h 窗口）。 */
+  const refreshExpiring = () => {
+    void mutate(async signal => {
+      const result = await refreshExpiringAccounts(signal);
+      return result.failed > 0
+        ? t('刷新临期令牌完成：成功 {{ok}} 个，失败 {{fail}} 个。', { ok: result.refreshed, fail: result.failed })
+        : t('刷新临期令牌完成：成功 {{ok}} 个（候选 {{candidates}} 个）。', { ok: result.refreshed, candidates: result.candidates });
+    });
+  };
+
   const handlers: RowActionHandlers = {
     onLogin: account => openLogin(account),
+    onCopyId: (account, ok) => setNotice(ok
+      ? t('已复制账号 {{name}} 的 ID。', { name: displayName(account) })
+      : t('无法写入剪贴板，请手动复制账号 ID。')),
+    onRefreshToken: account => void mutate(async signal => {
+      await refreshProviderAccount(signal, account);
+      return t('已刷新该账号的 Token，服务端凭据版本已更新。');
+    }),
+    onDelete: account => confirmDelete(account),
+    onExport: account => confirmExport(account),
+    onReveal: account => confirmReveal(account),
     onRenew: account => void mutate(async signal => {
       await runAccountAction(signal, account, 'renew');
       return t('账号授权已续期，服务端凭据版本已更新。');
     }),
     onRevoke: account => confirmRevoke(account),
-    onDelete: account => confirmDelete(account),
     onCancelLogin: account => {
       if (account.login_session) void mutate(async signal => {
         await cancelSession(signal, account, account.login_session!);
@@ -731,6 +883,16 @@ export default function PluginAccountsPage() {
             onClick={runUsageQuery}>
             {usage.kind === 'loading' ? t('查询中…') : t('查询余额')}
           </Button>
+          <Button variant="outline" size="sm" disabled={pending || state.kind !== 'ready'}
+            title={t('批量刷新 24 小时内到期账号的 Token（未到期不处理）')}
+            onClick={refreshExpiring}>
+            {t('刷新临期令牌')}
+          </Button>
+          <Button variant={autoRefresh ? 'outline' : 'ghost'} size="sm" aria-pressed={autoRefresh}
+            title={t('每 10 秒自动重新读取账号列表（页面隐藏时不刷新）；AIGX 后端暂未提供事件推送，改用轮询')}
+            onClick={toggleAutoRefresh}>
+            {autoRefresh ? t('自动刷新：开') : t('自动刷新：关')}
+          </Button>
           <Button variant="outline" size="sm" disabled={pending || state.kind === 'loading'} onClick={refresh}>
             <RefreshCw size={14} aria-hidden /> {t('刷新')}
           </Button>
@@ -740,14 +902,15 @@ export default function PluginAccountsPage() {
         </div>
       </header>
 
+      {hidden.length > 0 && (
+        <HiddenAccountsNotice hidden={hidden} onRefreshStatus={requeryPluginInstalls} />
+      )}
+
       {mobile ? <AccountMobileFilters search={accountSearch} active={providers.length + Number(!!status) + Number(!!groupFilter)}
         reset={() => { setProviders([]); setGroupFilter(''); setStatus(''); }}>
         {accountFilters}
       </AccountMobileFilters> : <div className="pa-filters">{accountSearch}{accountFilters}</div>}
 
-      {hidden.length > 0 && (
-        <HiddenAccountsNotice hidden={hidden} onRefreshStatus={requeryPluginInstalls} />
-      )}
       <div role="status" aria-live="polite" className="pa-notice">{notice}</div>
       {usage.kind === 'unsupported' && (
         <p role="status" className="pa-usage-note">
@@ -878,16 +1041,11 @@ export default function PluginAccountsPage() {
             </Button>
             {(!mobile || selected.size > 0) && (
               <>
-                <Button size="xs" variant="outline" disabled={pending || visible.every(a => !selected.has(a.id))}
-                  onClick={() => requestBatch('enable')}>
-                  {t('批量启用')}
+                <Button size="xs" variant="outline" disabled={pending || selected.size === 0}
+                  title={t('批量操作中枢：选择动作与作用账号（不可用的动作会标原因）')}
+                  onClick={() => setBatchOpen(true)}>
+                  {t('批量操作')}
                 </Button>
-                <Button size="xs" variant="outline" disabled={pending || visible.every(a => !selected.has(a.id))}
-                  onClick={() => requestBatch('disable')}>
-                  {t('批量停用')}
-                </Button>
-                <Button size="xs" variant="outline" disabled={pending || renewTargets.length === 0}
-                  onClick={requestRenew}>{t('逐个续期')}</Button>
                 <Button size="xs" variant="danger" disabled={pending || visible.every(a => !selected.has(a.id))}
                   onClick={() => requestBatch('revoke')}>
                   {t('批量撤销')}
@@ -914,11 +1072,18 @@ export default function PluginAccountsPage() {
 
       {state.kind === 'ready' && (
         accounts.length === 0 ? (
+          mobile ? <AccountMobileEmpty empty onAdd={() => setAddOpen(true)} hasFilter={filterActive}
+              onReset={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); }} />
+            : (
           <div className="pa-empty">
             <p>{t('暂无账号，请点击右上角「添加账号」')}</p>
             <Button size="sm" onClick={() => setAddOpen(true)}>{t('添加账号')}</Button>
           </div>
+            )
         ) : visible.length === 0 ? (
+          mobile ? <AccountMobileEmpty empty={false} onAdd={() => setAddOpen(true)} hasFilter={filterActive}
+              onReset={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); }} />
+            : (
           <div className="pa-empty" role="status">
             <p>{hidden.length && !shown.length ? t('当前没有可显示的插件账号，请查看未显示的插件账号。') : t('当前筛选条件下没有账号')}</p>
             {filterActive && (
@@ -927,6 +1092,7 @@ export default function PluginAccountsPage() {
               </Button>
             )}
           </div>
+            )
         ) : (
           <AccountTable
             rows={rows}
@@ -986,6 +1152,9 @@ export default function PluginAccountsPage() {
         groups={[...new Set([...savedGroups, ...accountGroups.map(row => row.name)])].sort((a, b) => a.localeCompare(b))}
         onClose={() => setSettingsFor(null)}
         onSaveMeta={saveMeta}
+        onSaveEnabled={saveEnabled}
+        onExport={account => { setSettingsFor(null); handlers.onExport?.(account); }}
+        onReveal={account => { setSettingsFor(null); handlers.onReveal?.(account); }}
         onLogin={account => { setSettingsFor(null); handlers.onLogin(account); }}
         onRenew={account => { setSettingsFor(null); handlers.onRenew(account); }}
         onRevoke={account => confirmRevoke(account)}
@@ -1011,6 +1180,7 @@ export default function PluginAccountsPage() {
         })}
       />
       <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
+      <RevealCredentialsDialog revealed={reveal} onClose={() => setReveal(null)} />
       <GroupSettingsDialog
         open={groupSettingsOpen}
         pending={pending}
@@ -1029,6 +1199,40 @@ export default function PluginAccountsPage() {
           });
         }}
       />
+      {batchOpen && (
+        <BatchActionsDialog
+          accounts={visible}
+          selected={selected}
+          busy={pending}
+          onClose={() => setBatchOpen(false)}
+          onRun={(verb, targets) => {
+            setBatchOpen(false);
+            const ids = new Set(targets.map(account => account.id));
+            const hidden = hiddenSelectionIds(visible, ids);
+            setSelected(ids);
+            if (verb === 'renew') {
+              const snapshot = targets.filter(account => canRenew(account));
+              requestRenewFor(snapshot, targets.length - snapshot.length + hidden.length);
+            } else if (verb === 'refresh') {
+              // 逐个刷新 Token：每步以最新修订号提交，失败继续并汇总（不改其他配置）。
+              void mutate(async signal => {
+                let ok = 0;
+                const failed: string[] = [];
+                for (const account of targets) {
+                  try { await refreshProviderAccount(signal, account); ok += 1; }
+                  catch { failed.push(account.id); }
+                  if (signal.aborted) break;
+                }
+                return failed.length > 0
+                  ? t('刷新 Token 完成：成功 {{ok}} 个，失败 {{fail}} 个。', { ok, fail: failed.length })
+                  : t('刷新 Token 完成：成功 {{ok}} 个。', { ok });
+              });
+            } else {
+              requestBatchFor(verb, targets);
+            }
+          }}
+        />
+      )}
     </section>
   );
 }

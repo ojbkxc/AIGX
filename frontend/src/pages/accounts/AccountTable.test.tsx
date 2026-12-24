@@ -57,9 +57,16 @@ describe('AccountTable', () => {
       />
       </MemoryRouter>,
     );
-    // 表头列与 A2A 对齐（AIGX 无数据的列不渲染）
+    // 表头列与 A2A 对齐：默认隐藏的列（今日消耗，照 A2A visible:false）不渲染，可在列设置里打开
     for (const column of ACCOUNT_TABLE_COLUMNS) {
-      expect(screen.getByRole('columnheader', { name: column.label })).toBeTruthy();
+      if (column.visible === false) {
+        expect(screen.queryByRole('columnheader', { name: new RegExp(`^${column.label}`) })).toBeNull();
+        continue;
+      }
+      const header = screen.getByRole('columnheader', { name: new RegExp(`^${column.label}`) });
+      expect(header).toBeTruthy();
+      const unavailable = ['proxy', 'limits', 'dailyburn'].includes(column.key);
+      if (unavailable) expect(header.getAttribute('title') ?? '').toMatch(/暂不支持|501|没有账号级|只保存单条/);
     }
     // 分组带：provider 名 + 数量 + 折叠开关 + provider 图标（16px，照 A2A .grp-logo）
     const band = screen.getByRole('button', { name: '折叠 CodeArts' });
@@ -100,9 +107,9 @@ describe('AccountTable', () => {
     fireEvent.click(screen.getByRole('button', { name: '列设置' }));
     expect((screen.getByRole('checkbox', { name: '显示：账号' }) as HTMLInputElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('checkbox', { name: '显示：有效期' }));
-    expect(screen.queryByRole('columnheader', { name: '有效期' })).toBeNull();
+    expect(screen.queryByRole('columnheader', { name: /^有效期/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '恢复默认' }));
-    expect(screen.getByRole('columnheader', { name: '有效期' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: /^有效期/ })).toBeTruthy();
   });
 
   it('retains queue position through filters and limits select-all to the matched results', () => {
@@ -250,7 +257,7 @@ describe('AccountTable', () => {
     );
     expect(document.querySelectorAll('article.pa-mobile-card')).toHaveLength(25);
     const loadMore = screen.getByRole('button', { name: /加载更多/ });
-    expect(loadMore.textContent).toContain('25 / 30');
+    expect(loadMore.textContent).toContain('加载更多（已显示 {{shown}} / {{total}}） {"shown":25,"total":30}');
     fireEvent.click(loadMore);
     expect(document.querySelectorAll('article.pa-mobile-card')).toHaveLength(30);
     expect(screen.queryByRole('button', { name: /加载更多/ })).toBeNull();

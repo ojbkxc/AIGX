@@ -21,6 +21,7 @@ import {
   pluginInstallImpact,
   pluginPreviewInstallable,
   pluginRequestCode,
+  refreshAllPluginSources,
   refreshPluginSource,
   removePluginSource,
   savePluginSource,
@@ -46,7 +47,7 @@ import {
 } from '../../api/taskPlugins';
 import RuntimeCapacityPanel from '../../components/plugins/RuntimeCapacityPanel';
 import type { Resource } from './resourceTypes';
-import type { useMagpieCatalog } from '../../components/plugins/useMagpieCatalog';
+import { useMagpieCatalog, useScriptRuntime } from '../../components/plugins/useMagpieCatalog';
 import { ecosystemOf, snapshotEntries, tierOf, type PluginRow } from './mappers';
 import type { DialogsState } from './PluginsPage';
 
@@ -162,6 +163,7 @@ function DetailDialog({
     setConfirmingUninstall(false);
     setImpact(null);
     setImpactUnavailable(false);
+    setSwitchVersion('');
   }, [row.key, defaultVersion]);
 
   const canToggle = !isMagpie && row.installed === true && row.installRevision != null && Boolean(onToggleEnable)
@@ -181,6 +183,13 @@ function DetailDialog({
   const activeSwitchVersion = otherInstalledVersions.includes(switchVersion)
     ? switchVersion
     : (otherInstalledVersions[0] ?? '');
+  // 版本语义（与后端 activate_version 一致）：
+  //  - upgrade：启用/停用态下切到「另一个已安装版本」，保留原版本供回滚；
+  //  - rollback：仅已批准(未启用)/已停用态下切回已被批准为当前活动版本的版本；
+  //  - 已启用态下回退到旧版本 = 再执行一次 upgrade 到旧版本，审计为 install_upgraded，按钮文案据此提示。
+  const isEnabledState = matchedInstall?.state === 'enabled';
+  const canRollbackButton = !isEnabledState
+    && (matchedInstall?.state === 'approved' || matchedInstall?.state === 'disabled');
   const custodyHref = `/plugin-installations?kind=scheduled_task${matchedSource ? `&source=${encodeURIComponent(matchedSource.id)}` : ''}&entry=${encodeURIComponent(row.entryId)}`;
   const hasPrimaryInstallLink = !isMagpie && (row.family === 'scheduled_task' || row.family === 'local_collector' || row.aigxInstallSupported);
   const permChangeFrom = preview?.permissions_digest
@@ -276,6 +285,10 @@ function DetailDialog({
 
   const handleVersionAction = (action: 'upgrade' | 'rollback') => {
     if (!matchedInstall || !activeSwitchVersion || switchingVersion) return;
+    if (action === 'rollback' && !canRollbackButton) {
+      setOpFeedback({ tone: 'alert', text: t('已启用状态不支持回滚操作；如需回退版本，请选择旧版本的「切换到此版本」，审计会记为一次升级。') });
+      return;
+    }
     setSwitchingVersion(action);
     setOpFeedback(null);
     const req = startRequest();
@@ -289,9 +302,9 @@ function DetailDialog({
         if (!req.isActive()) return;
         setOpFeedback({
           tone: 'status',
-          text: action === 'upgrade'
-            ? t('已切换到版本 v{{version}}。', { version: activeSwitchVersion })
-            : t('已回滚到版本 v{{version}}。', { version: activeSwitchVersion }),
+          text: action === 'rollback'
+            ? t('已回滚到版本 v{{version}}。', { version: activeSwitchVersion })
+            : t('已切换到版本 v{{version}}。', { version: activeSwitchVersion }),
         });
         onReload();
       },
@@ -301,7 +314,7 @@ function DetailDialog({
           tone: 'alert',
           text: describeRefusal(
             error,
-            action === 'upgrade' ? t('切换版本失败。') : t('回滚版本失败。'),
+            action === 'rollback' ? t('回滚版本失败。') : t('切换版本失败。'),
           ),
         });
       },
@@ -478,18 +491,32 @@ function DetailDialog({
                 variant="outline"
                 loading={switchingVersion === 'upgrade'}
                 disabled={!activeSwitchVersion || switchingVersion !== null}
+                title={isEnabledState ? t('切到此版本并保持启用；原版本保留，可在升级入口切回') : t('切到此版本')}
                 onClick={() => handleVersionAction('upgrade')}
               >
-                {t('升级到此版本')}
+                {isEnabledState && activeSwitchVersion && activeSwitchVersion < (matchedInstall?.active_version ?? '')
+                  ? t('回退到此版本（记作升级）')
+                  : t('升级到此版本')}
               </Button>
               <Button
                 size="xs"
                 variant="outline"
                 loading={switchingVersion === 'rollback'}
                 disabled={!activeSwitchVersion || switchingVersion !== null}
+                title={canRollbackButton
+                  ? t('在已批准/已停用状态切回此前活动版本')
+                  : t('已启用状态不支持回滚；请使用「回退到此版本（记作升级）」')}
                 onClick={() => handleVersionAction('rollback')}
               >
                 {t('回滚到此版本')}
+              </Button>
+              <Button
+                size="xs"
+                variant="danger"
+                title={t('卸载整个插件（所有版本与审批），账号数据保留；此处先做影响预览')}
+                onClick={openUninstallConfirm}
+              >
+                {t('卸载插件')}
               </Button>
             </div>
           </div>
@@ -585,6 +612,7 @@ function SourcesDialog({ sources, installs, onClose, onReload }: {
 }): JSX.Element {
   const { t } = useTranslation();
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [refreshingAll, setRefreshingAll] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -597,6 +625,35 @@ function SourcesDialog({ sources, installs, onClose, onReload }: {
   const sourceList = sources.kind === 'ready' ? sources.value : [];
   const installCount = installs.kind === 'ready'
     ? installs.value.filter((i) => i.state !== 'uninstalled').length : null;
+
+  const handleRefreshAll = () => {
+    if (refreshingId || removingId || refreshingAll) return;
+    setRefreshingAll(true);
+    setFeedback(null);
+    const req = startRequest();
+    refreshAllPluginSources(req.signal).then(
+      (summary) => {
+        if (!req.isActive()) return;
+        setFeedback({
+          tone: summary.failed > 0 ? 'alert' : 'status',
+          text: summary.failed > 0
+            ? t('已刷新 {{refreshed}} 个插件源，{{failed}} 个失败（详见逐源结果，可单独重试）。', {
+              refreshed: summary.refreshed,
+              failed: summary.failed,
+            })
+            : t('已刷新全部 {{count}} 个插件源。', { count: summary.refreshed }),
+        });
+        onReload();
+      },
+      () => {
+        if (!req.isActive()) return;
+        setFeedback({ tone: 'alert', text: t('批量刷新插件源失败，请稍后重试。') });
+      },
+    ).finally(() => {
+      req.done();
+      if (mountedRef.current) setRefreshingAll(false);
+    });
+  };
 
   const handleRefreshSource = (source: PluginSource) => {
     if (refreshingId || removingId) return;
@@ -710,6 +767,22 @@ function SourcesDialog({ sources, installs, onClose, onReload }: {
       {sources.kind === 'ready' && (sourceList.length === 0 ? (
         <p role="status">{t('还没有配置插件源。')}</p>
       ) : (
+        <>
+        <div className="plugins-badges" style={{ marginBottom: 8 }}>
+          <Button
+            variant="outline"
+            size="xs"
+            loading={refreshingAll}
+            disabled={refreshingAll || refreshingId !== null || removingId !== null}
+            title={t('逐个刷新全部插件源目录快照，不批准或安装任何插件')}
+            onClick={handleRefreshAll}
+          >
+            {t('刷新全部插件源')}
+          </Button>
+          {installCount !== null && (
+            <span className="form-hint">{t('已安装 {{count}} 个插件', { count: installCount })}</span>
+          )}
+        </div>
         <ul className="plugins-source-list">
           {sourceList.map((s) => (
             <li key={s.id} className="plugins-source-item">
@@ -755,6 +828,7 @@ function SourcesDialog({ sources, installs, onClose, onReload }: {
             </li>
           ))}
         </ul>
+        </>
       ))}
 
       {adding ? (
@@ -1144,6 +1218,7 @@ function MoreDialog({ onClose, magpie, onReload }: {
   onClose: () => void; magpie: ReturnType<typeof useMagpieCatalog>; onReload: () => void;
 }): JSX.Element {
   const { t, i18n } = useTranslation();
+  const [scriptRuntime] = useScriptRuntime(true);
   const [auditOpen, setAuditOpen] = useState(false);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditEvents, setAuditEvents] = useState<PluginAuditEvent[] | null>(null);
@@ -1170,6 +1245,31 @@ function MoreDialog({ onClose, magpie, onReload }: {
   return (
     <Modal open onClose={onClose} title={t('更多操作')} size={auditOpen || capacityOpen ? 'md' : 'sm'}>
       <div className="plugins-more">
+        <div className="plugins-more-item">
+          <div>
+            <strong>{t('脚本宿主运行环境')}</strong>
+            <p className="form-hint">
+              {scriptRuntime.kind === 'loading' && t('正在读取脚本宿主状态…')}
+              {scriptRuntime.kind === 'unavailable' && t('当前部署未启用脚本宿主状态接口（503），无法确认脚本运行时。')}
+              {scriptRuntime.kind === 'error' && t('脚本宿主状态读取失败。')}
+              {scriptRuntime.kind === 'ready' && (scriptRuntime.status.supported
+                ? t('脚本宿主可用，运行时为 {{host}}。', { host: scriptRuntime.status.host })
+                : t('AIGX 不内置 Bun 脚本宿主（原因：{{reason}}）。Magpie / OpenCode / Pi 等脚本 provider 只能浏览目录，无法安装、启用或运行；Bun 路径、系统检测与软件托管设置均不可用。', {
+                  reason: scriptRuntime.status.reason || t('未提供'),
+                }))}
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled
+            title={scriptRuntime.kind === 'ready' && !scriptRuntime.status.supported
+              ? t('不支持：AIGX 无 Bun 脚本宿主，无法配置运行时')
+              : t('配置 Bun')}
+          >
+            {t('配置 Bun')}
+          </Button>
+        </div>
         <div className="plugins-more-item">
           <div>
             <strong>{t('批量检查更新')}</strong>

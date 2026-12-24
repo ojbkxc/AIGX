@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Input, SkeletonList, Switch } from './ui';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
+import { readSettings, type CheckinSettings } from '../api/checkinSettings';
 import CheckinActionStatus from './CheckinActionStatus';
 import CheckinCalendarWindow from './CheckinCalendarWindow';
 import { checkinAccountStatusHint, checkinAccountStatusLabel, deriveCheckinAccountStatus } from '../lib/checkinAccountStatus';
@@ -48,6 +49,8 @@ type AccountView = {
   package_digest: string;
   account_revision: number;
   account_active: boolean;
+  /** Administrator participation preference; absent on older backends (treat as true). */
+  checkin_enabled?: boolean;
   capability: Capability;
   plan: Plan;
   calendar_window?: unknown;
@@ -83,6 +86,22 @@ type VerifyResult = {
   occurrence: Occurrence | null;
 };
 type Detail = { account: AccountView; history: HistoryEvent[] };
+
+/** Toggle administrator participation; mirrors PUT /api/plugins/checkins/accounts/:id/participation. */
+export async function updateCheckinParticipation(
+  signal: AbortSignal,
+  accountId: string,
+  expectedAccountRevision: number,
+  enabled: boolean,
+): Promise<AccountView> {
+  const data = await request(signal, `${BASE}/accounts/${encodeURIComponent(accountId)}/participation`, {
+    expected_account_revision: expectedAccountRevision,
+    enabled,
+  }, 'PUT');
+  const next = readAccount(data.account);
+  if (next.account_id !== accountId) throw new Error('Unexpected check-in account');
+  return next;
+}
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -166,6 +185,7 @@ function isAccountView(value: unknown): value is AccountView {
     typeof row.plugin_version === 'string' && typeof row.package_digest === 'string' &&
     typeof row.account_revision === 'number' && Number.isInteger(row.account_revision) &&
     row.account_revision > 0 && typeof row.account_active === 'boolean' &&
+    optionalBoolean(row.checkin_enabled) &&
     isCapability(row.capability) && isPlan(row.plan) &&
     (row.latest === null || isOccurrence(row.latest)) &&
     typeof row.history_count === 'number';
@@ -375,7 +395,27 @@ export async function fetchCheckinIndex(signal: AbortSignal) {
   if (data.mode !== 'admin_upstream_checkin' || !Array.isArray(data.accounts) ||
       typeof data.host_available !== 'boolean' || data.customer_checkin_separate !== true)
     throw new Error('Invalid upstream check-in index');
-  return { accounts: data.accounts.map(readAccount), hostAvailable: data.host_available };
+  // Older backends do not ship settings; absence means the scheduler master
+  // switch is on (the historical behaviour).
+  const settings = data.settings === undefined ? { auto_enabled: true, updated_utc_ms: 0 } : readSettings(data.settings);
+  if (!settings) throw new Error('Invalid upstream check-in settings');
+  return { accounts: data.accounts.map(readAccount), hostAvailable: data.host_available, settings };
+}
+
+/** Toggle the scheduler master switch. Mirrors GET/PUT /api/plugins/checkins/settings. */
+export async function updateCheckinSettings(signal: AbortSignal, autoEnabled: boolean): Promise<CheckinSettings> {
+  const data = await request(signal, `${BASE}/settings`, { auto_enabled: autoEnabled }, 'PUT');
+  const settings = readSettings(data.settings);
+  if (!settings) throw new Error('Invalid upstream check-in settings');
+  return settings;
+}
+
+/** Delete every retained check-in record (history only; plans/occurrences kept). */
+export async function clearCheckinRecords(signal: AbortSignal): Promise<number> {
+  const data = await request(signal, `${BASE}/records/clear`, { confirm: true }, 'POST');
+  if (typeof data.cleared_accounts !== 'number' || !Number.isSafeInteger(data.cleared_accounts) || data.cleared_accounts < 0)
+    throw new Error('Invalid check-in records clear response');
+  return data.cleared_accounts;
 }
 
 export default function PluginAccountCheckin({ accountId, disabled = false, standalone = false, showPlan = false, showHistory = false, hostAvailable = true, onChanged }: {

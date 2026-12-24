@@ -390,6 +390,85 @@ pub(crate) async fn platform_schedule_results(
     }
 }
 
+pub(crate) async fn platform_schedule_delete(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<DeleteQuery>,
+    headers: HeaderMap,
+) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::platform_schedule_delete(&state, &id, query.expected_revision)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id, query);
+        Err(unavailable())
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct DeleteQuery {
+    expected_revision: u64,
+}
+
+pub(crate) async fn settings(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::settings(&state)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = state;
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn settings_update(State(state): State<AppState>, request: Request) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::settings_update(state, request, actor).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, request, actor);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn participation(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::participation(state, id, request, actor).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id, request, actor);
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn records_clear(State(state): State<AppState>, request: Request) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::records_clear(state, request, actor).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, request, actor);
+        Err(unavailable())
+    }
+}
+
 #[cfg(feature = "sqlite-kv")]
 mod enabled {
     use super::*;
@@ -465,6 +544,26 @@ mod enabled {
         cron: String,
         timezone: String,
         enabled: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SettingsBody {
+        /// Strict: only a real boolean changes the master switch.
+        auto_enabled: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ParticipationBody {
+        expected_account_revision: u64,
+        enabled: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ClearBody {
+        confirm: bool,
     }
 
     async fn read_json<T: DeserializeOwned>(
@@ -633,11 +732,14 @@ mod enabled {
                 .map_err(|error| map_error(&error))?;
             views.push(view);
         }
+        let settings = crate::plugin_package::checkin_settings::get(state.alert_store.as_ref())
+            .map_err(|error| map_error(&error))?;
         Ok(no_store(serde_json::json!({
             "mode": "admin_upstream_checkin",
             "customer_checkin_separate": true,
             "auto_checkin_default": false,
             "host_available": checkin::host().available(),
+            "settings": settings,
             "accounts": views,
         })))
     }
@@ -1238,6 +1340,8 @@ mod enabled {
         let mut failed = 0usize;
         let mut manual = 0usize;
         let mut pending = 0usize;
+        // Participation-off accounts are counted in `total` but excluded from
+        // the enabled bucket, mirroring the daily snapshot's eligibility rule.
         let mut latest_ms: Option<i64> = None;
         if let Ok(registry) = Registry::new(store) {
             if let Ok(accounts) = registry.list() {
@@ -1250,7 +1354,7 @@ mod enabled {
                         continue;
                     };
                     total += 1;
-                    if view.plan.auto_enabled {
+                    if view.plan.auto_enabled && view.checkin_enabled {
                         enabled += 1;
                     }
                     match &view.latest {
@@ -1421,6 +1525,134 @@ mod enabled {
             "customer_checkin_separate": true,
             "schedule": schedule,
             "results": results,
+        })))
+    }
+
+    /// Delete a platform plan. Every account of the plugin that the plan had
+    /// enabled is disabled first, so removing the plan never leaves orphaned
+    /// auto plans that the worker would keep firing without a platform owner.
+    pub(super) fn platform_schedule_delete(
+        state: &AppState,
+        plugin_id: &str,
+        expected_revision: u64,
+    ) -> Reply {
+        (|| -> anyhow::Result<Reply> {
+            anyhow::ensure!(expected_revision >= 1, Refusal::Input);
+            let store = state.alert_store.as_ref();
+            let schedule = checkin_platform::get(store, plugin_id)?
+                .ok_or_else(|| anyhow::Error::new(Refusal::NotFound))?;
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let accounts = Registry::new(store)?.list()?;
+            let mut disabled = Vec::new();
+            for account in accounts {
+                let authority = account_authority(state, &account, now_ms);
+                if authority.plugin_id != schedule.plugin_id {
+                    continue;
+                }
+                let Ok(view) = checkin::account_view(store, &authority) else {
+                    continue;
+                };
+                if !view.plan.auto_enabled {
+                    continue;
+                }
+                if checkin::set_schedule(
+                    store,
+                    &authority,
+                    ScheduleInput {
+                        expected_plan_revision: view.plan.revision,
+                        cron: view.plan.cron.clone(),
+                        timezone: view.plan.timezone.clone(),
+                        auto_enabled: false,
+                    },
+                    None,
+                    now_ms,
+                )
+                .is_ok()
+                {
+                    disabled.push(authority.account_id.clone());
+                }
+            }
+            checkin_platform::delete(store, plugin_id, expected_revision)?;
+            Ok(Ok(no_store(serde_json::json!({
+                "mode": "admin_upstream_checkin_platform_schedule_delete",
+                "customer_checkin_separate": true,
+                "plugin_id": plugin_id,
+                "disabled_account_ids": disabled,
+            }))))
+        })()
+        .unwrap_or_else(|error| Err(map_error(&error)))
+    }
+
+    pub(super) fn settings(state: &AppState) -> Reply {
+        let settings = crate::plugin_package::checkin_settings::get(state.alert_store.as_ref())
+            .map_err(|error| map_error(&error))?;
+        Ok(no_store(serde_json::json!({
+            "mode": "admin_upstream_checkin_settings",
+            "customer_checkin_separate": true,
+            "settings": settings,
+        })))
+    }
+
+    pub(super) async fn settings_update(
+        state: AppState,
+        request: Request,
+        _actor: String,
+    ) -> Reply {
+        let input: SettingsBody = read_json(request, 4 * 1024).await?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let settings = crate::plugin_package::checkin_settings::set_auto(
+            state.alert_store.as_ref(),
+            input.auto_enabled,
+            now_ms,
+        )
+        .map_err(|error| map_error(&error))?;
+        Ok(no_store(serde_json::json!({
+            "mode": "admin_upstream_checkin_settings",
+            "customer_checkin_separate": true,
+            "settings": settings,
+        })))
+    }
+
+    pub(super) async fn participation(
+        state: AppState,
+        id: String,
+        request: Request,
+        actor: String,
+    ) -> Reply {
+        let input: ParticipationBody = read_json(request, 4 * 1024).await?;
+        let store = state.alert_store.clone();
+        let account = load_account(store.as_ref(), &id)?;
+        ensure_revision(&account, input.expected_account_revision)?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let authority = account_authority(&state, &account, now_ms);
+        let view = checkin::set_participation(
+            store.as_ref(),
+            &authority,
+            input.enabled,
+            Some(actor),
+            now_ms,
+        )
+        .map_err(|error| map_error(&error))?;
+        Ok(no_store(serde_json::json!({"account": view})))
+    }
+
+    /// Delete all retained check-in history. Occurrences and plans are kept.
+    /// Requires an explicit JSON body `{"confirm": true}` so a stray call can
+    /// never wipe the ledger.
+    pub(super) async fn records_clear(state: AppState, request: Request, _actor: String) -> Reply {
+        let input: ClearBody = read_json(request, 4 * 1024).await?;
+        if !input.confirm {
+            return Err(error_response(
+                "Check-in record clear requires confirmation",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        let cleared = checkin::clear_history(state.alert_store.as_ref())
+            .map_err(|error| map_error(&error))?;
+        Ok(no_store(serde_json::json!({
+            "mode": "admin_upstream_checkin_records_clear",
+            "customer_checkin_separate": true,
+            "cleared_accounts": cleared,
         })))
     }
 

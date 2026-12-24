@@ -131,10 +131,10 @@ pub fn summary(detail: &Detail) -> String {
             return message.to_string();
         }
     }
-    let unit = if run.task_id == PLUGIN_CATALOG_CHECK {
-        "个插件"
-    } else {
-        "项"
+    let unit = match run.task_id.as_str() {
+        MODEL => "家提供商",
+        PLUGIN_CATALOG_CHECK => "个插件",
+        _ => "项",
     };
     let mut text = format!(
         "成功 {} {unit}，跳过 {}，失败 {}",
@@ -159,12 +159,92 @@ pub fn summary(detail: &Detail) -> String {
             )),
             "failed" => text.push_str(&format!(
                 "；models.dev 更新失败：{}",
-                metadata.message.as_deref().unwrap_or("未知原因")
+                compact_failure_reason(metadata.message.as_deref())
             )),
             _ => (),
         }
     }
+    append_failure_details(&mut text, detail);
     text
+}
+
+/// 系统日志里只记计数不足以定位故障对象（对齐 A2A v3.7.4 的两个上限）。
+const SUMMARY_FAILURE_PREVIEW_LIMIT: usize = 3;
+const SUMMARY_FAILURE_REASON_MAX_CHARS: usize = 120;
+
+/// 单行化 + 去除凭证，避免多行报错或长 HTML 把其余失败项与日志截断。
+fn compact_failure_reason(message: Option<&str>) -> String {
+    let safe = message
+        .map(types::safe_message)
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default();
+    if safe.is_empty() {
+        return "未知原因".to_string();
+    }
+    if safe.chars().count() <= SUMMARY_FAILURE_REASON_MAX_CHARS {
+        return safe;
+    }
+    let truncated: String = safe
+        .chars()
+        .take(SUMMARY_FAILURE_REASON_MAX_CHARS.saturating_sub(1))
+        .collect();
+    format!("{truncated}…")
+}
+
+/// 失败项的对象描述：提供商名（有账号名则加括号），缺省回退「未知项」。
+fn failure_target(item: &Item) -> String {
+    let provider = [item.provider_label.as_str(), item.provider.as_str()]
+        .into_iter()
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+        .map(types::safe_message)
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
+    let account = item
+        .account_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .or_else(|| {
+            item.account_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+        })
+        .map(types::safe_message)
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
+    match (provider, account) {
+        (Some(provider), Some(account)) => format!("{provider}（{account}）"),
+        (Some(provider), None) => provider,
+        (None, Some(account)) => account,
+        (None, None) => "未知项".to_string(),
+    }
+}
+
+/// 失败详情：前 3 个失败项的对象与原因（本地化失败对象都点名，避免只剩一句计数）。
+fn append_failure_details(text: &mut String, detail: &Detail) {
+    if detail.run.failed == 0 {
+        return;
+    }
+    let parts: Vec<String> = detail
+        .results
+        .iter()
+        .filter(|item| item.status == "failed")
+        .take(SUMMARY_FAILURE_PREVIEW_LIMIT)
+        .map(|item| {
+            format!(
+                "{}: {}",
+                failure_target(item),
+                compact_failure_reason(item.message.as_deref())
+            )
+        })
+        .collect();
+    if parts.is_empty() {
+        return;
+    }
+    text.push_str(&format!("；失败详情：{}", parts.join("；")));
+    if detail.run.failed > parts.len() {
+        text.push_str(&format!(" 等共 {} 项", detail.run.failed));
+    }
 }
 
 struct Prepared {
@@ -1276,6 +1356,143 @@ mod tests {
         let plugin = Request::full(PLUGIN_CATALOG_CHECK, true);
         assert_eq!(plugin.source, "manual");
         assert!(!plugin.metadata);
+    }
+
+    fn make_item(
+        provider: &str,
+        provider_label: &str,
+        status: &str,
+        message: Option<&str>,
+    ) -> Item {
+        types::item(
+            &json!({
+                "provider": provider,
+                "providerLabel": provider_label,
+                "status": status,
+                "message": message,
+            }),
+            0,
+        )
+    }
+
+    fn make_failure_detail(task_id: &str, results: Vec<Item>) -> Detail {
+        let (refreshed, skipped, failed) = types::summary(&results);
+        Detail {
+            run: types::Run {
+                id: "run-1".to_string(),
+                task_id: task_id.to_string(),
+                source: "automatic".to_string(),
+                retry_of: None,
+                started_at: 0,
+                finished_at: Some(10),
+                duration_ms: Some(10),
+                status: types::status(refreshed, failed, None).to_string(),
+                refreshed,
+                skipped,
+                failed,
+                total: results.len(),
+                error: None,
+                metadata: None,
+            },
+            results,
+        }
+    }
+
+    /// 失败详情只列前 3 项 + 总失败数，单行化且脱敏（对齐 A2A summary 行为）。
+    #[test]
+    fn summary_lists_up_to_three_failures_and_total_count() {
+        let detail = make_failure_detail(
+            MODEL,
+            vec![
+                make_item("p1", "OpenAI", "refreshed", None),
+                make_item("p2", "", "failed", Some("HTTP 502")),
+                make_item("p3", "Gemini", "failed", Some("   ")),
+                make_item("p4", "Kiro", "failed", None),
+                make_item("p5", "Qwen", "failed", Some("请求超时")),
+            ],
+        );
+        let text = summary(&detail);
+        assert!(text.starts_with("成功 1 家提供商，跳过 0，失败 4；失败详情："));
+        assert!(text.contains("p2: HTTP 502"));
+        assert!(text.contains("Gemini: 未知原因"));
+        assert!(text.contains("Kiro: 未知原因"));
+        // 第 4 个只体现在总数里
+        assert!(!text.contains("Qwen"));
+        assert!(text.ends_with("等共 4 项"));
+    }
+
+    #[test]
+    fn summary_compacts_multiline_and_masks_credentials() {
+        let long_reason = format!(
+            "第一行报错\n   {}\n末尾",
+            "上游网关返回异常状态码；".repeat(12)
+        );
+        let detail = make_failure_detail(
+            MODEL,
+            vec![
+                make_item("p1", "ProviderA", "failed", Some(&long_reason)),
+                make_item(
+                    "p2",
+                    "ProviderB",
+                    "failed",
+                    Some("Bearer secret-token-value\n连接重置"),
+                ),
+            ],
+        );
+        let text = summary(&detail);
+        assert!(!text.contains('\n'));
+        assert!(!text.contains("secret-token-value"));
+        assert!(!text.contains("末尾"));
+        assert!(text.contains("ProviderA: 第一行报错 上游网关返回异常状态码"));
+        assert!(text.contains("ProviderB: [已隐藏凭证] 连接重置"));
+    }
+
+    #[test]
+    fn summary_compacts_models_dev_metadata_failure() {
+        let mut detail = make_failure_detail(MODEL, Vec::new());
+        detail.run.metadata = Some(types::item(
+            &json!({
+                "provider": "models.dev",
+                "providerLabel": "models.dev",
+                "status": "failed",
+                "message": format!("第一行\n{}", "元数据同步超时 ".repeat(20)),
+            }),
+            0,
+        ));
+        let text = summary(&detail);
+        assert!(!text.contains('\n'));
+        assert!(text.starts_with("成功 0 家提供商，跳过 0，失败 0；models.dev 更新失败：第一行 "));
+        assert!(text.ends_with('…'));
+    }
+
+    /// 插件目录检查：有 metadata.message 时直接带出汇总（不重复拼计数）。
+    #[test]
+    fn summary_includes_account_for_plugin_failures() {
+        let mut detail = make_failure_detail(
+            PLUGIN_CATALOG_CHECK,
+            vec![types::item(
+                &json!({
+                    "provider": "installedPlugins",
+                    "providerLabel": "已安装插件更新检查",
+                    "accountName": "catalog",
+                    "status": "failed",
+                    "message": "来源不可信，未评估更新",
+                }),
+                0,
+            )],
+        );
+        detail.run.metadata = Some(types::item(
+            &json!({
+                "provider": "installedPlugins",
+                "status": "refreshed",
+                "count": 1,
+                "message": "已安装插件更新检查（catalog）: 来源不可信，未评估更新",
+            }),
+            0,
+        ));
+        let text = summary(&detail);
+        assert!(text.contains("失败 1"));
+        assert!(text.contains("；已安装插件更新检查（catalog）: 来源不可信，未评估更新"));
     }
 
     #[test]

@@ -779,6 +779,22 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::provider_accounts::usage),
         )
         .route(
+            "/api/plugins/provider-accounts/selection",
+            post(api::admin::plugin_catalog::provider_accounts::selection),
+        )
+        .route(
+            "/api/plugins/provider-accounts/refresh-expiring",
+            post(api::admin::plugin_catalog::provider_accounts::refresh_expiring),
+        )
+        .route(
+            "/api/plugins/provider-accounts/export-files",
+            post(api::admin::plugin_catalog::provider_accounts::export_files),
+        )
+        .route(
+            "/api/plugins/provider-accounts/login-method-schema",
+            get(api::admin::plugin_catalog::provider_accounts::login_method_schema),
+        )
+        .route(
             "/api/plugins/provider-accounts/connections",
             get(api::admin::plugin_catalog::provider_accounts::connections),
         )
@@ -799,8 +815,34 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
                 .delete(api::admin::plugin_catalog::provider_accounts::remove),
         )
         .route(
+            "/api/plugins/provider-accounts/:id/refresh",
+            post(api::admin::plugin_catalog::provider_accounts::refresh),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/reveal-credentials",
+            post(api::admin::plugin_catalog::provider_accounts::reveal_credentials),
+        )
+        .route(
             "/api/plugins/provider-accounts/reorder",
             post(api::admin::plugin_catalog::provider_accounts::reorder),
+        )
+        .route(
+            "/api/plugins/provider-accounts/sorting",
+            get(api::admin::plugin_catalog::provider_accounts::sorting_handlers::get_sorting)
+                .put(api::admin::plugin_catalog::provider_accounts::sorting_handlers::save_sorting),
+        )
+        .route(
+            "/api/plugins/provider-accounts/sorting/apply",
+            post(api::admin::plugin_catalog::provider_accounts::sorting_handlers::apply_sorting),
+        )
+        .route(
+            "/api/plugins/provider-accounts/provider-groups",
+            get(api::admin::plugin_catalog::provider_accounts::provider_groups::get)
+                .put(api::admin::plugin_catalog::provider_accounts::provider_groups::put),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/move",
+            post(api::admin::plugin_catalog::provider_accounts::sorting_handlers::move_account),
         )
         .route(
             "/api/plugins/provider-accounts/batch",
@@ -866,11 +908,21 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         )
         .route(
             "/api/plugins/checkins/schedules/:id",
-            put(api::admin::plugin_catalog::checkin::platform_schedule_update),
+            put(api::admin::plugin_catalog::checkin::platform_schedule_update)
+                .delete(api::admin::plugin_catalog::checkin::platform_schedule_delete),
         )
         .route(
             "/api/plugins/checkins/schedules/:id/results",
             get(api::admin::plugin_catalog::checkin::platform_schedule_results),
+        )
+        .route(
+            "/api/plugins/checkins/settings",
+            get(api::admin::plugin_catalog::checkin::settings)
+                .put(api::admin::plugin_catalog::checkin::settings_update),
+        )
+        .route(
+            "/api/plugins/checkins/records/clear",
+            post(api::admin::plugin_catalog::checkin::records_clear),
         )
         .route(
             "/api/plugins/checkins/batch/preview",
@@ -920,6 +972,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/checkins/accounts/:id/capability",
             put(api::admin::plugin_catalog::checkin::capability),
+        )
+        .route(
+            "/api/plugins/checkins/accounts/:id/participation",
+            put(api::admin::plugin_catalog::checkin::participation),
         )
         .route(
             "/api/plugins/checkins/accounts/:id/verify",
@@ -1122,6 +1178,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::center::refresh_source),
         )
         .route(
+            "/api/plugins/sources/refresh",
+            post(api::admin::plugin_catalog::center::refresh_all_sources),
+        )
+        .route(
             "/api/plugins/sources/:id/verify",
             post(api::admin::plugin_catalog::center::verify_release),
         )
@@ -1166,6 +1226,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::center::list_audit),
         )
         .route(
+            "/api/plugins/update",
+            get(api::admin::plugin_catalog::center::check_update),
+        )
+        .route(
             "/api/plugins/installs/:plugin_id/approve",
             post(api::admin::plugin_catalog::center::approve_install),
         )
@@ -1200,6 +1264,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/scripts/update-check",
             post(api::admin::plugin_catalog::scripts::update_check),
+        )
+        .route(
+            "/api/plugins/scripts/runtime",
+            get(api::admin::plugin_catalog::scripts::runtime),
         )
         // 网页工具调用模拟开关（webToolEmulation，对照 beta.2 /api/web-tool-emulation）
         .route(

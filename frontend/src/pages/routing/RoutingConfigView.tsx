@@ -43,6 +43,15 @@ import { PreviewEmpty, PreviewExclusions } from '../../components/routing/Previe
 import { PROFILE_FIELD_LABELS, profileFieldText } from '../../components/routing/profileSummary';
 import { useRoutingCanvasActivity } from '../../components/routing/RoutingCanvasActivity';
 import ProviderGroupsColumn from './ProviderGroupsColumn';
+import {
+  effectiveParallelFor,
+  isTargetEnabled,
+  modelTargetId,
+  type ParallelOverride,
+  type ParallelSettings,
+} from './ParallelRequestsPanel';
+import { RoutingParallelTargetDialog } from './RoutingParallelTargetDialog';
+import { useParallelTargetConfig } from '../../components/routing/useParallelTargetConfig';
 import './RoutingConfigView.css';
 
 type Changes = ReturnType<typeof profileChanges>;
@@ -103,6 +112,11 @@ export interface RoutingConfigViewProps {
   toggleProviderPrefixed(next: boolean): Promise<void>;
   providerBalanceOrder?: ProviderBalanceOrders;
   onProviderBalanceOrder(next?: ProviderBalanceOrders): void;
+  /**
+   * 路由组按目标并发：A2A 的组卡片自带「并发请求 · 配置」入口（RoutingGroupPanel）。
+   * 由本视图承载弹窗（组卡片在 GroupEditor 列表里，各自弹窗会叠 N 份）。
+   */
+  onConfigureGroupParallel?(target: { id: string; label: string; providerCount: number; accountCount: number }): void;
 }
 
 const STRATEGY_LABELS: Record<RouteStrategy, string> = {
@@ -166,9 +180,14 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
     copyJson, reloadWithConfirm, saveProfiles, reviewRollback,
     loadQueue, runPreview, choosePanel, scrollToSticky,
     removeModel, toggleProviderPrefixed, providerBalanceOrder, onProviderBalanceOrder,
+    onConfigureGroupParallel,
   } = props;
 
   const canvasActive = mode === 'config' && (panel === 'global' || panel === 'group');
+  /** 按目标快速开关并发（A2A routing-config-panel 的「配置/管理」按钮 → RoutingParallelTargetDialog） */
+  const [parallelDialogOpen, setParallelDialogOpen] = useState(false);
+  const [parallelDialogError, setParallelDialogError] = useState('');
+  const parallelConfig = useParallelTargetConfig(mode === 'config');
   const activity = useRoutingCanvasActivity(canvasActive && showGraph);
   const groupList = profiles?.groups ?? [];
   const activeGroupId = panel === 'group' ? groupSel || null : null;
@@ -187,6 +206,44 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
     : layerSel === 'global'
       ? t('账号启停与「渠道」页同步，立即影响所有路由；策略与排序需保存。')
       : t('仅影响此路由的后续请求');
+
+  // 当前作用域的并发目标键：模型层 = model:<名>（全局层无单目标，走总览面板）。
+  const parallelTargetId = layerSel !== 'groups' && modelKey ? modelTargetId(modelKey) : '';
+  const [parallelGroupTarget] = useState<{
+    id: string;
+    label: string;
+    providerCount: number;
+    accountCount: number;
+  } | null>(null);
+  const parallelDialogTarget = layerSel === 'groups'
+    ? parallelGroupTarget && { ...parallelGroupTarget, kind: 'group' as const }
+    : parallelTargetId
+      ? {
+          id: parallelTargetId,
+          kind: 'model' as const,
+          label: modelKey || parallelTargetId,
+          // 提供商数 = 本层参与名单里的 provider；账号数 AIGX 无账号池 → 同数（不造第二个数）。
+          providerCount: (currentProfile?.scope?.providers ?? []).length,
+          accountCount: (currentProfile?.scope?.providers ?? []).length,
+        }
+      : null;
+  const parallelSettings: ParallelSettings | null = parallelConfig.view?.settings ?? null;
+  const parallelEffective = parallelSettings && parallelTargetId
+    ? effectiveParallelFor(parallelSettings, parallelTargetId)
+    : null;
+  const parallelListed = parallelSettings && parallelTargetId ? isTargetEnabled(parallelSettings, parallelTargetId) : false;
+  const openParallelPanel = (): void => {
+    choosePanel(layerSel === 'groups' ? 'group' : 'parallel');
+  };
+  const saveParallelTarget = async (targetId: string, enabled: boolean, override: ParallelOverride | null): Promise<void> => {
+    setParallelDialogError('');
+    try {
+      await parallelConfig.saveTarget(targetId, enabled, override);
+      setParallelDialogOpen(false);
+    } catch (err) {
+      setParallelDialogError(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   /** 当前层参与名单里的 provider（用于右列「加入本路由名单」的禁用判断）。 */
   const joinedProviders = currentProfile?.scope?.providers ?? [];
@@ -309,7 +366,53 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
             ) : null}
 
             {layerSel === 'groups' ? (
-              profiles ? <GroupEditor groups={profiles.groups} onChange={patchGroupList} focusId={groupSel || null} /> : null
+              profiles ? (
+                <>
+                  {activeGroup && onConfigureGroupParallel && parallelConfig.view ? (() => {
+                    const targetId = `group:${activeGroup.id}`;
+                    const eff = effectiveParallelFor(parallelConfig.view!.settings, targetId);
+                    const listed = isTargetEnabled(parallelConfig.view!.settings, targetId);
+                    const text = eff.enabled
+                      ? t('{{n}} 路并发 · 补位 {{m}}{{mode}}', {
+                          n: eff.concurrency,
+                          m: eff.refillAttempts,
+                          mode: eff.isOverride ? t(' · 单独配置') : '',
+                        })
+                      : listed && !parallelConfig.view!.settings.enabled
+                        ? t('已勾选 · 待开启总开关')
+                        : t('未开启');
+                    const activeMembers = activeGroup.members.filter((m) => m.included);
+                    return (
+                      <div className="rt-protection-summary rt-parallel-summary">
+                        <span>{t('并发请求')}</span>
+                        <Badge tone={eff.enabled ? 'info' : 'neutral'}>{text}</Badge>
+                        <button
+                          type="button"
+                          className="rt-link-btn"
+                          disabled={savingProfiles}
+                          onClick={() =>
+                            onConfigureGroupParallel({
+                              id: targetId,
+                              label: activeGroup.name || activeGroup.id,
+                              providerCount: new Set(activeMembers.map((m) => m.provider)).size,
+                              accountCount: activeMembers.length,
+                            })
+                          }
+                        >
+                          {t('配置')}
+                        </button>
+                      </div>
+                    );
+                  })() : null}
+                  <GroupEditor
+                    groups={profiles.groups}
+                    onChange={patchGroupList}
+                    focusId={groupSel || null}
+                    globalPriority={inheritedProfile.priority ?? undefined}
+                    inheritedSticky={inheritedProfile.sticky}
+                  />
+                </>
+              ) : null
             ) : currentProfile && profiles ? (
               <>
                 <div className="routing-config-rules">
@@ -495,14 +598,41 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
                   </div>
                 ) : null}
 
-                <div className="rt-protection-summary">
+                <div className="rt-protection-summary rt-parallel-summary">
                   <span>{t('并发请求')}</span>
-                  <Badge tone="neutral">{t('按需为指定模型多路发车')}</Badge>
-                  <span className="rt-config-note rt-prefix-tip">
-                    {t('并发配置在「并发请求」面板编辑；数据面尚未执行并发多路发车。')}
-                  </span>
-                  <button type="button" className="rt-link-btn" onClick={() => choosePanel('parallel')}>
-                    {t('打开配置')}
+                  <Badge tone={parallelEffective?.enabled ? 'info' : 'neutral'}>
+                    {(() => {
+                      if (!parallelSettings) return t('读取中…');
+                      if (!parallelTargetId) {
+                        return parallelSettings.enabled
+                          ? t('已开启 · {{n}} 个目标启用', { n: parallelSettings.enabledTargets.length })
+                          : t('未开启');
+                      }
+                      if (parallelEffective?.enabled) {
+                        return t('{{n}} 路并发 · 补位 {{m}}{{mode}}', {
+                          n: parallelEffective.concurrency,
+                          m: parallelEffective.refillAttempts,
+                          mode: parallelEffective.isOverride ? t(' · 单独配置') : '',
+                        });
+                      }
+                      if (parallelListed && !parallelSettings.enabled) return t('已勾选 · 待开启总开关');
+                      return t('未开启');
+                    })()}
+                  </Badge>
+                  <button
+                    type="button"
+                    className="rt-link-btn"
+                    disabled={savingProfiles}
+                    onClick={() => {
+                      if (parallelTargetId) {
+                        setParallelDialogError('');
+                        setParallelDialogOpen(true);
+                      } else {
+                        openParallelPanel();
+                      }
+                    }}
+                  >
+                    {parallelTargetId ? t('配置') : t('打开配置')}
                   </button>
                 </div>
 
@@ -558,6 +688,18 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
           ) : null}
         </div>
       </RoutingCanvasLayout>
+
+      {parallelDialogOpen && parallelDialogTarget && parallelSettings ? (
+        <RoutingParallelTargetDialog
+          target={parallelDialogTarget}
+          settings={parallelSettings}
+          busy={parallelConfig.busy}
+          error={parallelDialogError || parallelConfig.error}
+          onSave={(enabled, override) => saveParallelTarget(parallelDialogTarget.id, enabled, override)}
+          onOpenOverview={() => choosePanel('parallel')}
+          onClose={() => setParallelDialogOpen(false)}
+        />
+      ) : null}
 
       {priorityOpen && currentProfile ? (
         <RoutingPriorityDialog

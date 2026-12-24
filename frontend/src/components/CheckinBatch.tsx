@@ -142,7 +142,8 @@ export default function CheckinBatch<A extends Account>({accounts,visible,childr
               checked={excluded.includes(r.account_id)} onChange={e=>{const checked=e.currentTarget.checked;setExcluded(prev=>checked?[...prev,r.account_id]:prev.filter(id=>id!==r.account_id));}}/>
               {t('排除账号')}</label></>}
         </li>)}</ul><div className="flex flex-wrap items-center gap-2"><Button disabled={!available || busy || hiddenSelections} onClick={()=>void submit(true)}>{t('确认执行签到')} ({available})</Button>
-        {monitor?.start && <Button size="sm" variant="outline" disabled={!available || busy || hiddenSelections} onClick={()=>void startAsync()}>{t('后台执行签到')} ({available})</Button>}</div></>}
+        {monitor?.start && <Button size="sm" variant="outline" disabled={!available || busy || hiddenSelections} onClick={()=>void startAsync()}>{t('后台执行签到')} ({available})</Button>}
+        <Button size="sm" variant="ghost" disabled={busy || hiddenSelections} onClick={()=>void submit(false)}>{t('重新预检')}</Button></div></>}
       {receipts && <><h2>{t('本次批量结果')}</h2><ul aria-live="polite" className="divide-y">{receipts.map(r=>
         <li className="flex flex-wrap gap-2 py-2" key={r.account_id}><span className="break-all">{byId.get(r.account_id)} · {r.account_id}</span>
           <span>{describe(r.outcome,t,r.checked)}</span>

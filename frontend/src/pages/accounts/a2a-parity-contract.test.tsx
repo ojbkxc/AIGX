@@ -6,6 +6,7 @@ import AccountTable, { ACCOUNT_TABLE_COLUMNS, type RowActionHandlers } from './A
 import type { Account } from './types';
 import page from './PluginAccountsPage.tsx?raw';
 import table from './AccountTable.tsx?raw';
+import columnsSource from './AccountColumns.ts?raw';
 
 /**
  * A2A 1:1 账号页对照：AIGX 的账号模块必须覆盖 A2A accounts 页的每个可见区块。
@@ -58,12 +59,12 @@ describe('accounts page 1:1 with A2A', () => {
   });
 
   it('renders every A2A table column in A2A order', () => {
-    // A2A accounts-columns.ts 的 10 列语义（catalog 是 AIGX 自有列，插在有效期之后）
-    const a2aOrder = ['pick', 'order', 'account', 'proxy', 'connections', 'status', 'limits', 'expiry', 'usage', 'actions'];
+    // A2A accounts-columns.ts 的 11 列语义（catalog 是 AIGX 自有列，插在有效期之后；dailyburn 照 A2A 默认隐藏）
+    const a2aOrder = ['pick', 'order', 'account', 'proxy', 'connections', 'status', 'limits', 'expiry', 'usage', 'dailyburn', 'actions'];
     const keys = ACCOUNT_TABLE_COLUMNS.map(column => column.key);
     for (const col of a2aOrder) expect(keys, col).toContain(col);
     expect(keys.filter(key => a2aOrder.includes(key))).toEqual(a2aOrder);
-    for (const col of a2aOrder) expect(table, col).toContain(`key: '${col}'`);
+    for (const col of a2aOrder) expect(columnsSource, col).toContain(`key: '${col}'`);
   });
 
   it('renders unsupported columns as an explained dash instead of a fake 0', () => {

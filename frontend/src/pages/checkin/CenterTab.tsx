@@ -1,16 +1,20 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Badge, Button, EmptyState, Input, Select } from '../../components/ui';
+import { Badge, Button, EmptyState, Input, Select, Switch } from '../../components/ui';
 import FilterDisclosure from '../../components/ui/FilterDisclosure';
 import PluginIcon from '../../components/plugins/PluginIcon';
 import AsyncCheckinProgress from '../../components/AsyncCheckinProgress';
 import CheckinBatch from '../../components/CheckinBatch';
-import { readCheckinSchedule } from '../../components/PluginAccountCheckin';
+import { readCheckinSchedule, updateCheckinParticipation } from '../../components/PluginAccountCheckin';
 import type { BatchMonitor } from '../../api/checkinBatch';
+import {
+  CLIENT_PAGE_SIZES, TablePaginationFooter, usePageSize,
+} from '../../components/ui/TableShell';
+import { tablePageSizeKey } from '../../lib/storage-keys';
 import { CHECKIN_ACCOUNT_STATUSES, checkinAccountStatusHint, checkinAccountStatusLabel, deriveCheckinAccountStatus } from '../../lib/checkinAccountStatus';
 import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificationLabel } from '../../lib/pluginStatus';
-import type { CheckinAccount, CheckinIndex } from './types';
+import { participates, type CheckinAccount, type CheckinIndex } from './types';
 import { accountIsDone, accountStatusTone, formatShort, byStatus, useCheckinMobile, type StatusFilter } from './shared';
 
 const OCCURRENCES = ['claimed', 'started', 'indeterminate', 'confirmed', 'rejected', 'captcha'] as const;
@@ -36,7 +40,43 @@ function ScheduleBadge({ row }: { row: CheckinAccount }) {
   return <Badge>{labels[schedule.state]}</Badge>;
 }
 
-function AccountLine({ row, plugin }: { row: CheckinAccount; plugin: string }) {
+/** 参与签到开关：关闭后跳过定时与批量，仍可手动单签（照 A2A checkinEnabled 开关）。 */
+function ParticipationSwitch({ row, onChanged, disabled }: {
+  row: CheckinAccount;
+  onChanged?: () => void;
+  disabled?: boolean;
+}) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const enabled = participates(row);
+  const toggle = async (next: boolean) => {
+    if (busy) return;
+    const controller = new AbortController();
+    setBusy(true);
+    setNotice('');
+    try {
+      await updateCheckinParticipation(controller.signal, row.account_id, row.account_revision, next);
+      onChanged?.();
+    } catch {
+      if (!controller.signal.aborted) setNotice(t('切换未确认，请刷新后核对。'));
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  };
+  return <span className="ck-participation">
+    <Switch
+      checked={enabled}
+      disabled={busy || disabled}
+      ariaLabel={t('{{name}}参与签到开关', { name: row.plugin_id })}
+      title={t('关闭后跳过定时与全部签到，仍可手动单签')}
+      onChange={(next) => void toggle(next)}
+    />
+    {notice && <span role="alert" className="ck-account-time">{notice}</span>}
+  </span>;
+}
+
+function AccountLine({ row, plugin, onChanged }: { row: CheckinAccount; plugin: string; onChanged?: () => void }) {
   const { t } = useTranslation();
   const derived = deriveCheckinAccountStatus(row);
   const rawVisible = derived !== 'unsupported' && derived !== 'disabled';
@@ -55,15 +95,18 @@ function AccountLine({ row, plugin }: { row: CheckinAccount; plugin: string }) {
     <Badge tone={tone === 'success' ? 'success' : tone === 'destructive' ? 'danger' : tone === 'warning' ? 'warning' : 'neutral'}>
       {checkinAccountStatusLabel(derived, t)}
     </Badge>
+    {onChanged && <ParticipationSwitch row={row} onChanged={onChanged} />}
   </div>;
 }
 
 /** 「签到中心 → 每日签到」右栏主体（照 A2A daily 档：状态筛选 + 账号列表 + 全部签到批量）。 */
-export default function CenterTab({ index, scoped, filter, monitor }: {
+export default function CenterTab({ index, scoped, filter, monitor, onChanged }: {
   index: CheckinIndex;
   scoped: CheckinAccount[];
   filter: string;
   monitor?: BatchMonitor;
+  /** 参与签到切换后刷新索引。 */
+  onChanged?: () => void;
 }) {
   const { t } = useTranslation();
   const mobile = useCheckinMobile();
@@ -71,12 +114,16 @@ export default function CenterTab({ index, scoped, filter, monitor }: {
   const [outcome, setOutcome] = useState('all');
   const [status, setStatus] = useState<StatusFilter>('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  // 每日签到账号列表分页（照 A2A useClientPaging('checkin-daily')）。
+  const [pageSize, setPageSize] = usePageSize(tablePageSizeKey('checkin'), CLIENT_PAGE_SIZES, 50);
+  const [page, setPage] = useState(1);
   const hasActiveFilters = Boolean(query.trim()) || outcome !== 'all' || status !== 'all' || statusFilter !== 'all';
   const resetFilters = () => {
     setQuery('');
     setOutcome('all');
     setStatus('all');
     setStatusFilter('all');
+    setPage(1);
   };
 
   const total = scoped.length;
@@ -89,15 +136,24 @@ export default function CenterTab({ index, scoped, filter, monitor }: {
   const visible = byStatus(searched, status, accountIsDone)
     .filter(row => statusFilter === 'all' || deriveCheckinAccountStatus(row) === statusFilter);
 
+  // 分页切片：'all' 视为全量；越界钳回最后一页（照 TablePaginationFooter 口径）。
+  const effectiveSize = pageSize === 'all' ? Math.max(1, visible.length) : pageSize;
+  const pageCount = Math.max(1, Math.ceil(visible.length / effectiveSize));
+  const pageNo = Math.min(page, pageCount);
+  const pageStart = (pageNo - 1) * effectiveSize;
+  const paged = pageSize === 'all' ? visible : visible.slice(pageStart, pageStart + effectiveSize);
+
   const searchField = <Input type="search" label={t('按账号或插件搜索')} value={query}
-    onChange={event => setQuery(event.target.value)} />;
+    onChange={event => { setQuery(event.target.value); setPage(1); }} />;
   const advanced = <div className="ck-filters">
-    <Select label={t('最近一次签到状态')} value={outcome} onChange={event => setOutcome(event.target.value)}>
+    <Select label={t('最近一次签到状态')} value={outcome}
+      onChange={event => { setOutcome(event.target.value); setPage(1); }}>
       <option value="all">{t('全部状态')}</option>
       <option value="none">{t('暂无签到历史。')}</option>
       {OCCURRENCES.map(value => <option key={value} value={value}>{checkinOccurrenceLabel(value, t)}</option>)}
     </Select>
-    <Select label={t('签到处理状态')} value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+    <Select label={t('签到处理状态')} value={statusFilter}
+      onChange={event => { setStatusFilter(event.target.value); setPage(1); }}>
       <option value="all">{t('全部状态')}</option>
       {CHECKIN_ACCOUNT_STATUSES.map(value => <option key={value} value={value}>{checkinAccountStatusLabel(value, t)}</option>)}
     </Select>
@@ -111,7 +167,7 @@ export default function CenterTab({ index, scoped, filter, monitor }: {
       </div>
       <div className="ck-segmented" role="group" aria-label={t('按签到状态筛选')}>
         {(['all', 'done', 'pending'] as const).map(value => <button key={value} type="button"
-          aria-pressed={status === value} onClick={() => setStatus(value)}>
+          aria-pressed={status === value} onClick={() => { setStatus(value); setPage(1); }}>
           {value === 'all' ? `${t('全部')} ${total}` : value === 'done' ? `${t('已签到')} ${done}` : `${t('未签到')} ${total - done}`}
         </button>)}
       </div>
@@ -120,14 +176,17 @@ export default function CenterTab({ index, scoped, filter, monitor }: {
     <AsyncCheckinProgress monitor={monitor} />
     {mobile ? <FilterDisclosure primary={searchField}
       activeCount={[outcome !== 'all', statusFilter !== 'all'].filter(Boolean).length}
-      onResetAdvanced={() => { setOutcome('all'); setStatusFilter('all'); }}>{advanced}</FilterDisclosure>
+      onResetAdvanced={() => { setOutcome('all'); setStatusFilter('all'); setPage(1); }}>{advanced}</FilterDisclosure>
       : <div className="ck-search-row">{searchField}{advanced}</div>}
     {visible.length === 0
       ? <EmptyState
           message={status === 'done' ? t('今天还没有账号签到，切到「全部」看看哪些还没签。') : t('没有匹配的上游账号。')}
           action={hasActiveFilters ? <Button size="sm" variant="outline" onClick={resetFilters}>{t('重置筛选')}</Button> : undefined}
         />
-      : <CheckinBatch accounts={scoped} visible={visible} monitor={monitor} pluginContext={filter} tabContext="center">{row => <AccountLine row={row} plugin={filter} />}</CheckinBatch>}
+      : <CheckinBatch accounts={scoped} visible={paged} monitor={monitor} pluginContext={filter} tabContext="center">{row => <AccountLine row={row} plugin={filter} onChanged={onChanged} />}</CheckinBatch>}
+    {visible.length > 0 && (pageSize !== 'all' || visible.length > effectiveSize) && <TablePaginationFooter
+      total={visible.length} page={pageNo} totalPages={pageCount} size={pageSize}
+      onSizeChange={(n) => { setPageSize(n); setPage(1); }} onPageChange={setPage} />}
     <footer className="ck-task-foot">{t('单账号签到不受范围限制')}</footer>
   </section>;
 }

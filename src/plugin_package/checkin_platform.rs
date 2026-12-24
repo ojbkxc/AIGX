@@ -167,6 +167,32 @@ pub(crate) fn update(
     Ok(schedule)
 }
 
+/// Delete one platform plan with a revision fence. The caller is responsible
+/// for disabling the accounts' auto plans if deletion should stop execution.
+pub(crate) fn delete(
+    store: &FileStore,
+    plugin_id: &str,
+    expected_revision: u64,
+) -> anyhow::Result<PlatformSchedule> {
+    anyhow::ensure!(
+        valid_plugin_id(plugin_id) && expected_revision >= 1,
+        Refusal::Input
+    );
+    let item_key = key(plugin_id);
+    let owned_plugin_id = plugin_id.to_owned();
+    let prior = store.mutate::<PlatformSchedule, _>(&item_key, move |prior| {
+        let prior = prior.ok_or(Refusal::NotFound)?;
+        prior.validate()?;
+        anyhow::ensure!(
+            prior.plugin_id == owned_plugin_id && prior.revision == expected_revision,
+            Refusal::Conflict
+        );
+        Ok(prior.clone())
+    })?;
+    store.delete(&item_key)?;
+    Ok(prior)
+}
+
 #[cfg(all(test, feature = "sqlite-kv"))]
 mod tests {
     use super::*;
@@ -214,5 +240,20 @@ mod tests {
         assert_eq!(updated.cron, "0 9 * * *");
         assert_eq!(updated.created_utc_ms, 1);
         assert_eq!(updated.updated_utc_ms, 3);
+    }
+
+    #[test]
+    fn delete_is_revision_fenced_and_removes_the_plan() {
+        let (_dir, store) = store();
+        assert!(delete(&store, "missing", 1).is_err());
+        create(&store, "demo", "0 8 * * *", "UTC", false, 1).unwrap();
+        assert!(delete(&store, "demo", 2).is_err());
+        assert_eq!(list(&store).unwrap().len(), 1);
+        let removed = delete(&store, "demo", 1).unwrap();
+        assert_eq!(removed.plugin_id, "demo");
+        assert!(list(&store).unwrap().is_empty());
+        assert!(get(&store, "demo").unwrap().is_none());
+        // deleting a plan that is already gone is not-found, not success
+        assert!(delete(&store, "demo", 1).is_err());
     }
 }
