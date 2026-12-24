@@ -1345,6 +1345,7 @@ pub(crate) struct ActionInput {
     pub(crate) actor: String,
 }
 
+#[cfg(test)]
 pub(crate) struct LabelInput {
     pub(crate) expected_revision: u64,
     pub(crate) actor: String,
@@ -2698,6 +2699,7 @@ impl<'a> ProviderAccounts<'a> {
 
     /// Set or clear the admin display label. Uses the same CAS revision fence
     /// as every other account mutation and never touches credential material.
+    #[cfg(test)]
     pub(crate) fn set_label(
         &self,
         tenant_id: &str,
