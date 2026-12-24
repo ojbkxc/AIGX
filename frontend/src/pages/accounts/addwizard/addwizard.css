@@ -1,0 +1,250 @@
+.pa-wiz-builtin,
+.pa-wiz-custom {
+  display: grid;
+  gap: 14px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border, rgba(127, 127, 127, 0.22));
+}
+
+.pa-wiz-panel-head h4 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.pa-wiz-method-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pa-wiz-method-chip-active {
+  border-color: var(--primary, #2563eb);
+  background: var(--primary-soft, rgba(37, 99, 235, 0.12));
+  color: var(--primary, #2563eb);
+}
+
+.pa-wiz-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.pa-wiz-field {
+  display: grid;
+  gap: 5px;
+}
+
+.pa-wiz-label {
+  font-size: 13px;
+  font-weight: 550;
+  display: block;
+}
+
+.pa-wiz-required {
+  color: #dc2626;
+  margin-left: 2px;
+}
+
+.pa-wiz-note {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-muted, #64748b);
+  white-space: pre-wrap;
+}
+
+.pa-wiz-hint {
+  font-size: 12px;
+  color: var(--text-muted, #64748b);
+  line-height: 1.5;
+}
+
+.pa-wiz-error {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: #dc2626;
+  line-height: 1.5;
+}
+
+.pa-wiz-notice {
+  margin: 0;
+  font-size: 13px;
+  color: #15803d;
+}
+
+.pa-wiz-secret-wrap {
+  position: relative;
+  display: block;
+}
+
+.pa-wiz-secret-wrap .pa-input {
+  padding-right: 38px;
+  width: 100%;
+}
+
+textarea.pa-wiz-secret-wrap,
+.pa-wiz-secret-wrap textarea.pa-input {
+  resize: vertical;
+}
+
+.pa-wiz-eye {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted, #64748b);
+  cursor: pointer;
+}
+
+.pa-wiz-eye:hover {
+  background: rgba(127, 127, 127, 0.12);
+}
+
+.pa-wiz-extras {
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.22));
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+.pa-wiz-extras-summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pa-wiz-extras-body {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.pa-wiz-proxy {
+  display: grid;
+  gap: 8px;
+}
+
+.pa-wiz-proxy-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12.5px;
+}
+
+.pa-wiz-proxy-modes label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pa-wiz-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  margin-top: 4px;
+}
+
+.pa-wiz-file-block {
+  display: grid;
+  gap: 6px;
+}
+
+.pa-wiz-file-drop {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border, rgba(127, 127, 127, 0.4));
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.pa-wiz-file-input {
+  max-width: 100%;
+  font-size: 12.5px;
+}
+
+.pa-wiz-file-summary {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.08));
+  font-size: 12px;
+}
+
+.pa-wiz-file-summary p {
+  margin: 0 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pa-wiz-file-summary ul {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+}
+
+.pa-wiz-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.pa-wiz-quick-models {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.pa-wiz-chip-btn {
+  padding: 2px 8px;
+  font-size: 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+  background: transparent;
+  cursor: pointer;
+}
+
+.pa-wiz-api-cards {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.pa-wiz-api-card-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.pa-wiz-entry-card {
+  width: 100%;
+  text-align: left;
+  padding: 12px;
+  border: 1px solid var(--border, rgba(127, 127, 127, 0.25));
+  border-radius: 10px;
+  background: var(--surface-1, transparent);
+  cursor: pointer;
+  display: grid;
+  gap: 4px;
+}
+
+.pa-wiz-entry-card:hover,
+.pa-wiz-entry-card[aria-pressed="true"] {
+  border-color: var(--primary, #2563eb);
+}
