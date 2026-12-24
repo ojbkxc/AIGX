@@ -130,7 +130,6 @@ fn basic_header(auth: &WebDavAuth) -> Option<String> {
 ///
 /// 返回最终响应与最终 URL（错误文案用）。凭据只在与 `origin` 同源的跳上附带。
 async fn send(
-    client: &reqwest::Client,
     method: Method,
     url: &Url,
     auth: &WebDavAuth,
@@ -139,6 +138,7 @@ async fn send(
     body: Option<Vec<u8>>,
     timeout: Duration,
 ) -> Result<(Response, Url), String> {
+    let client = client(user_agent)?;
     let origin = url.clone();
     let auth_header = basic_header(auth);
     let ua = effective_user_agent(user_agent);
@@ -262,7 +262,6 @@ pub(crate) async fn test_connection(
     let url = parse_base_url(base_url)?;
     let headers = [("Depth", "0".to_string())];
     let (response, final_url) = send(
-        &client(user_agent)?,
         method_propfind(),
         &url,
         auth,
@@ -291,11 +290,9 @@ pub(crate) async fn ensure_directories(
     if segments.is_empty() {
         return Ok(());
     }
-    let client = client(user_agent)?;
     for depth in 1..=segments.len() {
         let url = build_remote_url(base_url, &segments[..depth], true)?;
         let (response, final_url) = send(
-            &client,
             method_mkcol(),
             &url,
             auth,
@@ -314,7 +311,7 @@ pub(crate) async fn ensure_directories(
         if (status == StatusCode::METHOD_NOT_ALLOWED
             || status == StatusCode::CONFLICT
             || status.is_redirection())
-            && propfind_exists(&client, &final_url, auth, user_agent).await?
+            && propfind_exists(&final_url, auth, user_agent).await?
         {
             continue;
         }
@@ -323,15 +320,9 @@ pub(crate) async fn ensure_directories(
     Ok(())
 }
 
-async fn propfind_exists(
-    client: &reqwest::Client,
-    url: &Url,
-    auth: &WebDavAuth,
-    user_agent: &str,
-) -> Result<bool, String> {
+async fn propfind_exists(url: &Url, auth: &WebDavAuth, user_agent: &str) -> Result<bool, String> {
     let headers = [("Depth", "0".to_string())];
     let response = send(
-        client,
         method_propfind(),
         url,
         auth,
@@ -358,7 +349,6 @@ pub(crate) async fn put_bytes(
 ) -> Result<(), String> {
     let headers = [("Content-Type", content_type.to_string())];
     let (response, final_url) = send(
-        &client(user_agent)?,
         Method::PUT,
         url,
         auth,
@@ -387,7 +377,6 @@ pub(crate) async fn get_bytes(
     use futures::StreamExt as _;
 
     let (response, final_url) = send(
-        &client(user_agent)?,
         Method::GET,
         url,
         auth,
