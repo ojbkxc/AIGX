@@ -207,6 +207,36 @@ struct ReorderRequest {
 #[cfg(feature = "sqlite-kv")]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct GroupCreateRequest {
+    name: String,
+}
+
+/// `PATCH /groups/:name`：改名与改序可以一次提交；`expected_revision` 在
+/// **改名时必填**（分组 CAS 栅栏，缺了回 400），只改序时可以省略。
+#[cfg(feature = "sqlite-kv")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupUpdateRequest {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    order: Option<u64>,
+    #[serde(default)]
+    expected_revision: Option<u64>,
+}
+
+/// `GET /usage/snapshot` 的可选过滤条件（省略 = 返回全部账号）。
+#[cfg(feature = "sqlite-kv")]
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UsageSnapshotQuery {
+    #[serde(default)]
+    account_id: Option<String>,
+}
+
+#[cfg(feature = "sqlite-kv")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct BatchRequest {
     action: BatchAction,
     items: Vec<BatchItemRequest>,
@@ -1083,6 +1113,69 @@ pub(crate) async fn get(
     }
 }
 
+/// 一个账号最近一轮用量读数（对外形状）。
+#[cfg(feature = "sqlite-kv")]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct UsageSnapshotRow {
+    account_id: String,
+    provider: String,
+    supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    /// 有界字段：余额 / 单位 / 代次 / 检查时间。**不伪造读数**——不支持或没查到就留空。
+    fields: Value,
+}
+
+/// 从落盘回执里挑出「最近一轮」并投影成对外形状。
+///
+/// 「一轮」按回执的 `started_at_ms` 分组：定时任务与手动批量查询会给同一轮里
+/// 每个账号各写一条回执（`usage_receipt_key(account)` 一条一 key），同一轮的
+/// 时间戳相同。取 `max(started_at_ms)` 那一组，`at` 就是这一轮的开始时间；
+/// **一条回执都没有就 `at: null, results: []`**，不拿当前时间冒充。
+///
+/// 纯函数（只读入参、不碰 store），handler 与单测共用：单测因此不需要造
+/// sqlite/scheduler，也不会去查上游。
+#[cfg(feature = "sqlite-kv")]
+fn latest_usage_round(
+    rows: Vec<(String, String, UsageReceipt)>,
+    account_id: Option<&str>,
+) -> (Option<u64>, Vec<UsageSnapshotRow>) {
+    let Some(at) = rows.iter().map(|(_, _, row)| row.started_at_ms).max() else {
+        return (None, Vec::new());
+    };
+    if at == 0 {
+        // `started_at_ms == 0` 是定时任务探测/未记录起点的回执
+        // （`UsageReceipt::project(_, 0, 0, _)`），不是一轮真实查询：
+        // 绝不把它当「最近一轮」。
+        return (None, Vec::new());
+    }
+    let mut results: Vec<UsageSnapshotRow> = rows
+        .into_iter()
+        .filter(|(_, _, row)| row.started_at_ms == at)
+        .filter(|(id, _, _)| account_id.is_none_or(|wanted| id == wanted))
+        .map(|(id, provider, row)| {
+            let mut fields = serde_json::Map::new();
+            if let Some(balance) = row.balance {
+                fields.insert("balance".to_owned(), Value::Number(balance));
+            }
+            if let Some(unit) = row.unit {
+                fields.insert("unit".to_owned(), Value::String(unit));
+            }
+            fields.insert("checked_at".to_owned(), Value::from(row.checked_at_ms));
+            fields.insert("generation".to_owned(), Value::from(row.generation));
+            UsageSnapshotRow {
+                account_id: id,
+                provider,
+                supported: row.supported,
+                reason: row.reason,
+                fields: Value::Object(fields),
+            }
+        })
+        .collect();
+    results.sort_by(|a, b| a.account_id.cmp(&b.account_id));
+    (Some(at), results)
+}
+
 // A bounded inert projection, deliberately separate from account/credential and billing data.
 // One overwriteable key per enrolled account, never per query or generation.
 #[cfg(feature = "sqlite-kv")]
@@ -1415,6 +1508,70 @@ pub(crate) async fn account_usage(
     #[cfg(not(feature = "sqlite-kv"))]
     {
         let _ = id;
+        Err(unavailable())
+    }
+}
+
+/// `GET /api/plugins/provider-accounts/usage/snapshot` — 最近一轮用量查询落盘的
+/// 每账号读数（可选 `?account_id=<uuid>` 过滤）。
+///
+/// 只读已落盘回执，**不重复调上游**；没有快照时明确 `at: null, results: []`。
+#[cfg(feature = "sqlite-kv")]
+pub(crate) async fn usage_snapshot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<UsageSnapshotQuery>,
+) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let wanted = query
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        if let Some(id) = wanted.as_deref() {
+            if !provider_accounts::canonical_id(id) {
+                return Err(error_response(
+                    "Invalid plugin provider account input",
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+        }
+        let store = state.alert_store.clone();
+        let data_dir = crate::crypto::secret::data_dir();
+        let (at, results) = tokio::task::spawn_blocking(move || {
+            let accounts = ProviderAccounts::new(&store, data_dir)?;
+            let rows = accounts.list(now_ms())?;
+            // 只认「仍持有这一代凭据」的在用账号的回执，与单账号读路径同口径
+            // （`get` 里那条 generation 过滤）；损坏的回执只丢这一条，不因为
+            // 一个账号的缓存坏了让整份快照不可读。
+            let receipts: Vec<(String, String, UsageReceipt)> = rows
+                .into_iter()
+                .filter(|account| wanted.as_deref().is_none_or(|id| account.id() == id))
+                .filter_map(|account| {
+                    let key = usage_receipt_key(account.id());
+                    let receipt = store.get::<UsageReceipt>(&key).ok().flatten()?;
+                    (receipt.generation == account.generation()).then(|| {
+                        (
+                            account.id().to_owned(),
+                            account.provider().to_owned(),
+                            receipt,
+                        )
+                    })
+                })
+                .collect();
+            Ok::<_, anyhow::Error>(latest_usage_round(receipts, wanted.as_deref()))
+        })
+        .await
+        .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?
+        .map_err(|error| registry_error(&error))?;
+        ok_data(serde_json::json!({ "at": at, "results": results }))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = query;
         Err(unavailable())
     }
 }
@@ -1928,72 +2085,6 @@ async fn renew_one(
     }
 }
 
-// ─── GET /api/plugins/provider-accounts/usage/snapshot ────────────────────
-//
-// Reads only the last persisted per-account usage receipt (the one `GET /:id`
-// exposes as `usage_snapshot`); it never calls upstream. Shape mirrors the
-// batch `usage` response so the UI can render both through one parser.
-
-pub(crate) async fn usage_snapshot(State(state): State<AppState>, headers: HeaderMap) -> Reply {
-    authorized(&state, &headers).await?;
-    #[cfg(feature = "sqlite-kv")]
-    {
-        let store = state.alert_store.clone();
-        let data_dir = crate::crypto::secret::data_dir();
-        let task_store = store.clone();
-        let list = tokio::task::spawn_blocking(move || {
-            ProviderAccounts::new(&task_store, data_dir)?.list(now_ms())
-        })
-        .await
-        .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?
-        .map_err(|error| registry_error(&error))?;
-        let mut results = Vec::with_capacity(list.len());
-        for account in &list {
-            let receipt = store
-                .get::<UsageReceipt>(&usage_receipt_key(account.id()))
-                .ok()
-                .flatten()
-                .filter(|receipt| {
-                    account.status() == provider_accounts::Status::Active
-                        && account.credential_present()
-                        && receipt.generation == account.generation()
-                });
-            match receipt {
-                Some(receipt) => results.push(serde_json::json!({
-                    "account_id": account.id(),
-                    "provider": account.provider(),
-                    "supported": receipt.supported,
-                    "reason": receipt.reason,
-                    "balance": receipt.balance,
-                    "unit": receipt.unit,
-                    "checked_at_ms": receipt.checked_at_ms,
-                    "started_at_ms": receipt.started_at_ms,
-                })),
-                None => results.push(serde_json::json!({
-                    "account_id": account.id(),
-                    "provider": account.provider(),
-                    "supported": false,
-                    "reason": "usage_never_queried",
-                    "balance": Value::Null,
-                })),
-            }
-        }
-        let supported_count = results
-            .iter()
-            .filter(|row| row.get("supported").and_then(Value::as_bool) == Some(true))
-            .count();
-        ok_data(serde_json::json!({
-            "supported": supported_count > 0,
-            "account_count": results.len(),
-            "supported_count": supported_count,
-            "results": results,
-            "source": "persisted_usage_receipt",
-        }))
-    }
-    #[cfg(not(feature = "sqlite-kv"))]
-    Err(unavailable())
-}
-
 pub(crate) async fn login_methods(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -2453,6 +2544,115 @@ pub(crate) async fn reorder(State(state): State<AppState>, request: Request) -> 
     }
 }
 
+/// `GET /api/plugins/provider-accounts/groups` — 自定义分组列表（按 order 升序，
+/// 附成员数）。只读，不查上游、不补登。
+pub(crate) async fn groups(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        run(state, |accounts| {
+            Ok(serde_json::json!({ "groups": accounts.list_groups()? }))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    Err(unavailable())
+}
+
+/// `POST /api/plugins/provider-accounts/groups` — 新建分组（重名 409、非法名 400）。
+pub(crate) async fn create_group(State(state): State<AppState>, request: Request) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: GroupCreateRequest = read_json(request, 4 * 1024).await?;
+        run(state, move |accounts| {
+            Ok(serde_json::json!({ "groups": accounts.create_group(input.name, actor, now_ms())? }))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, request);
+        Err(unavailable())
+    }
+}
+
+/// `PATCH /api/plugins/provider-accounts/groups/:name` — 分组改名（同步改写成员
+/// 账号的 `group`）或改显示顺序。路径里是**旧名**（前端负责 URL-encode）。
+pub(crate) async fn update_group(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: GroupUpdateRequest = read_json(request, 4 * 1024).await?;
+        run(state, move |accounts| {
+            Ok(serde_json::json!({ "groups": accounts.update_group(
+                name,
+                input.name,
+                input.order,
+                input.expected_revision,
+                actor,
+                now_ms(),
+            )? }))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, name, request);
+        Err(unavailable())
+    }
+}
+
+/// `DELETE /api/plugins/provider-accounts/groups/:name` — 删除分组并把成员账号的
+/// `group` 清空（账号不删）。
+pub(crate) async fn delete_group(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    request: Request,
+) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        run(state, move |accounts| {
+            Ok(serde_json::json!({ "groups": accounts.delete_group(name, actor, now_ms())? }))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, name, request);
+        Err(unavailable())
+    }
+}
+
+/// `GET /api/plugins/provider-accounts/connections` — 账号级活跃连接数。
+///
+/// 数据来源是**网关数据面进程内的在途表**（`InflightRegistry`）：插件账号候选
+/// 在选路时被压成合成渠道 id，派发链路已把其中拆出的账号 id 回填到在途条目
+/// （见 `InflightGuard::set_route` 与 `plugin_account_id_of_channel`）。这里只
+/// 统计**有账号归属**的条目，`active > 0` 的账号才出现——没有账号归属的渠道型
+/// 在途请求不会被记到任何账号头上。
+pub(crate) async fn connections(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let connections: Vec<Value> = state
+            .inflight
+            .active_by_account()
+            .into_iter()
+            .filter(|(_, active)| *active > 0)
+            .map(|(account_id, active)| serde_json::json!({ "account_id": account_id, "active": active }))
+            .collect();
+        ok_data(serde_json::json!({ "connections": connections }))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    Err(unavailable())
+}
+
 pub(crate) async fn batch(State(state): State<AppState>, request: Request) -> Reply {
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
@@ -2817,6 +3017,90 @@ mod tests {
         );
         assert_eq!(total, 3);
         assert_eq!(all.len(), 3);
+    }
+
+    /// 快照投影：没有回执 → `at: null, results: []`（不伪造读数）；
+    /// 有多轮 → 只取 `started_at_ms` 最大的那一轮；`started_at_ms == 0`
+    /// 的探测回执不算一轮；`account_id` 过滤只筛读数、不改 `at`。
+    #[test]
+    fn usage_snapshot_projects_only_the_latest_real_round() {
+        // 空：不假装有快照，也不拿当前时间冒充 at。
+        assert_eq!(latest_usage_round(Vec::new(), None), (None, Vec::new()));
+
+        let receipt = |generation: u64, started: u64, checked: u64, balance: u64| UsageReceipt {
+            generation,
+            started_at_ms: started,
+            checked_at_ms: checked,
+            supported: true,
+            reason: None,
+            balance: Some(serde_json::Number::from(balance)),
+            unit: Some("credits".to_owned()),
+        };
+        // 只有「定时探测」回执（started=0）→ 仍然没有一轮可用读数。
+        assert_eq!(
+            latest_usage_round(
+                vec![("acc-a".to_owned(), "prov-a".to_owned(), receipt(1, 0, 0, 7))],
+                None
+            ),
+            (None, Vec::new())
+        );
+
+        // 两轮：上一轮 started=1000，最近一轮 started=2000，只取最近一轮。
+        let rows = vec![
+            (
+                "acc-a".to_owned(),
+                "prov-a".to_owned(),
+                receipt(1, 1_000, 1_050, 10),
+            ),
+            (
+                "acc-b".to_owned(),
+                "prov-b".to_owned(),
+                receipt(1, 1_000, 1_050, 20),
+            ),
+            (
+                "acc-a".to_owned(),
+                "prov-a".to_owned(),
+                receipt(1, 2_000, 2_050, 11),
+            ),
+        ];
+        let (at, results) = latest_usage_round(rows.clone(), None);
+        assert_eq!(at, Some(2_000));
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].account_id, "acc-a");
+        assert!(results[0].supported);
+        assert_eq!(
+            results[0].fields.get("balance").and_then(Value::as_u64),
+            Some(11)
+        );
+        let body = serde_json::to_value(&results).unwrap();
+        assert_eq!(body[0]["fields"]["unit"], "credits");
+
+        // account_id 过滤：只筛读数，`at` 仍是那一轮的时间。
+        let (at, filtered) = latest_usage_round(rows, Some("acc-b"));
+        assert_eq!(at, Some(2_000));
+        assert!(
+            filtered.is_empty(),
+            "acc-b 最近一轮没有读数（它的回执在上一轮）"
+        );
+
+        // 不支持的回执：supported=false + reason 如实透出，不给假余额。
+        let unsupported = UsageReceipt::project(
+            1,
+            3_000,
+            3_010,
+            &serde_json::json!({"supported": false, "reason": "provider_usage_query_unsupported"}),
+        );
+        let (at, results) = latest_usage_round(
+            vec![("acc-c".to_owned(), "prov-c".to_owned(), unsupported)],
+            None,
+        );
+        assert_eq!(at, Some(3_000));
+        assert_eq!(
+            results[0].reason.as_deref(),
+            Some("provider_usage_query_unsupported")
+        );
+        let body = serde_json::to_value(&results).unwrap();
+        assert!(body[0]["fields"].get("balance").is_none());
     }
 
     #[test]

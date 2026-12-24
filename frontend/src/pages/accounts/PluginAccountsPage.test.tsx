@@ -23,7 +23,7 @@ vi.mock('./api', () => ({
   updateAccountMeta: vi.fn(),
   getProviderAccount: vi.fn(),
   queryProviderUsage: vi.fn(),
-  getUsageSnapshot: vi.fn(() => Promise.resolve({ kind: 'unsupported', reason: 'usage_never_queried' })),
+  getUsageSnapshot: vi.fn().mockResolvedValue({ at: null, results: [] }),
   deleteProviderAccount: vi.fn(),
   refreshProviderAccount: vi.fn(),
   refreshExpiringAccounts: vi.fn(),
@@ -32,6 +32,11 @@ vi.mock('./api', () => ({
   revealCredentials: vi.fn(),
   reorderAccounts: vi.fn(),
   batchAccounts: vi.fn(),
+  listAccountConnections: vi.fn().mockResolvedValue([]),
+  listAccountGroups: vi.fn().mockResolvedValue([]),
+  createAccountGroup: vi.fn(),
+  updateAccountGroup: vi.fn(),
+  deleteAccountGroup: vi.fn(),
   failureStatus: (error: unknown) => (error as { status?: number } | undefined)?.status,
   failureBlockers: () => [],
 }));
@@ -387,5 +392,58 @@ describe('PluginAccountsPage', () => {
     expect(stopped.textContent).toContain('"n":1');
     expect(stopped.textContent).toContain(second.id);
     expect(screen.queryByText(/已删除 \{\{n\}\} \/ \{\{total\}\} 个账号/)).toBeNull();
+  });
+
+  it('shows the latest usage snapshot next to the manual query, without replacing it', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active'), account(id(2), 'CodeArts', 'disabled')] });
+    vi.mocked(api.getUsageSnapshot).mockResolvedValueOnce({
+      at: 1_700_000_000_000,
+      results: [
+        { account_id: id(1), provider: 'WB', supported: true, fields: { balance: 12, unit: 'USD' } },
+        { account_id: id(2), provider: 'CodeArts', supported: false, reason: 'account_not_active' },
+      ],
+    });
+    renderPage();
+    const panel = await screen.findByRole('region', { name: '最近一轮用量快照' });
+    expect(within(panel).getByText(/最近一轮：/)).toBeTruthy();
+    expect(within(panel).getByText(/余额: 12 · USD/)).toBeTruthy();
+    expect(within(panel).getByText(/account_not_active/)).toBeTruthy();
+    // 快照读数同时进入账号表的 usage 列（与手动「查询余额」并列，不替换它）
+    const row = document.querySelector(`tr[data-account-id="${id(1)}"]`) as HTMLElement;
+    expect(within(row).getByText(/余额: 12 · USD/)).toBeTruthy();
+    // 手动「查询余额」按钮仍在
+    expect(screen.getByRole('button', { name: '查询余额' })).toBeTruthy();
+  });
+
+  it('says there is no usage snapshot yet when at is null, and never invents a time', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
+    vi.mocked(api.getUsageSnapshot).mockResolvedValueOnce({ at: null, results: [] });
+    renderPage();
+    const panel = await screen.findByRole('region', { name: '最近一轮用量快照' });
+    expect(within(panel).getByText('还没有用量快照')).toBeTruthy();
+    expect(within(panel).queryByText(/最近一轮：/)).toBeNull();
+  });
+
+  it('reports a failed snapshot read instead of showing it as empty', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
+    vi.mocked(api.getUsageSnapshot).mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 500 }));
+    renderPage();
+    expect(await screen.findByText(/最近一轮用量快照读取失败（HTTP \{\{status\}\}）/)).toBeTruthy();
+    expect(screen.queryByRole('region', { name: '最近一轮用量快照' })).toBeNull();
+  });
+
+  it('renders the real connection count in the row and a dash for accounts the endpoint did not list', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active'), account(id(2), 'WB', 'active')] });
+    vi.mocked(api.listAccountConnections).mockResolvedValueOnce([{ account_id: id(1), active: 4 }]);
+    renderPage();
+    await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
+    const rows = () => Array.from(document.querySelectorAll('tr[data-account-id]')) as HTMLElement[];
+    await waitFor(() => {
+      const cell = rows()[0].querySelector('td.cell-connections');
+      expect(cell?.textContent).toBe('4');
+    });
+    const second = rows()[1].querySelector('td.cell-connections');
+    expect(second?.textContent).toBe('—');
+    expect(second?.firstElementChild?.getAttribute('title')).toBe('暂无活跃连接数读数');
   });
 });

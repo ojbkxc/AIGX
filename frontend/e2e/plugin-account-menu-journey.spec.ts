@@ -31,6 +31,10 @@ test('account menu: browse by keyboard, filter, and dismiss add without changing
       return route.fulfill({ json: { success: true, data: { accounts } } });
     }
     if (path === root + '/create-options') return route.fulfill({ json: { success: true, data: { providers: [] } } });
+    // 账号页首屏并发读取的三个新接口（连接数 / 用量快照 / 自定义分组）：按真实契约给空读数。
+    if (path === root + '/connections') return route.fulfill({ json: { success: true, data: { connections: [] } } });
+    if (path === root + '/usage/snapshot') return route.fulfill({ json: { success: true, data: { at: null, results: [] } } });
+    if (path === root + '/groups') return route.fulfill({ json: { success: true, data: { groups: [] } } });
     return route.fulfill({ status: 404, json: { success: false } });
   });
   await page.goto('/channels?tab=provider-accounts');

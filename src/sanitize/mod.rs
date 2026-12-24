@@ -628,18 +628,23 @@ mod tests {
         }
     }
 
-    /// 测试便捷封装：把 `Option<String>` 的「未改写」折叠回原串，保持既有断言口径。
-    fn sanitize_text_with_rules(set: &CompiledRules, role: &str, text: &str) -> String {
-        sanitize_text_with_rules_if_changed(Some(set), role, text)
-            .unwrap_or_else(|| text.to_string())
+    /// 用新签名的 `sanitize_content_with_rules` 跑纯文本：它就地改写
+    /// `&mut serde_json::Value`，这里套一层 String 便于断言。
+    fn sanitize_rule_text(rules: &CompiledRules, role: &str, text: &str) -> String {
+        let mut value = serde_json::json!(text);
+        sanitize_content_with_rules(Some(rules), role, &mut value);
+        value.as_str().unwrap_or(text).to_owned()
     }
 
     #[test]
     fn user_literal_rule_rewrites_positive_control() {
         // 正向对照：证明「替换确实生效」，避免后续「不变」断言是假绿。
         let set = compiled(&[rule("SECRET", "[redacted]", false)]);
-        let out = sanitize_text_with_rules(&set, "system", "value SECRET here");
-        assert_eq!(out, "value [redacted] here");
+        // 数据面重构把本函数拆成 `sanitize_content_with_rules`（就地改写 `&mut Value`）
+        // 与 `sanitize_text_with_rules_if_changed`（返回是否变化），旧名已不存在。
+        let mut value = serde_json::json!("value SECRET here");
+        sanitize_content_with_rules(Some(&set), "system", &mut value);
+        assert_eq!(value, serde_json::json!("value [redacted] here"));
     }
 
     #[test]
@@ -648,11 +653,11 @@ mod tests {
         let text = "token sk-abc here";
         // 正向对照：非空用户词表确实改写同一文本
         let hit = compiled(&[rule("sk-abc", "<key>", false)]);
-        assert_eq!(sanitize_text_with_rules(&hit, "", text), "token <key> here");
+        assert_eq!(sanitize_rule_text(&hit, "", text), "token <key> here");
         // When 用户词表为空（= 关闭全部脱敏）
         let empty = compiled(&[]);
         // Then 同一文本原样返回，不再被改写
-        assert_eq!(sanitize_text_with_rules(&empty, "", text), text);
+        assert_eq!(sanitize_rule_text(&empty, "", text), text);
     }
 
     #[test]
@@ -661,7 +666,7 @@ mod tests {
         let set = compiled(&[rule(r"secret-\d+", "***", true)]);
         // Then 正则命中并替换
         assert_eq!(
-            sanitize_text_with_rules(&set, "", "token secret-12345 here"),
+            sanitize_rule_text(&set, "", "token secret-12345 here"),
             "token *** here"
         );
     }
@@ -698,11 +703,11 @@ mod tests {
         let set = compiled(&[system_only]);
         // Then system 命中改写、user 不动
         assert_eq!(
-            sanitize_text_with_rules(&set, "system", "internal-token"),
+            sanitize_rule_text(&set, "system", "internal-token"),
             "<redacted>"
         );
         assert_eq!(
-            sanitize_text_with_rules(&set, "user", "internal-token"),
+            sanitize_rule_text(&set, "user", "internal-token"),
             "internal-token"
         );
     }
@@ -735,10 +740,7 @@ mod tests {
         // Then 坏正则被剔除（只剩 1 条编译产物），未影响好规则
         assert_eq!(set.compiled.len(), 1);
         // 且好规则照常生效（正向对照）
-        assert_eq!(
-            sanitize_text_with_rules(&set, "", "hello world"),
-            "hi world"
-        );
+        assert_eq!(sanitize_rule_text(&set, "", "hello world"), "hi world");
     }
 
     #[test]

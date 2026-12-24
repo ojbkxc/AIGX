@@ -31,6 +31,14 @@ pub struct InflightEntry {
     pub model: String,
     pub channel_id: Option<String>,
     pub channel_name: Option<String>,
+    /// 本次在途请求实际派发到的上游供应账号 id（仅插件账号路由非空）。
+    ///
+    /// 数据面选路把插件账号压成合成渠道 id `plugin-route:<route_version>:<account_id>`
+    /// （`crate::bridge::PLUGIN_ROUTE_CHANNEL_PREFIX`）；这里存的是其中**拆出来的
+    /// 账号 id**，供管理面「账号级活跃连接数」按账号统计。渠道型候选没有账号
+    /// 归属时为 `None`——**不猜**，绝不把渠道 id 当成账号 id。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
     /// 来源标记：区分数据面 / 用户聊天 / 管理调试。
     ///
     /// 值约定：`"data_plane"`（/v1/* 正式流量）、`"user_chat"`（普通用户聊天页
@@ -109,6 +117,7 @@ struct Entry {
     model: String,
     channel_id: Option<String>,
     channel_name: Option<String>,
+    account_id: Option<String>,
     source: String,
     started_at: std::time::Instant,
     started_unix: i64,
@@ -167,6 +176,7 @@ impl InflightRegistry {
                 model: model.into(),
                 channel_id: None,
                 channel_name: None,
+                account_id: None,
                 source: source.into(),
                 started_at: std::time::Instant::now(),
                 started_unix: chrono::Utc::now().timestamp(),
@@ -203,6 +213,7 @@ impl InflightRegistry {
                         model: e.model.clone(),
                         channel_id: e.channel_id.clone(),
                         channel_name: e.channel_name.clone(),
+                        account_id: e.account_id.clone(),
                         source: e.source.clone(),
                         started_at: e.started_unix,
                         elapsed_ms: e.started_at.elapsed().as_millis() as u64,
@@ -213,6 +224,21 @@ impl InflightRegistry {
             .collect();
         pairs.sort_by_key(|(at, _)| *at);
         pairs.into_iter().map(|(_, e)| e).collect()
+    }
+
+    /// 按上游供应账号聚合当前在途请求数（`account_id` → 计数）。
+    ///
+    /// 只统计**已回填账号归属**的条目；没有账号归属的渠道型在途请求不进结果，
+    /// 调用方也不要给它们编一个"未知账号"的桶。返回的计数恒 `> 0`。
+    pub fn active_by_account(&self) -> std::collections::BTreeMap<String, u32> {
+        let mut counts: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+        for kv in self.entries.iter() {
+            if let Some(account_id) = kv.value().account_id.as_deref() {
+                let counter = counts.entry(account_id.to_owned()).or_insert(0);
+                *counter = counter.saturating_add(1);
+            }
+        }
+        counts
     }
 
     /// 终止一条在途请求。返回是否找到。
@@ -267,9 +293,24 @@ impl InflightGuard {
         channel_id: Option<String>,
         channel_name: Option<String>,
     ) {
+        self.set_route(registry, channel_id, channel_name, None);
+    }
+
+    /// 兼容旧签名的完整写法：渠道信息与账号归属一起回填。
+    ///
+    /// `account_id` 只该是数据面选路**真实解析出来的**账号 id；解析不到就传
+    /// `None`，不要用渠道 id 顶替（账号级统计据此判真伪）。
+    pub fn set_route(
+        &self,
+        registry: &InflightRegistry,
+        channel_id: Option<String>,
+        channel_name: Option<String>,
+        account_id: Option<String>,
+    ) {
         if let Some(mut e) = registry.entries.get_mut(&self.id) {
             e.channel_id = channel_id;
             e.channel_name = channel_name;
+            e.account_id = account_id;
         }
     }
 }
@@ -445,6 +486,46 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_millis(100), sig.cancelled())
             .await
             .expect("已取消的信号不应挂起");
+    }
+
+    /// 账号级在途统计：只数**已回填账号归属**的条目，`None` 不进桶，
+    /// 同一账号的多条请求累加，注销后立刻归零。
+    #[test]
+    fn active_by_account_counts_only_attributed_entries() {
+        let reg = Arc::new(InflightRegistry::new());
+        let (_a, ga) = reg.begin("m", true, None, None);
+        // 列表投影同样带上账号归属（管理面「活跃连接」按它聚合）。
+        assert!(reg.list()[0].account_id.is_none());
+        ga.set_route(
+            &reg,
+            Some("plugin-route:7:acc-1".into()),
+            Some("acc-1-channel".into()),
+            Some("acc-1".into()),
+        );
+        assert_eq!(reg.list()[0].account_id.as_deref(), Some("acc-1"));
+        let (_b, gb) = reg.begin("m", true, None, None);
+        gb.set_route(
+            &reg,
+            Some("plugin-route:9:acc-1".into()),
+            Some("acc-1-channel".into()),
+            Some("acc-1".into()),
+        );
+        let (_c, gc) = reg.begin("m", true, None, None);
+        gc.set_route(
+            &reg,
+            Some("legacy-channel".into()),
+            Some("legacy".into()),
+            None,
+        );
+
+        let counts = reg.active_by_account();
+        assert_eq!(counts.get("acc-1").copied(), Some(2));
+        assert_eq!(counts.len(), 1, "没有账号归属的条目不得进任何桶");
+
+        drop(ga);
+        assert_eq!(reg.active_by_account().get("acc-1").copied(), Some(1));
+        drop(gb);
+        assert!(reg.active_by_account().is_empty());
     }
 
     /// B-10：`register_waker` 登记 waker 后，`cancel()` 必须唤醒它（流式空闲期

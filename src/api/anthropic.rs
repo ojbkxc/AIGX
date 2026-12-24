@@ -1131,6 +1131,20 @@ pub async fn handle_messages(
             attempt_guard.channel_name =
                 ch_ref.as_ref().map(|c| c.name.clone()).unwrap_or_default();
             attempt_guard.model = upstream.clone();
+            // 在途表的渠道/账号归属也在此回填（管理面「账号活跃连接」用；
+            // 与 OpenAI 侧 chat/anthropic 两条流式路径同口径）：插件账号的
+            // 合成渠道 id `plugin-route:<ver>:<account>` 才解析得出账号 id，
+            // 普通渠道传 None，不拿渠道 id 顶替账号 id。
+            let inflight_account = cid
+                .as_deref()
+                .and_then(super::openai::resolve::plugin_account_id_of_channel)
+                .map(str::to_owned);
+            inflight_guard.set_route(
+                &state.inflight,
+                cid.clone(),
+                ch_ref.as_ref().map(|c| c.name.clone()),
+                inflight_account,
+            );
             // 记录「最后一次实际尝试」：失败终态用它保留真实承载者。
             last_attempt_channel_id = cid.clone();
             last_attempt_provider =
@@ -2389,6 +2403,18 @@ pub async fn handle_messages(
             attempt_guard.channel_name =
                 ch_ref.as_ref().map(|c| c.name.clone()).unwrap_or_default();
             attempt_guard.model = upstream.clone();
+            // 在途表的渠道/账号归属（非流式分支，口径与流式分支逐字相同）：
+            // 只有插件账号的合成渠道 id 解析得出账号 id，普通渠道传 None。
+            let inflight_account = cid
+                .as_deref()
+                .and_then(super::openai::resolve::plugin_account_id_of_channel)
+                .map(str::to_owned);
+            inflight_guard.set_route(
+                &state.inflight,
+                cid.clone(),
+                ch_ref.as_ref().map(|c| c.name.clone()),
+                inflight_account,
+            );
             // 记录「最后一次实际尝试」：失败终态用它保留真实承载者。
             last_attempt_channel_id = cid.clone();
             last_attempt_provider =

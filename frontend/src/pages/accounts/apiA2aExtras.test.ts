@@ -83,13 +83,16 @@ describe('provider account A2A-extended api (accounts-api contract)', () => {
   });
 
   it('getUsageSnapshot distinguishes persisted readings from never-queried', async () => {
-    vi.stubGlobal('fetch', vi.fn(() => ok({ supported: false, reason: 'usage_never_queried', source: 'persisted_usage_receipt' })));
-    await expect(getUsageSnapshot(signal())).resolves.toMatchObject({ kind: 'unsupported', reason: 'usage_never_queried' });
+    vi.stubGlobal('fetch', vi.fn(() => ok({ at: null, results: [] })));
+    await expect(getUsageSnapshot(signal())).resolves.toEqual({ at: null, results: [] });
     vi.stubGlobal('fetch', vi.fn(() => ok({
-      supported: true, source: 'persisted_usage_receipt',
-      results: [{ account_id: id1, provider: 'CodeArts', supported: true, usage: { balance: 12, unit: 'USD' } }],
+      at: 1_700_000_000_000,
+      results: [{ account_id: id1, provider: 'CodeArts', supported: true, fields: { balance: 12, unit: 'USD' } }],
     })));
-    await expect(getUsageSnapshot(signal())).resolves.toMatchObject({ kind: 'supported', source: 'persisted_usage_receipt' });
+    await expect(getUsageSnapshot(signal())).resolves.toMatchObject({
+      at: 1_700_000_000_000,
+      results: [{ account_id: id1, supported: true, fields: { balance: 12, unit: 'USD' } }],
+    });
   });
 
   it('selectAccountIds and listProviderAccounts support filter query params', async () => {

@@ -36,8 +36,10 @@ const STATUS_TONE: Record<AccountStatus, 'success' | 'warning' | 'neutral' | 'da
  * 表格列（照 A2A accounts 表的 11 列语义 `pick/order/account/proxy/connections/status/limits/expiry/usage/dailyburn/actions`，
  * 外加 AIGX 自己的 `catalog` 模型目录列；见 AccountColumns.ts）。
  *
- * AIGX 后端未实现的列（代理 / 连接数 / 限流 / 今日消耗）照样渲染，单元格显示「—」并在
- * title 里写明原因——**不显示假 0**（0 会被读成「没有连接 / 没有限流」）。
+ * AIGX 后端目前没有账号级代理字段与账号级限流快照：这两列照样渲染，
+ * 但显示「—」并在 title 里说明原因——**不显示假 0**（0 会被读成「没有连接 / 没有限流」）。
+ * 连接数已接真实接口：接口只列 active>0 的账号，不在列表里（或还没读到）就显示「—」+ 原因；
+ * 今日消耗需要历史余额序列，后端没有，显示「—」+ 原因。
  * 余额列只在本次「查询余额」返回了该账号读数时显示读数，否则同样显示「—」。
  */
 export const ACCOUNT_TABLE_COLUMNS = ACCOUNT_TABLE_DEFS;
@@ -45,18 +47,17 @@ export const ACCOUNT_TABLE_COLUMNS = ACCOUNT_TABLE_DEFS;
 /** 表头悬停说明（照 A2A accounts-columns.ts 的 title；AIGX 缺的后端能力在这里写明原因）。 */
 export const ACCOUNT_TABLE_COLUMN_NOTES: Record<string, string> = {
   order: '组内先后：拖动左侧把手，或聚焦后按上下方向键调整',
-  proxy: '该账号出网走的代理。当前后端不支持账号级代理设置（PATCH 返回 501）；可在「网络代理」页查看全局代理池',
-  connections: '此刻正在使用这个账号的请求数。当前后端没有账号级活跃连接数接口，暂不支持',
-  limits: '该账号当前限流中的模型。当前后端没有账号级限流快照；按账号的 RPM 策略在设置 → 提供商页',
+  proxy: '该账号出网走的代理。当前后端没有账号级代理字段，暂不支持在此设置；可在「网络代理」页查看全局代理池',
+  connections: '此刻正在使用这个账号的请求数（含还在下发内容的流式请求）。读数来自接口，只在大于 0 时列出；没有读数时显示「—」',
+  limits: '该账号当前限流中的模型。当前后端只在账号设置里提供 RPM 策略，没有账号级限流快照',
   usage: '余额 / 积分读数，来自工具栏「查询余额」的结果；未查询或后端未返回时不显示数字',
   dailyburn: '该账号今日累计消耗积分（基于余额快照分段统计）。当前后端只保存单条余额回执，没有历史序列，暂不支持',
 };
 
 /** AIGX 当前后端不提供的账号级字段：显示「—」+ 原因，绝不显示假 0。 */
 const UNSUPPORTED_ACCOUNT_COLUMN_REASON: Record<string, string> = {
-  proxy: '当前后端不支持账号级代理设置（PATCH 返回 501）；可在「网络代理」页查看全局代理池',
-  connections: '当前后端没有账号级活跃连接数接口（A2A: /api/panel/events 推送）',
-  limits: '当前后端没有账号级限流快照；按账号的 RPM 策略在设置 → 提供商页',
+  proxy: '当前后端没有账号级代理字段，暂不支持',
+  limits: '当前后端没有账号级限流快照，暂不支持',
   dailyburn: '今日消耗需要历史余额序列，当前后端只保存单条余额回执，暂不支持',
 };
 
@@ -190,7 +191,8 @@ function expiryText(t: ReturnType<typeof useTranslation>['t'], expiry: ExpirySta
 }
 
 function AccountTableRow({
-  account, rank, groupSize, pending, locale, on, selected, loginPanel, columns, usageRow, usageQueried, compact = false,
+  account, rank, groupSize, pending, locale, on, selected, loginPanel, columns, usageRow, usageQueried,
+  connections, connectionsNote, compact = false,
 }: {
   account: Account;
   compact?: boolean;
@@ -205,6 +207,10 @@ function AccountTableRow({
   /** 本次「查询余额」返回的、已按账号匹配过的读数（没有就是 undefined）。 */
   usageRow?: ProviderUsageItem;
   usageQueried: boolean;
+  /** 账号级活跃连接数；接口没列出该账号（或还没读到）就是 undefined —— 显示「—」而不是 0。 */
+  connections?: number;
+  /** 连接数格子的悬停说明（读到/没读到/读取失败各一句）。 */
+  connectionsNote: string;
 }) {
   const { t } = useTranslation();
   const now = Date.now();
@@ -220,6 +226,9 @@ function AccountTableRow({
   const usageEmptyTitle = usageQueried
     ? t('本次「查询余额」没有返回该账号的读数')
     : t('尚未查询余额，点击工具栏「查询余额」');
+  const connectionsTitle = connections === undefined
+    ? connectionsNote
+    : t('{{n}} 个请求正在使用该账号（含还在下发内容的流式请求）', { n: connections });
   const pointer = useRef<{ id: number; x: number; y: number } | null>(null);
   const dragOverRow = useRef<HTMLTableRowElement | null>(null);
   const clearDragOver = () => {
@@ -345,7 +354,9 @@ function AccountTableRow({
             : <span className="pa-muted">{t('未关联')}</span>}
     </>,
     proxy: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.proxy)}>—</span>,
-    connections: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.connections)}>—</span>,
+    connections: connections === undefined || connections === null
+      ? <span className="pa-muted" title={connectionsTitle}>{t('—')}</span>
+      : <span className="pa-conn-count" title={connectionsTitle}>{connections}</span>,
     limits: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.limits)}>—</span>,
     dailyburn: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.dailyburn)}>—</span>,
     usage: usageReading
@@ -424,7 +435,7 @@ function AccountTableRow({
 
 export default function AccountTable({
   rows, orderedRows = rows, windowScope = '', counts, pending, locale, handlers, loginPanelFor, unsupported, selected, collapsed,
-  usageRows = [], usageQueried = false,
+  usageRows = [], usageQueried = false, connections, connectionsError,
 }: {
   rows: ProviderAccountRow<Account>[];
   orderedRows?: ProviderAccountRow<Account>[];
@@ -441,9 +452,17 @@ export default function AccountTable({
   usageRows?: readonly ProviderUsageItem[];
   /** 是否已经完成过一次「查询余额」（后端返回 supported）：区分「未查询」与「查了但没这个账号」。 */
   usageQueried?: boolean;
+  /** 账号级活跃连接数读数（接口只列 active>0 的账号；`null` = 还没读到）。 */
+  connections?: ReadonlyMap<string, number> | null;
+  /** 连接数读取失败的 HTTP 状态（用于 title 说明原因，不伪造 0）。 */
+  connectionsError?: number;
 }) {
   const { t } = useTranslation();
   const usageByAccount = useMemo(() => new Map(usageRows.map(row => [row.account_id, row])), [usageRows]);
+  // 读不到（尚未返回 / 请求失败）时整列都说「没有读数」，绝不把未知渲染成 0。
+  const connectionsNote = connectionsError !== undefined
+    ? t('连接数读取失败（HTTP {{status}}），未显示读数', { status: connectionsError })
+    : t('暂无活跃连接数读数');
   const ranks = useMemo(() => new Map(orderedRows.flatMap(group => group.accounts.map((account, index) =>
     [account.id, { rank: index + 1, size: group.accounts.length }] as const))), [orderedRows]);
   const matched = rows.flatMap(group => group.accounts);
@@ -513,7 +532,8 @@ export default function AccountTable({
           account={account} rank={ranks.get(account.id)?.rank ?? 1} groupSize={ranks.get(account.id)?.size ?? 1}
           pending={pending} locale={locale} on={handlers} selected={selected.has(account.id)}
           loginPanel={loginPanelFor(account)} columns={columns}
-          usageRow={usageByAccount.get(account.id)} usageQueried={usageQueried} />} /> : <>
+          usageRow={usageByAccount.get(account.id)} usageQueried={usageQueried}
+          connections={connections?.get(account.id)} connectionsNote={connectionsNote} />} /> : <>
       <div ref={anchorRef} style={{ position: 'relative', display: 'inline-block' }}>
         <Button size="sm" variant="outline" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(open => !open)}>{t('列设置')}</Button>
         <TableColumnSettings open={settingsOpen} onClose={() => setSettingsOpen(false)} defs={columnDefs}
@@ -585,6 +605,8 @@ export default function AccountTable({
                       columns={columns}
                       usageRow={usageByAccount.get(account.id)}
                       usageQueried={usageQueried}
+                      connections={connections?.get(account.id)}
+                      connectionsNote={connectionsNote}
                     />
                   ))}
                   {!isCollapsed && row.pageMembers.some(account => unsupported.has(account.id)) && (

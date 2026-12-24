@@ -16,8 +16,9 @@ vi.mock('../../api/pluginPreview', async importOriginal => ({
 }));
 
 import {
-  batchAccounts, createProviderAccount, deleteProviderAccount, failureStatus, listCreateProviders, listProviderAccounts,
-  reorderAccounts, runAccountAction, stepSession, updateAccountLabel,
+  batchAccounts, createAccountGroup, createProviderAccount, deleteAccountGroup, deleteProviderAccount, failureStatus,
+  getUsageSnapshot, listAccountConnections, listAccountGroups, listCreateProviders, listProviderAccounts,
+  reorderAccounts, runAccountAction, stepSession, updateAccountGroup, updateAccountLabel,
 } from './api';
 import type { PreEnrollment } from './types';
 
@@ -220,5 +221,97 @@ describe('deleteProviderAccount', () => {
       const error = await deleteProviderAccount(new AbortController().signal, { id: receipt.id, revision: 3 }).catch(value => value);
       expect(failureStatus(error)).toBe(status);
     }
+  });
+});
+
+describe('connections / snapshot / groups api', () => {
+  it('listAccountConnections reads only positive readings and rejects malformed rows', async () => {
+    const second = '00000000-0000-4000-8000-000000000002';
+    const fetchMock = vi.fn(() => ok({ connections: [{ account_id: receipt.id, active: 2 }, { account_id: second, active: 1 }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+    const rows = await listAccountConnections(signal);
+    expect(rows).toEqual([{ account_id: receipt.id, active: 2 }, { account_id: second, active: 1 }]);
+    const [path, init] = fetchMock.mock.calls[0] as unknown as [string, { method: string; signal: AbortSignal }];
+    expect(path).toBe('/api/plugins/provider-accounts/connections');
+    expect(init.method).toBe('GET');
+    expect(init.signal).toBe(signal);
+    // 坏形状一律拒绝：绝不把没读到的值猜成 0
+    vi.stubGlobal('fetch', vi.fn(() => ok({ connections: [{ account_id: 'not-a-uuid', active: 3 }] })));
+    await expect(listAccountConnections(new AbortController().signal)).rejects.toThrow('Invalid connections response');
+  });
+
+  it('getUsageSnapshot passes account_id as a query param and exposes at/fields', async () => {
+    const snapshot = { at: 1_700_000_000_000, results: [{ account_id: receipt.id, provider: 'CodeArts', supported: true, fields: { balance: 7, unit: 'CNY' } }] };
+    const fetchMock = vi.fn(() => ok(snapshot));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+    const value = await getUsageSnapshot(signal, receipt.id);
+    expect(value).toEqual({
+      at: 1_700_000_000_000,
+      results: [{ account_id: receipt.id, provider: 'CodeArts', supported: true, reason: undefined, fields: { balance: 7, unit: 'CNY' } }],
+    });
+    const allCalls = fetchMock.mock.calls as unknown as [string, { method: string; body?: string; signal: AbortSignal }][];
+    expect(allCalls[0][0]).toBe(`/api/plugins/provider-accounts/usage/snapshot?account_id=${receipt.id}`);
+    await getUsageSnapshot(new AbortController().signal);
+    expect(allCalls[1][0]).toBe('/api/plugins/provider-accounts/usage/snapshot');
+    expect(allCalls[0][1].signal).toBe(signal);
+  });
+
+  it('getUsageSnapshot reports a missing round as at:null instead of inventing a time', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => ok({ at: null, results: [] })));
+    await expect(getUsageSnapshot(new AbortController().signal)).resolves.toEqual({ at: null, results: [] });
+    // 坏形状（at 是字符串）拒绝，不让界面显示假时间
+    vi.stubGlobal('fetch', vi.fn(() => ok({ at: 'recently', results: [] })));
+    await expect(getUsageSnapshot(new AbortController().signal)).rejects.toThrow('Invalid usage snapshot response');
+  });
+
+  it('listAccountGroups reads the group envelope and rejects duplicated or malformed rows', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => ok({ groups: [{ name: '主力', order: 0, account_count: 2, revision: 5 }, { name: '备用', order: 1, account_count: 0 }] })));
+    await expect(listAccountGroups(new AbortController().signal)).resolves.toEqual([
+      { name: '主力', order: 0, account_count: 2, revision: 5 },
+      { name: '备用', order: 1, account_count: 0 },
+    ]);
+    vi.stubGlobal('fetch', vi.fn(() => ok({ groups: [{ name: 'x', order: 0, account_count: 0 }, { name: 'x', order: 1, account_count: 0 }] })));
+    await expect(listAccountGroups(new AbortController().signal)).rejects.toThrow('Invalid account groups response');
+  });
+
+  it('createAccountGroup trims the name and posts it as the body', async () => {
+    const fetchMock = vi.fn(() => ok({ groups: [{ name: '临时', order: 0, account_count: 0 }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+    await createAccountGroup(signal, ' 临时 ');
+    const [path, init] = fetchMock.mock.calls[0] as unknown as [string, { method: string; body: string; signal: AbortSignal }];
+    expect(path).toBe('/api/plugins/provider-accounts/groups');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({ name: '临时' });
+    expect(init.signal).toBe(signal);
+    await expect(createAccountGroup(new AbortController().signal, '   ')).rejects.toThrow('Invalid group name');
+  });
+
+  it('updateAccountGroup PATCHes the encoded group path with only the requested fields', async () => {
+    const fetchMock = vi.fn(() => ok({ groups: [{ name: '核心', order: 0, account_count: 1 }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+    await updateAccountGroup(signal, '主力 组', { name: '核心', expected_revision: 3 });
+    const calls = fetchMock.mock.calls as unknown as [string, { method: string; body: string }][];
+    expect(calls[0][0]).toBe('/api/plugins/provider-accounts/groups/%E4%B8%BB%E5%8A%9B%20%E7%BB%84');
+    expect(JSON.parse(calls[0][1].body)).toEqual({ name: '核心', expected_revision: 3 });
+    await updateAccountGroup(signal, '备用', { order: 2 });
+    expect(JSON.parse(calls[1][1].body)).toEqual({ order: 2 });
+    await expect(updateAccountGroup(signal, '备用', {})).rejects.toThrow('Empty group update');
+    await expect(updateAccountGroup(signal, '备用', { order: -1 })).rejects.toThrow('Invalid group order');
+  });
+
+  it('deleteAccountGroup sends a DELETE to the encoded group path and returns the remaining groups', async () => {
+    const fetchMock = vi.fn(() => ok({ groups: [{ name: '备用', order: 0, account_count: 1 }] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+    const rows = await deleteAccountGroup(signal, '主力 组');
+    expect(rows).toEqual([{ name: '备用', order: 0, account_count: 1 }]);
+    const [path, init] = fetchMock.mock.calls[0] as unknown as [string, { method: string; signal: AbortSignal }];
+    expect(path).toBe('/api/plugins/provider-accounts/groups/%E4%B8%BB%E5%8A%9B%20%E7%BB%84');
+    expect(init.method).toBe('DELETE');
+    expect(init.signal).toBe(signal);
   });
 });

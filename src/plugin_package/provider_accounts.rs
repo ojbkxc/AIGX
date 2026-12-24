@@ -34,6 +34,7 @@ const CREDENTIAL_PREFIX: &str = "plugin_provider_account_credential:v1";
 const DEFAULT_TENANT: &str = "default";
 const MAX_ACCOUNTS: usize = 128;
 const MAX_LABEL_CHARS: usize = 64;
+const MAX_GROUPS: usize = 64;
 const MAX_SESSIONS: usize = 512;
 const MAX_FIELDS: usize = 16;
 const MAX_INSTRUCTIONS_CHARS: usize = 1024;
@@ -367,6 +368,22 @@ struct Session {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct AccountGroup {
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) order: u64,
+}
+
+/// 分组列表的对外投影（附成员数）。
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct AccountGroupView {
+    name: String,
+    order: u64,
+    account_count: u32,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Book {
     schema: u8,
     accounts: Vec<Account>,
@@ -374,12 +391,36 @@ struct Book {
     /// appended in their original order, so book upgrades stay lossless.
     #[serde(default)]
     order: Vec<String>,
+    /// Admin-defined account groups (A2A 账号页的「自定义分组」）。
+    ///
+    /// `#[serde(default)]` 是旧数据兼容所必需的：这一版之前的 book 里根本没有
+    /// 这个键，缺省即空列表（旧数据一律视为「没有任何分组」）。分组本身不带
+    /// 成员列表——成员关系仍由账号上的自由文本 `group` 表达，分组表只负责
+    /// 「这个组存在、叫什么、排第几」，两侧一致性由 `validate` 与写入路径
+    /// （创建/改名/删除同步账号 `group`）共同保证。
+    #[serde(default)]
+    groups: Vec<AccountGroup>,
     #[serde(default)]
     sessions: BTreeMap<String, Session>,
 }
 
 fn valid_account_label(value: &str) -> bool {
     (1..=MAX_LABEL_CHARS).contains(&value.chars().count()) && !value.chars().any(char::is_control)
+}
+
+/// 分组名判据：与账号 label/group 同一把尺（可打印、非空、≤ `MAX_LABEL_CHARS`）。
+///
+/// 账号上的 `group` 是自由文本，分组表要能稳定地用**字符串相等**给它建索引，
+/// 所以两侧必须是同一判据。
+///
+/// 宁宽勿误伤：这里**只复用账号 label 判据**，不额外要求「首尾无空白」。
+/// 理由是持久层的硬约束——`Book::validate` 会拿同一把尺校验**已经落盘**的
+/// 账号 `group`（见 `validate` 里 `account.group.is_none_or(valid_account_label)`）；
+/// 若分组名判据比它严，一个历史数据里带首尾空格的组就会让整本 book 判
+/// `Corrupt`，把「分组表读不出来」放大成「所有账号都读不出来」。写入路径
+/// （create/update/set_label）仍然在入口 trim，新数据不会带空白。
+fn valid_group_name(value: &str) -> bool {
+    valid_account_label(value)
 }
 
 fn valid_slug(value: &str, max: usize, extra: &[u8]) -> bool {
@@ -408,6 +449,14 @@ fn actor_valid(actor: &str) -> bool {
 fn canonical_uuid(value: &str) -> bool {
     Uuid::parse_str(value)
         .is_ok_and(|uuid| uuid.get_version_num() == 4 && uuid.to_string() == value)
+}
+
+/// 对外可见的账号 id 判据（纯校验，别名指向 `canonical_uuid` 的同一份实现）。
+///
+/// 给 API 层在**读路径**上校验 query 里的 `account_id` 用——避免为了一个校验
+/// 在 handler 里复制一遍"规范 v4 UUID"的判断（判据只能有一份）。
+pub(crate) fn canonical_id(value: &str) -> bool {
+    canonical_uuid(value)
 }
 
 fn failure_code_valid(code: &str) -> bool {
@@ -449,6 +498,40 @@ fn audit_event(account: &Account, actor: &str, action: &str, extra: Value) -> (S
         }
     }
     (key, event)
+}
+
+/// 分组级审计事件（没有具体账号可挂时用）。
+///
+/// 复用账号审计的 key 前缀 `plugin_provider_account_audit:v1` 与事件形状
+/// （`actor_id`/`action`/`timestamp_utc_ms` 一致，`account_id` 空 + `scope`
+/// 标明这是分组事件），不新造审计机制；键里的 `group:<name>:<nonce>`
+/// 与账号键 `…:<tenant>:<account>:<revision>:<nonce>` 不会撞。
+/// 改名/删除时**成员账号各自还会落一条账号级事件**，这里记的是「分组本身」
+/// 被创建/改名/改序/删除这一层。
+fn group_audit(
+    actor: &str,
+    action: &str,
+    name: &str,
+    from: Option<&str>,
+    now_ms: u64,
+) -> Vec<(String, Value)> {
+    let nonce = Uuid::new_v4().simple().to_string();
+    let key = format!("{AUDIT}:group:{name}:{nonce}");
+    let mut event = json!({
+        "actor_id": actor,
+        "action": action,
+        "account_id": "",
+        "scope": "group",
+        "tenant_id": "",
+        "timestamp_utc_ms": now_ms,
+    });
+    if let Some(target) = event.as_object_mut() {
+        target.insert("group".to_owned(), json!(name));
+        if let Some(from) = from {
+            target.insert("from".to_owned(), json!(from));
+        }
+    }
+    vec![(key, event)]
 }
 
 fn account_eligibility(account: &Account, now_ms: u64) -> DispatchEligibility {
@@ -504,6 +587,7 @@ impl Book {
             schema: 1,
             accounts: Vec::new(),
             order: Vec::new(),
+            groups: Vec::new(),
             sessions: BTreeMap::new(),
         }
     }
@@ -513,6 +597,17 @@ impl Book {
             self.schema == 1
                 && self.accounts.len() <= MAX_ACCOUNTS
                 && self.sessions.len() <= MAX_SESSIONS,
+            Refusal::Corrupt
+        );
+        // 分组表：名字唯一且合法、成员数够用。旧数据 `groups` 为空 → 直接通过
+        // （不给旧账号补组，也不因为「账号有 group 但表里没有」判坏——那是
+        // 自由文本分组的过渡态，读路径按需补登，见 `ensure_groups`）。
+        let mut group_names = HashSet::new();
+        anyhow::ensure!(
+            self.groups.len() <= MAX_GROUPS
+                && self.groups.iter().all(|group| {
+                    valid_group_name(&group.name) && group_names.insert(group.name.as_str())
+                }),
             Refusal::Corrupt
         );
         let mut ids = HashSet::new();
@@ -617,6 +712,66 @@ impl Book {
             .iter()
             .find(|account| account.id == account_id)
             .ok_or_else(|| Refusal::NotFound.into())
+    }
+
+    /// 把账号上「自由文本分组」里尚未登记的名字补进分组表（按出现顺序挂在
+    /// 现有最大 order 之后）。
+    ///
+    /// 账号的 `group` 是设置弹窗里可以直接输入的新名字，所以「账号有组、
+    /// 分组表没有」是**合法过渡态**而不是坏数据：这里在写入路径上顺手补登，
+    /// 保证任何一次写操作落盘后两侧都一致，分组表也不会丢名字。补登数量受
+    /// `MAX_GROUPS` 约束（超了返回 `Refusal::Capacity`，由调用方决定怎么报）。
+    fn ensure_groups(&mut self) -> anyhow::Result<()> {
+        let mut known: HashSet<String> = self.groups.iter().map(|g| g.name.clone()).collect();
+        let mut next_order = self
+            .groups
+            .iter()
+            .map(|g| g.order)
+            .max()
+            .map_or(0, |o| o + 1);
+        let mut pending: Vec<String> = Vec::new();
+        for account in &self.accounts {
+            let Some(group) = account.group.as_deref() else {
+                continue;
+            };
+            if known.insert(group.to_owned()) {
+                pending.push(group.to_owned());
+            }
+        }
+        anyhow::ensure!(
+            self.groups.len() + pending.len() <= MAX_GROUPS,
+            Refusal::Capacity
+        );
+        for name in pending {
+            self.groups.push(AccountGroup {
+                name,
+                order: next_order,
+            });
+            next_order = next_order.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    /// 分组列表（按 `order` 升序，同级按名字升序；附成员数）。
+    ///
+    /// 成员数按账号上 `group` 的**字符串相等**统计；分组表里没有任何成员的组
+    /// 也照样列出（`account_count: 0`），前端才能显示并删除空组。
+    fn group_views(&self) -> Vec<AccountGroupView> {
+        let mut views: Vec<AccountGroupView> = self
+            .groups
+            .iter()
+            .map(|group| AccountGroupView {
+                name: group.name.clone(),
+                order: group.order,
+                account_count: self
+                    .accounts
+                    .iter()
+                    .filter(|account| account.group.as_deref() == Some(group.name.as_str()))
+                    .count() as u32,
+            })
+            .collect();
+        views.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.name.cmp(&b.name)));
+        views
     }
 
     /// Accounts in admin display order: ids listed in `order` first, then any
@@ -1053,6 +1208,191 @@ impl<'a> ProviderAccounts<'a> {
         Ok(Self { store, data_dir })
     }
 
+    /// 新建分组（重名 → `Refusal::Conflict`=409；名字非法 → `Refusal::Input`=400）。
+    ///
+    /// 分组表是**全局**的一份名字空间（与账号上自由文本 `group` 同域，不按
+    /// 租户切分）：重名一律冲突。写入前先跑 `Book::ensure_groups`，把旧数据里
+    /// 尚未登记的自由文本分组补进表里，因此"账号上已经有这个名字"也算重名，
+    /// 不会造出两个同名组。
+    pub(crate) fn create_group(
+        &self,
+        name: String,
+        actor: String,
+        now_ms: u64,
+    ) -> anyhow::Result<Vec<AccountGroupView>> {
+        let name = name.trim().to_owned();
+        anyhow::ensure!(valid_group_name(&name), Refusal::Input);
+        anyhow::ensure!(actor_valid(&actor), Refusal::Input);
+        let book = self
+            .store
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.unwrap_or_else(Book::new);
+                book.validate()?;
+                book.ensure_groups()?;
+                anyhow::ensure!(
+                    !book.groups.iter().any(|group| group.name == name),
+                    Refusal::Conflict
+                );
+                anyhow::ensure!(book.groups.len() < MAX_GROUPS, Refusal::Capacity);
+                let order = book
+                    .groups
+                    .iter()
+                    .map(|group| group.order)
+                    .max()
+                    .map_or(0, |last| last + 1);
+                let event = group_audit(&actor, "group_created", &name, None, now_ms);
+                book.groups.push(AccountGroup { name, order });
+                book.validate()?;
+                Ok((book, event))
+            })?;
+        Ok(book.group_views())
+    }
+
+    /// 分组改名（同时改写所有 `group == 旧名` 的账号）或改显示顺序。
+    ///
+    /// 改名的 `expected_revision` 是 CAS 栅栏：它必须命中**当前仍属于该组**
+    /// 且版本正好等于历史读到的那个版本**的某个账号**。改名会给每个成员账号
+    /// `revision + 1`，所以一个过期的管理页不可能悄悄覆盖别人更新的
+    /// label/分组编辑；只改顺序不碰账号，因此不需要版本栅栏。
+    pub(crate) fn update_group(
+        &self,
+        name: String,
+        rename_to: Option<String>,
+        order: Option<u64>,
+        expected_revision: Option<u64>,
+        actor: String,
+        now_ms: u64,
+    ) -> anyhow::Result<Vec<AccountGroupView>> {
+        anyhow::ensure!(rename_to.is_some() || order.is_some(), Refusal::Input);
+        let name = name.trim().to_owned();
+        anyhow::ensure!(valid_group_name(&name), Refusal::Input);
+        anyhow::ensure!(actor_valid(&actor), Refusal::Input);
+        let rename_to = match rename_to {
+            Some(raw) => {
+                let trimmed = raw.trim().to_owned();
+                anyhow::ensure!(valid_group_name(&trimmed), Refusal::Input);
+                anyhow::ensure!(trimmed != name, Refusal::Input);
+                Some(trimmed)
+            }
+            None => None,
+        };
+        if rename_to.is_some() {
+            anyhow::ensure!(
+                expected_revision.is_some_and(|revision| revision != 0),
+                Refusal::Input
+            );
+        }
+        let expected_revision = expected_revision.filter(|revision| *revision != 0);
+        let book = self
+            .store
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.ensure_groups()?;
+                let index = book
+                    .groups
+                    .iter()
+                    .position(|group| group.name == name)
+                    .ok_or(Refusal::NotFound)?;
+                let old = book.groups[index].name.clone();
+                let mut writes: Vec<(String, Value)> = Vec::new();
+                if let Some(target) = rename_to {
+                    anyhow::ensure!(
+                        !book.groups.iter().any(|group| group.name == target),
+                        Refusal::Conflict
+                    );
+                    let revision = expected_revision.ok_or(Refusal::Input)?;
+                    anyhow::ensure!(
+                        book.accounts.iter().any(|account| {
+                            account.group.as_deref() == Some(old.as_str())
+                                && account.revision == revision
+                        }),
+                        Refusal::Conflict
+                    );
+                    for account in book
+                        .accounts
+                        .iter_mut()
+                        .filter(|account| account.group.as_deref() == Some(old.as_str()))
+                    {
+                        account.group = Some(target.clone());
+                        account.revision =
+                            account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                        account.updated_at_ms = now_ms;
+                        let (audit_key, event) = audit_event(
+                            account,
+                            &actor,
+                            "group_renamed",
+                            json!({"from": old, "to": target}),
+                        );
+                        writes.push((audit_key, event));
+                    }
+                    book.groups[index].name = target.clone();
+                    writes.extend(group_audit(
+                        &actor,
+                        "group_renamed",
+                        &target,
+                        Some(&old),
+                        now_ms,
+                    ));
+                }
+                if let Some(order) = order {
+                    book.groups[index].order = order;
+                    let current = book.groups[index].name.clone();
+                    writes.extend(group_audit(
+                        &actor,
+                        "group_reordered",
+                        &current,
+                        None,
+                        now_ms,
+                    ));
+                }
+                book.validate()?;
+                Ok((book, writes))
+            })?;
+        Ok(book.group_views())
+    }
+
+    /// 删除分组，并把属于它的账号的 `group` 清空（**账号本身绝不删除**）。
+    pub(crate) fn delete_group(
+        &self,
+        name: String,
+        actor: String,
+        now_ms: u64,
+    ) -> anyhow::Result<Vec<AccountGroupView>> {
+        let name = name.trim().to_owned();
+        anyhow::ensure!(valid_group_name(&name), Refusal::Input);
+        anyhow::ensure!(actor_valid(&actor), Refusal::Input);
+        let book = self
+            .store
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                book.ensure_groups()?;
+                let index = book
+                    .groups
+                    .iter()
+                    .position(|group| group.name == name)
+                    .ok_or(Refusal::NotFound)?;
+                book.groups.remove(index);
+                let mut writes = group_audit(&actor, "group_deleted", &name, None, now_ms);
+                for account in book
+                    .accounts
+                    .iter_mut()
+                    .filter(|account| account.group.as_deref() == Some(name.as_str()))
+                {
+                    account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                    account.group = None;
+                    account.updated_at_ms = now_ms;
+                    let (audit_key, event) =
+                        audit_event(account, &actor, "group_cleared", json!({"group": name}));
+                    writes.push((audit_key, event));
+                }
+                book.validate()?;
+                Ok((book, writes))
+            })?;
+        Ok(book.group_views())
+    }
+
     fn seal(&self, plaintext: &str) -> anyhow::Result<String> {
         crate::crypto::secret::seal_secret(plaintext, &self.data_dir)
             .map_err(|_| anyhow::Error::from(Refusal::Storage))
@@ -1076,6 +1416,15 @@ impl<'a> ProviderAccounts<'a> {
             .into_iter()
             .map(|account| AccountView::from_book(&book, account, now_ms))
             .collect())
+    }
+
+    /// 列出分组（按 `order` 升序，附成员数）。只读、无副作用。
+    ///
+    /// 账号上还没登记进分组表的自由文本分组，在这里**不会**被凭空列出（不给
+    /// 读路径造数据）；下一次写操作会把它补登进表。
+    pub(crate) fn list_groups(&self) -> anyhow::Result<Vec<AccountGroupView>> {
+        let book = self.read_book()?;
+        Ok(book.group_views())
     }
 
     pub(crate) fn get(&self, account_id: &str, now_ms: u64) -> anyhow::Result<AccountView> {
@@ -1786,6 +2135,8 @@ impl<'a> ProviderAccounts<'a> {
                     .iter()
                     .position(|account| account.id == account_id_owned)
                     .ok_or(Refusal::NotFound)?;
+                // 先补登记账号自定义分组（需要 &mut Book），再取账号的可变借用，避免双重可变借用。
+                book.ensure_groups()?;
                 let account = &mut book.accounts[account_index];
                 anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
                 anyhow::ensure!(
@@ -1835,6 +2186,8 @@ impl<'a> ProviderAccounts<'a> {
                     .iter()
                     .position(|account| account.id == account_id_owned)
                     .ok_or(Refusal::NotFound)?;
+                // 先补登记账号自定义分组（需要 &mut Book），再取账号的可变借用，避免双重可变借用。
+                book.ensure_groups()?;
                 let account = &mut book.accounts[account_index];
                 anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
                 anyhow::ensure!(
@@ -1881,6 +2234,8 @@ impl<'a> ProviderAccounts<'a> {
                     .iter()
                     .position(|account| account.id == account_id_owned)
                     .ok_or(Refusal::NotFound)?;
+                // 先补登记账号自定义分组（需要 &mut Book），再取账号的可变借用，避免双重可变借用。
+                book.ensure_groups()?;
                 let account = &mut book.accounts[account_index];
                 anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
                 anyhow::ensure!(
@@ -1967,6 +2322,7 @@ impl<'a> ProviderAccounts<'a> {
                 // so pending and terminal sessions for this id all go.
                 book.sessions
                     .retain(|_, session| session.account_id != account.id);
+                book.ensure_groups()?;
                 book.validate()?;
                 send.send(view)
                     .map_err(|_| anyhow::anyhow!("removed account view dropped"))?;
@@ -2026,27 +2382,38 @@ impl<'a> ProviderAccounts<'a> {
             .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
                 let mut book = prior.ok_or(Refusal::NotFound)?;
                 book.validate()?;
+                // 分组名是自由文本：写 label/group 时顺手把新组登记进分组表，
+                // 保证落盘后「账号有组」必然对应「分组表里有这个组」。
+                book.ensure_groups()?;
                 book.expire_pending(now_ms);
                 let account_index = book
                     .accounts
                     .iter()
                     .position(|account| account.id == account_id_owned)
                     .ok_or(Refusal::NotFound)?;
+                // 先补登记账号自定义分组（需要 &mut Book），再取账号的可变借用，避免双重可变借用。
+                book.ensure_groups()?;
+                // 账号字段写入与校验收进作用域：结束后借用消失，才能再次借 &mut Book
+                // 补登记这次新落下的分组名（必须在写 account.group 之后补）。
+                {
+                    let account = &mut book.accounts[account_index];
+                    anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
+                    anyhow::ensure!(
+                        account.revision == input.expected_revision
+                            && account.status != Status::Revoked,
+                        Refusal::Conflict
+                    );
+                    if let Some(label) = normalized {
+                        account.label = label;
+                    }
+                    if let Some(group) = normalized_group {
+                        account.group = group;
+                    }
+                    account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                    account.updated_at_ms = now_ms;
+                }
+                book.ensure_groups()?;
                 let account = &mut book.accounts[account_index];
-                anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
-                anyhow::ensure!(
-                    account.revision == input.expected_revision
-                        && account.status != Status::Revoked,
-                    Refusal::Conflict
-                );
-                if let Some(label) = normalized {
-                    account.label = label;
-                }
-                if let Some(group) = normalized_group {
-                    account.group = group;
-                }
-                account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
-                account.updated_at_ms = now_ms;
                 let (audit_key, event) = audit_event(account, &input.actor, "labeled", json!({}));
                 Ok((book, vec![(audit_key, event)]))
             })?;

@@ -779,10 +779,6 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::provider_accounts::usage),
         )
         .route(
-            "/api/plugins/provider-accounts/usage/snapshot",
-            get(api::admin::plugin_catalog::provider_accounts::usage_snapshot),
-        )
-        .route(
             "/api/plugins/provider-accounts/selection",
             post(api::admin::plugin_catalog::provider_accounts::selection),
         )
@@ -797,6 +793,20 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/provider-accounts/login-method-schema",
             get(api::admin::plugin_catalog::provider_accounts::login_method_schema),
+        )
+        .route(
+            "/api/plugins/provider-accounts/connections",
+            get(api::admin::plugin_catalog::provider_accounts::connections),
+        )
+        .route(
+            "/api/plugins/provider-accounts/groups",
+            get(api::admin::plugin_catalog::provider_accounts::groups)
+                .post(api::admin::plugin_catalog::provider_accounts::create_group),
+        )
+        .route(
+            "/api/plugins/provider-accounts/groups/:name",
+            patch(api::admin::plugin_catalog::provider_accounts::update_group)
+                .delete(api::admin::plugin_catalog::provider_accounts::delete_group),
         )
         .route(
             "/api/plugins/provider-accounts/:id",
@@ -2012,6 +2022,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             put(api::admin::update_network_config),
         )
         .route("/api/network/restart", post(api::admin::restart_network));
+
+    // 用量快照只读落盘回执，实现挂在 sqlite-kv 上；非该 feature 构建里
+    // 处理器不存在，整条路由不注册（路由门禁把 SQLite 构建当基准）。
+    #[cfg(feature = "sqlite-kv")]
+    let admin_routes = admin_routes.route(
+        "/api/plugins/provider-accounts/usage/snapshot",
+        get(api::admin::plugin_catalog::provider_accounts::usage_snapshot),
+    );
 
     // EasyPay 回调（异步通知 + 同步跳转）— 无需鉴权
     let epay_callback_routes = Router::new();
