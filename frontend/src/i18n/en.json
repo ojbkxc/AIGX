@@ -10700,5 +10700,6 @@
   "这里只编辑新建供应商的模型草稿。「保存」后才写入渠道；启用渠道可能对外提供所选模型。不选择模型表示自动发现，并非禁用所有模型。": "This only edits the new supplier model draft. Saving writes it to the channel; an enabled channel may expose the selected models. An empty selection means automatic discovery, not disabling all models.",
   "仅支持 HTTPS、单个新密钥及无额外连接特判的 OpenAI、Anthropic、Gemini 草稿获取。其他连接可手动添加模型。": "Discovery requires HTTPS, one new key, and no connection overrides for OpenAI, Anthropic or Gemini drafts. Other connections support manual model entry.",
   "模型筛选": "Model filter",
-  "已关联": "Linked"
+  "已关联": "Linked",
+  "创建首个账号": "Create first account"
 }

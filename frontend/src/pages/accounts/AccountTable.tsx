@@ -435,7 +435,7 @@ function AccountTableRow({
           {account.pre_enroll_account_id
             ? <Link className="pa-link" to={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</Link>
             : on.onLinkCatalog && account.status !== 'revoked' && !sessionPending
-              ? <Button size="xs" variant="ghost" disabled={pending} onClick={() => on.onLinkCatalog?.(account)}>{t('创建并关联模型目录')}</Button>
+              ? <Button size="xs" variant="ghost" title={t('创建并关联模型目录')} disabled={pending} onClick={() => on.onLinkCatalog?.(account)}>{t('未关联')}</Button>
               : <span className="pa-muted">{t('未关联')}</span>}
     </>,
     proxy: <AccountProxyCell account={account} disabled={pending} onChangeProxy={async (target, proxy) => { await on.onSaveProxy?.(target, proxy); }} />,

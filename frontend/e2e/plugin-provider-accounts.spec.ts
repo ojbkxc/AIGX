@@ -278,7 +278,12 @@ test('account cards show unlinked state and link a catalog from the row action',
       return route.fulfill({ json: { success: true, data: { accounts: [linked, linkedAccount] } } });
     }
     if (request.method() === 'POST' && path === `${root}/${accountId}/catalog/link`) {
-      linked = { ...baseAccount, pre_enroll_account_id: catalogId };
+      linked = {
+        ...baseAccount,
+        revision: baseAccount.revision + 1,
+        pre_enroll_account_id: catalogId,
+        updated_at_ms: (baseAccount.updated_at_ms ?? 0) + 1,
+      };
       return route.fulfill({ json: { success: true, data: { account: linked } } });
     }
     if (fulfillReadOnly(route, path, linked)) return;

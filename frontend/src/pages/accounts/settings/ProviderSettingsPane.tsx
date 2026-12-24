@@ -6,6 +6,7 @@ import { apiExport } from './apiAccess';
 import { sourceLabel } from '../mappers';
 import type { Account } from '../types';
 import { ensureSettingsI18n } from './settingsI18n';
+import BuiltinAccountModelsPane from '../BuiltinAccountModelsPane';
 
 export default function ProviderSettingsPane({
   account,
@@ -61,6 +62,8 @@ export default function ProviderSettingsPane({
             : t('未关联')}</dd>
         </div>
       </dl>
+
+      {catalogId && <BuiltinAccountModelsPane account={account} disabled={disabled} />}
 
       {catalogId && catalogSummary && (
         <section className="pa-field-group" aria-label={t('模型目录摘要')}>

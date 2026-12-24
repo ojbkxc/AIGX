@@ -1163,7 +1163,7 @@ export default function PluginAccountsPage() {
             : (
           <div className="pa-empty">
             <p>{t('暂无账号，请点击右上角「添加账号」')}</p>
-            <Button size="sm" onClick={() => setAddOpen(true)}>{t('添加账号')}</Button>
+            <Button size="sm" onClick={() => setAddOpen(true)}>{t('创建首个账号')}</Button>
           </div>
             )
         ) : visible.length === 0 ? (

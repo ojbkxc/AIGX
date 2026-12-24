@@ -68,7 +68,7 @@ describe('PluginAccountsPage', () => {
     vi.mocked(api.listProviderAccounts).mockImplementation(async () => ({accounts:items}));
     vi.mocked(api.linkPrivateCatalog).mockImplementationOnce(async () => { items=[a,linked]; return linked; });
     renderPage();
-    const commands=await screen.findAllByRole('button',{name:'创建并关联模型目录'},{timeout:10000});
+    const commands=await screen.findAllByRole('button',{name:'未关联'},{timeout:10000});
     fireEvent.click(commands[1]);
     let dialog=await screen.findByRole('dialog');
     expect(within(dialog).getByText(b.id)).toBeTruthy();

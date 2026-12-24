@@ -205,7 +205,7 @@ test.describe('安全边界（前端侧）', () => {
     page.on('request', (r) => {
       if (r.method() === 'POST' && r.url().includes('/api/channels')) posted.push(r.url());
     });
-    await modal.getByRole('button', { name: '添加', exact: true }).click();
+    await modal.locator('button.btn-primary').filter({ hasText: /^添加$/ }).click();
 
     // 后端 400 的文案必须出现在**弹窗 body 内**的错误条上（页级那条会被遮罩
     // 盖住，Channels.tsx 的注释写明保存类错误就放弹窗里），弹窗留着可改。
