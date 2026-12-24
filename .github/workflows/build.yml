@@ -210,7 +210,9 @@ jobs:
   # -----------------------------------------------------------------
   build-macos-intel:
     name: Build macOS Intel
-    runs-on: macos-latest
+    # macos-latest 已切到 ARM64 (macos-15) 池：既与 ARM64 构建抢同一池、又需交叉编译 x86_64，
+    # 且在持续排队满 15 分钟时被取消。改用 Intel x86_64 专用标签 macos-13 原生编译。
+    runs-on: macos-13
     timeout-minutes: 45
 
     steps:
