@@ -4,6 +4,7 @@ import Button from '../../components/ui/Button';
 import Select from '../../components/ui/Select';
 import type { LoginField, LoginMethodInfo, LoginPromptValues, Session } from './types';
 import { changePrompt, methodInputs, promptValue, visiblePrompts } from './methodInputs';
+import LoginSmsFields from './LoginSmsFields';
 import './accounts.css';
 
 export type LoginPanelState =
@@ -19,7 +20,7 @@ export type LoginPanelState =
  * 不执行插件 HTML / 脚本；短信与敏感输入只发送到 AIGX 服务端。
  */
 export default function LoginPanel({
-  accountId, state, session, disabled,
+  accountId, state, session, disabled, smsReceipt = 0,
   onStart, onImport, onStep, onCancel, onClose, onRetryDiscovery,
 }: {
   accountId: string;
@@ -32,12 +33,13 @@ export default function LoginPanel({
   onCancel: (accountId: string) => void;
   onClose: () => void;
   onRetryDiscovery?: () => void;
+  smsReceipt?: number;
 }) {
   const { t } = useTranslation();
   if (session) {
     return (
       <ChallengeBox
-        key={session.id}
+        key={session.challenge.kind === 'sms' ? `${session.id}:${smsReceipt}` : session.id}
         session={session}
         disabled={disabled}
         onStep={(action, values) => onStep(accountId, action, values)}
@@ -155,22 +157,13 @@ function ChallengeBox({ session, disabled, onStep, onCallback, onCancel }: {
   const { t } = useTranslation();
   const [values, setValues] = useState<LoginPromptValues>({});
   const [callbackUrl, setCallbackUrl] = useState('');
-  const [smsPhone, setSmsPhone] = useState('');
-  const [smsCountry, setSmsCountry] = useState('');
-  const [smsCode, setSmsCode] = useState('');
   const fields = session.challenge.fields ?? [];
   const fieldSignature = fields.map((field: LoginField) => `${field.name}:${(field.options ?? []).map(option => option.value).join(',')}`).join('|');
   const sms = session.challenge.kind === 'sms' ? session.challenge.sms : undefined;
-  const smsSignature = sms ? `${sms.sent}:${sms.phone}:${sms.country_code}:${sms.expired}` : '';
-  const smsDefaultPhone = sms?.phone ?? '';
-  const smsDefaultCountry = sms?.country_code ?? sms?.config.country_codes[0]?.value ?? '';
   useEffect(() => {
     setValues({});
     setCallbackUrl('');
-    setSmsPhone(smsDefaultPhone);
-    setSmsCountry(smsDefaultCountry);
-    setSmsCode('');
-  }, [session.id, session.phase, session.challenge.kind, session.challenge.instructions, fieldSignature, smsSignature, smsDefaultPhone, smsDefaultCountry]);
+  }, [session.id, session.phase, session.challenge.kind, session.challenge.instructions, fieldSignature]);
   // The host projects browser/device instructions as text. A timer can enable
   // a manual poll; it must never submit a challenge or contact a provider.
   const delay = session.challenge.poll_after_ms ?? 0;
@@ -199,6 +192,7 @@ function ChallengeBox({ session, disabled, onStep, onCallback, onCancel }: {
       if (field.options && field.options.length > 0) payload[field.name] = values[field.name] ?? field.options[0].value;
       else if (values[field.name] !== undefined) payload[field.name] = values[field.name];
     }
+    setValues({});
     onStep('submit', payload);
   };
   return (
@@ -206,48 +200,7 @@ function ChallengeBox({ session, disabled, onStep, onCallback, onCancel }: {
       <p role="status">{session.kind === 'renewal' ? t('续期') : t('授权登录')} · {t('等待处理')}</p>
       <p>{t('以下内容为服务端返回的纯文本提示，页面不会执行插件 HTML 或脚本，也不会自动处理挑战。')}</p>
       <p className="pa-wrap">{session.challenge.instructions}</p>
-      {sms && (
-        <div className="pa-field-group">
-          <p>{t('以下短信输入只发送到 AIGX 服务端，不会显示在日志或浏览器存储中。')}</p>
-          {sms.message !== '' && <p className="pa-wrap">{sms.message}</p>}
-          {(!sms.sent || sms.expired) ? (
-            <>
-              {sms.config.country_codes.length > 0 && (
-                <label className="pa-field">
-                  <span>{t('国家/地区区号')}</span>
-                  <select className="pa-input" value={smsCountry} disabled={disabled} onChange={event => setSmsCountry(event.target.value)}>
-                    {sms.config.country_codes.map(code => <option key={code.value} value={code.value}>{code.label}</option>)}
-                  </select>
-                </label>
-              )}
-              <label className="pa-field">
-                <span>{sms.config.phone_label}</span>
-                <input className="pa-input" type="tel" inputMode="numeric" autoComplete="off"
-                  placeholder={sms.config.phone_placeholder} value={smsPhone} disabled={disabled}
-                  onChange={event => setSmsPhone(event.target.value)} />
-              </label>
-              <Button size="sm" disabled={disabled || smsPhone.trim() === ''}
-                onClick={() => onStep('sms_send', { phone: smsPhone.trim(), country_code: smsCountry })}>
-                {t('发送验证码')}
-              </Button>
-            </>
-          ) : (
-            <>
-              <p>{t('手机号')}：{sms.phone}</p>
-              <p>{t('验证码已发送，可在倒计时结束后重试。')} {sms.retry_after_seconds}s</p>
-              <label className="pa-field">
-                <span>{t('验证码')}</span>
-                <input className="pa-input" type="text" inputMode="numeric" autoComplete="one-time-code"
-                  value={smsCode} disabled={disabled} onChange={event => setSmsCode(event.target.value)} />
-              </label>
-              <Button size="sm" disabled={disabled || smsCode.trim() === ''}
-                onClick={() => onStep('sms_verify', { code: smsCode.trim() })}>
-                {t('验证登录')}
-              </Button>
-            </>
-          )}
-        </div>
-      )}
+      {sms && <LoginSmsFields sms={sms} disabled={disabled} onStep={onStep} />}
       {session.challenge.kind === 'form' && fields.length > 0 && (
         <div className="pa-field-group">
           <p>{t('填写插件需要的手动输入；页面只发送到 AIGX 服务端，不会执行插件 HTML 或脚本。')}</p>
@@ -276,7 +229,11 @@ function ChallengeBox({ session, disabled, onStep, onCallback, onCancel }: {
             <input className="pa-input" type="password" autoComplete="off" spellCheck={false} value={callbackUrl} disabled={disabled}
               onChange={event => setCallbackUrl(event.target.value)} />
           </label>
-          <Button size="sm" disabled={disabled || callbackUrl.trim() === ''} onClick={() => onCallback(callbackUrl.trim())}>
+          <Button size="sm" disabled={disabled || callbackUrl.trim() === ''} onClick={() => {
+            const value = callbackUrl.trim();
+            setCallbackUrl('');
+            onCallback(value);
+          }}>
             {t('提交回调信息')}
           </Button>
         </div>

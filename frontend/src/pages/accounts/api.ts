@@ -7,6 +7,7 @@
  */
 import { readLocalBodyPhases } from './localBodyPhases';
 import { readUsageSnapshot } from './safeUsageReadings';
+import { readQuotaWindows } from './readQuotaWindows';
 import { authHeaders, handleUnauthorized } from '../../api/auth-session';
 import { listPluginInstalls, listPluginSources } from '../../api/pluginCenter';
 import { isSourceEvidence, listPluginSourceLocks, sameEvidence, type PluginSourceMatch } from '../../api/pluginPreview';
@@ -71,19 +72,29 @@ export async function usageJobRequest(signal: AbortSignal, jobId: string, action
 /** Query or explicitly replace the native per-account conversation attempt limit. */
 export async function accountRpmPolicy(signal: AbortSignal, id: string, change?: {
   expected_account_revision: number; expected_policy_revision: number; max_rpm: number;
-}): Promise<{ policy_revision:number; max_rpm:number; storage_supports_enable:boolean }> {
+}): Promise<{ policy_revision:number; max_rpm:number; storage_supports_enable:boolean;
+  observation?: { checkedAt: number; counted: number };
+}> {
   if (!UUID.test(id) || (change && (!Number.isSafeInteger(change.expected_account_revision) || change.expected_account_revision < 1 ||
     !Number.isSafeInteger(change.expected_policy_revision) || change.expected_policy_revision < 0 ||
     !Number.isInteger(change.max_rpm) || change.max_rpm < 0 || change.max_rpm > 600))) throw new Error('Invalid RPM policy request');
   const p=await call(signal, ACCOUNT_PATH+'/'+id+'/rpm-policy', change, change?'PUT':'GET');
-  if (p.scope!=='native_plugin_conversation_attempts' || p.window_ms!==60000 ||
+  if ((p.account_id !== undefined && p.account_id !== id) || p.scope!=='native_plugin_conversation_attempts' || p.window_ms!==60000 ||
     p.external_executor_when_enabled!=='blocked' || p.waiting_supported!==false ||
     typeof p.policy_revision!=='number' || !Number.isSafeInteger(p.policy_revision) || p.policy_revision<0 ||
     typeof p.max_rpm!=='number' || !Number.isInteger(p.max_rpm) || p.max_rpm<0 || p.max_rpm>600 ||
     typeof p.storage_supports_enable!=='boolean' || (change && (p.max_rpm!==change.max_rpm || p.policy_revision<=change.expected_policy_revision))) {
     throw new Error('Invalid RPM policy receipt');
   }
-  return {policy_revision:p.policy_revision,max_rpm:p.max_rpm,storage_supports_enable:p.storage_supports_enable};
+  const policy = {policy_revision:p.policy_revision,max_rpm:p.max_rpm,storage_supports_enable:p.storage_supports_enable};
+  if (p.window_observation == null) return policy; // Includes older deployments without observations.
+  const obs = object(p.window_observation);
+  if (p.account_id !== id || !p.storage_supports_enable || p.max_rpm === 0 ||
+      typeof obs?.checked_at_ms !== 'number' || !Number.isSafeInteger(obs.checked_at_ms) ||
+      obs.checked_at_ms <= 0 || obs.checked_at_ms > 8.64e15 ||
+      typeof obs.counted_attempts !== 'number' || !Number.isInteger(obs.counted_attempts) ||
+      obs.counted_attempts < 0 || obs.counted_attempts > 600) throw new Error('Invalid RPM observation');
+  return {...policy, observation:{checkedAt:obs.checked_at_ms, counted:obs.counted_attempts}};
 }
 
 export async function listProviderAccounts(signal: AbortSignal, query?: {
@@ -306,11 +317,13 @@ export async function getAccountDetailReadings(signal:AbortSignal, expected:Pick
   // The persisted UsageReceipt is flat; unlike the live response it has no
   // nested usage object. Use the same validated, generation-scoped projection.
   const usage = readUsageSnapshot(data.usage_snapshot, expected.generation);
+  const windows = usage?.supported ? readQuotaWindows(data.window_readings) : [];
   return {
     usage,
     bodyPhases: readLocalBodyPhases(data),
-    usageFields: usage?.supported && usage.balance !== null
-      ? { balance: usage.balance, ...(usage.unit ? { unit: usage.unit } : {}) } as Record<string, unknown>
+    usageFields: usage?.supported && (usage.balance !== null || windows.length)
+      ? { ...(usage.balance !== null ? { balance: usage.balance } : {}),
+          ...(usage.unit ? { unit: usage.unit } : {}), ...(windows.length ? { windows } : {}) } as Record<string, unknown>
       : null,
   };
 }
@@ -353,7 +366,9 @@ export type ProviderUsageQuery =
 function parseUsageItem(row: unknown): ProviderUsageItem | null {
   const entry = object(row);
   if (!entry || typeof entry.account_id !== 'string') return null;
-  const usage = object(entry.usage) ?? undefined;
+  const data = object(entry.usage) ?? undefined;
+  const usage = data && Array.isArray(entry.window_readings)
+    ? { ...data, windows: readQuotaWindows(entry.window_readings) } : data;
   return {
     account_id: entry.account_id,
     provider: typeof entry.provider === 'string' ? entry.provider : undefined,
@@ -475,10 +490,14 @@ export type AccountGroup = {
   order: number;
   account_count: number;
   /** 乐观并发用的修订号（后端给了才带；没给就是 undefined，请求里不带该字段）。 */
-  revision?: number;
+  revision?: string | number;
 };
 
 const GROUP_LIMIT = 256;
+function isGroupRevision(value: unknown): value is string | number {
+  return typeof value === 'string' ? /^[0-9a-f]{64}$/.test(value)
+    : typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
 
 function parseGroups(value: unknown): AccountGroup[] {
   if (!Array.isArray(value) || value.length > GROUP_LIMIT) throw new Error('Invalid account groups response');
@@ -499,7 +518,7 @@ function parseGroups(value: unknown): AccountGroup[] {
       name: row.name,
       order: row.order,
       account_count: row.account_count,
-      ...(typeof row.revision === 'number' && Number.isSafeInteger(row.revision) && row.revision >= 0 ? { revision: row.revision } : {}),
+      ...(isGroupRevision(row.revision) ? { revision: row.revision } : {}),
     });
   }
   return out;
@@ -527,7 +546,7 @@ export async function createAccountGroup(signal: AbortSignal, name: string): Pro
 export async function updateAccountGroup(
   signal: AbortSignal,
   current: string,
-  patch: { name?: string; order?: number; expected_revision?: number },
+  patch: { name?: string; order?: number; expected_revision?: string | number },
 ): Promise<AccountGroup[]> {
   const body: Record<string, unknown> = {};
   if (patch.name !== undefined) {
@@ -541,7 +560,7 @@ export async function updateAccountGroup(
   }
   if (Object.keys(body).length === 0) throw new Error('Empty group update');
   if (patch.expected_revision !== undefined) {
-    if (!Number.isSafeInteger(patch.expected_revision) || patch.expected_revision < 0) throw new Error('Invalid group revision');
+    if (!isGroupRevision(patch.expected_revision)) throw new Error('Invalid group revision');
     body.expected_revision = patch.expected_revision;
   }
   const data = await call(signal, groupPath(current), body, 'PATCH');
@@ -772,12 +791,16 @@ function readProviderGroups(data: Record<string, unknown>): ProviderGroups {
 
 export async function linkPrivateCatalog(
   signal: AbortSignal,
-  account: Pick<Account, 'id' | 'revision'>,
+  account: Account,
 ): Promise<Account> {
   const { account: result } = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(account.id)}/catalog/link`, {
     expected_revision: account.revision,
   });
-  if (!isAccount(result) || result.id !== account.id) throw new Error('Invalid private catalog link receipt');
+  if (!isAccount(result) || result.id !== account.id || result.tenant_id !== account.tenant_id ||
+    result.provider !== account.provider || result.generation !== account.generation ||
+    result.channel_id !== account.channel_id || !sameEvidence(result.source_lock, account.source_lock) ||
+    result.revision !== account.revision + 1 || !result.pre_enroll_account_id ||
+    result.status !== account.status) throw new Error('Invalid private catalog link receipt');
   return result;
 }
 

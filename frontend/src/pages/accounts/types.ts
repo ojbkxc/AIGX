@@ -115,6 +115,8 @@ export type Account = {
   credential: CredentialStatus;
   dispatch: Dispatch;
   login_session: Session | null;
+  /** Current-generation terminal evidence only; never overrides dispatch eligibility. */
+  latest_auth_session_failure?: SessionKind;
   created_at_ms: number;
   updated_at_ms: number;
 };
@@ -354,6 +356,7 @@ export function isAccount(value: unknown): value is Account {
       (row.group != null && (typeof row.group !== 'string' || !isAccountLabel(row.group))) ||
       !isSourceEvidence(row.source_lock) || !integer(revision, 1) || !integer(generation, 1) ||
       !['pending_login', 'active', 'disabled', 'revoked'].includes(String(row.status)) ||
+      (row.latest_auth_session_failure !== undefined && row.latest_auth_session_failure !== 'login' && row.latest_auth_session_failure !== 'renewal') ||
       !isCredential(row.credential) || !isDispatch(row.dispatch, id) ||
       !integer(row.created_at_ms) || !integer(row.updated_at_ms) ||
       (row.login_session !== null && !isSession(row.login_session))) return false;

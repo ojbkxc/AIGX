@@ -17,7 +17,7 @@ vi.mock('../../api/pluginPreview', async importOriginal => ({
 
 import {
   batchAccounts, createAccountGroup, createProviderAccount, deleteAccountGroup, deleteProviderAccount, failureStatus,
-  getAccountDetailReadings, getUsageSnapshot, listAccountConnections, listAccountGroups, listCreateProviders, listProviderAccounts,
+  getAccountDetailReadings, getUsageSnapshot, linkPrivateCatalog, listAccountConnections, listAccountGroups, listCreateProviders, listProviderAccounts,
   reorderAccounts, runAccountAction, stepSession, updateAccountGroup, updateAccountLabel,
 } from './api';
 import type { PreEnrollment } from './types';
@@ -34,6 +34,22 @@ const receipt = {
 };
 
 describe('provider account api', () => {
+  it('confirms only the same account with a newly bound private catalog and the next revision', async () => {
+    const original = { ...receipt, status: 'active' as const };
+    const linked = { ...original, pre_enroll_account_id: '00000000-0000-4000-8000-000000000033', revision: 4 };
+    const fetchMock = vi.fn(() => ok({ account: linked }));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+    await expect(linkPrivateCatalog(signal, original)).resolves.toEqual(linked);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('/api/plugins/provider-accounts/' + original.id + '/catalog/link');
+    expect(JSON.parse(String(init.body))).toEqual({ expected_revision: 3 });
+    for (const invalid of [{ ...linked, pre_enroll_account_id:null }, { ...linked, tenant_id:'other' },
+      { ...linked, revision:3 }, { ...linked, source_lock:{ ...linked.source_lock, archive_bytes:2048 } }]) {
+      fetchMock.mockImplementationOnce(() => ok({ account: invalid }));
+      await expect(linkPrivateCatalog(signal, original)).rejects.toThrow('Invalid private catalog link receipt');
+    }
+  });
   it('listProviderAccounts returns raw accounts from the data envelope', async () => {
     vi.stubGlobal('fetch', vi.fn(() => ok({ accounts: [{ id: 'x' }] })));
     const signal = new AbortController().signal;
@@ -50,6 +66,19 @@ describe('provider account api', () => {
       expect(reading.usageFields).toEqual(fields);
     },
   );
+
+  it('only joins safe window readings to a supported, matching account receipt even without a scalar balance',async()=>{
+    const snapshot={generation:1,started_at_ms:10,checked_at_ms:20,supported:true,balance:null,unit:null};
+    const windows=[{window:'weekly',remainingPercent:0,groupIndex:2,private:'fixture-secret'}];
+    const read=async (account:typeof receipt, usage_snapshot:typeof snapshot)=>{
+      vi.stubGlobal('fetch',vi.fn(()=>ok({account,usage_snapshot,window_readings:windows})));
+      return (await getAccountDetailReadings(new AbortController().signal,receipt)).usageFields;
+    };
+    expect(await read(receipt,snapshot)).toEqual({windows:[{window:'weekly',groupIndex:2,remainingPercent:0}]});
+    expect(await read(receipt,{...snapshot,generation:2})).toBeNull();
+    expect(await read(receipt,{...snapshot,supported:false})).toBeNull();
+    expect(await read({...receipt,tenant_id:'other'},snapshot)).toBeNull();
+  });
 
   it('surfaces status and blockers on error responses', async () => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ blockers: ['runner_unavailable'] }), { status: 409 }))));
@@ -285,6 +314,20 @@ describe('connections / snapshot / groups api', () => {
     ]);
     vi.stubGlobal('fetch', vi.fn(() => ok({ groups: [{ name: 'x', order: 0, account_count: 0 }, { name: 'x', order: 1, account_count: 0 }] })));
     await expect(listAccountGroups(new AbortController().signal)).rejects.toThrow('Invalid account groups response');
+  });
+
+  it('round-trips opaque group revisions without number conversion, including an empty group', async () => {
+    const revision = 'a5'.repeat(32);
+    const f = vi.fn(() => ok({ groups: [{ name: 'empty', order: 0, account_count: 0, revision }] }));
+    vi.stubGlobal('fetch', f);
+    const signal = new AbortController().signal;
+    const [row] = await listAccountGroups(signal);
+    expect(row.revision).toBe(revision);
+    await updateAccountGroup(signal, row.name, { name: 'next', expected_revision: row.revision });
+    const calls = f.mock.calls as unknown as [string, { body: string }][];
+    expect(JSON.parse(calls[1][1].body)).toEqual({ name: 'next', expected_revision: revision });
+    await expect(updateAccountGroup(signal, row.name, { name: 'next', expected_revision: 'bad' }))
+      .rejects.toThrow('Invalid group revision');
   });
 
   it('createAccountGroup trims the name and posts it as the body', async () => {

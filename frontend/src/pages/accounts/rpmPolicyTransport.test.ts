@@ -24,3 +24,17 @@ it('rejects unknown scope, queue semantics, stale PUT receipt or invalid target 
   await expect(accountRpmPolicy(signal,id,{expected_account_revision:3,expected_policy_revision:0,max_rpm:10})).rejects.toThrow();
   expect(send).toHaveBeenCalledTimes(3);
 });
+it('requires matching identity and bounded, typed timestamp/count for a window observation',async()=>{
+  const valid={...dto,account_id:id,max_rpm:1,policy_revision:2,window_observation:{checked_at_ms:1700000000000,counted_attempts:2}};
+  const send=vi.fn<Parameters<typeof fetch>, ReturnType<typeof fetch>>();
+  vi.stubGlobal('fetch',send);const signal=new AbortController().signal;
+  send.mockResolvedValueOnce(receipt(valid));
+  expect((await accountRpmPolicy(signal,id)).observation).toEqual({checkedAt:1700000000000,counted:2});
+  for(const changed of [{account_id:undefined},{account_id:'wrong'},{max_rpm:0},{storage_supports_enable:false},
+    {window_observation:{checked_at_ms:0,counted_attempts:0}},{window_observation:{checked_at_ms:1700000000000,counted_attempts:601}}]){
+    send.mockResolvedValueOnce(receipt({...valid,...changed}));
+    await expect(accountRpmPolicy(signal,id)).rejects.toThrow();
+  }
+  send.mockResolvedValueOnce(receipt({...valid,window_observation:null}));
+  expect((await accountRpmPolicy(signal,id)).observation).toBeUndefined();
+});

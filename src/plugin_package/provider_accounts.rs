@@ -380,6 +380,15 @@ pub(crate) struct AccountGroupView {
     name: String,
     order: u64,
     account_count: u32,
+    revision: String,
+}
+
+/// Strings bind the entire group snapshot; numbers retain the legacy member-version contract.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum GroupRevision {
+    Snapshot(String),
+    Member(u64),
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -581,6 +590,29 @@ fn pending_session<'a>(book: &'a Book, account_id: &str, now_ms: u64) -> Option<
         .max_by_key(|session| session.created_at_ms)
 }
 
+/// Expose only the kind of the most recently *started*, failed attempt for the
+/// current credential generation. Direct non-session failures are not recorded here.
+/// A failed renewal is not evidence that the
+/// current credential is invalid. Never return a terminal challenge or context.
+fn latest_auth_session_failure(book: &Book, account: &Account) -> Option<SessionKind> {
+    let mut latest = None;
+    let mut failure = None;
+    for s in book.sessions.values().filter(|s| {
+        s.account_id == account.id
+            && s.tenant_id == account.tenant_id
+            && s.expected_generation == account.generation
+    }) {
+        if latest.is_none_or(|at| s.created_at_ms > at) {
+            latest = Some(s.created_at_ms);
+            failure = (s.phase == SessionPhase::Failed).then_some(s.kind);
+        } else if latest == Some(s.created_at_ms) {
+            // UUID order cannot disambiguate two starts in one millisecond.
+            failure = None;
+        }
+    }
+    failure
+}
+
 impl Book {
     fn new() -> Self {
         Self {
@@ -760,18 +792,38 @@ impl Book {
         let mut views: Vec<AccountGroupView> = self
             .groups
             .iter()
-            .map(|group| AccountGroupView {
-                name: group.name.clone(),
-                order: group.order,
-                account_count: self
-                    .accounts
-                    .iter()
-                    .filter(|account| account.group.as_deref() == Some(group.name.as_str()))
-                    .count() as u32,
-            })
+            .map(|group| self.group_view(group))
             .collect();
         views.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.name.cmp(&b.name)));
         views
+    }
+
+    fn group_view(&self, group: &AccountGroup) -> AccountGroupView {
+        use sha2::{Digest, Sha256};
+
+        let mut members: Vec<_> = self
+            .accounts
+            .iter()
+            .filter(|account| account.group.as_deref() == Some(group.name.as_str()))
+            .map(|account| (account.id.as_str(), account.revision))
+            .collect();
+        members.sort_unstable();
+        let mut hash = Sha256::new();
+        hash.update(b"aigx-account-group-snapshot-v1\0");
+        hash.update(group.name.as_bytes());
+        hash.update([0]);
+        hash.update(group.order.to_be_bytes());
+        for (id, revision) in &members {
+            // Account IDs have a fixed, validated UUID representation.
+            hash.update(id.as_bytes());
+            hash.update(revision.to_be_bytes());
+        }
+        AccountGroupView {
+            name: group.name.clone(),
+            order: group.order,
+            account_count: members.len() as u32,
+            revision: hex::encode(hash.finalize()),
+        }
     }
 
     /// Accounts in admin display order: ids listed in `order` first, then any
@@ -903,6 +955,8 @@ pub(crate) struct AccountView {
     credential: CredentialStatus,
     dispatch: DispatchEligibility,
     login_session: Option<SessionView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_auth_session_failure: Option<SessionKind>,
     created_at_ms: u64,
     updated_at_ms: u64,
 }
@@ -999,6 +1053,7 @@ impl AccountView {
             status: account.status,
             credential,
             dispatch: account_eligibility(account, now_ms),
+            latest_auth_session_failure: latest_auth_session_failure(book, account),
             login_session: pending_session(book, &account.id, now_ms)
                 .map(|session| SessionView::from_session(session, now_ms)),
             created_at_ms: account.created_at_ms,
@@ -1271,16 +1326,13 @@ impl<'a> ProviderAccounts<'a> {
 
     /// 分组改名（同时改写所有 `group == 旧名` 的账号）或改显示顺序。
     ///
-    /// 改名的 `expected_revision` 是 CAS 栅栏：它必须命中**当前仍属于该组**
-    /// 且版本正好等于历史读到的那个版本**的某个账号**。改名会给每个成员账号
-    /// `revision + 1`，所以一个过期的管理页不可能悄悄覆盖别人更新的
-    /// label/分组编辑；只改顺序不碰账号，因此不需要版本栅栏。
+    /// 改名优先使用列表返回的整组快照；保留旧数字成员版本的兼容语义。
     pub(crate) fn update_group(
         &self,
         name: String,
         rename_to: Option<String>,
         order: Option<u64>,
-        expected_revision: Option<u64>,
+        expected_revision: Option<GroupRevision>,
         actor: String,
         now_ms: u64,
     ) -> anyhow::Result<Vec<AccountGroupView>> {
@@ -1298,12 +1350,15 @@ impl<'a> ProviderAccounts<'a> {
             None => None,
         };
         if rename_to.is_some() {
-            anyhow::ensure!(
-                expected_revision.is_some_and(|revision| revision != 0),
-                Refusal::Input
-            );
+            match &expected_revision {
+                Some(GroupRevision::Snapshot(token)) => anyhow::ensure!(
+                    token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()),
+                    Refusal::Input
+                ),
+                Some(GroupRevision::Member(revision)) if *revision != 0 => {}
+                _ => return Err(Refusal::Input.into()),
+            }
         }
-        let expected_revision = expected_revision.filter(|revision| *revision != 0);
         let book = self
             .store
             .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
@@ -1322,14 +1377,16 @@ impl<'a> ProviderAccounts<'a> {
                         !book.groups.iter().any(|group| group.name == target),
                         Refusal::Conflict
                     );
-                    let revision = expected_revision.ok_or(Refusal::Input)?;
-                    anyhow::ensure!(
-                        book.accounts.iter().any(|account| {
+                    let matches = match expected_revision.ok_or(Refusal::Input)? {
+                        GroupRevision::Snapshot(token) => {
+                            token == book.group_view(&book.groups[index]).revision
+                        }
+                        GroupRevision::Member(revision) => book.accounts.iter().any(|account| {
                             account.group.as_deref() == Some(old.as_str())
                                 && account.revision == revision
                         }),
-                        Refusal::Conflict
-                    );
+                    };
+                    anyhow::ensure!(matches, Refusal::Conflict);
                     for account in book
                         .accounts
                         .iter_mut()
@@ -4342,6 +4399,19 @@ impl ProviderAccounts<'_> {
             .session_context(tenant_id, account_id, session_id, options.now_ms)
             .map_err(flow_error)?;
         let decoded = decode_login_context(&context).map_err(FlowError::Refusal)?;
+        // The public challenge is an issuance-time snapshot. A delayed tab
+        // can submit after expiry or during a resend cooldown. Reject such
+        // input without invoking a driver or failing the still-usable session.
+        if let Some(sms) = &decoded.sms {
+            let not_ready = match action {
+                LoginAction::SmsSend => sms.sent && options.now_ms < sms.retry_at_ms,
+                LoginAction::SmsVerify => !sms.sent || options.now_ms >= sms.expires_at_ms,
+                _ => false,
+            };
+            if not_ready {
+                return Err(FlowError::Refusal(Refusal::Input));
+            }
+        }
         validate_step(
             action,
             &challenge,

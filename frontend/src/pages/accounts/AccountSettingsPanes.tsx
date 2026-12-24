@@ -1,6 +1,8 @@
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import Button from '../../components/ui/Button';
+import AccountQuotaWindows from './AccountQuotaWindows';
+import {readQuotaWindows} from './readQuotaWindows';
 import type { Account } from './types';
 
 /**
@@ -81,18 +83,21 @@ export function AccountUsageWindowPane({ account, usage, reason, readStatus = 'r
 }) {
   const { t } = useTranslation();
   const windows = usageWindowsOf(usage, t);
+  const periods = readQuotaWindows(usage?.windows);
   const unit = typeof usage?.unit === 'string' ? usage.unit : undefined;
   return (
     <section className="pa-settings" aria-label={t('用量窗口')}>
       <h3>{t('用量窗口')}</h3>
-      <p>{t('这里只读取已保存的账号余额，不会请求上游。当前不保存分时段用量（如 5 小时 / 一周）。')}</p>
+      <p>{t('仅显示上次单账号查询保存的读数。各窗口可能重叠，不作合计；重新读取不会请求上游。')}</p>
       {onReload && <button type="button" className="btn btn-secondary" disabled={readStatus === 'loading'} onClick={onReload}>{t('重新读取')}</button>}
       {readStatus === 'loading' ? <p role="status">{t('读取中…')}</p>
-        : readStatus === 'error' ? <p role="alert">{t('读取失败，请稍后重试。')}</p> : windows.length > 0 ? (
+        : readStatus === 'error' ? <p role="alert">{t('读取失败，请稍后重试。')}</p> : windows.length > 0 || periods.length > 0 ? (
+        <>
         <dl className="pa-row-detail">
           {windows.map(item => <div key={item.key}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
           {unit && <div><dt>{t('单位')}</dt><dd>{unit}</dd></div>}
         </dl>
+        <AccountQuotaWindows rows={periods}/></>
       ) : (
         <p className="pa-muted">
           {reason ? `${t('暂不支持')} · ${reason}` : t('还没有该账号的额度读数；在「查询」页执行一次「余额 / 用量查询」。')}

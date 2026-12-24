@@ -134,7 +134,7 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     vi.mocked(api.listCreateProviders).mockResolvedValue([item]);
     vi.mocked(api.createProviderAccount).mockResolvedValue(receipt);
     const onContinueLogin = vi.fn();
-    const props = { open: true, accounts: [], onClose: vi.fn(), onCreated: vi.fn(), onContinueLogin };
+    const props = { open: true, accounts: [], onClose: vi.fn(), onCreated: vi.fn(), onContinueLogin, onLinkCatalog: vi.fn() };
     const { rerender } = render(wrap(<AddAccountDialog {...props} />));
     fireEvent.click(await screen.findByRole('button', { name: /codearts/ }));
     const create = screen.getByRole('button', { name: '创建账号' });
@@ -149,6 +149,18 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     expect(screen.queryByRole('button', { name: '创建账号' })).toBeNull();
     expect(api.createProviderAccount).toHaveBeenCalledTimes(1);
     expect(props.onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('tab', { name:'模型目录' }));
+    expect(screen.queryByRole('button',{ name:'创建并关联模型目录' })).toBeNull();
+    const latest = { ...receipt, revision:2 };
+    const view = (accounts: Account[]) => wrap(<AddAccountDialog {...props} accounts={accounts}
+      authorization={{ accountId:receipt.id, busy:false, notice:'', panel:<p>fixture method picker</p> }} />);
+    rerender(view([latest]));
+    fireEvent.click(screen.getByRole('button',{ name:'创建并关联模型目录' }));
+    expect(props.onLinkCatalog).toHaveBeenCalledWith(latest);
+    rerender(view([{...latest, revision:3, pre_enroll_account_id:uuid(35)}]));
+    expect(screen.getByRole('link',{ name:'查看审核模型' }).getAttribute('href')).toBe(
+      '/model-manage?tab=review&account='+uuid(35)+'&fromProvider='+receipt.id);
+    expect(api.createProviderAccount).toHaveBeenCalledTimes(1);
   });
 
   it('does not offer sign-in for a receipt that differs from the selected package source', async () => {

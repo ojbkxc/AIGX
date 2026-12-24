@@ -4,11 +4,19 @@ import Button from '../../components/ui/Button';
 import { getAccountDetailReadings, querySingleAccountUsage, type ProviderUsageItem } from './api';
 import { matchedUsage, usageSummary, type SavedUsageSnapshot } from './safeUsageReadings';
 import type { LocalBodyPhase } from './localBodyPhases';
+import AccountQuotaWindows from './AccountQuotaWindows';
+import {readQuotaWindows} from './readQuotaWindows';
 import type { Account } from './types';
 
-export default function AccountUsageDetail({account, disabled}:{account:Account; disabled:boolean}) {
+type Props = {account: Account; disabled: boolean};
+export default function AccountUsageDetail(props:Props) {
+  const {tenant_id,id,provider,generation,revision}=props.account;
+  return <AccountUsagePanel key={JSON.stringify([tenant_id,id,provider,generation,revision])} {...props}/>;
+}
+function AccountUsagePanel({account, disabled}:Props) {
   const {t,i18n}=useTranslation();
   const pending=useRef<AbortController|null>(null);
+  useEffect(()=>()=>pending.current?.abort(),[]);
   const [state,setState]=useState<'idle'|'loading'|'error'|ProviderUsageItem>('idle');
   const [saved,setSaved]=useState<SavedUsageSnapshot|null>(null);
   const [bodyPhases,setBodyPhases]=useState<LocalBodyPhase[]>([]);
@@ -24,7 +32,7 @@ export default function AccountUsageDetail({account, disabled}:{account:Account;
         if(!read.signal.aborted) { setSaved(readings.usage); setBodyPhases(readings.bodyPhases); }
       } catch { if(!read.signal.aborted) setSavedError(true); }
     })();
-    return ()=>{ read.abort(); pending.current?.abort(); };
+    return ()=>read.abort();
   },[id,provider,tenant_id,generation,refresh]);
   const run=async()=>{
     if(pending.current || disabled) return;
@@ -35,6 +43,7 @@ export default function AccountUsageDetail({account, disabled}:{account:Account;
     } catch { if(!controller.signal.aborted) setState('error'); }
     finally { if(pending.current===controller) pending.current=null; }
   };
+  const windows=typeof state==='object' && state.supported ? readQuotaWindows(state.usage?.windows) : [];
   return <><section className="pa-usage-panel" aria-label={t('查询余额')}>
     {saved && typeof state!=='object' && <p className="pa-muted">
       {t('上次查询')} · <time dateTime={new Date(saved.checked_at_ms).toISOString()}>{new Date(saved.checked_at_ms).toLocaleString(i18n?.language || undefined)}</time>
@@ -47,6 +56,7 @@ export default function AccountUsageDetail({account, disabled}:{account:Account;
     </Button>
     {state==='error' && <p role="alert">{t('余额 / 用量查询失败。')}</p>}
     {typeof state==='object' && <p role="status">{usageSummary(state,t)}</p>}
+    <AccountQuotaWindows rows={windows}/>
   </section>
   {bodyPhases.length>0 && <section className="pa-usage-panel" aria-label={t('本实例原生响应体阶段')}>
     <h3>{t('本实例原生响应体阶段')}</h3>

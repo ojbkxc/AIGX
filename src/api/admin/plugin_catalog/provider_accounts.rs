@@ -6,6 +6,8 @@ pub(crate) mod provider_groups;
 pub(crate) mod sorting;
 pub(crate) mod sorting_handlers;
 pub(crate) mod usage_jobs;
+#[cfg(feature = "sqlite-kv")]
+mod window_readings;
 
 use axum::{
     extract::{Path, Query, Request, State},
@@ -222,7 +224,7 @@ struct GroupUpdateRequest {
     #[serde(default)]
     order: Option<u64>,
     #[serde(default)]
-    expected_revision: Option<u64>,
+    expected_revision: Option<provider_accounts::GroupRevision>,
 }
 
 /// `GET /usage/snapshot` 的可选过滤条件（省略 = 返回全部账号）。
@@ -1082,6 +1084,16 @@ pub(crate) async fn get(
                         && account.credential_present()
                         && receipt.generation == account.generation()
                 });
+            let window_readings = receipt
+                .as_ref()
+                .and_then(|summary| {
+                    store
+                        .get::<window_readings::WindowReceipt>(&window_readings::key(account.id()))
+                        .ok()
+                        .flatten()
+                        .map(|record| record.matching(summary))
+                })
+                .unwrap_or_default();
             let body_count = |scope| {
                 crate::bridge::logical_accounts::count(
                     account.tenant_id(),
@@ -1094,7 +1106,7 @@ pub(crate) async fn get(
             let responses_scope = "openai_responses_native_winner_body";
             let messages_scope = "anthropic_messages_native_winner_body";
             Ok(
-                serde_json::json!({"account": account, "usage_snapshot": receipt,
+                serde_json::json!({"account": account, "usage_snapshot": receipt, "window_readings": window_readings,
                     "local_native_chat_winner_bodies": {"scope": chat_scope,
                         "local_instance_only": true, "count": body_count(chat_scope)},
                     "local_native_responses_winner_bodies": {"scope": responses_scope,
@@ -1183,7 +1195,7 @@ fn usage_receipt_key(id: &str) -> String {
     format!("plugin:provider-account-usage-receipt:v1:{id}")
 }
 #[cfg(feature = "sqlite-kv")]
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct UsageReceipt {
     generation: u64,
@@ -1205,6 +1217,7 @@ impl UsageReceipt {
             usage["available"]
                 .as_number()
                 .or_else(|| usage["balance"].as_number())
+                .or_else(|| usage["totalLeft"].as_number())
                 .cloned()
         } else {
             None
@@ -1475,6 +1488,9 @@ pub(crate) async fn account_usage(
         let generation = account.generation();
         let account_id = account.id().to_owned();
         let key = usage_receipt_key(&account_id);
+        let window_key = window_readings::key(&account_id);
+        let windows = window_readings::project(&result);
+        result["window_readings"] = serde_json::json!(&windows);
         // Never retry the upstream request on a persistence failure. A newer
         // generation or later-started query always wins the receipt slot.
         let saved = run_value(state, move |accounts| {
@@ -1485,11 +1501,14 @@ pub(crate) async fn account_usage(
             {
                 return Ok(Value::Null);
             }
-            let winner = store.mutate::<UsageReceipt, _>(&key, move |previous| {
-                Ok(match previous {
-                    Some(previous) if !receipt.newer_than(&previous) => previous,
-                    _ => receipt,
-                })
+            let winner = store.mutate_with_replace_writes::<UsageReceipt, _>(&key, move |old| {
+                if let Some(old) = old {
+                    if !receipt.newer_than(&old) {
+                        return Ok((old, Vec::new()));
+                    }
+                }
+                let detail = window_readings::WindowReceipt::new(receipt.clone(), windows);
+                Ok((receipt, vec![(window_key, serde_json::to_value(detail)?)]))
             })?;
             Ok(serde_json::to_value(winner)?)
         })
@@ -2383,6 +2402,7 @@ pub(crate) async fn remove(
                 );
             }
             let _ = store.delete(&usage_receipt_key(&removed_id));
+            let _ = store.delete(&window_readings::key(&removed_id));
         })
         .await;
         usage_jobs::remove_schedule(&state, &id).await;

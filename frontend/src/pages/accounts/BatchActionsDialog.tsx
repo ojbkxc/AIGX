@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronRight, Lock, ShieldAlert } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import Select from '../../components/ui/Select';
+import { displayName } from './mappers';
 import type { Account, AccountStatus } from './types';
 
 export type BatchVerb = 'enable' | 'disable' | 'revoke' | 'renew' | 'refresh' | 'remove';
@@ -41,15 +42,17 @@ const STATUS_ORDER: Array<{ key: AccountStatus; label: string; tone: 'success' |
  * 把参数表单照搬过来只会变成一堆禁用控件；这里用「动作胶囊 + 账号列表」把可用的路径
  * 收齐，其余动作与原因一起列出（用户能看出后端缺什么）。
  */
-export default function BatchActionsDialog({ accounts, selected, defaultVerb = 'enable', busy, onClose, onRun }: {
+export default function BatchActionsDialog({ accounts, selected, provider, defaultVerb = 'enable', busy, onClose, onRun }: {
   accounts: Account[];
   selected: ReadonlySet<string>;
+  provider?: string;
   defaultVerb?: BatchVerb;
   busy: boolean;
   onClose: () => void;
   onRun: (verb: BatchVerb, targets: Account[]) => void;
 }) {
   const { t } = useTranslation();
+  const listId = useId();
   const [verb, setVerb] = useState<BatchVerb>(defaultVerb);
   const [showList, setShowList] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'' | AccountStatus>('');
@@ -64,7 +67,7 @@ export default function BatchActionsDialog({ accounts, selected, defaultVerb = '
       .filter(account => !q || [account.id, account.label ?? '', account.provider, account.tenant_id]
         .some(value => value.toLowerCase().includes(q)));
   }, [accounts, statusFilter, query]);
-  const targets = useMemo(() => accounts.filter(account => chosen.has(account.id)), [accounts, chosen]);
+  const targets = useMemo(() => shown.filter(account => chosen.has(account.id)), [shown, chosen]);
   const allPicked = shown.length > 0 && shown.every(account => chosen.has(account.id));
   const toggleAll = () => setChosen(current => {
     const next = new Set(current);
@@ -76,7 +79,7 @@ export default function BatchActionsDialog({ accounts, selected, defaultVerb = '
   const canRun = !busy && targets.length > 0;
 
   return (
-    <Modal open onClose={() => { if (!busy) onClose(); }} title={t('批量操作 · 已选 {{count}} 个账号', { count: chosen.size })}
+    <Modal open onClose={() => { if (!busy) onClose(); }} title={[provider, t('批量操作 · 已选 {{count}} 个账号', { count: targets.length })].filter(Boolean).join(' · ')}
       size="lg" disabledClose={busy}
       footer={<>
         <Button variant="outline" disabled={busy} onClick={onClose}>{t('取消')}</Button>
@@ -105,7 +108,7 @@ export default function BatchActionsDialog({ accounts, selected, defaultVerb = '
         <p className="pa-muted">{t(activeMeta.note, { count: targets.length })}</p>
 
         <div className="pa-batchdlg-toolbar">
-          <Button size="sm" variant="ghost" aria-expanded={showList} onClick={() => setShowList(value => !value)}>
+          <Button size="sm" variant="ghost" aria-controls={listId} aria-expanded={showList} onClick={() => setShowList(value => !value)}>
             {showList ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
             {showList ? t('收起名单') : t('展开名单')}
           </Button>
@@ -119,11 +122,32 @@ export default function BatchActionsDialog({ accounts, selected, defaultVerb = '
             {STATUS_ORDER.map(item => <option key={item.key} value={item.key}>{t(item.label)}</option>)}
           </Select>
           <label className="pa-inline-check">
-            <input type="checkbox" checked={allPicked} disabled={shown.length === 0}
+            <input type="checkbox" checked={allPicked} disabled={busy || shown.length === 0}
+              ref={node => { if (node) node.indeterminate = !allPicked && targets.length > 0; }}
               onChange={toggleAll} aria-label={t('全选当前结果')} />
             {t('全选当前结果')}
           </label>
           <span className="pa-muted">{t('作用 {{count}} 个账号', { count: targets.length })}</span>
+        </div>
+        <div id={listId} hidden={!showList}>
+          {showList && (shown.length === 0 ? <p role="status">{t('没有匹配的账号')}</p> : (
+            <ul className="pa-batchdlg-list">
+              {shown.map(account => <li key={account.id}>
+                <label className="pa-inline-check">
+                  <input type="checkbox" checked={chosen.has(account.id)} disabled={busy}
+                    onChange={event => {
+                      const checked = event.target.checked;
+                      setChosen(previous => {
+                        const next = new Set(previous);
+                        if (checked) next.add(account.id); else next.delete(account.id);
+                        return next;
+                      });
+                    }} />
+                  <strong>{displayName(account)}</strong> <span>{account.provider}</span> <code>{account.id}</code>
+                </label>
+              </li>)}
+            </ul>
+          ))}
         </div>
         {activeMeta.danger && (
           <p className="pa-batchdlg-danger" role="alert">

@@ -133,8 +133,8 @@ it('lists server groups with account counts and creates a new group', async () =
   expect(onChanged).toHaveBeenCalledTimes(1);
 });
 
-it('renames a group, carrying expected_revision only when the server gave one', async () => {
-  vi.mocked(api.listAccountGroups).mockResolvedValue([{ name: '主力', order: 0, account_count: 2, revision: 4 }]);
+it.each([4, 'ab'.repeat(32)])('renames using the exact returned revision %s', async revision => {
+  vi.mocked(api.listAccountGroups).mockResolvedValue([{ name: '主力', order: 0, account_count: 2, revision }]);
   vi.mocked(api.updateAccountGroup).mockResolvedValue([{ name: '核心', order: 0, account_count: 2, revision: 5 }]);
   render(<GroupSettingsDialog open groups={groups} pending={false} onClose={vi.fn()} onSave={vi.fn()} />);
   const section = await screen.findByRole('region', { name: '服务端分组' });
@@ -142,7 +142,7 @@ it('renames a group, carrying expected_revision only when the server gave one', 
   const input = within(section).getByLabelText('分组的新名称');
   fireEvent.change(input, { target: { value: '核心' } });
   fireEvent.click(within(section).getByRole('button', { name: '保存名称' }));
-  await waitFor(() => expect(api.updateAccountGroup).toHaveBeenCalledWith(expect.anything(), '主力', { name: '核心', expected_revision: 4 }));
+  await waitFor(() => expect(api.updateAccountGroup).toHaveBeenCalledWith(expect.anything(), '主力', { name: '核心', expected_revision: revision }));
   expect(await within(section).findByText('分组已重命名。')).toBeTruthy();
   expect(within(section).getByText('核心')).toBeTruthy();
 });

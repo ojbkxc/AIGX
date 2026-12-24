@@ -1,11 +1,12 @@
 import { useTranslation } from 'react-i18next';
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, GripVertical } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Eye, EyeOff, GripVertical } from 'lucide-react';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import TableColumnSettings from '../../components/ui/TableColumnSettings';
-import { tableColcfgKey } from '../../lib/storage-keys';
+import { PLUGIN_ACCOUNTS, tableColcfgKey } from '../../lib/storage-keys';
 import { applyTableColumns, readTableColumns, resetTableColumns, writeTableColumns, type TableColumnItem } from '../../lib/tableColumns';
 import Switch from '../../components/ui/Switch';
 import PluginDetailLink from '../../components/plugins/PluginDetailLink';
@@ -74,12 +75,14 @@ export type RowActionHandlers = {
   onCancelLogin: (account: Account) => void;
   onToggleStatus: (account: Account, nextEnabled: boolean) => void;
   onSettings: (account: Account) => void;
+  onLinkCatalog?: (account: Account) => void;
   onTogglePick: (accountId: string, next: boolean) => void;
   onMove: (accountId: string, delta: -1 | 1) => void;
   onDropAt?: (sourceId: string, targetId: string, after: boolean) => void;
   onPickPage?: (ids: string[], next: boolean) => void;
   onPickVisible?: (next: boolean) => void;
   onToggleGroup: (provider: string) => void;
+  onGroupBatch?: (provider: string) => void;
   /** 失败重查：重新读取该账号的服务端状态（不改写）。 */
   onRequery: (account: Account) => void;
   /** A2A ⋯ 菜单：刷新 Token（POST /{id}/refresh，与 renew 同一流程）。 */
@@ -109,12 +112,46 @@ function AccountMoreMenu({ account, pending, on, onCopyId, moveToFront }: {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuId = useId();
+  // The table's scrollport must not clip the last row's menu. Anchor its portal
+  // to the same button on resize/scroll, flipping above when there is more room.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const menu = menuRef.current;
+      const anchor = rootRef.current?.getBoundingClientRect();
+      if (!menu || !anchor) return;
+      const gap = 4, edge = 8;
+      const below = Math.max(0, window.innerHeight - anchor.bottom - gap - edge);
+      const above = Math.max(0, anchor.top - gap - edge);
+      const up = menu.scrollHeight > below && above > below;
+      menu.style.maxHeight = Math.max(1, (up ? above : below)) + 'px';
+      const rect = menu.getBoundingClientRect();
+      menu.style.top = Math.max(edge, up ? anchor.top - gap - rect.height : anchor.bottom + gap) + 'px';
+      menu.style.left = Math.max(edge, Math.min(window.innerWidth - edge - rect.width, anchor.right - rect.width)) + 'px';
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [open]);
   const enabled = account.status === 'active';
   const toggleable = account.status === 'active' || account.status === 'disabled';
   useEffect(() => {
     if (!open) return;
-    const onDown = (event: MouseEvent) => { if (!rootRef.current?.contains(event.target as Node)) setOpen(false); };
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
+    const onDown = (event: MouseEvent) => { if (!rootRef.current?.contains(event.target as Node) && !menuRef.current?.contains(event.target as Node)) setOpen(false); };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && (menuRef.current?.contains(document.activeElement) || rootRef.current?.contains(document.activeElement))) {
+        event.preventDefault();
+        setOpen(false);
+        rootRef.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')?.focus();
+      }
+    };
+    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({preventScroll:true});
     window.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey);
     return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
@@ -124,10 +161,20 @@ function AccountMoreMenu({ account, pending, on, onCopyId, moveToFront }: {
   const deleteReady = on.deleteAvailable !== false && Boolean(on.onDelete);
   return (
     <div className="pa-more" ref={rootRef}>
-      <Button size="xs" variant="outline" title={t('更多操作')} aria-label={t('更多操作')} aria-haspopup="menu" aria-expanded={open}
+      <Button size="xs" variant="outline" title={t('更多操作')} aria-label={t('更多操作')} aria-haspopup="menu" aria-controls={open ? menuId : undefined} aria-expanded={open}
         disabled={pending} onClick={() => setOpen(value => !value)}>⋯</Button>
-      {open && (
-        <div className="pa-more-menu" role="menu" aria-label={t('更多操作')}>
+      {open && createPortal(
+        <div id={menuId} ref={menuRef} className="pa-more-menu" role="menu" aria-label={t('更多操作')}
+          onKeyDown={event => {
+            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+            if (!items.length) return;
+            event.preventDefault();
+            const index = items.indexOf(document.activeElement as HTMLButtonElement);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+              : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+            items[next].focus();
+          }}>
           <button type="button" role="menuitem" className="pa-more-item"
             disabled={pending || !toggleable}
             title={toggleable
@@ -181,7 +228,7 @@ function AccountMoreMenu({ account, pending, on, onCopyId, moveToFront }: {
           <div className="pa-more-detail">
             <PluginDetailLink lock={account.source_lock} />
           </div>
-        </div>
+        </div>, document.body
       )}
     </div>
   );
@@ -196,10 +243,11 @@ function expiryText(t: ReturnType<typeof useTranslation>['t'], expiry: ExpirySta
 
 function AccountTableRow({
   account, rank, groupSize, pending, locale, on, selected, loginPanel, columns, usageRow, usageQueried,
-  connections, connectionsNote, groupHead, compact = false,
+  connections, connectionsNote, groupHead, namesHidden, compact = false,
 }: {
   account: Account;
   compact?: boolean;
+  namesHidden: boolean;
   groupHead?: string;
   rank: number;
   groupSize: number;
@@ -219,6 +267,8 @@ function AccountTableRow({
 }) {
   const { t } = useTranslation();
   const now = Date.now();
+  // This display preference never changes the account behind row actions.
+  const rowName = namesHidden ? `•••• · #${rank}` : displayName(account);
   const view = credentialView(account.credential, now);
   const expiry = view.kind === 'present'
     ? view.expiry
@@ -271,7 +321,7 @@ function AccountTableRow({
             type="checkbox"
             checked={selected}
             disabled={pending}
-            aria-label={t('选择 {{name}}', { name: displayName(account) })}
+            aria-label={t('选择 {{name}}', { name: rowName })}
             onChange={event => on.onTogglePick(account.id, event.target.checked)}
           />
     </>,
@@ -325,12 +375,12 @@ function AccountTableRow({
           <span className="pa-rank" title={t('组内第 {{rank}} / {{size}} 个', { rank, size: groupSize })}>#{rank}</span>
           <span className="pa-order-btns">
             <button type="button" className="pa-icon-btn" disabled={pending || rank <= 1}
-              aria-label={t('上移 {{name}}', { name: displayName(account) })}
+              aria-label={t('上移 {{name}}', { name: rowName })}
               onClick={() => on.onMove(account.id, -1)}>
               <ArrowUp size={13} aria-hidden />
             </button>
             <button type="button" className="pa-icon-btn" disabled={pending || rank >= groupSize}
-              aria-label={t('下移 {{name}}', { name: displayName(account) })}
+              aria-label={t('下移 {{name}}', { name: rowName })}
               onClick={() => on.onMove(account.id, 1)}>
               <ArrowDown size={13} aria-hidden />
             </button>
@@ -338,11 +388,11 @@ function AccountTableRow({
     </>,
     account: <>
           <div className="pa-acct">
-            <strong className="pa-acct-name">{displayName(account)}</strong>
-            {account.label ? <span className="pa-acct-sub">{sourceLabel(account.source_lock)}</span> : null}
-            <span className="pa-acct-sub">{[account.channel_id, account.provider].filter(Boolean).join(' · ')} · {t('租户')} {account.tenant_id}</span>
-            {account.group && <Badge tone="neutral">{t('分组')}：{account.group}</Badge>}
-            <code className="pa-row-id">{account.id}</code>
+            <strong className="pa-acct-name">{rowName}</strong>
+            {!namesHidden && account.label ? <span className="pa-acct-sub">{sourceLabel(account.source_lock)}</span> : null}
+            {!namesHidden && <span className="pa-acct-sub">{[account.channel_id, account.provider].filter(Boolean).join(' · ')} · {t('租户')} {account.tenant_id}</span>}
+            {!namesHidden && account.group && <Badge tone="neutral">{t('分组')}：{account.group}</Badge>}
+            {!namesHidden && <code className="pa-row-id">{account.id}</code>}
           </div>
     </>,
     status: <>
@@ -350,7 +400,7 @@ function AccountTableRow({
             <Switch
               checked={enabled}
               disabled={pending || !statusToggleable}
-              ariaLabel={`${enabled ? t('停用') : t('启用')} ${displayName(account)}`}
+              ariaLabel={`${enabled ? t('停用') : t('启用')} ${rowName}`}
               title={enabled
                 ? t('已启用，点击停用（取消新派发资格，可再启用）')
                 : account.status === 'disabled'
@@ -359,6 +409,8 @@ function AccountTableRow({
               onChange={next => on.onToggleStatus(account, next)}
             />
             <Badge tone={STATUS_TONE[account.status]}>{accountStatusLabel(account.status, t)}</Badge>
+            {account.latest_auth_session_failure && <Badge tone="warning">{account.latest_auth_session_failure === 'renewal'
+              ? t('最近续期会话失败') : t('最近登录会话失败')}</Badge>}
             <span className={`pa-dispatch pa-dispatch-${account.dispatch.eligible ? 'ok' : 'blocked'}`}>
               {dispatchReasonLabel(account.dispatch.reason, t)}
             </span>
@@ -378,7 +430,9 @@ function AccountTableRow({
     catalog: <>
           {account.pre_enroll_account_id
             ? <Link className="pa-link" to={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</Link>
-            : <span className="pa-muted">{t('未关联')}</span>}
+            : on.onLinkCatalog && account.status !== 'revoked' && !sessionPending
+              ? <Button size="xs" variant="ghost" disabled={pending} onClick={() => on.onLinkCatalog?.(account)}>{t('创建并关联模型目录')}</Button>
+              : <span className="pa-muted">{t('未关联')}</span>}
     </>,
     proxy: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.proxy)}>—</span>,
     connections: connections === undefined || connections === null
@@ -430,7 +484,7 @@ function AccountTableRow({
               <div><dt>{t('最近更新')}</dt><dd>{formatDateTime(account.updated_at_ms, locale)}</dd></div>
             </dl>) : null;
   if (compact) return <article className="pa-row pa-mobile-card" data-account-id={account.id}
-    data-provider={account.provider} aria-label={displayName(account)}>
+    data-provider={account.provider} aria-label={rowName}>
     <div className="pa-mobile-card-head">{cells.pick}{cells.order}</div>
     {cells.account}{cells.status}
     <div>{t('有效期')}：{cells.expiry}</div>
@@ -499,6 +553,18 @@ export default function AccountTable({
     [account.id, { rank: index + 1, size: group.accounts.length, first: group.accounts[0]?.id }] as const))), [orderedRows]);
   const [columnState, setColumnState] = useState(() => readTableColumns(columnKey, columnDefs));
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [namesHidden, setNamesHidden] = useState(() => {
+    try { return localStorage.getItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES) === '1'; } catch { return false; }
+  });
+  const maskLabel = namesHidden ? t('显示列表账号名') : t('隐藏列表账号名');
+  const maskToggle = <button className="pa-icon-btn" type="button" aria-label={maskLabel} aria-pressed={namesHidden}
+    title={maskLabel} onClick={() => {
+      const next = !namesHidden;
+      setNamesHidden(next);
+      try { localStorage.setItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES, next ? '1' : '0'); } catch { /* For this view only. */ }
+    }}>
+    {namesHidden ? <EyeOff size={15} aria-hidden /> : <Eye size={15} aria-hidden />}
+  </button>;
   const anchorRef = useRef<HTMLDivElement>(null);
   const mobile = useAccountMobile();
   const displayTotal = rows.reduce((n, group) => n + (collapsed.has(group.provider) ? 0 : group.accounts.length), 0);
@@ -554,13 +620,14 @@ export default function AccountTable({
         <span> · {t('已停用')} {counts.disabled}</span>
         <span> · {t('已撤销')} {counts.revoked}</span>
       </p>
+      {mobile && maskToggle}
       {mobile ? <AccountMobileList groups={pageRows} collapsed={collapsed} pending={pending} unsupported={unsupported}
         totalFor={provider => orderedRows.find(group => group.provider === provider)?.accounts.length ?? 0}
-        toggle={handlers.onToggleGroup}
+        toggle={handlers.onToggleGroup} onGroupBatch={handlers.onGroupBatch}
         shownCount={mobileShown}
         totalCount={displayTotal}
         onLoadMore={() => setMobileCursor({ scope: windowScope, count: mobileLimit + mobileStep })}
-        renderAccount={account => <AccountTableRow key={JSON.stringify([account.tenant_id, account.provider, account.id, account.generation, account.revision])} compact
+        renderAccount={account => <AccountTableRow key={JSON.stringify([account.tenant_id, account.provider, account.id, account.generation, account.revision])} compact namesHidden={namesHidden}
           account={account} rank={ranks.get(account.id)?.rank ?? 1} groupHead={ranks.get(account.id)?.first} groupSize={ranks.get(account.id)?.size ?? 1}
           pending={pending} locale={locale} on={handlers} selected={selected.has(account.id)}
           loginPanel={loginPanelFor(account)} columns={columns}
@@ -601,6 +668,7 @@ export default function AccountTable({
                       else matched.forEach(a => { if (selected.has(a.id) !== next) handlers.onTogglePick(a.id, next); });
                     }} />
                     : t(def?.label ?? column.key)}
+                  {column.key === 'account' && maskToggle}
                   {!def?.locked && def?.width != null && index < columns.length - 1 && (
                     <span className="pa-col-grip" role="separator" tabIndex={0} aria-orientation="vertical"
                       aria-label={t(def.label)} aria-valuemin={Math.min(60, def.width)} aria-valuemax={4096}
@@ -626,7 +694,7 @@ export default function AccountTable({
               return (
                 <Fragment key={`group:${row.provider}`}>
                   <tr className="pa-band">
-                    <td colSpan={columns.length}>
+                    <td colSpan={columns.length}><div className="pa-group-band-actions">
                       <button type="button" className="pa-band-toggle" disabled={pending}
                         aria-expanded={!isCollapsed}
                         aria-label={`${isCollapsed ? t('展开') : t('折叠')} ${row.provider}`}
@@ -636,12 +704,15 @@ export default function AccountTable({
                         <strong>{row.provider}</strong>
                         <span className="pa-band-count" aria-hidden>{row.accounts.length}{total > row.accounts.length && ` / ${total}`}</span>
                       </button>
-                    </td>
+                      {handlers.onGroupBatch && <Button size="xs" variant="outline" disabled={pending}
+                        aria-label={`${t('批量操作')} · ${row.provider}`}
+                        onClick={() => handlers.onGroupBatch?.(row.provider)}>{t('批量操作')}</Button>}
+                    </div></td>
                   </tr>
                   {!isCollapsed && row.pageMembers.map((account, index) => (
                     <AccountTableRow
                       key={JSON.stringify([account.tenant_id, account.provider, account.id, account.generation, account.revision])}
-                      account={account}
+                      account={account} namesHidden={namesHidden}
                       rank={ranks.get(account.id)?.rank ?? index + 1}
                       groupHead={ranks.get(account.id)?.first}
                       groupSize={total}

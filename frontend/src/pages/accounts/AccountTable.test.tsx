@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AccountTable, { ACCOUNT_TABLE_COLUMNS, type RowActionHandlers } from './AccountTable';
@@ -36,6 +36,49 @@ const handlers = (): RowActionHandlers => ({
 const counts = { all: 2, active: 1, pending_login: 0, disabled: 1, revoked: 0 };
 
 describe('AccountTable', () => {
+  it('masks list names, row identifiers and accessible labels across remounts without changing row actions', () => {
+    const on = handlers();
+    const first = base({ id: 'a1', label: 'alice@internal', group: 'private-team' });
+    const second = base({ id: 'a2', label: 'bob@internal' });
+    const table = <MemoryRouter><AccountTable rows={[{ provider: 'CodeArts', accounts: [first, second] }]}
+      counts={counts} pending={false} locale="zh" handlers={on} loginPanelFor={() => null} unsupported={new Set()}
+      selected={new Set()} collapsed={new Set()} /></MemoryRouter>;
+    const initial = render(table);
+    expect(screen.getByText('alice@internal')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '隐藏列表账号名' }));
+    initial.unmount();
+    render(table);
+    const show = screen.getByRole('button', { name: '显示列表账号名' });
+    try {
+      expect(show.getAttribute('aria-pressed')).toBe('true');
+      expect(screen.queryByText(/alice@internal|bob@internal|private-team|^a[12]$/)).toBeNull();
+      expect(screen.queryByRole('checkbox', { name: /bob@internal/ })).toBeNull();
+      const secondRow = screen.getByText('•••• · #2').closest('tr')!;
+      fireEvent.click(within(secondRow).getByRole('checkbox'));
+      expect(on.onTogglePick).toHaveBeenCalledWith('a2', true);
+      fireEvent.click(within(secondRow).getByRole('button', { name: '设置' }));
+      expect(on.onSettings).toHaveBeenCalledWith(second);
+    } finally { fireEvent.click(show); }
+    expect(screen.getByText('alice@internal')).toBeTruthy();
+  });
+
+  it('moves focus through enabled row-menu actions and returns to the trigger on Escape', () => {
+    render(<MemoryRouter><AccountTable rows={[{ provider: 'CodeArts', accounts: [base({id:'a1'})] }]}
+      counts={counts} pending={false} locale="zh" handlers={handlers()} loginPanelFor={() => null} unsupported={new Set()}
+      selected={new Set()} collapsed={new Set()} /></MemoryRouter>);
+    const trigger = screen.getByRole('button', {name:'更多操作'});
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('menu');
+    expect(document.activeElement).toBe(within(menu).getByRole('menuitem', {name:'禁用'}));
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(within(menu).getByRole('menuitem', {name:'删除账号'}));
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(within(menu).getByRole('menuitem', {name:'禁用'}));
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
   it('requests only the clicked eligible account and rejects a mismatched receipt', async () => {
     const query = vi.spyOn(api, 'querySingleAccountUsage').mockResolvedValue({
       account_id: 'other', provider: 'CodeArts', supported: true, usage: { balance: 999 }

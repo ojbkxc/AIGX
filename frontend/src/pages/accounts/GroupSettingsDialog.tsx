@@ -145,7 +145,7 @@ function ServerGroupsSection({ onChanged }: { onChanged?: () => void }) {
   useEffect(() => {
     mounted.current = true;
     load();
-    return () => { mounted.current = false; request.current?.abort(); };
+    return () => { mounted.current = false; request.current?.abort(); request.current = null; };
     // 只在挂载时拉一次；「重试」走 load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -192,7 +192,7 @@ function ServerGroupsSection({ onChanged }: { onChanged?: () => void }) {
     const next = renaming.value.trim();
     const current = groups?.find(row => row.name === renaming.name);
     if (!next || next === renaming.name) { setRenaming(null); return; }
-    const patch: { name: string; expected_revision?: number } = { name: next };
+    const patch: { name: string; expected_revision?: AccountGroup['revision'] } = { name: next };
     if (current?.revision !== undefined) patch.expected_revision = current.revision;
     void run(signal => updateAccountGroup(signal, renaming.name, patch), t('分组已重命名。')).then(ok => { if (ok) setRenaming(null); });
   };

@@ -40,3 +40,34 @@ describe('scoped RPM policy',()=>{
     expect(screen.queryByRole('spinbutton')).toBeNull();expect(screen.getByText('当前部署不支持此 RPM 策略。')).toBeTruthy();
   });
 });
+it('shows a scoped window snapshot, including zero and over-cap, and never presents missing data as zero',async()=>{
+  const checkedAt=1700000000000;
+  const request=vi.mocked(accountRpmPolicy);const enabled={...policy,max_rpm:2};
+  request.mockResolvedValueOnce({...enabled,observation:{checkedAt,counted:3}})
+    .mockResolvedValueOnce({...enabled,observation:{checkedAt,counted:0}}).mockResolvedValueOnce(enabled);
+  render(<AccountRpmPolicy account={acct} disabled={false} onSaving={vi.fn()}/>);
+  fireEvent.click(btn('读取 RPM 策略'));await screen.findByText('3 / 2');
+  expect(screen.getByText('读取时已达本地上限')).toBeTruthy();
+  expect(document.querySelector('time')?.dateTime).toBe(new Date(checkedAt).toISOString());
+  fireEvent.click(btn('读取 RPM 策略'));await screen.findByText('0 / 2');
+  expect(screen.queryByText('读取时已达本地上限')).toBeNull();
+  fireEvent.click(btn('读取 RPM 策略'));await screen.findByText('没有可验证的尝试次数读数。');
+  expect(screen.queryByText('0 / 2')).toBeNull();
+  expect(request.mock.calls.every(call=>call[2]===undefined)).toBe(true);
+});
+
+it('requires a new read/preview when the target changes, even for equal revisions',async()=>{
+  const request=vi.mocked(accountRpmPolicy);request.mockResolvedValue(policy);
+  const props={disabled:false,onSaving:vi.fn()};
+  const {rerender}=render(<AccountRpmPolicy account={acct} {...props}/>);
+  fireEvent.click(btn('读取 RPM 策略'));
+  fireEvent.change(await screen.findByRole('spinbutton'),{target:{value:'100'}});
+  fireEvent.click(btn('预览 RPM 变更'));expect(btn('确认 RPM 变更')).toBeTruthy();
+  const other={...acct,id:'00000000-0000-4000-8000-000000000002',status:'revoked'} as Account;
+  rerender(<AccountRpmPolicy account={other} {...props}/>);
+  expect(screen.queryByRole('spinbutton')).toBeNull();
+  expect(screen.queryByRole('button',{name:'确认 RPM 变更'})).toBeNull();
+  fireEvent.click(btn('读取 RPM 策略'));
+  expect((await screen.findByRole('spinbutton') as HTMLInputElement).disabled).toBe(true);
+  expect(request.mock.calls.map(call=>call.slice(1))).toEqual([[acct.id,undefined],[other.id,undefined]]);
+});

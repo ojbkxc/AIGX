@@ -23,6 +23,7 @@ import {
   rowsByProvider, selectionSummary, statusCounts,
 } from './mappers';
 import { AccountMobileEvidenceFilters, AccountMobileEmpty, AccountMobileFilters, useAccountMobile } from './AccountMobileView';
+import { useExpiryClock } from './useExpiryClock';
 import { hasBalanceReading, mobileExpiry, noMobileFacets } from './mobileAccountFacets';
 import AccountTable, { type RowActionHandlers } from './AccountTable';
 import { canRenew, renewSelected } from './renewSelected';
@@ -96,6 +97,8 @@ const STATUS_FILTERS = [
   { value: 'pending_login', label: '待登录' },
   { value: 'disabled', label: '已停用' },
   { value: 'revoked', label: '已撤销' },
+  { value: 'expired', label: '已过期' },
+  { value: 'auth_failed', label: '最近认证会话失败' },
 ] as const;
 
 export default function PluginAccountsPage() {
@@ -120,7 +123,7 @@ export default function PluginAccountsPage() {
   const [lastBatch, setLastBatch] = useState<BatchOutcomeSummary | null>(null);
   const [notice, setNotice] = useState('');
   const [addOpen, setAddOpen] = useState(false);
-  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchScope, setBatchScope] = useState<{ provider?: string; allowed: Set<string>; picked: Set<string> } | null>(null);
   const [declaredLogin, setDeclaredLogin] = useState<{ provider: string; sourceLock: Account['source_lock']; methods: DeclaredMethod[] } | null>(null);
   const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
   const [reveal, setReveal] = useState<RevealedCredential | null>(null);
@@ -128,6 +131,7 @@ export default function PluginAccountsPage() {
   const [addLoginId, setAddLoginId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [login, setLogin] = useState<LoginPanelState>({ kind: 'idle' });
+  const [smsReceipts, setSmsReceipts] = useState<Record<string, number>>({});
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -268,16 +272,25 @@ export default function PluginAccountsPage() {
     (!providers.length || providers.includes(account.provider)) &&
     matchesAccount(account, { query })),
     [inGroup, providers, query]);
-  const facetCounts = useMemo(() => statusCounts(facetMatches), [facetMatches]);
+  const now = useExpiryClock(facetMatches);
+  const facetCounts = useMemo(() => ({
+    ...statusCounts(facetMatches),
+    expired: facetMatches.filter(a => mobileExpiry(a.credential, now) === 'expired').length,
+    auth_failed: facetMatches.filter(a => a.latest_auth_session_failure).length,
+  }), [facetMatches, now]);
   const visible = useMemo(() => {
     const knownBalance = mobile && mobileFacets.usage !== 'all'
       ? new Set(tableUsageRows.filter(hasBalanceReading).map(row => row.account_id)) : null;
-    const now = Date.now();
-    return facetMatches.filter(account => (!status || account.status === status) && (!mobile || (
-      (mobileFacets.expiry === 'all' || mobileExpiry(account.credential, now) === mobileFacets.expiry) &&
-      (!knownBalance || knownBalance.has(account.id) === (mobileFacets.usage === 'observed'))
-    )));
-  }, [facetMatches, status, mobile, mobileFacets, tableUsageRows]);
+    return facetMatches.filter(account => {
+      const expiry = mobileExpiry(account.credential, now);
+      const matchesStatus = status === 'expired' ? expiry === 'expired'
+        : status === 'auth_failed' ? !!account.latest_auth_session_failure : !status || account.status === status;
+      return matchesStatus && (!mobile || (
+        (mobileFacets.expiry === 'all' || expiry === mobileFacets.expiry) &&
+        (!knownBalance || knownBalance.has(account.id) === (mobileFacets.usage === 'observed'))
+      ));
+    });
+  }, [facetMatches, now, status, mobile, mobileFacets, tableUsageRows]);
   const orderedRows = useMemo(() => rowsByProvider(shown), [shown]);
   const rows = useMemo(() => rowsByProvider(visible), [visible]);
   const counts = useMemo(() => statusCounts(visible), [visible]);
@@ -666,6 +679,15 @@ export default function PluginAccountsPage() {
     if (!account?.login_session) return;
     void mutate(async signal => {
       const result = await stepSession(signal, account, account.login_session!, action, values, callbackUrl);
+      if (!signal.aborted && action === 'sms_send' && result.session?.challenge.sms?.sent) {
+        // A routine reread of the same public snapshot is not a new SMS.
+        const sessionId = result.session.id;
+        const live = new Set(accounts.map(row => row.login_session?.id));
+        setSmsReceipts(previous => ({
+          ...Object.fromEntries(Object.entries(previous).filter(([id]) => live.has(id))),
+          [sessionId]: (previous[sessionId] ?? 0) + 1,
+        }));
+      }
       if (result.outcome === 'authorized') {
         closeLogin();
         return t('授权登录已完成，服务端凭据已保存。');
@@ -699,6 +721,7 @@ export default function PluginAccountsPage() {
         accountId={account.id}
         state={session ? { kind: 'idle' } : login}
         session={session}
+        smsReceipt={session ? smsReceipts[session.id] : 0}
         disabled={pending}
         onStart={(id, method, inputs) => startMethod(id, loginMethodIndex(method), inputs, method.browser_mode === 'external' ? 'external' : undefined)}
         onImport={(id, method, inputs) => importMethod(id, loginMethodIndex(method), inputs, method.kind === 'desktop')}
@@ -805,10 +828,41 @@ export default function PluginAccountsPage() {
     });
   };
 
+  const confirmCatalogLink = (account: Account) => setConfirm({
+    title: t('创建并关联模型目录'),
+    message: (
+      <>
+        <p>{t('为此账号创建新的私有模型目录。保留现有凭据，不会启用插件或发布模型。')}</p>
+        <strong>{displayName(account)}</strong><br />
+        <strong>{[account.channel_id, account.provider].filter(Boolean).join(' · ')}</strong><br />
+        <code>{account.id}</code>
+      </>
+    ),
+    confirmText: t('创建并关联模型目录'),
+    onConfirm: () => {
+      setConfirm(null);
+      setSettingsFor(null);
+      void mutate(async signal => {
+        await linkPrivateCatalog(signal, account);
+        if (!signal.aborted && addLoginId === account.id) {
+          // Binding increments the account revision. Discover methods again only on request.
+          discoveryRequest.current?.abort();
+          setLogin({ kind: 'error', accountId: account.id, message: t('模型目录已关联，请重新读取登录方式。') });
+        }
+        return t('已关联新的私有模型目录，未发布模型。');
+      });
+    },
+  });
+
   const handlers: RowActionHandlers & { onPickPage: typeof setAllPicked } = {
     onLogin: account => openLogin(account),
-    onCopyId: (account, ok) => setNotice(ok
-      ? t('已复制账号 {{name}} 的 ID。', { name: displayName(account) })
+    onGroupBatch: provider => {
+      // Snapshot matching members on open; paging/collapse never widens or narrows the group.
+      const ids = new Set(visible.filter(account => account.provider === provider).map(account => account.id));
+      if (ids.size) setBatchScope({ provider, allowed: ids, picked: ids });
+    },
+    onCopyId: (_account, ok) => setNotice(ok
+      ? t('已复制到剪贴板')
       : t('无法写入剪贴板，请手动复制账号 ID。')),
     onRefreshToken: account => void mutate(async signal => {
       await refreshProviderAccount(signal, account);
@@ -833,6 +887,7 @@ export default function PluginAccountsPage() {
       return nextEnabled ? t('账号已重新启用。') : t('账号已停用，新派发资格已取消。');
     }),
     onSettings: account => setSettingsFor(account.id),
+    onLinkCatalog: confirmCatalogLink,
     onTogglePick: togglePick,
     onMove: move,
     onPickVisible: toggleAllVisible,
@@ -920,6 +975,8 @@ export default function PluginAccountsPage() {
             disabled={pending || state.kind === 'loading'} onClick={refresh}>
             <RefreshCw size={14} aria-hidden /> {t('刷新')}
           </Button>
+          <Button variant="outline" size="sm" disabled={pending || state.kind !== 'ready'}
+            onClick={() => setGroupSettingsOpen(true)}>{t('分组设置')}</Button>
           <Button size="sm" disabled={pending || state.kind !== 'ready'} onClick={() => setAddOpen(true)}>
             <Plus size={14} aria-hidden /> {t('添加账号')}
           </Button>
@@ -1053,12 +1110,6 @@ export default function PluginAccountsPage() {
           )}
           <div className="pa-batch-actions">
             <Button size="xs" variant="outline"
-              title={t('调整分组的先后与组内顺位（保存后整队提交一次）')}
-              disabled={pending || orderedRows.length === 0}
-              onClick={() => setGroupSettingsOpen(true)}>
-              {t('分组设置')}
-            </Button>
-            <Button size="xs" variant="outline"
               title={allCollapsed ? t('展开全部分组') : t('折叠全部分组（只留组头）')}
               disabled={rows.length === 0}
               onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(rows.map(row => row.provider)))}>
@@ -1068,7 +1119,7 @@ export default function PluginAccountsPage() {
               <>
                 <Button size="xs" variant="outline" disabled={pending || selected.size === 0}
                   title={t('批量操作中枢：选择动作与作用账号（不可用的动作会标原因）')}
-                  onClick={() => setBatchOpen(true)}>
+                  onClick={() => setBatchScope({ allowed: new Set(visible.map(account => account.id)), picked: new Set(selected) })}>
                   {t('批量操作')}
                 </Button>
                 <Button size="xs" variant="danger" disabled={pending || visible.every(a => !selected.has(a.id))}
@@ -1148,6 +1199,7 @@ export default function PluginAccountsPage() {
           refresh();
         }}
         onCreated={setNotice}
+        onLinkCatalog={pending ? undefined : confirmCatalogLink}
         onContinueLogin={account => {
           // The create receipt is authoritative. Discovery is a read only; no sign-in,
           // credential import or new account is started by choosing a provider.
@@ -1183,25 +1235,7 @@ export default function PluginAccountsPage() {
         onRenew={account => { setSettingsFor(null); handlers.onRenew(account); }}
         onRevoke={account => confirmRevoke(account)}
         onDelete={account => confirmDelete(account)}
-        onLinkCatalog={account => setConfirm({
-          title: t('创建并关联模型目录'),
-          message: (
-            <>
-              <p>{t('为此账号创建新的私有模型目录。保留现有凭据，不会启用插件或发布模型。')}</p>
-              <strong>{displayName(account)}</strong><br />
-              <strong>{[account.channel_id, account.provider].filter(Boolean).join(' · ')}</strong>
-            </>
-          ),
-          confirmText: t('创建并关联模型目录'),
-          onConfirm: () => {
-            setConfirm(null);
-            setSettingsFor(null);
-            void mutate(async signal => {
-              await linkPrivateCatalog(signal, account);
-              return t('已关联新的私有模型目录，未发布模型。');
-            });
-          },
-        })}
+        onLinkCatalog={confirmCatalogLink}
       />
       <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
       <RevealCredentialsDialog revealed={reveal} onClose={() => setReveal(null)} />
@@ -1223,17 +1257,19 @@ export default function PluginAccountsPage() {
           });
         }}
       />
-      {batchOpen && (
+      {batchScope && (
         <BatchActionsDialog
-          accounts={visible}
-          selected={selected}
+          provider={batchScope.provider}
+          accounts={visible.filter(account => batchScope.allowed.has(account.id)
+            && (!batchScope.provider || account.provider === batchScope.provider))}
+          selected={batchScope.picked}
           busy={pending}
-          onClose={() => setBatchOpen(false)}
+          onClose={() => setBatchScope(null)}
           onRun={(verb, targets) => {
-            setBatchOpen(false);
+            setBatchScope(null);
             const ids = new Set(targets.map(account => account.id));
             const hidden = hiddenSelectionIds(visible, ids);
-            setSelected(ids);
+            if (!batchScope.provider) setSelected(ids);
             if (verb === 'renew') {
               const snapshot = targets.filter(account => canRenew(account));
               requestRenewFor(snapshot, targets.length - snapshot.length + hidden.length);

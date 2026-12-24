@@ -40,8 +40,21 @@ impl Policy {
         self.attempts.push(now);
         Ok(())
     }
-    fn view(&self) -> Value {
-        json!({"policy_revision":self.revision,"max_rpm":self.limit,
+    fn view(&self, account_id: &str, supported: bool, now: u64) -> Value {
+        // Disabled policies do not record attempts; missing data must not become a zero.
+        // A write recorded after this read's clock sample is not a coherent snapshot.
+        let observation =
+            (supported && self.limit > 0 && self.attempts.last().is_none_or(|last| *last <= now))
+                .then(|| {
+                    let used = self
+                        .attempts
+                        .iter()
+                        .filter(|at| now - **at < WINDOW)
+                        .count();
+                    json!({"checked_at_ms":now,"counted_attempts":used})
+                });
+        json!({"account_id":account_id,"policy_revision":self.revision,"max_rpm":self.limit,
+            "storage_supports_enable":supported,"window_observation":observation,
             "scope":"native_plugin_conversation_attempts","window_ms":WINDOW,
             "external_executor_when_enabled":"blocked","waiting_supported":false})
     }
@@ -78,7 +91,9 @@ impl ProviderAccounts<'_> {
         update: Option<(u64, u64, u16)>,
         actor: String,
     ) -> anyhow::Result<Value> {
-        let before = self.get(id, runtime_now_ms())?;
+        let observed_at = runtime_now_ms();
+        let before = self.get(id, observed_at)?;
+        let supported = self.store.with_sqlite(|_| ()).is_some();
         let route = before
             .pre_enroll_account_id
             .clone()
@@ -86,9 +101,7 @@ impl ProviderAccounts<'_> {
         let Some((expected, policy_rev, limit)) = update else {
             let p = read(self.store, &route)?;
             anyhow::ensure!(p.revision == 0 || p.owner == id, Refusal::Conflict);
-            let mut v = p.view();
-            v["storage_supports_enable"] = json!(self.store.with_sqlite(|_| ()).is_some());
-            return Ok(v);
+            return Ok(p.view(id, supported, observed_at));
         };
         anyhow::ensure!(
             usize::from(limit) <= MAX && actor_valid(&actor),
@@ -96,10 +109,7 @@ impl ProviderAccounts<'_> {
         );
         // SQLite shares the clock of its local writer(s). Do not enable on
         // multiple PG hosts using independent application clocks.
-        anyhow::ensure!(
-            limit == 0 || self.store.with_sqlite(|_| ()).is_some(),
-            Refusal::Storage
-        );
+        anyhow::ensure!(limit == 0 || supported, Refusal::Storage);
         let id = id.to_owned();
         let p=self.store.mutate_local_with_read_dependency::<Policy,Book,_>(&key(&route)?, KEY, move |prior,book| {
             let book=book.ok_or(Refusal::NotFound)?; book.validate()?;
@@ -113,9 +123,7 @@ impl ProviderAccounts<'_> {
                 json!({"actor":actor,"max_rpm":limit,"account_id":p.owner,"policy_revision":p.revision}));
             Ok((p,vec![event]))
         })?;
-        let mut v = p.view();
-        v["storage_supports_enable"] = json!(self.store.with_sqlite(|_| ()).is_some());
-        Ok(v)
+        Ok(p.view(&p.owner, supported, observed_at))
     }
 }
 pub(crate) fn admit(
@@ -156,6 +164,33 @@ pub(crate) fn admit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn read_snapshot_matches_admission_boundary_without_reserving_or_resetting() {
+        let mut p = Policy {
+            revision: 1,
+            owner: Uuid::new_v4().to_string(),
+            limit: 1, // a just-lowered limit may be below the recorded count
+            attempts: vec![1_000, 9_000],
+        };
+        let read = |p: &Policy, supported, now| p.view(&p.owner, supported, now);
+        let snapshot = read(&p, true, 60_999);
+        assert_eq!(snapshot["account_id"], p.owner);
+        assert_eq!(snapshot["window_observation"]["counted_attempts"], 2);
+        assert_eq!(
+            read(&p, true, 61_000)["window_observation"]["counted_attempts"],
+            1
+        );
+        assert_eq!(
+            read(&p, true, 69_000)["window_observation"]["counted_attempts"],
+            0
+        );
+        assert!(read(&p, true, 8_000)["window_observation"].is_null());
+        assert!(read(&p, false, 69_000)["window_observation"].is_null());
+        p.limit = 0;
+        assert!(read(&p, true, 69_000)["window_observation"].is_null());
+        assert_eq!(p.attempts, vec![1_000, 9_000]);
+    }
+
     #[test]
     fn rolling_window_bounds_and_does_not_refund_started_attempts() {
         let mut p = Policy {

@@ -183,3 +183,20 @@ it('does not offer metadata changes or credential renewal for a revoked account'
   expect(screen.queryByRole('button',{name:'登录'})).toBeNull();
   expect(screen.queryByRole('button',{name:'续期'})).toBeNull();
 });
+
+it('opens overlapping daily and weekly windows without treating them as a combined balance or issuing another query',async()=>{
+  vi.mocked(getAccountDetailReadings).mockResolvedValue({usage:null,bodyPhases:[],usageFields:{windows:[
+    {window:'daily',remaining:0,unit:'credits',label:'private token'},
+    {window:'weekly',remainingPercent:74.5,resetsAt:1800000000000},
+    {window:'weekly',remainingPercent:140,private:'bad'},
+  ]}});
+  show();
+  fireEvent.click(screen.getByRole('tab',{name:'用量窗口'}));
+  const panel=within(screen.getByRole('tabpanel',{name:'用量窗口'}));
+  const windows=await panel.findByRole('list',{name:'用量窗口'});
+  expect(within(windows).getAllByRole('listitem')).toHaveLength(2);
+  expect(within(windows).getByText('0 credits')).toBeTruthy();
+  expect(within(windows).getByText('74.5%')).toBeTruthy();
+  expect(windows.querySelector('time')?.dateTime).toBe(new Date(1800000000000).toISOString());
+  expect(windows.textContent).not.toMatch(/private|140|余额/);
+});
