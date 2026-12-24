@@ -540,4 +540,5 @@ jobs:
       contents: write
     uses: ./.github/workflows/release.yml
     with:
-      allow_missing_macos: ${{ env.ENABLE_MACOS_BUILD != 'true' }}
+      # 与上方 ENABLE_MACOS_BUILD: "false" 保持一致（workflow_call 的 with 中不可用 env 上下文）
+      allow_missing_macos: true
