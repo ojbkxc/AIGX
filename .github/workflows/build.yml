@@ -254,7 +254,8 @@ jobs:
   # -----------------------------------------------------------------
   build-macos-arm64:
     name: Build macOS ARM64
-    runs-on: macos-latest
+    # macos-latest (ARM64 池) 容量枯竭：排队整 15 分钟被平台取消。与 Intel 共用 macos-13 池交叉编译 aarch64。
+    runs-on: macos-13
     timeout-minutes: 45
 
     steps:
