@@ -21,9 +21,7 @@ pub use self::channel::{
     AgentConfig, ChannelConfig, ChatConfig, GithubAccessMode, GithubMirror, ReportConfig,
     UpdateConfig, DEFAULT_GITHUB_MIRROR,
 };
-#[cfg(any(feature = "postgres", feature = "sea-orm"))]
-pub use self::io::redact_url_credentials;
-pub use self::io::{expand_path, storage_dirs};
+pub use self::io::{expand_path, redact_url_credentials, storage_dirs};
 pub use self::runtime::{
     assistant_tools_enabled, auto_continue_enabled, auto_continue_max_rounds, billing_flat_quota,
     body_timeout_secs, debug_traffic_enabled, default_model, extra_sensitive_headers,
