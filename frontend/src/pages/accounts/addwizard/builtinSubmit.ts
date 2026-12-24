@@ -194,6 +194,8 @@ export type BuiltinSubmitDeps = {
     provider: string; lock: PluginSourceMatch; preEnrollment?: PreEnrollment; tenant: string;
   }) => Promise<Account>;
   updateLabel: (account: Account, label: string) => Promise<Account>;
+  /** 持久化 UA 与代理（默认调 api.ts 的 updateAccountConfig；测试可传窄 fake）。 */
+  updateConfig?: (account: Account, patch: { userAgent?: string | null; proxy?: import('../configTypes').AccountProxyConfig }) => Promise<Account>;
   discoverMethods: (accountId: string, locale?: string) => Promise<unknown[]>;
   importCredential: (
     account: Account,
@@ -253,9 +255,25 @@ export async function executeBuiltinSubmission(
     }
   }
 
-  // 后端明确拒绝账号级 UA / 代理持久化（PATCH 返回 501），如实告知而不是假装保存。
-  if (payload.userAgent.trim() || payload.proxy.mode === 'custom') {
-    notes.push('当前 AIGX 插件账号运行器不支持保存自定义 User-Agent 与账号级代理，这两项本次未写入账号。');
+  // 账号级 UA 与代理已通过 PATCH /:id 支持持久化：保存后把返回的 Account 作为后续登录的基线。
+  const uaValue = payload.userAgent.trim();
+  const proxyValue = payload.proxy.mode === 'direct'
+    ? null
+    : { mode: payload.proxy.mode, ...(payload.proxy.url ? { url: payload.proxy.url } : {}) } as import('../configTypes').AccountProxyConfig;
+  if (uaValue || proxyValue) {
+    try {
+      const patch: { userAgent?: string | null; proxy?: import('../configTypes').AccountProxyConfig } = {};
+      if (uaValue) patch.userAgent = uaValue;
+      if (proxyValue) patch.proxy = proxyValue;
+      if (deps.updateConfig) {
+        current = await deps.updateConfig(current, patch);
+      } else {
+        const { updateAccountConfig } = await import('../api');
+        current = await updateAccountConfig(new AbortController().signal, current, patch);
+      }
+    } catch {
+      notes.push('账号已创建，但自定义 User-Agent 或代理保存失败，可在账号设置里重新配置。');
+    }
   }
 
   const rawFields = payload.methodId === 'file' && payload.fileFields

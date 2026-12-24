@@ -86,8 +86,9 @@ describe('AccountTable', () => {
       }
       const header = screen.getByRole('columnheader', { name: new RegExp(`^${column.label}`) });
       expect(header).toBeTruthy();
-      const unavailable = ['proxy', 'limits', 'dailyburn'].includes(column.key);
-      if (unavailable) expect(header.getAttribute('title') ?? '').toMatch(/暂不支持|501|没有账号级|只保存单条/);
+      // 代理与限流列已接入账号级配置与限流明细，不再标不可用；只有今日消耗仍需历史余额序列。
+      const unavailable = ['dailyburn'].includes(column.key);
+      if (unavailable) expect(header.getAttribute('title') ?? '').toMatch(/暂不支持|501|没有账号级|只保存单条|历史余额/);
     }
     // 分组带：provider 名 + 数量 + 折叠开关 + provider 图标（16px，照 A2A .grp-logo）
     const band = screen.getByRole('button', { name: '折叠 CodeArts' });

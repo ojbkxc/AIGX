@@ -7,6 +7,7 @@
  */
 import { readLocalBodyPhases } from './localBodyPhases';
 import { readUsageSnapshot } from './safeUsageReadings';
+import type { AccountConfigPatch } from './configTypes';
 import { authHeaders, handleUnauthorized } from '../../api/auth-session';
 import { listPluginInstalls, listPluginSources } from '../../api/pluginCenter';
 import { isSourceEvidence, listPluginSourceLocks, sameEvidence, type PluginSourceMatch } from '../../api/pluginPreview';
@@ -335,6 +336,25 @@ export async function updateAccountLabel(
   label: string | null,
 ): Promise<Account> {
   return updateAccountMeta(signal, account, { label });
+}
+
+/**
+ * 通用配置写入（A2A 设置弹窗跨页统一保存）：支持备注/分组之外的代理、并发、
+ * 限流、User-Agent、按账号查询设置、限流器规则与优先级。返回账号最新视图。
+ */
+export async function updateAccountConfig(
+  signal: AbortSignal,
+  account: Pick<Account, 'id' | 'revision'>,
+  patch: Omit<AccountConfigPatch, 'expected_revision'>,
+): Promise<Account> {
+  const body: Record<string, unknown> = { expected_revision: account.revision };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value !== undefined) body[key] = value;
+  }
+  const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(account.id)}`, body, 'PATCH');
+  const result = object(data.account);
+  if (!result || result.id !== account.id) throw new Error('Invalid account config receipt');
+  return result as unknown as Account;
 }
 
 export type ProviderUsageItem = {

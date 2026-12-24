@@ -91,7 +91,7 @@ describe('PluginAccountsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /^已停用/ }));
     await waitFor(() => expect(screen.queryAllByText('WB')).toHaveLength(0));
     expect(screen.getByRole('button', { name: /^已授权/ }).textContent).toContain('1');
-    fireEvent.click(screen.getByRole('button', { name: /^全部/ }));
+    fireEvent.click(within(screen.getByRole('group', { name: '按状态筛选' })).getByRole('button', { name: /^全部/ }));
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
     expect(api.listProviderAccounts).toHaveBeenCalledTimes(1);
   });
@@ -214,7 +214,7 @@ describe('PluginAccountsPage', () => {
     fireEvent.click((await screen.findAllByRole('button', { name: '设置' }))[0]);
     const dialog = within(await screen.findByRole('dialog'));
     fireEvent.change(dialog.getByPlaceholderText('例如：主力 / 备用'), { target: { value: '新组' } });
-    fireEvent.click(dialog.getByRole('switch'));
+    fireEvent.click(dialog.getAllByRole('switch')[0]);
     fireEvent.click(dialog.getByRole('button', { name: '保存账号信息' }));
     const expected = outcome === 'success' ? '账号信息已保存。' : outcome === 'stale'
       ? '无法确认操作结果，请先核对列表再试。' : '备注与分组已保存，启停状态未确认。请核对账号状态后再试。';

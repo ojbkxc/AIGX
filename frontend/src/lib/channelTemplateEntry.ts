@@ -1,4 +1,7 @@
 import { PRESET_PROVIDERS } from './channelPresets';
+
+/** 预置供应渠道模板（供「添加账号」向导的原生入口与分段计数使用）。 */
+export { PRESET_PROVIDERS };
 // Navigation only: the native channel editor owns protocol settings and credentials.
 export const NATIVE_CHANNEL_LIST = '/channels?tab=providers';
 export const NATIVE_CHANNEL_TEMPLATE = NATIVE_CHANNEL_LIST + '&intent=choose-template';

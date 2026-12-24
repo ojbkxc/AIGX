@@ -23,6 +23,8 @@ import {
 } from './mappers';
 import type { Account, AccountStatus } from './types';
 import { ACCOUNT_TABLE_DEFS, isAvailableColumn, unavailableReasonKey, type AccountColumnKey } from './AccountColumns';
+import AccountProxyCell from './cells/AccountProxyCell';
+import AccountLimitsCell from './cells/AccountLimitsCell';
 import './accounts.css';
 
 const STATUS_TONE: Record<AccountStatus, 'success' | 'warning' | 'neutral' | 'danger'> = {
@@ -47,17 +49,17 @@ export const ACCOUNT_TABLE_COLUMNS = ACCOUNT_TABLE_DEFS;
 /** 表头悬停说明（照 A2A accounts-columns.ts 的 title；AIGX 缺的后端能力在这里写明原因）。 */
 export const ACCOUNT_TABLE_COLUMN_NOTES: Record<string, string> = {
   order: '组内先后：拖动左侧把手，或聚焦后按上下方向键调整',
-  proxy: '该账号出网走的代理。当前后端没有账号级代理字段，暂不支持在此设置；可在「网络代理」页查看全局代理池',
+  proxy: '该账号出网走的代理。点击下拉可直接切换直连 / 代理池 / 轮询 / 自定义代理；更多选项在「设置 → 网络代理」里调整',
   connections: '此刻正在使用这个账号的请求数（含还在下发内容的流式请求）。读数来自接口，只在大于 0 时列出；没有读数时显示「—」',
-  limits: '该账号当前限流中的模型。当前后端只在账号设置里提供 RPM 策略，没有账号级限流快照',
+  limits: '该账号的限制器规则与 RPM 策略。点击徽标查看限流明细、清除限制器规则',
   usage: '余额 / 积分读数，来自工具栏「查询余额」的结果；未查询或后端未返回时不显示数字',
   dailyburn: '该账号今日累计消耗积分（基于余额快照分段统计）。当前后端只保存单条余额回执，没有历史序列，暂不支持',
 };
 
 /** AIGX 当前后端不提供的账号级字段：显示「—」+ 原因，绝不显示假 0。 */
 const UNSUPPORTED_ACCOUNT_COLUMN_REASON: Record<string, string> = {
-  proxy: '当前后端没有账号级代理字段，暂不支持',
-  limits: '当前后端没有账号级限流快照，暂不支持',
+  proxy: '点击下拉可直接切换直连 / 代理池 / 轮询 / 自定义代理',
+  limits: '点击徽标查看限流明细、清除限制器规则',
   dailyburn: '今日消耗需要历史余额序列，当前后端只保存单条余额回执，暂不支持',
 };
 
@@ -92,6 +94,8 @@ export type RowActionHandlers = {
   onCopyId?: (account: Account, ok: boolean) => void;
   /** 批量刷新临期令牌（工具栏按钮用；菜单里逐账号刷新走 onRefreshToken）。 */
   refreshAvailable?: boolean;
+  onSaveProxy?: (account: Account, proxy: import('./configTypes').AccountProxyConfig | null) => Promise<void>;
+  onClearLimits?: (account: Account, remainingRules: import('./configTypes').AccountLimiterRule[]) => Promise<void>;
   deleteAvailable?: boolean;
 };
 
@@ -380,11 +384,11 @@ function AccountTableRow({
             ? <Link className="pa-link" to={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</Link>
             : <span className="pa-muted">{t('未关联')}</span>}
     </>,
-    proxy: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.proxy)}>—</span>,
+    proxy: <AccountProxyCell account={account} disabled={pending} onChangeProxy={async (target, proxy) => { await on.onSaveProxy?.(target, proxy); }} />,
     connections: connections === undefined || connections === null
       ? <span className="pa-muted" title={connectionsTitle}>{t('—')}</span>
       : <span className="pa-conn-count" title={connectionsTitle}>{connections}</span>,
-    limits: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.limits)}>—</span>,
+    limits: <AccountLimitsCell account={account} disabled={pending} onClearLimits={on.onClearLimits ? async rules => { await on.onClearLimits?.(account, rules); } : undefined} />,
     dailyburn: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.dailyburn)}>—</span>,
     usage: usageReading
       ? <span className="pa-usage-reading" title={usageReading}>{usageReading}</span>

@@ -7,6 +7,7 @@
  * tokenTail 之类的字段。
  */
 import { isSourceEvidence, type PluginSourceMatch } from '../../api/pluginPreview';
+import type { AccountLimiterRule, AccountProxyConfig, AccountUsageQueryConfig } from './configTypes';
 
 export type AccountStatus = 'pending_login' | 'active' | 'disabled' | 'revoked';
 export type SessionKind = 'login' | 'renewal';
@@ -117,6 +118,18 @@ export type Account = {
   login_session: Session | null;
   created_at_ms: number;
   updated_at_ms: number;
+  /** 路由塑形配置（PATCH /:id 持久化；后端仅返回设置过的字段）。 */
+  proxy?: AccountProxyConfig | null;
+  maxConcurrent?: number | null;
+  maxRpm?: number | null;
+  rpmWaitSeconds?: number | null;
+  userAgent?: string | null;
+  usageQuery?: AccountUsageQueryConfig | null;
+  priority?: number | null;
+  limiters?: AccountLimiterRule[] | null;
+  /** 账号身份信息（后端若提供则用于身份列/详情展示）。 */
+  identity?: string | null;
+  email?: string | null;
 };
 export type BatchActionKind = 'enable' | 'disable' | 'revoke' | 'remove';
 export type BatchItemOutcome = {

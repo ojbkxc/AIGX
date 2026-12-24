@@ -7,7 +7,7 @@
  * 第二步：保留原包来源 / 预登记 / 租户选择与插件声明字段的只读预览，并为命中内置
  * 配置表的提供商提供「按内置表单填写」（BuiltinProviderForm）。
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Search } from 'lucide-react';
@@ -20,8 +20,7 @@ import DeclaredLoginFields from './AddAccountDeclaredFieldsPane';
 import { sourceLabel } from './mappers';
 import { sameEvidence } from '../../api/pluginPreview';
 import ProviderIcon from './ProviderIcon';
-import SavedApiPicker from './SavedApiPicker';
-import { NATIVE_CHANNEL_TEMPLATE, NATIVE_CHANNEL_LIST, PRESET_PROVIDERS } from './AddAccountPicker';
+import { NATIVE_CHANNEL_TEMPLATE, NATIVE_CHANNEL_LIST, PRESET_PROVIDERS } from '../../lib/channelTemplateEntry';
 import * as accountApi from './api';
 import { createProviderAccount } from './api';
 import { isLoginMethod, type Account, type LoginMethodInfo, type PreEnrollment, type ProviderOption } from './types';
@@ -93,7 +92,7 @@ export default function AddAccountDialog({
   const [group, setGroup] = useState('');
   const [configSaving, setConfigSaving] = useState(false);
   const [created, setCreated] = useState<Account | null>(null);
-  const [declared, setDeclared] = useState<{ provider: string; methods: DeclaredMethod[] } | null>(null);
+
   const [builtinMode, setBuiltinMode] = useState(false);
   const [customApi, setCustomApi] = useState<CustomApiSelection | null>(null);
 
@@ -127,10 +126,7 @@ export default function AddAccountDialog({
     };
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    setDeclared(declaredLogin ?? null);
-  }, [open, declaredLogin]);
+
 
   const providers = useMemo(() => (options.kind === 'ready' ? options.value : []), [options]);
   const counts = useMemo(() => {
@@ -157,15 +153,11 @@ export default function AddAccountDialog({
   }, [providers, segment, providerQuery]);
 
   const query = providerQuery.trim().toLowerCase();
-  const presetHits = PRESET_PROVIDERS.filter(p => [p.key, p.name, p.protocol].some(v => v.toLowerCase().includes(query)));
+  const presetHits = PRESET_PROVIDERS.filter((p: { key: string; name: string; protocol: string }) => [p.key, p.name, p.protocol].some(v => v.toLowerCase().includes(query)));
   const showPresets = segment === 'all' || segment === 'api';
   const picked = providerId !== null ? providers.find(item => item.provider === providerId) : undefined;
   const pickedBuiltin = useMemo(() => builtinConfigOf(picked?.provider), [picked]);
 
-  const declaredState: { kind: 'loading' | 'unknown' } | { kind: 'ready'; methods: DeclaredMethod[] } =
-    picked && declared && declared.provider === picked.provider
-      ? { kind: 'ready', methods: declared.methods }
-      : declared === null ? { kind: 'loading' } : { kind: 'unknown' };
 
   const locks = picked?.sourceLocks ?? [];
   const lock = lockIndex !== '' ? locks[Number(lockIndex)] : undefined;
@@ -439,20 +431,18 @@ export default function AddAccountDialog({
             {(() => {
               const kw = providerQuery.trim().toLowerCase();
               const inSegment = providers.filter(item => {
-                if (segment === 'agent' && item.family !== 'agent') return false;
-                if (segment === 'web' && item.family !== 'web') return false;
+                if (segment !== 'all' && segment !== pickerFamily(item)) return false;
                 return kw === '' || [item.label, item.provider].some(value => (value ?? '').toLowerCase().includes(kw));
               });
-              if (kw === '' || inSegment.length > 0 || (segment !== 'api' && segment !== 'custom')) return null;
-              const otherHits = segment === 'api'
-                ? PRESET_PROVIDERS.filter(p => [p.key, p.name, p.protocol].some(v => v.toLowerCase().includes(kw))).length
-                : CUSTOM_API_TEMPLATES.filter(tpl => [tpl.name, tpl.key].some(v => v.toLowerCase().includes(kw))).length;
+              if (kw === '' || inSegment.length > 0) return null;
+              const presetHitsCount = PRESET_PROVIDERS.filter((p: { key: string; name: string; protocol: string }) => [p.key, p.name, p.protocol].some(v => v.toLowerCase().includes(kw))).length;
+              const otherHits = providers.filter(item => [item.label, item.provider].some(value => (value ?? '').toLowerCase().includes(kw))).length + presetHitsCount;
               return <p className="pa-picker-hint" role="status">
                 {otherHits > 0
                   ? t('当前分类里没有「{{keyword}}」，其它分类有 {{n}} 个匹配', { keyword: providerQuery.trim(), n: otherHits })
                   : t('没有匹配「{{keyword}}」的提供商', { keyword: providerQuery.trim() })}
                 {otherHits > 0 && (
-                  <button type="button" className="pa-link" onClick={() => setSegment('all')}>{t('看全部匹配')}</button>
+                  <button type="button" className="pa-link" aria-label={t('看全部匹配')} onClick={() => setSegment('all')}>{t('看全部匹配')}</button>
                 )}
               </p>;
             })()}
@@ -512,7 +502,7 @@ export default function AddAccountDialog({
             )}
             {showPresets && presetHits.length > 0 && <section aria-label={t('API 模板：新建供应商')}>
               <h4>{t('API 模板：新建供应商')}</h4>
-              <ul className="pa-cards pa-native-cards">{presetHits.map(preset => <li key={preset.key}>
+              <ul className="pa-cards pa-native-cards">{presetHits.map((preset: { key: string; name: string; protocol: string }) => <li key={preset.key}>
                 <Link className="pa-card" to={NATIVE_CHANNEL_TEMPLATE+'&preset='+encodeURIComponent(preset.key)}>
                   <ProviderIcon provider={preset.key} label={preset.name} className="pa-card-logo" />
                   <span className="pa-card-info"><strong>{preset.name}</strong><small>{preset.protocol}</small></span>

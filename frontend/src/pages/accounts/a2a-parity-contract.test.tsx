@@ -67,7 +67,7 @@ describe('accounts page 1:1 with A2A', () => {
     for (const col of a2aOrder) expect(columnsSource, col).toContain(`key: '${col}'`);
   });
 
-  it('renders unsupported columns as an explained dash instead of a fake 0', () => {
+  it('renders columns with no reading yet as an explained dash instead of a fake 0, and real controls for proxy/limits', () => {
     const row = account({ id: 'a1' });
     render(
       <MemoryRouter>
@@ -84,7 +84,7 @@ describe('accounts page 1:1 with A2A', () => {
         />
       </MemoryRouter>,
     );
-    for (const key of ['proxy', 'connections', 'limits', 'usage']) {
+    for (const key of ['connections', 'usage']) {
       const header = document.querySelector(`thead th[data-col="${key}"]`) as HTMLElement | null;
       expect(header, key).toBeTruthy();
       const cell = document.querySelector(`tbody td.cell-${key}`) as HTMLElement | null;
@@ -92,6 +92,13 @@ describe('accounts page 1:1 with A2A', () => {
       const dash = within(cell!).getByText('—');
       // 占位必须带原因说明，且绝不显示 0
       expect(dash.getAttribute('title'), key).toBeTruthy();
+      expect(cell!.textContent, key).not.toMatch(/(^|\D)0(\D|$)/);
+    }
+    // 代理与限流列已接入真实交互控件（代理下拉 / 限流明细按钮），未配置时也不显示假 0
+    for (const key of ['proxy', 'limits']) {
+      const cell = document.querySelector(`tbody td.cell-${key}`) as HTMLElement | null;
+      expect(cell, key).toBeTruthy();
+      expect(cell!.querySelector('button, select'), key).toBeTruthy();
       expect(cell!.textContent, key).not.toMatch(/(^|\D)0(\D|$)/);
     }
   });
@@ -137,6 +144,8 @@ describe('accounts page 1:1 with A2A', () => {
       </MemoryRouter>,
     );
     const cell = document.querySelector('tbody td.cell-usage') as HTMLElement;
-    expect(cell.textContent).toBe('—');
+    // 本账号没有自己的读数：仍显示「—」，绝不把 other 账号的 42 显示出来
+    expect(cell.querySelector('.pa-muted')?.textContent).toBe('—');
+    expect(cell.textContent).not.toContain('42');
   });
 });

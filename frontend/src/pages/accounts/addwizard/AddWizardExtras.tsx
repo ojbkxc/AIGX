@@ -33,7 +33,7 @@ export const defaultExtrasValue = (): WizardExtrasValue => ({
  *
  * 诚实口径：
  * - 备注名在插件账号创建后会通过 PATCH label 持久化；自定义 API 渠道写入渠道名称。
- * - AIGX 后端插件账号运行器当前不支持保存 userAgent / proxy（PATCH 501），这里在说明里写清，不假装保存。
+ * - UA 与代理通过 PATCH /:id 持久化到账号配置（后端已支持）。
  * - Web 网关没有桌面壳的内嵌浏览器窗口，「内嵌窗口」选项禁用并说明；授权页在新标签页打开。
  */
 export default function AddWizardExtras({

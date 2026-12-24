@@ -1,4 +1,6 @@
-import { AccountGroupFacet, inAccountGroup } from './AccountGroupFacet';
+import { updateAccountConfig } from './api';
+import {
+   AccountGroupFacet, inAccountGroup } from './AccountGroupFacet';
 import { restoreHiddenQueueSlots, useAccountPluginAvailability } from './AccountPluginAvailability';
 import { HiddenAccountsNotice, requeryPluginInstalls } from './HiddenAccountsDrawer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -833,6 +835,14 @@ export default function PluginAccountsPage() {
       return nextEnabled ? t('账号已重新启用。') : t('账号已停用，新派发资格已取消。');
     }),
     onSettings: account => setSettingsFor(account.id),
+    onSaveProxy: async (account, proxy) => {
+      await updateAccountConfig(new AbortController().signal, account, { proxy });
+      refresh();
+    },
+    onClearLimits: async (account, remainingRules) => {
+      await updateAccountConfig(new AbortController().signal, account, { limiters: remainingRules.length ? remainingRules : null });
+      refresh();
+    },
     onTogglePick: togglePick,
     onMove: move,
     onPickVisible: toggleAllVisible,
@@ -1177,6 +1187,7 @@ export default function PluginAccountsPage() {
         groups={savedGroups}
         onClose={() => setSettingsFor(null)}
         onSaveSettings={saveSettings}
+          onSaveMeta={(account, label, group) => saveSettings(account, label, group, account.status === "active")}
         onExport={account => { setSettingsFor(null); handlers.onExport?.(account); }}
         onReveal={account => { setSettingsFor(null); handlers.onReveal?.(account); }}
         onLogin={account => { setSettingsFor(null); handlers.onLogin(account); }}

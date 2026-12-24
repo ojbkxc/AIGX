@@ -19,6 +19,8 @@ export type AccountBalanceButtonProps = {
   disabled?: boolean;
   /** 默认 true：组件内置 UsageDetailModal；父组件自行托管详情弹层时可传 false。 */
   renderOwnModal?: boolean;
+  /** 表格 usage 列已显示同一摘要时置 true，避免同一行出现两份「余额: X」。 */
+  hideSummary?: boolean;
 };
 
 export default function AccountBalanceButton({
@@ -28,6 +30,7 @@ export default function AccountBalanceButton({
   initialItem = null,
   disabled = false,
   renderOwnModal = true,
+  hideSummary = false,
 }: AccountBalanceButtonProps) {
   const t = useCellsT();
   const [item, setItem] = useState<ProviderUsageItem | null>(initialItem && initialItem.account_id === account.id ? initialItem : null);
@@ -109,7 +112,7 @@ export default function AccountBalanceButton({
         )}
       </div>
 
-      {item && !errorText ? (
+      {item && !errorText && !(hideSummary && item.supported) ? (
         item.supported ? (
           <span className="pa-cell-muted" title={summary}>{summary}</span>
         ) : (
