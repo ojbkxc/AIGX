@@ -43,10 +43,14 @@ describe('groupByProvider', () => {
 });
 
 describe('rowsByProvider', () => {
-  it('keeps input order inside each provider group', () => {
+  it('restores the saved provider order as well as each group’s account order', () => {
     const out = rowsByProvider(rows as never) as unknown as { provider: string; accounts: { id: string }[] }[];
-    expect(out.map(row => row.provider)).toEqual(['CodeArts', 'WB']);
-    expect(out[1].accounts.map(item => item.id)).toEqual([uuid(1), uuid(2)]);
+    expect(out.map(row => row.provider)).toEqual(['WB', 'CodeArts']);
+    expect(out[0].accounts.map(item => item.id)).toEqual([uuid(1), uuid(2)]);
+    const reordered = rowsByProvider([rows[3], rows[1], rows[2], rows[0]]);
+    expect(reordered.map(group => [group.provider, group.accounts.map(a => a.id)])).toEqual([
+      ['CodeArts', [uuid(4), uuid(3)]], ['WB', [uuid(2), uuid(1)]],
+    ]);
   });
 });
 

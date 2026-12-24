@@ -35,7 +35,8 @@ export function groupByProvider(accounts: readonly Pick<Account, 'provider' | 's
   return [...map.values()].sort((a, b) => a.provider.localeCompare(b.provider));
 }
 
-/** 当前可见账号按 provider 分组，组内保持入参顺序。 */
+/** The server returns the saved display queue. Preserve the first provider occurrence
+ * as well as within-provider order; the independent filter menu can sort its labels. */
 export function rowsByProvider<A extends Pick<Account, 'provider'>>(accounts: readonly A[]): ProviderAccountRow<A>[] {
   const map = new Map<string, A[]>();
   for (const account of accounts) {
@@ -44,7 +45,6 @@ export function rowsByProvider<A extends Pick<Account, 'provider'>>(accounts: re
     else map.set(account.provider, [account]);
   }
   return [...map.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
     .map(([provider, rows]) => ({ provider, accounts: rows }));
 }
 
