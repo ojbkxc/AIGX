@@ -159,16 +159,17 @@ pub async fn handle_topup_request(
             device: crate::payment::Device::PC,
         })
         .await;
-    if let Err(e) = purchase {
-        tracing::error!("EPay purchase failed for {}: {e}", trade_no);
-        return error_response(
-            &format!("Failed to create payment: {e}"),
-            StatusCode::BAD_GATEWAY,
-        )
-        .into_response();
-    }
-
-    let purchase = purchase.unwrap();
+    let purchase = match purchase {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::error!("EPay purchase failed for {}: {e}", trade_no);
+            return error_response(
+                &format!("Failed to create payment: {e}"),
+                StatusCode::BAD_GATEWAY,
+            )
+            .into_response();
+        }
+    };
     // 前端契约：data.url = 表单提交地址，其余字段为隐藏表单项
     let mut data = json!({
         "trade_no": trade_no,

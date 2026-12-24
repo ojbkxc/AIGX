@@ -206,7 +206,7 @@ fn memory_info() -> MemoryInfo {
         } else {
             (free_kb + buffers_kb + cached_kb) * 1024
         };
-        let used = total - available;
+        let used = total.saturating_sub(available);
         let swap_total = swap_total_kb * 1024;
         let swap_used = swap_total.saturating_sub(swap_free_kb * 1024);
         MemoryInfo {
@@ -263,14 +263,27 @@ fn process_info() -> ProcessInfo {
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
         let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
-        // starttime 是第 22 个字段（1-based），单位 clock tick（100Hz）
-        let uptime_secs = stat
+        // starttime 是第 22 个字段（1-based），单位 clock tick（100Hz），相对系统启动时刻。
+        let start_secs = stat
             .rsplit(')')
             .next()
             .and_then(|rest| rest.split_whitespace().nth(19))
             .and_then(|v| v.parse::<u64>().ok())
-            .map(|ticks| ticks / 100)
-            .unwrap_or(0);
+            .map(|ticks| ticks / 100);
+        let system_uptime_secs = std::fs::read_to_string("/proc/uptime")
+            .ok()
+            .and_then(|content| {
+                content
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse::<f64>().ok())
+            })
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|v| v as u64);
+        let uptime_secs = match (system_uptime_secs, start_secs) {
+            (Some(sys_up), Some(start)) => sys_up.saturating_sub(start),
+            _ => 0,
+        };
         ProcessInfo {
             pid,
             rss_bytes: rss_kb * 1024,

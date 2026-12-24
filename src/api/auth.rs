@@ -301,18 +301,9 @@ impl ApiKeyStore {
         };
 
         let hash = hash_api_key(actual_key);
-        let hash_map = self.key_hash_map.read();
-
-        if let Some(id) = hash_map.get(&hash) {
-            let keys = self.keys.read();
-            if let Some(api_key) = keys.get(id) {
-                if api_key.is_active {
-                    return Some(Arc::clone(api_key));
-                }
-            }
-        }
-
-        None
+        let id = self.key_hash_map.read().get(&hash).cloned()?;
+        let keys = self.keys.read();
+        keys.get(&id).filter(|k| k.is_active).map(Arc::clone)
     }
 
     /// 生成新密钥（简化版，默认分组、无限制）
@@ -714,12 +705,13 @@ impl ApiKeyStore {
 
     /// 删除密钥
     pub fn delete(&self, id: &str) -> Result<(), anyhow::Error> {
-        let keys = self.keys.read();
-        if let Some(api_key) = keys.get(id) {
-            let hash = hash_api_key(api_key.key.strip_prefix("sk-").unwrap_or(&api_key.key));
+        let hash =
+            self.keys.read().get(id).map(|api_key| {
+                hash_api_key(api_key.key.strip_prefix("sk-").unwrap_or(&api_key.key))
+            });
+        if let Some(hash) = hash {
             self.key_hash_map.write().remove(&hash);
         }
-        drop(keys);
 
         self.store.delete(&format!("apikey_{id}"))?;
         self.keys.write().remove(id);
@@ -914,7 +906,7 @@ impl SessionRegistry {
             sessions.retain(|_, ts| *ts >= before);
             !sessions.is_empty()
         });
-        old_len - self.revoked.len()
+        old_len.saturating_sub(self.revoked.len())
     }
 
     /// 注册表规模（测试/监控用）。

@@ -78,11 +78,12 @@ impl Scheduler {
         let run = Arc::new(spec.run);
 
         tokio::spawn(async move {
-            // 首次延迟后再进入周期循环（避免启动风暴：所有任务同时首轮执行）
+            // 首次延迟后再进入周期循环（避免启动风暴：所有任务同时首轮执行）。
+            // `tokio::time::interval` 的首个 tick 立即就绪，这里不要调 `reset()`，
+            // 否则会把首轮执行再推迟一整轮 `interval`（如 24h 回填任务变成 24h 后才跑）。
             tokio::time::sleep(first_run).await;
             let mut ticker = tokio::time::interval(interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            ticker.reset();
             loop {
                 ticker.tick().await;
                 // panic 隔离：任务体放到独立协程，panic 只丢本轮，不杀死调度协程。
@@ -189,5 +190,28 @@ mod tests {
         );
         assert!(executed > 1, "scheduler died after first panic");
         assert_eq!(scheduler.tick_count("test-panic"), executed - 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_run_executes_after_first_run_delay_not_interval() {
+        let scheduler = Scheduler::new();
+        let counter = Arc::new(AtomicU64::new(0));
+        let c2 = counter.clone();
+        scheduler.spawn(TaskSpec {
+            name: "test-first-run",
+            interval: Duration::from_secs(3600),
+            first_run_delay: Duration::from_secs(5),
+            run: Box::new(move || {
+                let c = c2.clone();
+                Box::pin(async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    1
+                })
+            }),
+        });
+
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
 }

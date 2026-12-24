@@ -302,6 +302,7 @@ async fn run_consumer(
                 tracing::error!("日志批量写失败（{n} 条，含聚合），回队重试：{e}");
                 let dropped = tx.upgrade().map_or(n, |sender| requeue_ops(&sender, ops));
                 if dropped > 0 {
+                    pending.fetch_sub(dropped, Ordering::AcqRel);
                     tracing::error!(
                         "日志批量写失败后回队失败，丢弃 {dropped} 条（队列已满/通道已关）"
                     );
