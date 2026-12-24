@@ -61,6 +61,27 @@ const renderPage = () => render(<MemoryRouter><PluginAccountsPage /></MemoryRout
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe('PluginAccountsPage', () => {
+  it('links a private catalog for the confirmed row only; cancel does not mutate, success exposes the scoped review link', async () => {
+    const a=account(id(1), 'WB', 'active'), b=account(id(2), 'WB', 'pending_login');
+    const linked={...b,revision:2,pre_enroll_account_id:id(33)};
+    let items = [a,b];
+    vi.mocked(api.listProviderAccounts).mockImplementation(async () => ({accounts:items}));
+    vi.mocked(api.linkPrivateCatalog).mockImplementationOnce(async () => { items=[a,linked]; return linked; });
+    renderPage();
+    const commands=await screen.findAllByRole('button',{name:'创建并关联模型目录'},{timeout:10000});
+    fireEvent.click(commands[1]);
+    let dialog=await screen.findByRole('dialog');
+    expect(within(dialog).getByText(b.id)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button',{name:'取消'}));
+    expect(api.linkPrivateCatalog).not.toHaveBeenCalled();
+    fireEvent.click(commands[1]);
+    dialog=await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button',{name:'创建并关联模型目录'}));
+    expect(await screen.findByRole('link',{name:'查看审核模型'})).toHaveProperty('pathname','/model-manage');
+    expect(screen.getByRole('link',{name:'查看审核模型'}).getAttribute('href')).toBe('/model-manage?tab=review&account='+id(33)+'&fromProvider='+b.id);
+    expect(api.linkPrivateCatalog).toHaveBeenCalledWith(expect.any(AbortSignal),b);
+    expect(api.linkPrivateCatalog).toHaveBeenCalledTimes(1);
+  });
   it('loads accounts, groups by provider band and filters via provider select + search', async () => {
     vi.mocked(api.listProviderAccounts).mockResolvedValue({
       accounts: [account(id(1), 'WB', 'active'), account(id(2), 'CodeArts', 'disabled')],
@@ -80,6 +101,83 @@ describe('PluginAccountsPage', () => {
     await waitFor(() => expect(screen.queryAllByText('CodeArts')).toHaveLength(0));
     fireEvent.change(screen.getByLabelText('搜索账号'), { target: { value: 'nothing' } });
     expect(await screen.findByText('当前筛选条件下没有账号')).toBeTruthy();
+  });
+
+  it.each([false, true])('group batch opens from its own header and never touches other groups (mobile=%s)', async mobile => {
+    vi.stubGlobal('matchMedia', vi.fn((q: string) => ({
+      matches: mobile && q.includes('max-width'), media: q, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    })));
+    const a = { ...account(id(1), 'WB', 'active'), label: 'Blue' };
+    const b = { ...account(id(2), 'WB', 'active'), label: 'Green' };
+    const c = { ...account(id(3), 'CodeArts', 'active'), label: 'Other' };
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [a, b, c] });
+    vi.mocked(api.batchAccounts).mockResolvedValue([{ id: b.id, ok: true }]);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '批量操作 · WB' }));
+    const hub = within(await screen.findByRole('dialog'));
+    fireEvent.click(hub.getByRole('button', { name: '展开名单' }));
+    expect(hub.queryByText('Other')).toBeNull();
+    const row = hub.getByRole('checkbox', { name: /Blue/ });
+    expect((row as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(row);
+    expect((hub.getByRole('checkbox', { name: '全选当前结果' }) as HTMLInputElement).indeterminate).toBe(true);
+    fireEvent.click(row);
+    fireEvent.change(hub.getByLabelText('搜索账号'), { target: { value: 'missing' } });
+    expect(hub.getByText('没有匹配的账号')).toBeTruthy();
+    expect((hub.getByRole('button', { name: '确认并执行' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(hub.getByLabelText('搜索账号'), { target: { value: 'Green' } });
+    fireEvent.click(hub.getByRole('button', { name: '批量停用' }));
+    fireEvent.click(hub.getByRole('button', { name: '确认并执行' }));
+    const preview = within(await screen.findByRole('dialog'));
+    expect(preview.getByText('Green')).toBeTruthy();
+    expect(preview.queryByText('Blue')).toBeNull();
+    expect(api.batchAccounts).not.toHaveBeenCalled();
+    fireEvent.click(preview.getByRole('button', { name: '批量停用' }));
+    await waitFor(() => expect(api.batchAccounts).toHaveBeenCalledWith(
+      expect.anything(), 'disable', [{ id: b.id, expectedRevision: 1 }],
+    ));
+  });
+
+  it.each([false, true])('filters by credential expiry and confirmed last auth failure without writes (mobile=%s)', async mobile => {
+    if (mobile) vi.stubGlobal('matchMedia', (q: string) => ({
+      matches: q.includes('max-width'), media: q, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    const expired = account(id(1), 'WB', 'active');
+    expired.credential.expires_at_ms = Date.now() - 1000;
+    expired.dispatch = { ...expired.dispatch, eligible: false, reason: 'credential_expired' };
+    const failedRenewal = account(id(2), 'WB', 'active');
+    failedRenewal.latest_auth_session_failure = 'renewal';
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [
+      expired, failedRenewal, account(id(3), 'WB', 'pending_login'),
+    ] });
+    renderPage();
+    const ids = () => Array.from(document.querySelectorAll(mobile ? 'article[data-account-id]' : 'tr[data-account-id]'),
+      el => el.getAttribute('data-account-id'));
+    await waitFor(() => expect(ids()).toHaveLength(3));
+    if (mobile) fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+    const filters = within(screen.getByRole('group', { name: '按状态筛选' }));
+    expect(filters.getByRole('button', { name: '已过期' }).textContent).toContain('1');
+    fireEvent.click(filters.getByRole('button', { name: '已过期' }));
+    expect(ids()).toEqual([expired.id]);
+    fireEvent.click(filters.getByRole('button', { name: '最近认证会话失败' }));
+    expect(ids()).toEqual([failedRenewal.id]);
+    // A failed renewal is not proof a previously stored credential is invalid.
+    expect(screen.getByText('最近续期会话失败')).toBeTruthy();
+    expect(screen.getByText('可参与新派发')).toBeTruthy();
+    expect(api.listProviderAccounts).toHaveBeenCalledTimes(1);
+    expect(api.runAccountAction).not.toHaveBeenCalled();
+    expect(api.queryProviderUsage).not.toHaveBeenCalled();
+  });
+
+  it('opens server group management before any provider account exists', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [] });
+    vi.mocked(api.listAccountGroups).mockResolvedValue([]);
+    renderPage();
+    await screen.findByRole('button', { name: '添加账号' });
+    const groups = screen.getByRole('button', { name: '分组设置' });
+    await waitFor(() => expect((groups as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(groups);
+    expect(await within(screen.getByRole('dialog')).findByLabelText('新分组名')).toBeTruthy();
   });
 
   it('status segmented filter narrows rows without refetching', async () => {

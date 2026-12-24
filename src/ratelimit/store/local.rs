@@ -118,11 +118,15 @@ impl<C: Clock> LocalStore<C> {
         let now = Instant::now();
         let now_ms = self.clock.unix_secs() * 1000;
         let last = self.last_sweep.load(Ordering::Relaxed);
-        // 每 10 分钟最多扫一次
-        if now_ms.saturating_sub(last) < 600_000 {
+        // 每 10 分钟最多扫一次；CAS 确保并发新键请求只有一条线程执行全表清扫。
+        if now_ms.saturating_sub(last) < 600_000
+            || self
+                .last_sweep
+                .compare_exchange(last, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+                .is_err()
+        {
             return;
         }
-        self.last_sweep.store(now_ms, Ordering::Relaxed);
         let before = self.states.len();
         self.states.retain(|_, st| {
             // 只清理「无在途 + 长期未访问」的键：有在途状态时删掉会丢失

@@ -1,7 +1,8 @@
 import type { ProviderUsageItem } from './api';
 import type { Account } from './types';
+import {readQuotaWindows} from './readQuotaWindows';
 
-const knownUnits = new Set(['USD','CNY','EUR','JPY','HKD','GBP','points','credits','tokens','requests','积分','次','元','%']);
+const knownUnits = new Set(['USD','CNY','EUR','JPY','HKD','GBP','points','credits','tokens','requests','$','¥','积分','次','元','%']);
 const reasons = new Set(['account_not_active','runner_unavailable','provider_usage_query_unsupported','unsupported','timeout']);
 export const usageReason = (reason?: string): string => reason && reasons.has(reason) ? reason : 'unsupported';
 const finite = (v: unknown): number | undefined => {
@@ -21,6 +22,8 @@ export function usageSummary(row: ProviderUsageItem, t:(key:string)=>string): st
   if (typeof reset==='string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(reset) && Number.isFinite(Date.parse(reset))) {
     parts.push(t('重置')+': '+reset);
   }
+  const windows = readQuotaWindows(u.windows);
+  if (windows.length) parts.push(t('用量窗口')+': '+windows.length);
   return parts.join(' · ') || t('暂未返回可用额度');
 }
 /** Never attribute a duplicate, foreign account, or mismatched provider response to a row. */

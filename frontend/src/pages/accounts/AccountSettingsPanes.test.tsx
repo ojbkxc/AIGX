@@ -1,4 +1,4 @@
-﻿import {cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
+import {cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 import {afterEach,expect,it,vi} from 'vitest';
 import AccountSettingsDialog from './AccountSettingsDialog';
@@ -17,7 +17,7 @@ const account={id:'id', provider:'test',revision:1,generation:2,tenant_id:'own',
 /** 页签顺序对齐 A2A 基本信息/网络/限流/限制器/查询/凭据，并保留 AIGX 的提供商/用量窗口/导出。 */
 const TABS=['基本信息','代理','限流','限制器','查询','凭据','提供商','用量窗口','导出'] as const;
 function show(status:Account['status']='active', groups:string[]=[]) {
-  const props={account:{...account,status},pending:false,groups,onSaveMeta:vi.fn(),onClose:vi.fn(),onRevoke:vi.fn(),onLogin:vi.fn(),onRenew:vi.fn(),onLinkCatalog:vi.fn()};
+  const props={account:{...account,status},pending:false,groups,onSaveMeta:vi.fn(),onSaveSettings:vi.fn(),onClose:vi.fn(),onRevoke:vi.fn(),onLogin:vi.fn(),onRenew:vi.fn(),onLinkCatalog:vi.fn()};
   render(<MemoryRouter><AccountSettingsDialog {...props}/></MemoryRouter>);return props;
 }
 it('exposes every A2A settings group as an accessible tab with roving keyboard navigation',()=>{
@@ -150,4 +150,35 @@ it('shows dirty-state inline hint on the panes that can act and scopes the group
     const panel=screen.getByRole('tabpanel',{name:tab});
     expect(within(panel).getByText('概览页有未保存修改，请先保存或放弃后再执行此操作。')).toBeTruthy();
   }
+});
+it('submits a single scoped save intent when metadata and status both change',()=>{
+  const p=show();
+  fireEvent.change(screen.getByPlaceholderText('例如：主力 / 备用'),{target:{value:'  Main  '}});
+  fireEvent.click(screen.getAllByRole('switch')[0]);
+  fireEvent.click(screen.getByRole('button',{name:'保存账号信息'}));
+  expect(p.onSaveSettings).toHaveBeenCalledOnce();
+  expect(p.onSaveSettings).toHaveBeenCalledWith(p.account,'','Main',false);
+});
+it('does not offer metadata changes or credential renewal for a revoked account',()=>{
+  show('revoked');
+  expect((screen.getByPlaceholderText('例如：主力 / 备用') as HTMLInputElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('tab',{name:'凭据'}));
+  expect(screen.queryByRole('button',{name:'登录'})).toBeNull();
+  expect(screen.queryByRole('button',{name:'续期'})).toBeNull();
+});
+it('opens overlapping daily and weekly windows without treating them as a combined balance or issuing another query',async()=>{
+  vi.mocked(getAccountDetailReadings).mockResolvedValue({usage:null,bodyPhases:[],usageFields:{windows:[
+    {window:'daily',remaining:0,unit:'credits',label:'private token'},
+    {window:'weekly',remainingPercent:74.5,resetsAt:1800000000000},
+    {window:'weekly',remainingPercent:140,private:'bad'},
+  ]}});
+  show();
+  fireEvent.click(screen.getByRole('tab',{name:'用量窗口'}));
+  const panel=within(screen.getByRole('tabpanel',{name:'用量窗口'}));
+  const windows=await panel.findByRole('list',{name:'用量窗口'});
+  expect(within(windows).getAllByRole('listitem')).toHaveLength(2);
+  expect(within(windows).getByText('0 credits')).toBeTruthy();
+  expect(within(windows).getByText('74.5%')).toBeTruthy();
+  expect(windows.querySelector('time')?.dateTime).toBe(new Date(1800000000000).toISOString());
+  expect(windows.textContent).not.toMatch(/private|140|余额/);
 });

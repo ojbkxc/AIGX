@@ -382,6 +382,40 @@ fn two_isolated_accounts_keep_credentials_server_side() {
 }
 
 #[test]
+fn latest_auth_session_failure_excludes_other_accounts_ambiguous_ties_and_old_generations() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(&registry, Some("a"), "chan-a", "alpha", 1_000);
+    let b = create(&registry, Some("b"), "chan-b", "alpha", 1_000);
+    let first = begin(&registry, "a", &a.id, 1, 1_100);
+    registry
+        .fail_session("a", &a.id, &first.id, "upstream_denied", 1_100)
+        .unwrap();
+    let other = registry.get(&b.id, 1_100).unwrap();
+    assert!(other.latest_auth_session_failure.is_none());
+    // No ordering between a cancelled attempt and a failed one within the same ms.
+    let retry = begin(&registry, "a", &a.id, 1, 1_100);
+    registry
+        .cancel_session("a", &a.id, &retry.id, action(1), 1_105)
+        .unwrap();
+    let ambiguous = registry.get(&a.id, 1_105).unwrap();
+    assert!(ambiguous.latest_auth_session_failure.is_none());
+    let next = begin(&registry, "a", &a.id, 1, 1_110);
+    registry
+        .fail_session("a", &a.id, &next.id, "upstream_denied", 1_120)
+        .unwrap();
+    let account = registry.get(&a.id, 1_120).unwrap();
+    assert_eq!(
+        account.latest_auth_session_failure,
+        Some(SessionKind::Login)
+    );
+    let revoked = registry.revoke("a", &a.id, action(1), 1_125).unwrap();
+    assert_ne!(revoked.generation, a.generation);
+    assert!(revoked.latest_auth_session_failure.is_none());
+}
+
+#[test]
 fn cancelled_failed_and_revoked_logins_cannot_resume() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
@@ -432,6 +466,11 @@ fn cancelled_failed_and_revoked_logins_cannot_resume() {
         .unwrap();
     assert_eq!(failed.phase, SessionPhase::Failed);
     assert_eq!(failed.failure_code.as_deref(), Some("upstream_denied"));
+    let view = registry.get(&a.id, 1_150).unwrap();
+    assert_eq!(view.latest_auth_session_failure, Some(SessionKind::Login));
+    let serialized = serde_json::to_string(&view).unwrap();
+    assert!(!serialized.contains("upstream_denied"));
+    assert!(!serialized.contains("server-login-context"));
     refusal(
         complete(
             &registry,
@@ -446,10 +485,13 @@ fn cancelled_failed_and_revoked_logins_cannot_resume() {
     );
 
     let stale = begin(&registry, "tenant-a", &a.id, 1, 1_170);
+    let retry = registry.get(&a.id, 1_171).unwrap();
+    assert!(retry.latest_auth_session_failure.is_none());
     let revoked = registry
         .revoke("tenant-a", &a.id, action(1), 1_180)
         .unwrap();
     assert_eq!(revoked.status, Status::Revoked);
+    assert!(revoked.latest_auth_session_failure.is_none());
     assert_eq!(revoked.revision, 2);
     assert_eq!(revoked.generation, 2);
     assert!(!revoked.credential.present);
@@ -3450,7 +3492,32 @@ impl ProviderLoginDriver for SmsDriver {
                 Ok(DriverStep::Challenge {
                     challenge: serde_json::from_value(sms_challenge_json(true, "13800138000"))
                         .unwrap(),
-                    context: "flow-sms-2".into(),
+                    context: encode_login_context_with_sms(
+                        "flow-sms-2",
+                        None,
+                        &LoginSmsState {
+                            config: serde_json::from_value(sms_config_json()).unwrap(),
+                            method_index: 0,
+                            phone: "13800138000".into(),
+                            country_code: "86".into(),
+                            ticket: "{}".into(),
+                            sent: true,
+                            retry_at_ms: if request.context == "flow-sms-1" {
+                                2_600
+                            } else {
+                                3_600
+                            },
+                            expires_at_ms: if request.context == "flow-sms-1" {
+                                2_800
+                            } else {
+                                3_800
+                            },
+                            verify_attempts: 0,
+                            message: String::new(),
+                            step: "sms-step".into(),
+                        },
+                    )
+                    .unwrap(),
                 })
             }
             LoginAction::SmsVerify => {
@@ -3576,6 +3643,57 @@ async fn sms_challenge_flow_validates_and_commits_credential() {
     assert_eq!(sent_json["challenge"]["sms"]["sent"], json!(true));
     assert_eq!(sent_json["challenge"]["sms"]["phone"], json!("13800138000"));
 
+    let send_values = BTreeMap::from([
+        ("phone".to_owned(), "13800138000".to_owned()),
+        ("country_code".to_owned(), "86".to_owned()),
+    ]);
+    for (time, action, values) in [
+        (2_500, LoginAction::SmsSend, send_values.clone()),
+        (
+            2_800,
+            LoginAction::SmsVerify,
+            BTreeMap::from([("code".to_owned(), "123456".to_owned())]),
+        ),
+    ] {
+        let result = registry
+            .step_login_flow(
+                "tenant-a",
+                &a.id,
+                &session_id,
+                StepInput {
+                    expected_revision: 1,
+                    actor: ACTOR.into(),
+                    action,
+                    form_values: values,
+                    callback_url: None,
+                },
+                driver.clone(),
+                flow_options(time, 1_000),
+            )
+            .await;
+        expect_flow_refusal(result, is_input);
+        assert!(registry.get(&a.id, time).unwrap().login_session().is_some());
+    }
+
+    let resent = registry
+        .step_login_flow(
+            "tenant-a",
+            &a.id,
+            &session_id,
+            StepInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                action: LoginAction::SmsSend,
+                form_values: send_values,
+                callback_url: None,
+            },
+            driver.clone(),
+            flow_options(2_900, 1_000),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(resent, LoginFlowResult::Challenge(_)));
+
     let verified = registry
         .step_login_flow(
             "tenant-a",
@@ -3589,7 +3707,7 @@ async fn sms_challenge_flow_validates_and_commits_credential() {
                 callback_url: None,
             },
             driver,
-            flow_options(2_400, 1_000),
+            flow_options(3_000, 1_000),
         )
         .await
         .unwrap();
@@ -4468,6 +4586,72 @@ fn remove_deletes_account_tombstones_credential_clears_sessions_and_frees_pre_en
     assert!(registry.list(1_630).unwrap().is_empty());
 }
 
+#[test]
+fn group_snapshot_renames_empty_group_and_rejects_stale_membership() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let rows = registry
+        .create_group("empty".into(), ACTOR.into(), 1_000)
+        .unwrap();
+    let renamed = registry
+        .update_group(
+            "empty".into(),
+            Some("team".into()),
+            None,
+            Some(GroupRevision::Snapshot(rows[0].revision.clone())),
+            ACTOR.into(),
+            1_001,
+        )
+        .unwrap();
+    let account = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_002,
+    );
+    registry
+        .set_label(
+            "tenant-a",
+            &account.id,
+            LabelInput {
+                expected_revision: 1,
+                actor: ACTOR.into(),
+                label: None,
+                group: Some("team".into()),
+            },
+            1_003,
+        )
+        .unwrap();
+    refusal(
+        registry
+            .update_group(
+                "team".into(),
+                Some("renamed".into()),
+                None,
+                Some(GroupRevision::Snapshot(renamed[0].revision.clone())),
+                ACTOR.into(),
+                1_004,
+            )
+            .map(|_| ()),
+        is_conflict,
+    );
+    let fresh = registry.list_groups().unwrap();
+    let rows = registry
+        .update_group(
+            "team".into(),
+            Some("renamed".into()),
+            None,
+            Some(GroupRevision::Snapshot(fresh[0].revision.clone())),
+            ACTOR.into(),
+            1_005,
+        )
+        .unwrap();
+    assert_eq!(rows[0].account_count, 1);
+    assert_eq!(rows[0].name, "renamed");
+}
+
 /// 自定义分组：创建/重名/非法名/重命名同步账号/改序/删除清空账号 group。
 ///
 /// 一条链路测完整套语义，避免"每个动词一个夹具"把同一份 book 造十遍：
@@ -4570,7 +4754,7 @@ fn custom_groups_create_rename_reorder_and_delete() {
                 "主力组".into(),
                 Some("新主力组".into()),
                 None,
-                Some(999),
+                Some(GroupRevision::Member(999)),
                 ACTOR.into(),
                 1_301,
             )
@@ -4582,7 +4766,7 @@ fn custom_groups_create_rename_reorder_and_delete() {
             "主力组".into(),
             Some("新主力组".into()),
             None,
-            Some(grouped.revision),
+            Some(GroupRevision::Member(grouped.revision)),
             ACTOR.into(),
             1_302,
         )
@@ -4604,7 +4788,7 @@ fn custom_groups_create_rename_reorder_and_delete() {
                 "备用组".into(),
                 Some("新主力组".into()),
                 None,
-                Some(after_rename.revision),
+                Some(GroupRevision::Member(after_rename.revision)),
                 ACTOR.into(),
                 1_305,
             )

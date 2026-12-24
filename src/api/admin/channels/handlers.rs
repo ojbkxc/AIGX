@@ -951,7 +951,9 @@ pub async fn fetch_upstream_models(
                 }
             };
             let status = resp.status().as_u16();
-            let text = resp.text().await.unwrap_or_default();
+            let text = crate::net_guard::read_text_bounded(resp, 8 * 1024 * 1024)
+                .await
+                .unwrap_or_default();
             if status == 401 || status == 403 {
                 return Err(error_response(
                     &format!("Auth failed: HTTP {status} (invalid api key?)"),
@@ -1000,7 +1002,9 @@ pub async fn fetch_upstream_models(
                     error_response(&format!("Request failed: {e}"), StatusCode::BAD_GATEWAY)
                 })?;
             let status = resp.status().as_u16();
-            let text = resp.text().await.unwrap_or_default();
+            let text = crate::net_guard::read_text_bounded(resp, 8 * 1024 * 1024)
+                .await
+                .unwrap_or_default();
             if status == 401 || status == 403 {
                 return Err(error_response(
                     &format!("Auth failed: HTTP {status} (invalid api key?)"),
@@ -1064,7 +1068,9 @@ pub async fn fetch_upstream_models(
                 error_response(&format!("Request failed: {e}"), StatusCode::BAD_GATEWAY)
             })?;
             let status = resp.status().as_u16();
-            let text = resp.text().await.unwrap_or_default();
+            let text = crate::net_guard::read_text_bounded(resp, 8 * 1024 * 1024)
+                .await
+                .unwrap_or_default();
             if status == 401 || status == 403 {
                 return Err(error_response(
                     &format!("Auth failed: HTTP {status} (invalid api key?)"),
@@ -1129,7 +1135,9 @@ pub async fn fetch_upstream_models(
                         error_response(&format!("Request failed: {e}"), StatusCode::BAD_GATEWAY)
                     })?;
                 let status = resp.status().as_u16();
-                let text = resp.text().await.unwrap_or_default();
+                let text = crate::net_guard::read_text_bounded(resp, 8 * 1024 * 1024)
+                    .await
+                    .unwrap_or_default();
                 if status == 401 || status == 403 {
                     return Err(error_response(
                         &format!("Auth failed: HTTP {status} (invalid api key?)"),
@@ -1201,7 +1209,9 @@ pub async fn fetch_upstream_models(
                     error_response(&format!("Request failed: {e}"), StatusCode::BAD_GATEWAY)
                 })?;
             let status = resp.status().as_u16();
-            let text = resp.text().await.unwrap_or_default();
+            let text = crate::net_guard::read_text_bounded(resp, 8 * 1024 * 1024)
+                .await
+                .unwrap_or_default();
             if status == 401 || status == 403 {
                 return Err(error_response(
                     &format!("Auth failed: HTTP {status} (invalid service account / project?)"),

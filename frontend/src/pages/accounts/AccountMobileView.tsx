@@ -37,12 +37,13 @@ export function AccountMobileFilters({ search, children, active, reset }: {
 }
 
 export function AccountMobileList({
-  groups, collapsed, pending, unsupported, totalFor, toggle, renderAccount,
+  groups, collapsed, pending, unsupported, totalFor, toggle, onGroupBatch, renderAccount,
   shownCount = 0, totalCount = 0, onLoadMore,
 }: {
   groups: Array<ProviderAccountRow<Account> & { pageMembers?: Account[] }>;
   collapsed: ReadonlySet<string>; pending: boolean;
   unsupported: ReadonlySet<string>; totalFor(provider: string): number;
+  onGroupBatch?: (provider: string) => void;
   toggle(provider: string): void; renderAccount(account: Account): ReactNode;
   shownCount?: number; totalCount?: number; onLoadMore?: () => void;
 }) {
@@ -52,13 +53,17 @@ export function AccountMobileList({
     const total = totalFor(group.provider);
     const members = group.pageMembers ?? group.accounts;
     return <section key={group.provider} aria-label={group.provider}>
-      <button className="pa-band-toggle pa-mobile-band" type="button" disabled={pending}
+      <div className="pa-group-band-actions"><button className="pa-band-toggle pa-mobile-band" type="button" disabled={pending}
         aria-label={`${closed ? t('展开') : t('折叠')} ${group.provider}`}
         aria-expanded={!closed} onClick={() => toggle(group.provider)}>
         <span aria-hidden>{closed ? '▸' : '▾'}</span>
         <ProviderIcon provider={group.provider} label={group.provider} className="pa-band-logo" />
         <strong>{group.provider}</strong><span className="pa-band-count">{group.accounts.length}{total > group.accounts.length && ` / ${total}`}</span>
       </button>
+        {onGroupBatch && <Button size="xs" variant="outline" disabled={pending}
+          aria-label={`${t('批量操作')} · ${group.provider}`}
+          onClick={() => onGroupBatch(group.provider)}>{t('批量操作')}</Button>}
+      </div>
       {!closed && <>{members.map(renderAccount)}
         {members.some(account => unsupported.has(account.id)) && <p role="status">{t('部分账号的登录方式当前页面不支持，其他账号不受影响。')}</p>}
       </>}

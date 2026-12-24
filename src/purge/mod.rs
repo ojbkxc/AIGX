@@ -1674,7 +1674,7 @@ struct SkillCache {
     entries: Arc<Vec<SkillEntry>>,
     /// 上次全量扫描时的「目录 + 文件」指纹。过期只看指纹：没变就续期，
     /// **不重扫**——打开页面不该触发目录遍历与全文读取（见 `skills_for`）。
-    stamp: Option<SkillStamp>,
+    stamp: Option<Arc<SkillStamp>>,
     /// 指纹连续命中而不重扫的起点。到 [`STAMP_RENEW_CAP`] 强制重扫一次，
     /// 兜住「mtime 粒度 / 时钟回拨导致指纹恒等」这类极端情况。
     renewed_at: Option<Instant>,
@@ -1713,12 +1713,17 @@ struct SkillStamp {
     dir_count: usize,
 }
 
-/// `(秒, 纳秒)` 的 mtime 快照（不用 `SystemTime` 是为了可比较 / 可存）。
-fn mtime_of(path: &Path) -> Option<(u64, u32)> {
-    let meta = std::fs::metadata(path).ok()?;
+/// 从已取得的 `Metadata` 提取 `(秒, 纳秒)` mtime 快照（不用 `SystemTime` 是为了可比较 / 可存）。
+fn mtime_from_meta(meta: &std::fs::Metadata) -> Option<(u64, u32)> {
     let modified = meta.modified().ok()?;
     let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some((since.as_secs(), since.subsec_nanos()))
+}
+
+/// `(秒, 纳秒)` 的 mtime 快照（不用 `SystemTime` 是为了可比较 / 可存）。
+fn mtime_of(path: &Path) -> Option<(u64, u32)> {
+    let meta = std::fs::metadata(path).ok()?;
+    mtime_from_meta(&meta)
 }
 
 /// 递归统计目录树下的目录总数（只 stat，不读文件内容）。
@@ -1746,9 +1751,9 @@ impl SkillStamp {
                 .collect(),
             files: entries
                 .iter()
-                .map(|entry| {
-                    let len = std::fs::metadata(&entry.path).map(|m| m.len()).unwrap_or(0);
-                    (entry.path.clone(), mtime_of(&entry.path), len)
+                .map(|entry| match std::fs::metadata(&entry.path) {
+                    Ok(meta) => (entry.path.clone(), mtime_from_meta(&meta), meta.len()),
+                    Err(_) => (entry.path.clone(), None, 0),
                 })
                 .collect(),
             // 捕获时目录总数由 `dirs` 长度给出（`collect_skill_files` 每个目录
@@ -1775,8 +1780,10 @@ impl SkillStamp {
         }
         self.dirs.iter().all(|(dir, stamp)| mtime_of(dir) == *stamp)
             && self.files.iter().all(|(path, stamp, len)| {
-                mtime_of(path) == *stamp
-                    && std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) == *len
+                let Ok(meta) = std::fs::metadata(path) else {
+                    return stamp.is_none() && *len == 0;
+                };
+                mtime_from_meta(&meta) == *stamp && meta.len() == *len
             })
     }
 }
@@ -1802,54 +1809,53 @@ fn skills_for(dir: &str) -> Arc<Vec<SkillEntry>> {
             renewed_at: None,
         })
     });
-    {
+    let (fresh_entries, fresh_stamp) = {
         let guard = cache.read();
-        if guard.dir == dir {
-            // 30 秒窗口内的**普通读取**直接返回缓存——但只在指纹**未判出变化**
-            // 时成立。指纹变化（新增/删除文件）必须立刻反映，不能因为「还没到
-            // 30 秒」就返回旧结果 —— 那会让「新建技能后刷新页面看不到它」持续
-            // 到窗口结束，而指纹本已判出变化。
-            //
-            // 先复核指纹：没变才在窗口内直接返回；变了就跳过，走下面的重扫。
-            if let Some(loaded) = guard.loaded_at {
-                if loaded.elapsed() < Duration::from_secs(30) {
-                    if let Some(stamp) = &guard.stamp {
-                        if stamp.still_matches() {
-                            return guard.entries.clone();
-                        }
-                    } else {
-                        return guard.entries.clone();
-                    }
-                }
-            }
+        if guard.dir == dir
+            && guard
+                .loaded_at
+                .is_some_and(|loaded| loaded.elapsed() < Duration::from_secs(30))
+        {
+            (Some(guard.entries.clone()), guard.stamp.clone())
+        } else {
+            (None, None)
+        }
+    };
+    if let Some(entries) = fresh_entries {
+        // 锁外复核磁盘指纹，避免同步 stat/read_dir 阻塞全局 SKILL_CACHE 读写锁。
+        if fresh_stamp.is_none_or(|stamp| stamp.still_matches()) {
+            return entries;
         }
     }
-    // 超期/换目录/指纹变化：先廉价复核指纹（只 stat，不读内容）
-    {
+    // 超期/换目录/指纹变化：先廉价复核指纹（只 stat，不读内容），同样在锁外执行。
+    let renew_candidate = {
         let guard = cache.read();
-        if guard.dir == dir {
-            let renew_ok = guard
+        if guard.dir == dir
+            && guard
                 .renewed_at
-                .is_none_or(|at| at.elapsed() < STAMP_RENEW_CAP);
-            if renew_ok {
-                if let Some(stamp) = &guard.stamp {
-                    if stamp.still_matches() {
-                        let entries = guard.entries.clone();
-                        drop(guard);
-                        let mut write = cache.write();
-                        write.loaded_at = Some(Instant::now());
-                        if write.renewed_at.is_none() {
-                            write.renewed_at = Some(Instant::now());
-                        }
-                        return entries;
-                    }
-                }
+                .is_none_or(|at| at.elapsed() < STAMP_RENEW_CAP)
+        {
+            guard
+                .stamp
+                .clone()
+                .map(|stamp| (guard.entries.clone(), stamp))
+        } else {
+            None
+        }
+    };
+    if let Some((entries, stamp)) = renew_candidate {
+        if stamp.still_matches() {
+            let mut write = cache.write();
+            write.loaded_at = Some(Instant::now());
+            if write.renewed_at.is_none() {
+                write.renewed_at = Some(Instant::now());
             }
+            return entries;
         }
     }
     let (entries, dirs) = scan_skills_full(dir);
     let entries = Arc::new(entries);
-    let stamp = SkillStamp::capture(&dirs, &entries);
+    let stamp = Arc::new(SkillStamp::capture(&dirs, &entries));
     let mut guard = cache.write();
     guard.dir = dir.to_string();
     guard.loaded_at = Some(Instant::now());

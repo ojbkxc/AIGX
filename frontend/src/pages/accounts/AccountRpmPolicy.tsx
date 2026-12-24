@@ -5,9 +5,14 @@ import { accountRpmPolicy, failureStatus } from './api';
 import { UUID, type Account } from './types';
 
 type Policy=Awaited<ReturnType<typeof accountRpmPolicy>>;
-export default function AccountRpmPolicy({account,disabled,onSaving}:{
-  account:Account;disabled:boolean;onSaving:(busy:boolean)=>void;
-}) {
+type Props={account:Account;disabled:boolean;onSaving:(busy:boolean)=>void};
+export default function AccountRpmPolicy(props:Props) {
+  const a=props.account;
+  // A draft, confirmation, or late read for another account must not be reused,
+  // even when both targets happen to carry the same numeric revision.
+  return <ScopedPolicy key={JSON.stringify([a.tenant_id,a.id,a.generation,a.revision,a.pre_enroll_account_id])} {...props}/>;
+}
+function ScopedPolicy({account,disabled,onSaving}:Props) {
   const {t}=useTranslation();
   const [policy,setPolicy]=useState<Policy|null>(null);
   const [text,setText]=useState('');
@@ -18,7 +23,7 @@ export default function AccountRpmPolicy({account,disabled,onSaving}:{
   useEffect(()=>()=>{request.current?.abort();onSaving(false);},[onSaving]);
   if(!UUID.test(account.id) || !account.pre_enroll_account_id)return null;
   const value=/^(0|[1-9]\d{0,2})$/.test(text)?Number(text):NaN;
-  const changed=!!policy && value!==policy.max_rpm && Number.isInteger(value) && value<=600 &&
+  const changed=account.status!=='revoked' && !!policy && value!==policy.max_rpm && Number.isInteger(value) && value<=600 &&
     (value===0 || policy.storage_supports_enable);
   async function transact(write:boolean) {
     if(request.current || disabled || (write && (!confirm || !policy || !changed)))return;
@@ -48,9 +53,15 @@ export default function AccountRpmPolicy({account,disabled,onSaving}:{
     {policy && <>
       <p>{t('统计原生插件对话的出站尝试，每次重试单独计数；超限直接拒绝，不排队。这不是当前连接数。')}</p>
       <p>{t('开启后，此账号的外部 HTTP 执行器会被阻止。0 表示关闭，1–600 表示每分钟尝试上限。')}</p>
+      {policy.max_rpm > 0 && (policy.observation ? <dl className="pa-row-detail">
+        <div><dt>{t('最近 60 秒已计入策略的尝试')}</dt><dd>{policy.observation.counted} / {policy.max_rpm}</dd></div>
+        <div><dt>{t('读取时间')}</dt><dd><time dateTime={new Date(policy.observation.checkedAt).toISOString()}>
+          {new Date(policy.observation.checkedAt).toLocaleString()}</time></dd></div>
+        {policy.observation.counted >= policy.max_rpm && <div><dt>{t('状态')}</dt><dd>{t('读取时已达本地上限')}</dd></div>}
+      </dl> : <p className="pa-muted">{t('没有可验证的尝试次数读数。')}</p>)}
       {!policy.storage_supports_enable && <p role="status">{t('当前存储不支持开启此限制；已开启的策略可设为 0 关闭。')}</p>}
       <label>{t('每分钟出站尝试上限')} <input className="pa-input" type="number" min={0} max={policy.storage_supports_enable?600:0} step={1}
-        disabled={busy||disabled||(!policy.storage_supports_enable&&policy.max_rpm===0)}
+        disabled={busy||disabled||account.status==='revoked'||(!policy.storage_supports_enable&&policy.max_rpm===0)}
         value={text} onChange={e=>{setText(e.target.value);setConfirm(false);setNotice('');}} /></label>
       <Button size="sm" variant="outline" disabled={!changed||busy||disabled||confirm} onClick={()=>setConfirm(true)}>{t('预览 RPM 变更')}</Button>
       {confirm && changed && <div role="group" aria-label={t('确认 RPM 变更')}>

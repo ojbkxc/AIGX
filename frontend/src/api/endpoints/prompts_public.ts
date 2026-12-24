@@ -7,6 +7,7 @@
 
 import type { ApiResponse, PromptSource, PromptSourceItem } from '@/types';
 import { readSseBody } from '../../lib/stream';
+import { handleUnauthorized } from '../auth-session';
 import { API_BASE, authHeaders, request } from '../client';
 
 /**
@@ -88,6 +89,9 @@ export const endpoints = {
       body: JSON.stringify(body),
       signal,
     });
+    if (res.status === 401) {
+      handleUnauthorized();
+    }
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => '');
       // JSON 信封要取出文案：直接把 body 塞进 Error 会让页面显示 `{"error":"…"}`，

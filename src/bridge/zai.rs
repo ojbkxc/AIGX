@@ -267,20 +267,47 @@ impl ZaiBridge {
                 id,
                 model,
                 VecDeque::<std::result::Result<ChatChunk, BridgeError>>::new(),
+                Vec::<crate::sse::SseEvent>::new(),
+                false,
             ),
-            |(mut byte_stream, mut decoder, mut state, id, model, mut pending)| async move {
+            |(
+                mut byte_stream,
+                mut decoder,
+                mut state,
+                id,
+                model,
+                mut pending,
+                mut events,
+                mut ended,
+            )| async move {
                 use futures::StreamExt;
                 loop {
                     // 优先吐出上一批积压的 chunk。用 VecDeque 从头部弹出：
                     // 单批解析出 N 帧时 `Vec::remove(0)` 每次都 O(N) 搬移，整批
                     // 吐出是 O(N²)；pop_front 是 O(1)。吐出顺序与积压顺序一致。
                     if let Some(first) = pending.pop_front() {
-                        return Some((first, (byte_stream, decoder, state, id, model, pending)));
+                        return Some((
+                            first,
+                            (
+                                byte_stream,
+                                decoder,
+                                state,
+                                id,
+                                model,
+                                pending,
+                                events,
+                                ended,
+                            ),
+                        ));
+                    }
+                    if ended {
+                        return None;
                     }
                     match byte_stream.next().await {
                         Some(Ok(bytes)) => {
-                            let events = decoder.feed(bytes.as_ref());
-                            for ev in events {
+                            events.clear();
+                            decoder.feed_into(bytes.as_ref(), &mut events);
+                            for ev in events.drain(..) {
                                 match ev {
                                     crate::sse::SseEvent::Data(payload) => {
                                         if let Some(chunk) =
@@ -305,19 +332,16 @@ impl ZaiBridge {
                                         }
                                     }
                                     crate::sse::SseEvent::Error(msg) => {
-                                        return Some((
-                                            Err(BridgeError::UpstreamDecode(msg)),
-                                            (byte_stream, decoder, state, id, model, pending),
-                                        ));
+                                        ended = true;
+                                        pending.push_back(Err(BridgeError::UpstreamDecode(msg)));
+                                        break;
                                     }
                                 }
                             }
                         }
                         Some(Err(e)) => {
-                            return Some((
-                                Err(BridgeError::Transport(e.to_string())),
-                                (byte_stream, decoder, state, id, model, pending),
-                            ));
+                            ended = true;
+                            pending.push_back(Err(BridgeError::Transport(e.to_string())));
                         }
                         None => {
                             return None;

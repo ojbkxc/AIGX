@@ -82,6 +82,7 @@ export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: ()
 
   const loadAbortRef = useRef<AbortController | null>(null);
   const load = useCallback(async (quiet = false): Promise<void> => {
+    if (quiet && loadAbortRef.current && !loadAbortRef.current.signal.aborted) return;
     loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
@@ -118,17 +119,16 @@ export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: ()
         setError(message);
       }
     } finally {
+      if (loadAbortRef.current === controller) loadAbortRef.current = null;
       if (mounted.current && ticket === seq.current) setLoading(false);
     }
   }, [notify, t]);
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => { if (!document.hidden) void load(true); }, 20_000);
     const visibility = (): void => { if (!document.hidden) void load(true); };
     document.addEventListener('visibilitychange', visibility);
     return () => {
-      clearInterval(timer);
       document.removeEventListener('visibilitychange', visibility);
       loadAbortRef.current?.abort();
       seq.current += 1;
@@ -141,8 +141,8 @@ export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: ()
     || (openId && details[openId]?.status === 'running'),
   );
   useEffect(() => {
-    if (!hasRunning) return undefined;
-    const timer = window.setInterval(() => { if (!document.hidden) void load(true); }, 2_000);
+    const intervalMs = hasRunning ? 2_000 : 20_000;
+    const timer = window.setInterval(() => { if (!document.hidden) void load(true); }, intervalMs);
     return () => clearInterval(timer);
   }, [hasRunning, load]);
 

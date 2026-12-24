@@ -524,7 +524,7 @@ pub async fn handle_playground_tts(
         Ok(resp) => {
             let status = resp.status();
             if !status.is_success() {
-                let text = resp.text().await.unwrap_or_default();
+                let text = crate::net_guard::read_text_truncated(resp, 64 * 1024).await;
                 record_playground_failure(
                     &state,
                     &user.id,
@@ -536,8 +536,9 @@ pub async fn handle_playground_tts(
                     &text,
                     request_start.elapsed().as_millis() as u64,
                 );
+                let shown: String = text.chars().take(1024).collect();
                 return error_response(
-                    &format!("Upstream HTTP {status}: {text}"),
+                    &format!("Upstream HTTP {status}: {shown}"),
                     StatusCode::BAD_GATEWAY,
                 )
                 .into_response();
@@ -548,7 +549,7 @@ pub async fn handle_playground_tts(
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("audio/mpeg")
                 .to_string();
-            match resp.bytes().await {
+            match crate::net_guard::read_bytes_bounded(resp, 32 * 1024 * 1024).await {
                 Ok(b) => {
                     record_playground_usage_with_quote(
                         &state,
@@ -695,7 +696,7 @@ pub async fn handle_playground_transcriptions(
         Ok(resp) => {
             let status = resp.status();
             if !status.is_success() {
-                let text = resp.text().await.unwrap_or_default();
+                let text = crate::net_guard::read_text_truncated(resp, 64 * 1024).await;
                 record_playground_failure(
                     &state,
                     &user.id,
@@ -707,8 +708,9 @@ pub async fn handle_playground_transcriptions(
                     &text,
                     request_start.elapsed().as_millis() as u64,
                 );
+                let shown: String = text.chars().take(1024).collect();
                 return error_response(
-                    &format!("Upstream HTTP {status}: {text}"),
+                    &format!("Upstream HTTP {status}: {shown}"),
                     StatusCode::BAD_GATEWAY,
                 )
                 .into_response();

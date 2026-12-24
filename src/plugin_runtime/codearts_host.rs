@@ -52,13 +52,18 @@ fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str, super::host::Hos
 }
 
 fn client() -> Result<reqwest::Client, super::host::HostFailure> {
-    reqwest::Client::builder()
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(cached) = CLIENT.get() {
+        return Ok(cached.clone());
+    }
+    let built = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .no_proxy()
         .build()
-        .map_err(|_| session_unavailable())
+        .map_err(|_| session_unavailable())?;
+    Ok(CLIENT.get_or_init(|| built).clone())
 }
 
 fn encode(value: &str) -> String {

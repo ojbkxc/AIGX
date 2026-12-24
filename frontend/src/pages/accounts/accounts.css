@@ -226,6 +226,8 @@
   text-align: start;
   cursor: pointer;
 }
+.pa-group-band-actions { display: flex; align-items: center; gap: 6px; }
+.pa-group-band-actions .pa-band-toggle { flex: 1; min-width: 0; }
 .pa-band-toggle:hover { background: var(--hover-bg); }
 .pa-band-count {
   padding: 1px 8px;
@@ -442,10 +444,11 @@
 /* 行尾「⋯」更多操作菜单（照 A2A MoreMenu） */
 .pa-more { position: relative; display: inline-flex; }
 .pa-more-menu {
-  position: absolute;
-  inset-inline-end: 0;
-  top: calc(100% + 4px);
-  z-index: 8;
+  position: fixed;
+  z-index: 90;
+  overflow: auto;
+  overscroll-behavior: contain;
+  max-width: calc(100vw - 16px);
   display: flex;
   flex-direction: column;
   gap: 1px;

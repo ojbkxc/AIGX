@@ -340,13 +340,17 @@ impl Metrics {
         }
         {
             let mut map = self.latency.lock();
-            let entry = map.entry(model).or_insert_with(LatencyEntry::new);
-            entry.sum.fetch_add(latency_ms, Ordering::Relaxed);
-            entry.count.fetch_add(1, Ordering::Relaxed);
-            for (i, bound) in LATENCY_BUCKETS_MS.iter().enumerate() {
-                if latency_ms <= *bound {
-                    entry.buckets[i].fetch_add(1, Ordering::Relaxed);
+            if map.len() < MAX_LABEL_SERIES || map.contains_key(&model) {
+                let entry = map.entry(model).or_insert_with(LatencyEntry::new);
+                entry.sum.fetch_add(latency_ms, Ordering::Relaxed);
+                entry.count.fetch_add(1, Ordering::Relaxed);
+                for (i, bound) in LATENCY_BUCKETS_MS.iter().enumerate() {
+                    if latency_ms <= *bound {
+                        entry.buckets[i].fetch_add(1, Ordering::Relaxed);
+                    }
                 }
+            } else {
+                self.warn_series_overflow();
             }
         }
     }
@@ -355,15 +359,14 @@ impl Metrics {
     /// `error_type` 取 `BridgeError::error_type()`（timeout/upstream_error/
     /// rate_limit_error/transport_error…）。
     pub fn record_request_error(&self, model: &str, channel: &str, error_type: &str) {
+        let key = (
+            model.to_string(),
+            channel.to_string(),
+            error_type.to_string(),
+        );
         let mut map = self.errors.lock();
-        if map.len() < MAX_LABEL_SERIES {
-            map.entry((
-                model.to_string(),
-                channel.to_string(),
-                error_type.to_string(),
-            ))
-            .or_default()
-            .fetch_add(1, Ordering::Relaxed);
+        if map.len() < MAX_LABEL_SERIES || map.contains_key(&key) {
+            map.entry(key).or_default().fetch_add(1, Ordering::Relaxed);
         } else {
             self.warn_series_overflow();
         }
@@ -994,5 +997,22 @@ mod tests {
         assert!(out.contains("aigx_ttft_ms_bucket{model=\"gpt-4\",le=\"10\"} 1"));
         assert!(out.contains("aigx_ttft_ms_count{model=\"gpt-4\"} 2"));
         assert!(out.contains("aigx_ttft_ms_sum{model=\"gpt-4\"} 155"));
+    }
+
+    #[test]
+    fn escape_handles_newlines() {
+        assert_eq!(escape("a\"b\\c\nd\re"), "a\\\"b\\\\c\\nd\\re");
+    }
+
+    #[test]
+    fn latency_map_respects_series_cap() {
+        let m = Metrics::new();
+        for i in 0..(MAX_LABEL_SERIES + 5) {
+            m.record_request(&format!("m-{i}"), "ch", "200", 10);
+        }
+        assert_eq!(m.latency.lock().len(), MAX_LABEL_SERIES);
+        // 既有序列仍可继续更新
+        m.record_request("m-0", "ch", "200", 20);
+        assert_eq!(m.latency.lock()["m-0"].count.load(Ordering::Relaxed), 2);
     }
 }

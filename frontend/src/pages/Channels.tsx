@@ -45,6 +45,7 @@ import { Button, Input, ListPage, Select, SkeletonTable, Modal, Drawer, Badge } 
 import { formatDateTime } from '../lib/format';
 import { modelBadgeColor } from '../lib/format';
 import ChannelPageBrowse from '../components/channels/ChannelPageBrowse';
+import CustomAccountModelsPane from '../components/channels/CustomAccountModelsPane';
 import ChannelSetupGuide, { channelSetupModelsLink } from '../components/channels/ChannelSetupGuide';
 import { KeyPoolDrawer } from '../components/channels/KeyPoolDrawer';
 import ChannelModelScope from '../components/channels/ChannelModelScope';
@@ -3501,9 +3502,25 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
                 )}
               </div>
               )}
-              {/* 模型清单（白名单）统一收敛到「模型管理」页（/model-manage），
-                  这里不再提供逗号输入框与拉取按钮。渠道级「模型映射」与
-                  「成本价」是渠道自身配置，仍在此维护（与全局别名区分）。 */}
+              {/* 创建供应商时先编辑模型草稿；存量渠道仍在模型管理中修改。 */}
+              {!editChannel && !['plugin', 'account'].includes(form.channel_type) && (
+                <CustomAccountModelsPane
+                  connection={{
+                    channelType: form.channel_type,
+                    baseUrl: form.base_url,
+                    apiKey: (() => {
+                      const keys = form.api_keys.filter(row => !row.deleted && row.key.trim());
+                      return keys.length === 1 && keys[0].enabled && !keys[0].id ? keys[0].key : '';
+                    })(),
+                    noKey: form.no_key,
+                    hasOverrides: Object.values(form.quirks).some(value => value.trim())
+                      || Object.values(form.balance_fields).some(value => value.trim()),
+                  }}
+                  selected={form.models.split(',').map(id => id.trim()).filter(Boolean)}
+                  onChange={ids => setForm(prev => ({ ...prev, models: ids.join(', ') }))}
+                  disabled={saving}
+                />
+              )}
               {editChannel && (
                 <div className="form-group">
                   <label>{t('模型清单')}</label>

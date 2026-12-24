@@ -497,6 +497,7 @@ impl CloudflareBridge {
         let model = model.to_string();
 
         let mut decoder = crate::sse::SseDecoder::new();
+        let mut events = Vec::<crate::sse::SseEvent>::new();
         let id_clone = id.clone();
         let model_clone = model.clone();
 
@@ -506,9 +507,10 @@ impl CloudflareBridge {
                 let model = model_clone.clone();
                 let iter: Vec<std::result::Result<ChatChunk, BridgeError>> = match res {
                     Ok(bytes) => {
-                        let events = decoder.feed(bytes.as_ref());
+                        events.clear();
+                        decoder.feed_into(bytes.as_ref(), &mut events);
                         events
-                            .into_iter()
+                            .drain(..)
                             .filter_map(|ev| match ev {
                                 crate::sse::SseEvent::Data(json_str) => {
                                     parse_openai_chunk(&json_str, &id, &model)

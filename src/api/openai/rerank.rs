@@ -180,7 +180,8 @@ pub(crate) async fn handle_rerank(
         s
     };
     let estimated_prompt_tokens =
-        crate::token_estimate::count_text(&model_owned, &estimated_text) as u64;
+        crate::token_estimate::count_text_blocking(model_owned.clone(), estimated_text).await
+            as u64;
     let reservation = match reserve_usage(
         &state,
         &api_key,

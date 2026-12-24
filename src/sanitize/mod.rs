@@ -570,6 +570,11 @@ pub fn providers() -> Vec<String> {
     PROVIDERS.read().clone()
 }
 
+/// 判定 provider 作用域是否为空（热路径版，不 clone 列表）。
+pub fn providers_is_empty() -> bool {
+    PROVIDERS.read().is_empty()
+}
+
 /// 作用域判定（热路径版）：读锁内直接比，**不 clone 列表**。
 fn applies_to(provider: &str) -> bool {
     provider_in_scope(&PROVIDERS.read(), provider)

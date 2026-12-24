@@ -16,6 +16,7 @@ import Button from '../../components/ui/Button';
 import Select from '../../components/ui/Select';
 import Skeleton from '../../components/ui/Skeleton';
 import AddAccountConfigPanes from './AddAccountConfigPanes';
+import BuiltinAccountModelsPane from './BuiltinAccountModelsPane';
 import DeclaredLoginFields from './AddAccountDeclaredFieldsPane';
 import { sourceLabel } from './mappers';
 import { sameEvidence } from '../../api/pluginPreview';
@@ -57,6 +58,7 @@ export type AddAccountDialogProps = {
   onClose: () => void;
   onCreated: (notice: string) => void;
   onContinueLogin?: (account: Account) => void;
+  onLinkCatalog?: (account: Account) => void;
   authorization?: { accountId: string; panel: React.ReactNode; busy: boolean; notice: string };
   /** 上一次登录时读到的该提供商登录声明（按 provider 匹配），用于第二步只读预览。 */
   declaredLogin?: { provider: string; sourceLock: Account['source_lock']; methods: DeclaredMethod[] } | null;
@@ -70,7 +72,7 @@ export type AddAccountDialogProps = {
 
 export default function AddAccountDialog({
   open, accounts, onClose, onCreated, onContinueLogin, authorization, declaredLogin,
-  existingProviders, onBuiltinSubmit, onCreateCustom,
+  existingProviders, onBuiltinSubmit, onCreateCustom, onLinkCatalog,
 }: AddAccountDialogProps) {
   const { t, i18n } = useTranslation();
   const titleId = useId();
@@ -165,9 +167,10 @@ export default function AddAccountDialog({
     sameEvidence(declaredLogin.sourceLock, lock)
     ? { kind: 'ready' as const, methods: declaredLogin.methods } : { kind: 'unknown' as const };
   const activeReceipt = authorization && created?.id === authorization.accountId ? created : null;
-  const configAccount = activeReceipt && (accounts.find(a => a.id === activeReceipt.id &&
+  const currentAccount = activeReceipt && accounts.find(a => a.id === activeReceipt.id &&
     a.provider === activeReceipt.provider && a.tenant_id === activeReceipt.tenant_id &&
-    sameEvidence(a.source_lock, activeReceipt.source_lock) && a.revision >= activeReceipt.revision) ?? activeReceipt);
+    sameEvidence(a.source_lock, activeReceipt.source_lock) && a.revision >= activeReceipt.revision);
+  const configAccount = currentAccount ?? activeReceipt;
   const used = useMemo(() => new Set(accounts.map(account => account.pre_enroll_account_id)), [accounts]);
   const eligible: PreEnrollment[] = picked && lock
     ? picked.preEnrollments.filter(pre =>
@@ -407,10 +410,15 @@ export default function AddAccountDialog({
     >
       {authorization && (
         <div className="pa-add-form" key={authorization.accountId}>
-          <AddAccountConfigPanes account={configAccount} disabled={authorization.busy} onSaving={setConfigSaving}
-            models={configAccount?.pre_enroll_account_id ? <Link to={'/model-manage?tab=review&'+new URLSearchParams({
+          <AddAccountConfigPanes account={configAccount} disabled={authorization.busy || configSaving} onSaving={setConfigSaving}
+            models={currentAccount?.pre_enroll_account_id ? <BuiltinAccountModelsPane account={currentAccount} disabled={authorization.busy || configSaving} onSaving={setConfigSaving}/> : configAccount?.pre_enroll_account_id ? <Link to={'/model-manage?tab=review&'+new URLSearchParams({
               account: configAccount.pre_enroll_account_id, fromProvider: configAccount.id,
-            })}>{t('查看审核模型')}</Link> : <Link to="/model-manage?tab=review">{t('前往模型审核')}</Link>}>
+            })}>{t('查看审核模型')}</Link> : currentAccount && onLinkCatalog ? <>
+              <p>{t('为此账号创建新的私有模型目录。保留现有凭据，不会启用插件或发布模型。')}</p>
+              <Button variant="outline" size="sm" disabled={authorization.busy || configSaving ||
+                currentAccount.status === 'revoked' || currentAccount.login_session?.phase === 'pending'}
+                onClick={() => onLinkCatalog(currentAccount)}>{t('创建并关联模型目录')}</Button>
+            </> : <span>{t('未关联')}</span>}>
             <p>{t('账号已创建，尚未完成授权登录。')}</p>
             <p><strong>{t('账号')}</strong>：<code>{authorization.accountId}</code></p>
             {authorization.notice && <p role="status">{authorization.notice}</p>}

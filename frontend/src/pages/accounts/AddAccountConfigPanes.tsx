@@ -14,12 +14,17 @@ export default function AddAccountConfigPanes({ account, disabled, onSaving, chi
 }) {
   const { t } = useTranslation();
   const [active, setActive] = useState(0);
+  const [modelsOpened, setModelsOpened] = useState(false);
   const [saving, setSaving] = useState(false);
   const markSaving = useCallback((busy: boolean) => { setSaving(busy); onSaving(busy); }, [onSaving]);
   const ref = useRef<Array<HTMLButtonElement | null>>([]);
   const prefix = useId();
   const blocked = disabled || saving;
-  const change = (index: number) => { if (!blocked) setActive(index); };
+  const change = (index: number) => {
+    if (blocked) return;
+    if (index === 1) setModelsOpened(true);
+    setActive(index);
+  };
   const route = account?.pre_enroll_account_id;
   const before = <p className="pa-muted">{t('创建账号后，此处才可读取和配置该账号的策略。')}</p>;
   return <div className="pa-add-config">
@@ -39,7 +44,7 @@ export default function AddAccountConfigPanes({ account, disabled, onSaving, chi
     {panes.map((label, i) => <section key={label} role="tabpanel" aria-labelledby={prefix+'-tab-'+i}
       id={prefix+'-panel-'+i} hidden={active !== i}>
       {i === 0 && children}
-      {i === 1 && models}
+      {i === 1 && modelsOpened && models}
       {active === i && i === 2 && <>
         {route && account ? <a className="pa-link" target="_blank" rel="noopener noreferrer"
           href={'/routing?'+new URLSearchParams({tab:'plugins',account:route})}>{t('前往插件路由配置本渠道的账号顺序')}</a> :

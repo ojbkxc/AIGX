@@ -20,11 +20,12 @@ test('account menu: browse by keyboard, filter, and dismiss add without changing
       const accounts = [provider, 'second-provider', 'third-provider'].map((provider, index) => {
         const id = accountId.slice(0, -1) + String(6 + index);
         return {
-      id, provider, tenant_id: 'default', channel_id: 'channel-fixture', source_lock: lock,
+      id, provider, label: 'receipt-account-' + index, tenant_id: 'default', channel_id: 'channel-fixture', source_lock: lock,
       revision: 1, generation: 1, status: 'pending_login',
       credential: { present: false, version: null, updated_at_ms: null, expires_at_ms: null },
       dispatch: { eligible: false, reason: 'login_pending', tenant_id: 'default', account_id: id,
         channel_id: 'channel-fixture', provider, generation: 1 },
+      ...(index === 0 ? { latest_auth_session_failure: 'login' } : {}),
       login_session: null, created_at_ms: 10, updated_at_ms: 10,
         };
       });
@@ -45,12 +46,33 @@ test('account menu: browse by keyboard, filter, and dismiss add without changing
   const accounts = page.getByRole('region', { name: '账号', exact: true });
   const band = accounts.getByRole('button', { name: '折叠 ' + provider, exact: true });
   await expect(band).toHaveAttribute('aria-expanded', 'true');
+  const rowName = accounts.getByText('receipt-account-0', {exact:true});
+  await expect(rowName).toBeVisible();
+  const hideNames = accounts.getByRole('button', {name:'隐藏列表账号名'});
+  await hideNames.click();
+  await expect(rowName).toHaveCount(0);
+  await page.reload();
+  const showNames = accounts.getByRole('button', {name:'显示列表账号名'});
+  await expect(showNames).toHaveAttribute('aria-pressed', 'true');
+  await expect(rowName).toHaveCount(0);
+  await showNames.click();
+  await expect(rowName).toBeVisible();
   await band.focus();
   await band.press('Enter');
   const reopen = accounts.getByRole('button', { name: '展开 ' + provider, exact: true });
   await expect(reopen).toHaveAttribute('aria-expanded', 'false');
   await reopen.press('Space');
   await expect(band).toHaveAttribute('aria-expanded', 'true');
+
+  if (isMobile) await accounts.getByRole('button', { name: '筛选', exact: true }).click();
+  const status = (isMobile ? page.getByRole('dialog') : accounts).getByRole('group', { name: '按状态筛选' });
+  await status.getByRole('button', { name: '最近认证会话失败', exact: true }).click();
+  await expect(accounts.locator('[data-account-id]')).toHaveCount(1);
+  await expect(accounts.locator('[data-account-id]')).toHaveAttribute('data-account-id', accountId);
+  await expect(accounts.getByText('最近登录会话失败', { exact: true })).toHaveCount(1);
+  await status.getByRole('button', { name: '全部', exact: true }).click();
+  if (isMobile) await page.getByRole('dialog').getByRole('button', { name: '完成' }).click();
+  await expect(accounts.locator('[data-account-id]')).toHaveCount(3);
 
   if (isMobile) {
     await expect(accounts.getByRole('table')).toHaveCount(0);
@@ -99,6 +121,19 @@ test('account menu: browse by keyboard, filter, and dismiss add without changing
   await expect(accounts.getByText(/当前筛选条件下没有账号|没有匹配的账号/)).toBeVisible();
   await search.fill('');
   await expect(band).toBeVisible();
+  const more = accounts.getByRole('button',{name:'更多操作'}).last();
+  await more.click();
+  const rowMenu = page.getByRole('menu',{name:'更多操作'});
+  await expect(rowMenu).toBeVisible();
+  const remove = rowMenu.getByRole('menuitem',{name:'删除账号'});
+  await remove.scrollIntoViewIfNeeded();
+  const exposed = await remove.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint((r.left+r.right)/2, (r.top+r.bottom)/2));
+  });
+  expect(exposed).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(more).toBeFocused();
 
   const add = accounts.getByRole('button', { name: '添加账号', exact: true });
   await add.focus();

@@ -49,23 +49,32 @@ pub(crate) struct S3Credentials {
     pub user_agent: String,
 }
 
-/// 建一个禁用自动重定向的 Client。
-fn client(credentials: &S3Credentials) -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder()
+/// 共享禁用自动重定向的 Client（按请求附带 User-Agent，复用 TLS/TCP 连接池）。
+fn shared_client() -> Result<reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(cached) = CLIENT.get() {
+        return Ok(cached.clone());
+    }
+    let built = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
-        .redirect(reqwest::redirect::Policy::none());
-    let user_agent = credentials.user_agent.trim();
-    builder = builder.user_agent(if user_agent.is_empty() {
-        super::config::DEFAULT_USER_AGENT.to_string()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| {
+            format!(
+                "创建 HTTP 客户端失败: {}",
+                http::redact_text(&error.to_string())
+            )
+        })?;
+    Ok(CLIENT.get_or_init(|| built).clone())
+}
+
+fn effective_user_agent(credentials: &S3Credentials) -> &str {
+    let trimmed = credentials.user_agent.trim();
+    if trimmed.is_empty() {
+        super::config::DEFAULT_USER_AGENT
     } else {
-        user_agent.to_string()
-    });
-    builder.build().map_err(|error| {
-        format!(
-            "创建 HTTP 客户端失败: {}",
-            http::redact_text(&error.to_string())
-        )
-    })
+        trimmed
+    }
 }
 
 fn is_aws_endpoint(endpoint: &str) -> bool {
@@ -303,6 +312,10 @@ async fn send_signed(
         let mut request = client
             .request(current_method.clone(), current.clone())
             .timeout(timeout)
+            .header(
+                reqwest::header::USER_AGENT,
+                effective_user_agent(credentials),
+            )
             .body(body.clone());
         if let Some(value) = content_type {
             request = request.header(reqwest::header::CONTENT_TYPE, value);
@@ -360,7 +373,7 @@ async fn send_signed(
 pub(crate) async fn test_connection(credentials: &S3Credentials) -> Result<(), String> {
     let url = bucket_url(credentials)?;
     let (response, final_url) = send_signed(
-        &client(credentials)?,
+        &shared_client()?,
         Method::HEAD,
         &url,
         Vec::new(),
@@ -384,7 +397,7 @@ pub(crate) async fn put_object(
 ) -> Result<(), String> {
     let url = object_url(credentials, key)?;
     let (response, final_url) = send_signed(
-        &client(credentials)?,
+        &shared_client()?,
         Method::PUT,
         &url,
         bytes,
@@ -409,7 +422,7 @@ pub(crate) async fn get_object(
 
     let url = object_url(credentials, key)?;
     let (response, final_url) = send_signed(
-        &client(credentials)?,
+        &shared_client()?,
         Method::GET,
         &url,
         Vec::new(),

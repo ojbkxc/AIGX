@@ -41,6 +41,7 @@ export default function RuntimeCapacityPanel(): JSX.Element {
   const edited = useRef(false);
   const generation = useRef(0);
   const inFlight = useRef<AbortController | null>(null);
+  const loadControllerRef = useRef<AbortController | null>(null);
   const translate = useRef(t);
   translate.current = t;
 
@@ -69,12 +70,14 @@ export default function RuntimeCapacityPanel(): JSX.Element {
   }, []);
 
   const load = useCallback(async (showLoading: boolean) => {
+    loadControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
     const id = ++generation.current;
     if (showLoading) setError('');
     try {
-      const controller = new AbortController();
       const next = await getRuntimeCapacity(controller.signal);
-      if (generation.current !== id) return;
+      if (controller.signal.aborted || generation.current !== id) return;
       setSnapshot(next);
       if (showLoading) setError('');
       if (!edited.current) {
@@ -82,8 +85,10 @@ export default function RuntimeCapacityPanel(): JSX.Element {
         setDraftRevision(next.revision);
       }
     } catch (failure) {
-      if (generation.current !== id) return;
+      if (controller.signal.aborted || generation.current !== id) return;
       if (showLoading) setError(describeError(failure, 'load'));
+    } finally {
+      if (loadControllerRef.current === controller) loadControllerRef.current = null;
     }
   }, [describeError]);
 
@@ -102,6 +107,7 @@ export default function RuntimeCapacityPanel(): JSX.Element {
     return () => {
       window.clearInterval(timer);
       generation.current += 1;
+      loadControllerRef.current?.abort();
       inFlight.current?.abort();
     };
   }, [load]);

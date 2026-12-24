@@ -57,6 +57,11 @@ export const DASHBOARD = {
   CUSTOM_RANGE: 'aigx-dashboard-custom-range',
 } as const;
 
+/** Display-only preference; stores a boolean, never an account name or identifier. */
+export const PLUGIN_ACCOUNTS = {
+  MASK_LIST_NAMES: 'aigx.pluginAccounts.maskListNames',
+} as const;
+
 /** 表格列配置（通配族：前缀 + 页面域） */
 export const TABLE_COLUMNS = {
   /** 列显隐/对齐/顺序/列宽（公共层 lib/tableColumns.ts 的 v2 键） */

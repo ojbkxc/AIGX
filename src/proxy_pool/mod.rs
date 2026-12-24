@@ -693,33 +693,59 @@ pub struct TestResult {
 pub async fn test_connectivity(proxy_url: Option<&str>) -> TestResult {
     let started = std::time::Instant::now();
     let target_url = settings::test_url().unwrap_or_else(|| DEFAULT_TEST_URL.to_string());
-    let mut builder = reqwest::Client::builder()
-        .http1_only()
-        .timeout(Duration::from_millis(TEST_TIMEOUT_MS))
-        .connect_timeout(Duration::from_secs(8));
-    if let Some(url) = proxy_url {
-        match reqwest::Proxy::all(url) {
-            Ok(p) => builder = builder.proxy(p),
+    let client = if let Some(url) = proxy_url {
+        let parsed = match reqwest::Proxy::all(url) {
+            Ok(p) => p,
+            Err(e) => {
+                let safe = crate::config::redact_url_credentials(url);
+                return TestResult {
+                    success: false,
+                    status: None,
+                    ip: String::new(),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    error: Some(format!("invalid proxy '{safe}': {e}")),
+                };
+            }
+        };
+        match reqwest::Client::builder()
+            .http1_only()
+            .timeout(Duration::from_millis(TEST_TIMEOUT_MS))
+            .connect_timeout(Duration::from_secs(8))
+            .proxy(parsed)
+            .build()
+        {
+            Ok(c) => c,
             Err(e) => {
                 return TestResult {
                     success: false,
                     status: None,
                     ip: String::new(),
                     duration_ms: started.elapsed().as_millis() as u64,
-                    error: Some(format!("invalid proxy '{url}': {e}")),
-                }
+                    error: Some(format!("build client: {e}")),
+                };
             }
         }
-    }
-    let client = match builder.build() {
-        Ok(c) => c,
-        Err(e) => {
-            return TestResult {
-                success: false,
-                status: None,
-                ip: String::new(),
-                duration_ms: started.elapsed().as_millis() as u64,
-                error: Some(format!("build client: {e}")),
+    } else {
+        static DIRECT_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        if let Some(cached) = DIRECT_CLIENT.get() {
+            cached.clone()
+        } else {
+            match reqwest::Client::builder()
+                .http1_only()
+                .timeout(Duration::from_millis(TEST_TIMEOUT_MS))
+                .connect_timeout(Duration::from_secs(8))
+                .build()
+            {
+                Ok(c) => DIRECT_CLIENT.get_or_init(|| c).clone(),
+                Err(e) => {
+                    return TestResult {
+                        success: false,
+                        status: None,
+                        ip: String::new(),
+                        duration_ms: started.elapsed().as_millis() as u64,
+                        error: Some(format!("build client: {e}")),
+                    };
+                }
             }
         }
     };

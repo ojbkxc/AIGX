@@ -1,0 +1,87 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import BuiltinAccountModelsPane from './BuiltinAccountModelsPane';
+import type { Account } from './types';
+import { readPrivateModels, inspectPrivateModels, savePrivateModels, canSavePrivateModels } from './builtinAccountModels';
+import { getProviderAccount } from './api';
+import { request } from '../../api/pluginRouteNetwork';
+
+vi.mock('react-i18next', () => ({useTranslation:()=>({t:(key:string)=>key})}));
+vi.mock('./api', () => ({getProviderAccount:vi.fn()}));
+vi.mock('../../api/pluginRouteNetwork', async original => ({...await original<typeof import('../../api/pluginRouteNetwork')>(),request:vi.fn()}));
+
+const id='00000000-0000-4000-8000-000000000001';
+const enrollment='00000000-0000-4000-8000-000000000002';
+const source={id:'provider',version:'1.0.0',target:'wasm32-unknown-unknown',catalog_sha256:'a'.repeat(64),archive_sha256:'b'.repeat(64),archive_bytes:1024};
+const account: Account={id,pre_enroll_account_id:enrollment,provider:'provider',tenant_id:'default',source_lock:source,
+  revision:9,generation:2,status:'active',credential:{present:true,version:2,updated_at_ms:1,expires_at_ms:null},
+  dispatch:{eligible:true,reason:'eligible',tenant_id:'default',account_id:id,provider:'provider',generation:2},
+  login_session:null,created_at_ms:1,updated_at_ms:1};
+const path='/api/plugins/accounts/pre-enrollments/'+enrollment+'/catalog';
+const receipt=(models:string[],revision=2, state='draft',published=false)=>({catalog:{account_id:enrollment,account_revision:1,
+  source_lock:source,catalog_revision:revision,model_ids:models,state,published}});
+const inspection={inspection:{account_id:enrollment,account_revision:1,catalog_revision:2,method:'models.list',
+  remote_refresh_verified:false,catalog_changed:false,error_code:null,model_ids:['alpha','beta','gamma']}};
+const signal=new AbortController().signal;
+afterEach(()=>{ vi.resetAllMocks(); });
+
+describe('private catalog model picker',()=>{
+  it('only reads the linked saved catalog; rejects stale account and mismatched scope',async()=>{
+    vi.mocked(getProviderAccount).mockResolvedValue({...account,tenant_id:'other'});
+    await expect(readPrivateModels(signal,account)).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+    vi.mocked(getProviderAccount).mockResolvedValue(account);
+    vi.mocked(request).mockResolvedValue({...receipt(['alpha']),catalog:{...receipt(['alpha']).catalog,account_id:id}});
+    await expect(readPrivateModels(signal,account)).rejects.toThrow();
+    vi.mocked(request).mockResolvedValue(receipt(['alpha']));
+    expect(await readPrivateModels(signal,account)).toEqual({revision:2,enrollmentRevision:1,ids:['alpha'],state:'draft',published:false});
+    expect(request).toHaveBeenLastCalledWith(signal,path);
+  });
+
+  it('inspects only on demand, stages filtered results and CAS saves the exact private account with explicit confirmation',async()=>{
+    vi.mocked(getProviderAccount).mockResolvedValue(account);
+    vi.mocked(request).mockResolvedValueOnce(receipt(['alpha'])).mockResolvedValueOnce(inspection)
+      .mockResolvedValueOnce(receipt(['alpha','beta'],3));
+    const onSaving=vi.fn();
+    render(<MemoryRouter><BuiltinAccountModelsPane account={account} onSaving={onSaving}/></MemoryRouter>);
+    expect((await screen.findByRole('checkbox',{name:'alpha'}) as HTMLInputElement).checked).toBe(true);
+    expect(request).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button',{name:'检查账号模型'}));
+    expect((await screen.findByRole('checkbox',{name:'beta'}) as HTMLInputElement).checked).toBe(false);
+    expect(request).toHaveBeenLastCalledWith(expect.any(AbortSignal),path+'/inspect',{expected_account_revision:1,expected_catalog_revision:2});
+    fireEvent.change(screen.getByRole('textbox',{name:'搜索模型'}),{target:{value:'beta'}});
+    fireEvent.click(screen.getByRole('button',{name:'全选当前结果'}));
+    expect((screen.getByRole('checkbox',{name:'beta'}) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByRole('checkbox',{name:'alpha'})).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect((screen.getByRole('button',{name:'保存模型草稿'}) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox',{name:'确认仅保存当前账号的模型草稿，不发布模型。'}));
+    fireEvent.click(screen.getByRole('button',{name:'保存模型草稿'}));
+    expect(await screen.findByText('模型草稿已保存，仍未发布。')).toBeTruthy();
+    expect(request).toHaveBeenLastCalledWith(expect.any(AbortSignal),path,
+      {expected_account_revision:1,expected_catalog_revision:2,model_ids:['alpha','beta']},'PUT');
+    await waitFor(()=>expect(onSaving).toHaveBeenLastCalledWith(false));
+    expect(screen.getByRole('link',{name:'查看审核模型'}).getAttribute('href')).toContain('account='+enrollment+'&fromProvider='+id);
+  });
+
+  it('blocks mutation controls for already reviewed/published catalogs and pending accounts',async()=>{
+    vi.mocked(getProviderAccount).mockResolvedValue(account);
+    vi.mocked(request).mockResolvedValue(receipt(['alpha'],2,'approved',true));
+    render(<MemoryRouter><BuiltinAccountModelsPane account={account}/></MemoryRouter>);
+    expect((await screen.findByRole('checkbox',{name:'alpha'}) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole('button',{name:'全选当前结果'}) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button',{name:'保存模型草稿'})).toBeNull();
+  });
+
+  it('rejects unsafe receipts, published drafts and oversized PUT bodies',async()=>{
+    const draft={revision:2,enrollmentRevision:1,ids:['alpha'],state:'draft' as const,published:false};
+    vi.mocked(getProviderAccount).mockResolvedValue(account);
+    vi.mocked(request).mockResolvedValueOnce({inspection:{...inspection.inspection,remote_refresh_verified:true}});
+    await expect(inspectPrivateModels(signal,account,draft)).rejects.toThrow();
+    expect(canSavePrivateModels(draft,Array.from({length:30},(_,i)=>i+'x'.repeat(400)))).toBe(false);
+    await expect(savePrivateModels(signal,account,{...draft,published:true},[])).rejects.toThrow();
+    vi.mocked(request).mockResolvedValueOnce(receipt(['beta'],3,'draft',true));
+    await expect(savePrivateModels(signal,account,draft,['beta'])).rejects.toThrow();
+  });
+});

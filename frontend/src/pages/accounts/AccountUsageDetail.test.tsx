@@ -49,3 +49,37 @@ it('shows only local protocol phases, refreshes through read-only detail and doe
   expect(getAccountDetailReadings).toHaveBeenCalledTimes(2);
   expect(querySingleAccountUsage).not.toHaveBeenCalled();
 });
+
+it('presents returned quota windows even without a top-level scalar balance',async()=>{
+  vi.mocked(querySingleAccountUsage).mockResolvedValue({account_id:'self',provider:'p',supported:true,
+    usage:{windows:[{window:'5h',remainingPercent:0},{window:'weekly',remainingPercent:70}]}});
+  render(<AccountUsageDetail account={account} disabled={false}/>);
+  fireEvent.click(screen.getByRole('button',{name:'查询余额'}));
+  const list=await screen.findByRole('list',{name:'用量窗口'});
+  expect(list.textContent).toContain('70%');
+  expect(screen.queryByText('暂未返回可用额度')).toBeNull();
+});
+
+it('drops the prior account query result when an add-account panel changes identity without remounting',async()=>{
+  vi.mocked(querySingleAccountUsage).mockResolvedValue({account_id:'self',provider:'p',supported:true,usage:{balance:123.5}});
+  const view=render(<AccountUsageDetail account={account} disabled={false}/>);
+  fireEvent.click(screen.getByRole('button',{name:'查询余额'}));
+  await screen.findByText(/余额: 123.5/);
+  view.rerender(<AccountUsageDetail account={{...account,id:'other'}} disabled={false}/>);
+  expect(screen.queryByText(/123.5/)).toBeNull();
+  expect(querySingleAccountUsage).toHaveBeenCalledTimes(1);
+});
+
+it('refreshing the local connection reading does not abort an explicit in-flight balance query',async()=>{
+  vi.mocked(getAccountDetailReadings).mockResolvedValue({usage:null,bodyPhases:[{protocol:'OpenAI Responses',count:0}],usageFields:null});
+  let finish!: (value:Awaited<ReturnType<typeof querySingleAccountUsage>>) => void;
+  vi.mocked(querySingleAccountUsage).mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
+  render(<AccountUsageDetail account={account} disabled={false}/>);
+  const refresh=await screen.findByRole('button',{name:'刷新本实例读数'});
+  fireEvent.click(screen.getByRole('button',{name:'查询余额'}));
+  fireEvent.click(refresh);
+  await waitFor(()=>expect(getAccountDetailReadings).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(querySingleAccountUsage).mock.calls[0]![0].aborted).toBe(false);
+  finish({account_id:'self',provider:'p',supported:true,usage:{balance:8}});
+  await screen.findByText(/余额: 8/);
+});

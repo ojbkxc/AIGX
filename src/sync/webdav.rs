@@ -41,23 +41,32 @@ fn method_mkcol() -> Method {
     Method::from_bytes(b"MKCOL").expect("MKCOL 是合法 HTTP 方法")
 }
 
-/// 建一个禁用自动重定向的 Client。
-pub(crate) fn client(user_agent: &str) -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder()
+/// 共享禁用自动重定向的 Client（按请求附带 User-Agent，复用 TLS/TCP 连接池）。
+pub(crate) fn client(_user_agent: &str) -> Result<reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(cached) = CLIENT.get() {
+        return Ok(cached.clone());
+    }
+    let built = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
-        .redirect(reqwest::redirect::Policy::none());
-    let user_agent = user_agent.trim();
-    builder = builder.user_agent(if user_agent.is_empty() {
-        super::config::DEFAULT_USER_AGENT.to_string()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| {
+            format!(
+                "创建 HTTP 客户端失败: {}",
+                http::redact_text(&error.to_string())
+            )
+        })?;
+    Ok(CLIENT.get_or_init(|| built).clone())
+}
+
+fn effective_user_agent(user_agent: &str) -> &str {
+    let trimmed = user_agent.trim();
+    if trimmed.is_empty() {
+        super::config::DEFAULT_USER_AGENT
     } else {
-        user_agent.to_string()
-    });
-    builder.build().map_err(|error| {
-        format!(
-            "创建 HTTP 客户端失败: {}",
-            http::redact_text(&error.to_string())
-        )
-    })
+        trimmed
+    }
 }
 
 /// 解析并校验 WebDAV 基地址（只认 http / https）。
@@ -121,23 +130,26 @@ fn basic_header(auth: &WebDavAuth) -> Option<String> {
 ///
 /// 返回最终响应与最终 URL（错误文案用）。凭据只在与 `origin` 同源的跳上附带。
 async fn send(
-    client: &reqwest::Client,
     method: Method,
     url: &Url,
     auth: &WebDavAuth,
+    user_agent: &str,
     headers: &[(&str, String)],
     body: Option<Vec<u8>>,
     timeout: Duration,
 ) -> Result<(Response, Url), String> {
+    let client = client(user_agent)?;
     let origin = url.clone();
     let auth_header = basic_header(auth);
+    let ua = effective_user_agent(user_agent);
     let mut current = url.clone();
     let mut current_method = method;
 
     for hop in 0..=http::MAX_REDIRECT_HOPS {
         let mut request = client
             .request(current_method.clone(), current.clone())
-            .timeout(timeout);
+            .timeout(timeout)
+            .header(reqwest::header::USER_AGENT, ua);
         for (name, value) in headers {
             request = request.header(*name, value.clone());
         }
@@ -250,10 +262,10 @@ pub(crate) async fn test_connection(
     let url = parse_base_url(base_url)?;
     let headers = [("Depth", "0".to_string())];
     let (response, final_url) = send(
-        &client(user_agent)?,
         method_propfind(),
         &url,
         auth,
+        user_agent,
         &headers,
         None,
         Duration::from_secs(DEFAULT_TIMEOUT_SECS),
@@ -278,14 +290,13 @@ pub(crate) async fn ensure_directories(
     if segments.is_empty() {
         return Ok(());
     }
-    let client = client(user_agent)?;
     for depth in 1..=segments.len() {
         let url = build_remote_url(base_url, &segments[..depth], true)?;
         let (response, final_url) = send(
-            &client,
             method_mkcol(),
             &url,
             auth,
+            user_agent,
             &[],
             None,
             Duration::from_secs(DEFAULT_TIMEOUT_SECS),
@@ -300,7 +311,7 @@ pub(crate) async fn ensure_directories(
         if (status == StatusCode::METHOD_NOT_ALLOWED
             || status == StatusCode::CONFLICT
             || status.is_redirection())
-            && propfind_exists(&client, &final_url, auth).await?
+            && propfind_exists(&final_url, auth, user_agent).await?
         {
             continue;
         }
@@ -309,17 +320,13 @@ pub(crate) async fn ensure_directories(
     Ok(())
 }
 
-async fn propfind_exists(
-    client: &reqwest::Client,
-    url: &Url,
-    auth: &WebDavAuth,
-) -> Result<bool, String> {
+async fn propfind_exists(url: &Url, auth: &WebDavAuth, user_agent: &str) -> Result<bool, String> {
     let headers = [("Depth", "0".to_string())];
     let response = send(
-        client,
         method_propfind(),
         url,
         auth,
+        user_agent,
         &headers,
         None,
         Duration::from_secs(DEFAULT_TIMEOUT_SECS),
@@ -342,10 +349,10 @@ pub(crate) async fn put_bytes(
 ) -> Result<(), String> {
     let headers = [("Content-Type", content_type.to_string())];
     let (response, final_url) = send(
-        &client(user_agent)?,
         Method::PUT,
         url,
         auth,
+        user_agent,
         &headers,
         Some(bytes),
         Duration::from_secs(TRANSFER_TIMEOUT_SECS),
@@ -370,10 +377,10 @@ pub(crate) async fn get_bytes(
     use futures::StreamExt as _;
 
     let (response, final_url) = send(
-        &client(user_agent)?,
         Method::GET,
         url,
         auth,
+        user_agent,
         &[],
         None,
         Duration::from_secs(TRANSFER_TIMEOUT_SECS),

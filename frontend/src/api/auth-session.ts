@@ -35,13 +35,14 @@ export function authHeaders(): Record<string, string> {
   return { Authorization: `Bearer ${token}` };
 }
 
-/** 清除整组登录态键（token/email/username/role/expires_at），键清单与原 client.ts 401 分支一致 */
+/** 清除整组登录态键（token/email/username/role/expires_at/must_change_password） */
 export function clearSession(): void {
   remove(AUTH.TOKEN);
   remove(AUTH.EMAIL);
   remove(AUTH.USERNAME);
   remove(AUTH.ROLE);
   remove(AUTH.EXPIRES_AT);
+  remove(AUTH.MUST_CHANGE_PASSWORD);
 }
 
 /**

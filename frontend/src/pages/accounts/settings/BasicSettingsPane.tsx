@@ -92,7 +92,7 @@ export default function BasicSettingsPane({
             className="pa-input"
             value={draft.label}
             maxLength={100}
-            disabled={disabled}
+            disabled={disabled || account.status === 'revoked'}
             placeholder={sourceLabel(account.source_lock)}
             onChange={event => onChange({ label: event.target.value })}
           />
@@ -106,7 +106,7 @@ export default function BasicSettingsPane({
             value={draft.group}
             maxLength={100}
             list={groupListId}
-            disabled={disabled}
+            disabled={disabled || account.status === 'revoked'}
             placeholder={t('例如：主力 / 备用')}
             onChange={event => onChange({ group: event.target.value })}
           />

@@ -1644,7 +1644,7 @@ fn paths_settings_ops() -> Value {
             "post": plugin_account_revoke_op()
         },
         "/api/plugins/provider-accounts": {
-            "get": op("插件", "列出管理员绑定的上游供应账号、派发资格与登录会话（不含凭据）"),
+            "get": op("插件", "列出管理员绑定的上游供应账号、派发资格与登录会话（不含凭据）；可选 latest_auth_session_failure 仅标记本代最近已记录的登录或续期会话失败，不表示凭据无效"),
             "post": op_body("插件", "把管理员管理的上游账号绑定到已安装的 provider 插件（或旧版插件供应渠道），仅保存来源证据和加密凭据引用；直接绑定路径的证据须与安装记录派生锁或本地 KV 锁逐字段相等", "provider (installed plugin id) or legacy channel_id, source_lock, optional tenant_id; optional pre_enroll_account_id with expected_pre_enroll_revision")
         },
         "/api/plugins/provider-accounts/create-options": {
@@ -1677,7 +1677,7 @@ fn paths_settings_ops() -> Value {
             "post": op_body("插件", "新建自定义分组；重名返回 409、名字非法返回 400", "name: string（trim 后非空、无控制字符、≤64 字符）")
         },
         "/api/plugins/provider-accounts/groups/{name}": {
-            "patch": op_body("插件", "分组改名（同步改写成员账号的 group）或改显示顺序；改名为版本栅栏操作，expected_revision 必填", "name?: 新名, order?: 新顺序, expected_revision?: 账号版本（改名时必填）"),
+            "patch": op_body("插件", "分组改名（同步改写成员账号的 group）或改显示顺序；改名为版本栅栏操作，expected_revision 必填", "name?: 新名, order?: 新顺序, expected_revision?: 分组列表返回的 revision 字符串（改名时必填；兼容旧数字成员版本）"),
             "delete": op_params("插件", "删除分组并把成员账号的 group 清空；账号本身不删除", &[path_param("name")])
         },
         "/api/plugins/provider-accounts/selection": {
@@ -1704,7 +1704,7 @@ fn paths_settings_ops() -> Value {
             "post": op_body("插件", "按需查看单账号的明文凭据；需 confirm=true（probe=true 仅返回契约）。凭据仅在响应体返回、绝不进列表/详情", "confirm?: boolean, probe?: boolean")
         },
         "/api/plugins/provider-accounts/{id}/rpm-policy": {
-            "get": op_params("插件", "读取关联账号的 RPM 限制、策略版本和存储启用能力，不调用上游", &[path_param("id")]),
+            "get": op_params("插件", "读取关联账号的 RPM 策略和原生尝试窗口快照；window_observation=null 表示不可观测，并非零；不调用上游", &[path_param("id")]),
             "put": plugin_provider_account_rpm_policy_op()
         },
         "/api/plugins/provider-accounts/reorder": {

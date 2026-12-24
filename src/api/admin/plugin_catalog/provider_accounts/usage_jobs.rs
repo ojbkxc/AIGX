@@ -310,7 +310,9 @@ mod job {
             .min_by_key(|(_, q)| q.next_run_ms)
             .map(|(id, _)| id.clone());
         let Some(id) = due else { return Ok(None) };
-        let q = l.schedules.get(&id).unwrap().clone();
+        let Some(q) = l.schedules.get(&id).cloned() else {
+            return Ok(None);
+        };
         if let Some(last) = &q.last_job {
             let prev = l.records.iter().find(|r| &r.job.id == last);
             if prev.is_some_and(|r| active(&r.job)) {
@@ -321,15 +323,16 @@ mod job {
                     && r.job.items.len() == 1
                     && r.job.items[0].status == State::Succeeded
             }) {
-                l.schedules
-                    .get_mut(&id)
-                    .unwrap()
-                    .pause("previous_outcome_not_verified");
+                if let Some(s) = l.schedules.get_mut(&id) {
+                    s.pause("previous_outcome_not_verified");
+                }
                 return Ok(None);
             }
         }
         if eligible(rows, &q.pin, Some(&q.tenant)).is_none() {
-            l.schedules.get_mut(&id).unwrap().pause("account_changed");
+            if let Some(s) = l.schedules.get_mut(&id) {
+                s.pause("account_changed");
+            }
             return Ok(None);
         }
         if l.records.iter().any(|r| active(&r.job)) || !pool_available(l, true) {
@@ -347,7 +350,9 @@ mod job {
             worker.clone(),
             true,
         )?;
-        let q = l.schedules.get_mut(&id).unwrap();
+        let Some(q) = l.schedules.get_mut(&id) else {
+            return Ok(None);
+        };
         q.last_job = Some(jid.clone());
         q.next_run_ms = Some(now + q.interval_minutes * 60_000);
         q.policy_revision += 1;

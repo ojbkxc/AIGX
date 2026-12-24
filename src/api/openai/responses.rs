@@ -905,12 +905,13 @@ pub(crate) async fn handle_responses(
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0);
 
-            // 上游未携带 usage 时用 token 估算兜底（能估就估，拿不到就 0）
+            // 上游未携带 usage 时复用入口已计算的 prompt 估算，并把 output 估算放到阻塞线程池。
             if prompt_tokens == 0 && completion_tokens == 0 {
-                let input_text = responses_input_text(&body);
                 let output_text = responses_output_text(&json);
-                prompt_tokens = crate::token_estimate::count_text(&model, &input_text) as u64;
-                completion_tokens = crate::token_estimate::count_text(&model, &output_text) as u64;
+                prompt_tokens = estimated_prompt;
+                completion_tokens =
+                    crate::token_estimate::count_text_blocking(model.clone(), output_text).await
+                        as u64;
             }
 
             // 记录用量

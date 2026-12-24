@@ -40,11 +40,29 @@ const createdAccount = {
 test('add-account wizard shows provider icons, friendly label, header mark and keeps pre-enrollment when tenant changes', async ({ page }) => {
   await loginAsAdmin(page);
   const writes: Array<Record<string, unknown>> = [];
+  const catalogWrites: Array<Record<string, unknown>> = [];
+  let modelIds = ['fixture-model-a', 'fixture-model-b'];
+  let catalogRevision = 1;
+  const catalogPath = `/api/plugins/accounts/pre-enrollments/${preEnroll.id}/catalog`;
+  await page.route('**'+catalogPath, route => {
+    const request = route.request();
+    if (request.method() === 'PUT') {
+      const body = request.postDataJSON() as { expected_account_revision: number; expected_catalog_revision: number; model_ids: string[] };
+      expect(body.expected_account_revision).toBe(1);
+      expect(body.expected_catalog_revision).toBe(catalogRevision);
+      catalogWrites.push(body);
+      modelIds = body.model_ids; catalogRevision++;
+    } else expect(request.method()).toBe('GET');
+    return route.fulfill({ json: { success:true, data:{ catalog:{
+      account_id:preEnroll.id, account_revision:1, catalog_revision:catalogRevision, source_lock:codeartsLock,
+      state:'draft', published:false, model_ids:modelIds,
+    } } } });
+  });
   await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?(?:\?.*)?$/, route => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (request.method() === 'GET' && path === accountRoot) {
-      return route.fulfill({ json: { success: true, data: { accounts: [existingAccount] } } });
+      return route.fulfill({ json: { success: true, data: { accounts: writes.length ? [existingAccount,createdAccount] : [existingAccount] } } });
     }
     if (request.method() === 'GET' && path === `${accountRoot}/create-options`) {
       return route.fulfill({ json: { success: true, data: { providers: [
@@ -62,6 +80,8 @@ test('add-account wizard shows provider icons, friendly label, header mark and k
         },
       ] } } });
     }
+    if (request.method() === 'GET' && path === `${accountRoot}/${createdId}`) return route.fulfill({json:{success:true,data:{account:createdAccount}}});
+    if (request.method() === 'GET' && path === `${accountRoot}/${createdId}/login-methods`) return route.fulfill({json:{success:true,data:{methods:[]}}});
     if (request.method() === 'POST' && path === accountRoot) {
       writes.push((request.postDataJSON() ?? {}) as Record<string, unknown>);
       return route.fulfill({ json: { success: true, data: { account: createdAccount } } });
@@ -69,7 +89,8 @@ test('add-account wizard shows provider icons, friendly label, header mark and k
     return route.fulfill({ status: 404, json: { success: false } });
   });
 
-  await page.goto('/channels?tab=provider-accounts');
+  await page.goto('/plugins');
+  await page.getByRole('navigation', {name:'插件工作台'}).getByRole('link',{name:'账号',exact:true}).click();
   // 账号页分组带：provider 图标 + 原文 provider 文本（不破坏现有文本断言）
   const band = page.getByRole('button', { name: '折叠 agent2api-wasm-codearts' });
   await expect(band).toBeVisible();
@@ -135,20 +156,96 @@ test('add-account wizard shows provider icons, friendly label, header mark and k
     expected_pre_enroll_revision: 1,
     tenant_id: 'tenant-x',
   });
-  await expect(page.getByText('账号已创建，尚未完成授权登录。')).toBeVisible();
+  await expect(page.getByText('账号已创建，尚未完成授权登录。').first()).toBeVisible();
+  const activePane = dialog.getByRole('region', {name:'账号私有模型目录'});
+  await dialog.getByRole('tab',{name:'模型目录'}).click();
+  await expect(activePane.getByRole('checkbox',{name:'fixture-model-a'})).toBeChecked();
+  await activePane.getByRole('checkbox',{name:'fixture-model-b'}).uncheck();
+  await expect(activePane.getByRole('button',{name:'保存模型草稿'})).toBeDisabled();
+  expect(catalogWrites).toHaveLength(0);
+  await activePane.getByRole('checkbox',{name:'确认仅保存当前账号的模型草稿，不发布模型。'}).check();
+  await activePane.getByRole('button',{name:'保存模型草稿'}).click();
+  await expect(activePane.getByText('模型草稿已保存，仍未发布。')).toBeVisible();
+  expect(catalogWrites).toHaveLength(1);
+  expect(catalogWrites[0]).toMatchObject({model_ids:['fixture-model-a']});
+  await activePane.getByRole('button',{name:'重新读取'}).click();
+  await expect(activePane.getByRole('checkbox',{name:'fixture-model-a'})).toBeChecked();
+  await expect(activePane.getByRole('checkbox',{name:'fixture-model-b'})).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  const row = page.locator(`[data-account-id="${createdId}"]`);
+  await row.getByRole('button',{name:'设置',exact:true}).click();
+  const settings = page.getByRole('dialog');
+  await settings.getByRole('tab',{name:'提供商'}).click();
+  const reopened = settings.getByRole('region',{name:'账号私有模型目录'});
+  await expect(reopened.getByRole('checkbox',{name:'fixture-model-a'})).toBeChecked();
+  await expect(reopened.getByRole('checkbox',{name:'fixture-model-b'})).toHaveCount(0);
+  expect(catalogWrites).toHaveLength(1);
 });
+
+// Static account menu requires the account API envelope, even when there are no installed plugins.
+async function stubEmptyAccounts(page: import('@playwright/test').Page) {
+  await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?(?:\?.*)?$/, route => {
+    const path = new URL(route.request().url()).pathname;
+    const responses:Record<string,unknown> = {
+      [accountRoot]: {accounts:[]},
+      [accountRoot+'/create-options']: {providers:[]},
+      [accountRoot+'/connections']: {connections:[]},
+      [accountRoot+'/usage/snapshot']: {at:null,results:[]},
+      [accountRoot+'/groups']: {groups:[]},
+    };
+    const data = responses[path];
+    return route.request().method()==='GET' && data
+      ? route.fulfill({json:{success:true,data}}) : route.fulfill({status:404,json:{success:false}});
+  });
+}
 
 test('native API preset navigation opens a prefilled draft without submitting', async ({ page }) => {
   await loginAsAdmin(page);
+  await stubEmptyAccounts(page);
   let writes = 0;
   page.on('request', request => {
     if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/channels') writes += 1;
   });
-  await page.goto('/channels?tab=providers&intent=choose-template&preset=openai');
+  await page.goto('/plugins');
+  await page.getByRole('navigation',{name:'插件工作台'}).getByRole('link',{name:'账号',exact:true}).click();
+  await page.getByRole('button',{name:'添加账号',exact:true}).click();
+  await page.getByRole('dialog').locator('a[href$="preset=openai"]').click();
   const dialog = page.getByRole('dialog', { name: '添加供应商' });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByLabel('名称 *', { exact: true })).toHaveValue('OpenAI');
   await expect(dialog.getByLabel('Base URL', { exact: true })).toHaveValue('https://api.openai.com/v1');
   await expect(dialog.getByLabel('供应商类型')).toHaveValue('openai_compatible');
+  const pane = dialog.getByRole('region', { name: '模型清单' });
+  await pane.getByLabel('上游模型 ID').fill('draft-one, draft-two');
+  await pane.getByRole('button', { name: '添加', exact: true }).click();
+  await expect(pane.getByRole('checkbox', { name: 'draft-one' })).toBeChecked();
+  await pane.getByLabel('搜索模型').fill('two');
+  await pane.getByRole('button', { name: '取消选中筛选结果' }).click();
+  await expect(pane.getByRole('checkbox', { name: 'draft-two' })).not.toBeChecked();
+  await expect(pane.getByRole('button', { name: '获取模型' })).toBeDisabled();
+  await dialog.getByRole('button', {name:'取消', exact:true}).click();
   expect(writes).toBe(0);
+});
+
+
+test('custom API model selection is included in the explicit supplier create payload', async ({page}) => {
+  await loginAsAdmin(page);
+  await stubEmptyAccounts(page);
+  await page.goto('/plugins');
+  await page.getByRole('navigation',{name:'插件工作台'}).getByRole('link',{name:'账号',exact:true}).click();
+  await page.getByRole('button',{name:'添加账号',exact:true}).click();
+  await page.getByRole('dialog').locator('a[href$="preset=openai"]').click();
+  const dialog = page.getByRole('dialog',{name:'添加供应商'});
+  const pane = dialog.getByRole('region',{name:'模型清单'});
+  await pane.getByLabel('上游模型 ID').fill('fixture-selected, fixture-unselected');
+  await pane.getByRole('button',{name:'添加',exact:true}).click();
+  await pane.getByRole('checkbox',{name:'fixture-unselected'}).uncheck();
+  await expect(pane.getByRole('checkbox',{name:'fixture-selected'})).toBeChecked();
+  const requested = page.waitForRequest(req=>req.method()==='POST' && new URL(req.url()).pathname==='/api/channels');
+  // Static suite: the established fixture returns an add receipt without contacting an upstream.
+  await dialog.getByRole('button',{name:'添加',exact:true}).last().click();
+  const req = await requested;
+  expect(req.postDataJSON()).toMatchObject({models:['fixture-selected'],channel_type:'openai_compatible'});
+  await expect(dialog).toHaveCount(0);
 });
