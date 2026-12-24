@@ -1713,12 +1713,17 @@ struct SkillStamp {
     dir_count: usize,
 }
 
-/// `(秒, 纳秒)` 的 mtime 快照（不用 `SystemTime` 是为了可比较 / 可存）。
-fn mtime_of(path: &Path) -> Option<(u64, u32)> {
-    let meta = std::fs::metadata(path).ok()?;
+/// 从已取得的 `Metadata` 提取 `(秒, 纳秒)` mtime 快照（不用 `SystemTime` 是为了可比较 / 可存）。
+fn mtime_from_meta(meta: &std::fs::Metadata) -> Option<(u64, u32)> {
     let modified = meta.modified().ok()?;
     let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some((since.as_secs(), since.subsec_nanos()))
+}
+
+/// `(秒, 纳秒)` 的 mtime 快照（不用 `SystemTime` 是为了可比较 / 可存）。
+fn mtime_of(path: &Path) -> Option<(u64, u32)> {
+    let meta = std::fs::metadata(path).ok()?;
+    mtime_from_meta(&meta)
 }
 
 /// 递归统计目录树下的目录总数（只 stat，不读文件内容）。
@@ -1746,9 +1751,9 @@ impl SkillStamp {
                 .collect(),
             files: entries
                 .iter()
-                .map(|entry| {
-                    let len = std::fs::metadata(&entry.path).map(|m| m.len()).unwrap_or(0);
-                    (entry.path.clone(), mtime_of(&entry.path), len)
+                .map(|entry| match std::fs::metadata(&entry.path) {
+                    Ok(meta) => (entry.path.clone(), mtime_from_meta(&meta), meta.len()),
+                    Err(_) => (entry.path.clone(), None, 0),
                 })
                 .collect(),
             // 捕获时目录总数由 `dirs` 长度给出（`collect_skill_files` 每个目录
@@ -1778,7 +1783,7 @@ impl SkillStamp {
                 let Ok(meta) = std::fs::metadata(path) else {
                     return stamp.is_none() && *len == 0;
                 };
-                meta.modified().ok() == *stamp && meta.len() == *len
+                mtime_from_meta(&meta) == *stamp && meta.len() == *len
             })
     }
 }
