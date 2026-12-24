@@ -497,4 +497,23 @@ mod tests {
         cache.invalidate_all();
         assert_eq!(cache.entry_count(), 0);
     }
+
+    #[tokio::test]
+    async fn test_async_cache_take_atomic_and_ttl() {
+        let cache: AsyncCache<String, String> = AsyncCache::<String, String>::builder()
+            .max_capacity(10)
+            .time_to_live(Duration::from_millis(50))
+            .build();
+
+        cache.insert("once".to_string(), "val".to_string()).await;
+        assert_eq!(
+            cache.take(&"once".to_string()).await,
+            Some("val".to_string())
+        );
+        assert_eq!(cache.take(&"once".to_string()).await, None);
+
+        cache.insert("exp".to_string(), "old".to_string()).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(cache.take(&"exp".to_string()).await, None);
+    }
 }

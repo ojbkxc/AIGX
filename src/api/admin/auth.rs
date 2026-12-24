@@ -857,11 +857,31 @@ pub async fn handle_reset_password(
         .validate_session(&body.token)
         .ok_or_else(|| error_response("Invalid or expired reset token", StatusCode::BAD_REQUEST))?;
 
+    // 一次性语义：防止重置令牌在 1 小时有效期内被重复使用
+    let reset_jti = (!sess.session_id.is_empty()).then(|| format!("pwreset:{}", sess.session_id));
+    if let Some(jti) = &reset_jti {
+        if state.session_registry.is_revoked(jti) {
+            return Err(error_response(
+                "Invalid or expired reset token",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+    }
+
     // 查找用户
     let user = state
         .user_store
         .get_by_email(&sess.email)
         .ok_or_else(|| error_response("User not found", StatusCode::NOT_FOUND))?;
+
+    if let Some(jti) = &reset_jti {
+        if !state.session_registry.revoke(&user.email, jti) {
+            return Err(error_response(
+                "Invalid or expired reset token",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+    }
 
     // 更新密码
     let new_hash = hash_password(&body.new_password);
@@ -1769,14 +1789,13 @@ pub async fn handle_totp_enable(
         return Err(error_response("验证码不能为空", StatusCode::BAD_REQUEST));
     }
 
-    // 取出暂存的 secret（一次性消费：取出即移除，防止重放）
-    let Some(secret_b32) = state.totp_setup_cache.get(&user.id).await else {
+    // 取出暂存的 secret（一次性消费：原子取出即移除，防止并发重放）
+    let Some(secret_b32) = state.totp_setup_cache.take(&user.id).await else {
         return Err(error_response(
             "请先调用 setup 生成密钥（或密钥已过期，请重新生成）",
             StatusCode::BAD_REQUEST,
         ));
     };
-    state.totp_setup_cache.remove(&user.id).await;
 
     // 验证一次：通过才落库启用（确保用户扫码成功、时钟大致同步）
     let valid = crate::auth::totp::base32_decode(&secret_b32)
@@ -2064,6 +2083,19 @@ pub async fn handle_login_send_code(
         })));
     };
 
+    let notify_config = state.notify_service.get_config().await;
+    if !notify_config.smtp_ready() || notify_config.smtp_from.is_empty() {
+        // 未配置 SMTP：拒绝发送而非写入或直出验证码——避免无 SMTP 时在缓存中挂出可用码。
+        tracing::warn!(
+            "Login code requested for {} but SMTP not configured; no code issued",
+            user.email
+        );
+        return Ok(Json(serde_json::json!({
+            "success": true,
+            "data": { "sent": false, "expires_in_secs": 300, "message": "If the email exists, a code has been sent" }
+        })));
+    }
+
     // 生成 6 位数字验证码（加密安全随机源）
     let code: String = {
         let mut rng = rand::thread_rng();
@@ -2075,50 +2107,49 @@ pub async fn handle_login_send_code(
         .insert(user.email.clone(), code.clone())
         .await;
 
-    let notify_config = state.notify_service.get_config().await;
-    if notify_config.smtp_ready() && !notify_config.smtp_from.is_empty() {
-        let subject = "AIGX 登录验证码";
-        let body = format!(
-            "您的 AIGX 登录验证码是：{}\n\n5 分钟内有效。如果这不是您的操作，请忽略本邮件。",
-            code
-        );
-        match state
-            .notify_service
-            .send_email(&user.email, subject, &body)
-            .await
-        {
-            Ok(_) => {
-                tracing::info!("Login code email sent to {}", user.email);
-                return Ok(Json(serde_json::json!({
-                    "success": true,
-                    "data": { "sent": true, "expires_in_secs": 300 }
-                })));
-            }
-            Err(e) => {
-                tracing::warn!("Failed to send login code email to {}: {e}", user.email);
-                return Err(error_response(
-                    "验证码邮件发送失败，请检查 SMTP 配置",
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                ));
-            }
+    let subject = "AIGX 登录验证码";
+    let body = format!(
+        "您的 AIGX 登录验证码是：{}\n\n5 分钟内有效。如果这不是您的操作，请忽略本邮件。",
+        code
+    );
+    match state
+        .notify_service
+        .send_email(&user.email, subject, &body)
+        .await
+    {
+        Ok(_) => {
+            tracing::info!("Login code email sent to {}", user.email);
+            Ok(Json(serde_json::json!({
+                "success": true,
+                "data": { "sent": true, "expires_in_secs": 300 }
+            })))
+        }
+        Err(e) => {
+            state.login_code_cache.remove(&user.email).await;
+            tracing::warn!("Failed to send login code email to {}: {e}", user.email);
+            Err(error_response(
+                "验证码邮件发送失败，请检查 SMTP 配置",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ))
         }
     }
+}
 
-    // 未配置 SMTP：拒绝发送而非直出验证码——原先把 6 位验证码放在响应体里，
-    // 等于对任意已注册邮箱开放无密码登录（见安全审计 P0-3）。
-    tracing::warn!(
-        "Login code requested for {} but SMTP not configured; no code issued",
-        user.email
-    );
-    Ok(Json(serde_json::json!({
-        "success": true,
-        "data": { "sent": false, "expires_in_secs": 300, "message": "If the email exists, a code has been sent" }
-    })))
+fn eq_const_time(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut diff: usize = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
+    }
+    diff == 0
 }
 
 /// POST /api/auth/login/code — 邮箱验证码登录
 pub async fn handle_login_with_code(
     State(state): State<AppState>,
+    connect: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
     headers: HeaderMap,
     Json(body): Json<LoginWithCodeRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -2145,10 +2176,8 @@ pub async fn handle_login_with_code(
         ));
     }
 
-    // 来源 IP：没读到就是空（不再写 `unknown` 这个假值）。handler 没有
-    // `ConnectInfo`，只能看信任的代理头；读不到时空串作为锁定桶键，与旧
-    // `unknown` 桶是同一个键，行为不变。
-    let client_ip = extract_client_ip(&headers).unwrap_or_default();
+    // 与密码登录同口径：优先信任代理头，否则取连接对端 IP（避免默认配置下所有客户端共享空桶）。
+    let client_ip = source_ip(&headers, connect);
     let fail_count = state.login_failures.get(&client_ip).await.unwrap_or(0);
     if crate::config::security_lockout_enabled()
         && fail_count >= crate::config::security_fail_threshold()
@@ -2170,11 +2199,22 @@ pub async fn handle_login_with_code(
         ));
     };
 
-    if expected != code {
+    if !eq_const_time(&expected, code) {
         state
             .login_failures
             .insert(client_ip.clone(), fail_count + 1)
             .await;
+        return Err(error_response("验证码错误", StatusCode::UNAUTHORIZED));
+    }
+
+    // 校验通过后原子消费验证码（含 TOTP 分支，防止重复换取 tmp_token 或并发双登）
+    let Some(consumed) = state.login_code_cache.take(&email).await else {
+        return Err(error_response(
+            "验证码已过期或不存在，请重新获取",
+            StatusCode::UNAUTHORIZED,
+        ));
+    };
+    if !eq_const_time(&consumed, code) {
         return Err(error_response("验证码错误", StatusCode::UNAUTHORIZED));
     }
 
@@ -2201,8 +2241,7 @@ pub async fn handle_login_with_code(
         })));
     }
 
-    // 登录成功：消耗验证码 + 清除失败计数
-    state.login_code_cache.remove(&email).await;
+    // 登录成功：清除失败计数（验证码已在进入 TOTP 判断前原子消费）
     state.login_failures.remove(&client_ip).await;
 
     let config = state.config_manager.get().await;
@@ -2300,6 +2339,12 @@ pub async fn handle_refresh_session(
         .ok_or_else(|| error_response("Session expired or invalid", StatusCode::UNAUTHORIZED))?;
     if state.session_registry.is_revoked(&old_session.session_id) {
         return Err(error_response("Session revoked", StatusCode::UNAUTHORIZED));
+    }
+    let Some(user) = state.user_store.get_by_email(&old_session.email) else {
+        return Err(error_response("User not found", StatusCode::UNAUTHORIZED));
+    };
+    if user.status != "active" {
+        return Err(error_response("Account disabled", StatusCode::FORBIDDEN));
     }
     // 撤销旧 session，签发新 token
     state
