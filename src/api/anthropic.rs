@@ -908,7 +908,7 @@ pub async fn handle_messages(
     // 出站脱敏的作用域是 provider。作用域为空时脱敏结果与 provider 无关，
     // 预先在共享基座上做一次，failover 各轮复用，避免逐候选深拷贝（与 chat.rs 同口径）。
     let sanitize_enabled = crate::config::sanitize_fingerprints_enabled();
-    let sanitize_globally = sanitize_enabled && crate::sanitize::providers().is_empty();
+    let sanitize_globally = sanitize_enabled && crate::sanitize::providers_is_empty();
     let base_req: std::sync::Arc<ChatFormat> = if sanitize_globally {
         let mut sanitized = (*chat_req).clone();
         crate::sanitize::sanitize_messages_for_provider("", &mut sanitized.messages);
@@ -920,12 +920,18 @@ pub async fn handle_messages(
     // P1 两段式计费：请求前预留配额，流式/非流式结算时多退少补。
     // 此前 Anthropic 分支未接两段式（reservation: None），余额耗尽用户可在
     // 单请求内超额消费。与 chat.rs 同口径。
-    // P1 性能：BPE 估算移到阻塞线程池（纯 CPU，每 64KB 切片一次正则编码）。
-    let estimated_prompt_tokens = crate::token_estimate::count_chat_prompt_blocking_arc(
-        model.clone(),
-        std::sync::Arc::clone(&chat_req),
-    )
-    .await as u64;
+    // P1 性能：短 prompt 就地估算，长 prompt 移到阻塞线程池（纯 CPU，避免阻塞 tokio worker）。
+    let estimated_prompt_tokens = if let Some(inline) =
+        crate::token_estimate::try_inline_short_chat_prompt(&model, &chat_req)
+    {
+        u64::from(inline)
+    } else {
+        crate::token_estimate::count_chat_prompt_blocking_arc(
+            model.clone(),
+            std::sync::Arc::clone(&chat_req),
+        )
+        .await as u64
+    };
     let estimated_completion_tokens = chat_req.max_tokens.unwrap_or(256).clamp(256, 4096) as u64;
     let reservation = match super::openai::reserve_usage(
         &state,

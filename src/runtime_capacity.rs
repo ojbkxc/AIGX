@@ -17,7 +17,7 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -505,8 +505,10 @@ impl Drop for Ticket {
             .unwrap_or_else(|error| error.into_inner());
         let index = self.class.index();
         state.active[index] = state.active[index].saturating_sub(1);
-        decrement(&mut state.providers, (index, self.provider.clone()));
-        decrement(&mut state.callers, (index, self.caller.clone()));
+        let provider = std::mem::take(&mut self.provider);
+        let caller = std::mem::take(&mut self.caller);
+        decrement(&mut state.providers, (index, provider));
+        decrement(&mut state.callers, (index, caller));
         drop(state);
         self.manager.changed.notify_waiters();
     }
@@ -563,6 +565,9 @@ fn allowed(
         )
     {
         return false;
+    }
+    if provider.is_empty() && !provider_limits.contains_key("") && class != Class::Background {
+        return true;
     }
     let count = state
         .providers
@@ -834,14 +839,6 @@ pub fn revision_of(settings: &CapacitySettings) -> String {
     let mut hasher = Sha256::new();
     hasher.update(text.as_bytes());
     format!("{:x}", hasher.finalize())
-}
-
-// 让 `AtomicUsize` 导入不被优化警告（未来内存预算扩展使用）。
-#[allow(dead_code)]
-fn _reserved_atomic() -> &'static AtomicUsize {
-    static CELL: AtomicUsize = AtomicUsize::new(0);
-    let _ = CELL.load(Ordering::Relaxed);
-    &CELL
 }
 
 #[cfg(test)]

@@ -101,6 +101,7 @@ pub struct AffinityCache {
     epoch: uuid::Uuid,
     sticky_ttl: parking_lot::RwLock<Duration>,
     hard_ttl: parking_lot::RwLock<Duration>,
+    last_purge_ms: std::sync::atomic::AtomicU64,
 }
 
 impl Default for AffinityCache {
@@ -123,6 +124,7 @@ impl AffinityCache {
             epoch: uuid::Uuid::new_v4(),
             sticky_ttl: parking_lot::RwLock::new(sticky_ttl),
             hard_ttl: parking_lot::RwLock::new(hard_ttl),
+            last_purge_ms: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -297,8 +299,24 @@ impl AffinityCache {
         })
     }
 
-    /// 清扫全部过硬 TTL 的条目。
+    /// 清扫全部过硬 TTL 的条目（满表高频插入时节流，最多每 5 秒全表扫一次）。
     fn purge_expired(&self) {
+        use std::sync::atomic::Ordering;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let last = self.last_purge_ms.load(Ordering::Relaxed);
+        if last > 0 && now_ms.saturating_sub(last) < 5_000 {
+            return;
+        }
+        if self
+            .last_purge_ms
+            .compare_exchange(last, now_ms, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
         let now = Instant::now();
         let hard = *self.hard_ttl.read();
         self.entries

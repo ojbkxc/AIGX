@@ -838,15 +838,11 @@ impl FileStore {
             }
             return;
         }
-        let key_for_log = key.clone();
-        tokio::task::spawn(async move {
-            let result = tokio::task::spawn_blocking(move || sqlite.put_raw(&key, &raw)).await;
-            match result {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => tracing::error!("put_async {key_for_log} failed: {e:#}"),
-                Err(e) => tracing::error!("put_async join failed: {e}"),
+        drop(tokio::task::spawn_blocking(move || {
+            if let Err(e) = sqlite.put_raw(&key, &raw) {
+                tracing::error!("put_async {key} failed: {e:#}");
             }
-        });
+        }));
     }
 
     /// 多键原子写入（单事务）：中途失败全部回滚，消除「写到一半进程挂了」的中间态。

@@ -766,7 +766,7 @@ pub(crate) async fn handle_chat_completions(
     // 不再逐候选克隆整包对话（这是重试路径上最大的深拷贝来源）。作用域非空时
     // 各 provider 结果可能不同，退回下面的「按候选拥有副本」路径。
     let sanitize_enabled = crate::config::sanitize_fingerprints_enabled();
-    let sanitize_globally = sanitize_enabled && crate::sanitize::providers().is_empty();
+    let sanitize_globally = sanitize_enabled && crate::sanitize::providers_is_empty();
     let base_req: Arc<ChatFormat> = if sanitize_globally {
         let mut sanitized = (*chat_req).clone();
         crate::sanitize::sanitize_messages_for_provider("", &mut sanitized.messages);

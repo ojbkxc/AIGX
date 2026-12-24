@@ -827,41 +827,44 @@ impl Channel {
         if self.model_mapping.is_empty() {
             return None;
         }
-        let lookup = |name: &str| -> Option<String> {
+        let lookup = |name: &str| -> Option<&str> {
             self.model_mapping
                 .iter()
                 .find(|(key, _)| key.eq_ignore_ascii_case(name))
-                .map(|(_, value)| value.clone())
+                .map(|(_, value)| value.as_str())
+                .filter(|v| !v.is_empty())
         };
-        let mut current = model.to_string();
-        let mut visited = std::collections::HashSet::new();
+        let first = lookup(model)?;
+        if first.eq_ignore_ascii_case(model) {
+            // 自环 a→a：零分配视为无映射
+            return None;
+        }
+        let Some(second) = lookup(first) else {
+            // 单跳映射（最常见路径）：跳过 HashSet 分配
+            return Some(first.to_string());
+        };
+        if second.eq_ignore_ascii_case(first) || second.eq_ignore_ascii_case(model) {
+            return Some(first.to_string());
+        }
+        let mut current = second.to_string();
+        let mut visited = std::collections::HashSet::with_capacity(4);
+        visited.insert(model.to_ascii_lowercase());
+        visited.insert(first.to_ascii_lowercase());
         visited.insert(current.to_ascii_lowercase());
-        let mut mapped = false;
         loop {
             match lookup(&current) {
-                Some(next) if !next.is_empty() => {
+                Some(next) => {
                     let next_lower = next.to_ascii_lowercase();
                     if visited.contains(&next_lower) {
-                        // 检测到循环：next 已访问过
-                        if next_lower == current.to_ascii_lowercase() {
-                            // 自环 a→a：视为无映射
-                            return if mapped { Some(current) } else { None };
-                        }
-                        // a→b→a 真循环：返回当前已映射结果，不再追
                         return Some(current);
                     }
                     visited.insert(next_lower);
-                    current = next;
-                    mapped = true;
+                    current = next.to_string();
                 }
-                _ => break,
+                None => break,
             }
         }
-        if mapped {
-            Some(current)
-        } else {
-            None
-        }
+        Some(current)
     }
 
     /// 取该渠道对某上游模型的成本价（可填可不填）。
@@ -1049,6 +1052,9 @@ pub struct ChannelStore {
     /// 写仍走 `RwLock<Vec<Channel>>` 就地修改（写远少于读），改完把新向量
     /// 发布到此，二者在同一把写锁内更新，天然一致。
     snapshot_cache: arc_swap::ArcSwap<Vec<Channel>>,
+    /// 无锁候选选择快照：与 `snapshot_cache` 在同一写锁内重建，
+    /// 热路径选路直接 `Arc::clone`，不再持 `channels.read()` 深拷贝 `Channel`。
+    snapshot_arc_cache: arc_swap::ArcSwap<Vec<Arc<Channel>>>,
     store: Arc<FileStore>,
     /// channel cooldown table: channel_id -> cooldown expiry. Cooled-down channels are skipped during scheduling.
     /// 冷却到期后进入半开（见 [`Self::is_in_cooldown`]），不直接删除条目。
@@ -1408,6 +1414,7 @@ impl ChannelStore {
         let s = Self {
             channels: RwLock::new(Vec::new()),
             snapshot_cache: arc_swap::ArcSwap::from_pointee(Vec::new()),
+            snapshot_arc_cache: arc_swap::ArcSwap::from_pointee(Vec::new()),
             store: store.clone(),
             cooldowns: dashmap::DashMap::new(),
             cooldown_failures: dashmap::DashMap::new(),
@@ -1681,16 +1688,20 @@ impl ChannelStore {
             let time = -u.ln() / f64::from(ch.weight.max(1));
             (std::cmp::Reverse(ch.priority), time.to_bits())
         });
-        candidates.into_iter().map(Arc::new).collect()
+        candidates
     }
 
-    /// 候选构造阶段（过滤 + 从存储克隆一次，保持存储顺序）。
+    /// 候选构造阶段（过滤 + 从无锁 `Arc` 快照克隆指针，保持存储顺序）。
     ///
     /// 过滤条件与 [`Self::select_for_model_filtered_arc`] 完全一致（启用 /
     /// 模型声明 / 冷却 / 断路器 / AIMD / 能力粗筛）。顺序优先与家内轮询需要
     /// **确定性**候选线，因此把「过滤」与「策略排序」拆开，避免顺序语义被
     /// 加权随机的摇序污染。
-    fn collect_candidates(&self, model: &str, coarse: Option<ChannelGate<'_>>) -> Vec<Channel> {
+    fn collect_candidates(
+        &self,
+        model: &str,
+        coarse: Option<ChannelGate<'_>>,
+    ) -> Vec<Arc<Channel>> {
         self.collect_candidates_using(
             model,
             coarse,
@@ -1713,9 +1724,9 @@ impl ChannelStore {
         coarse: Option<ChannelGate<'_>>,
         dispatch_exclusion: impl Fn(&str) -> Option<&'static str>,
         mut record_exclusion: impl FnMut(&Channel, &'static str),
-    ) -> Vec<Channel> {
-        self.channels
-            .read()
+    ) -> Vec<Arc<Channel>> {
+        self.snapshot_arc_cache
+            .load()
             .iter()
             .filter(|c| c.channel_type.has_runtime_dispatch())
             .filter(|c| {
@@ -1745,7 +1756,7 @@ impl ChannelStore {
                     true
                 }
             })
-            .cloned()
+            .map(Arc::clone)
             .collect()
     }
 
@@ -1793,7 +1804,7 @@ impl ChannelStore {
     ) -> Vec<Arc<Channel>> {
         let mut candidates = self.collect_candidates(model, coarse);
         candidates.sort_by_key(|b| std::cmp::Reverse(b.priority));
-        candidates.into_iter().map(Arc::new).collect()
+        candidates
     }
 
     /// 家内轮询（对齐上游 `provider`）：家之间按「家内最优候选的优先级」
@@ -3722,7 +3733,7 @@ impl ChannelStore {
             }
             _ => {}
         }
-        let ordered = candidates.into_iter().map(Arc::new).collect();
+        let ordered = candidates;
         let candidates = match strategy {
             RouteStrategy::Ranked => self.rank_channel_candidates(model, pricing_store, ordered),
             RouteStrategy::Provider => self.arrange_provider_candidates(

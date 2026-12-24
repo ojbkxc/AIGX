@@ -199,12 +199,25 @@ impl PromptMatcher {
 }
 
 fn compile_regex(value: &str) -> Result<Regex, String> {
-    RegexBuilder::new(value)
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+    const MAX_CACHED_REGEXES: usize = 256;
+    static CACHE: OnceLock<parking_lot::RwLock<HashMap<String, Regex>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| parking_lot::RwLock::new(HashMap::new()));
+    if let Some(re) = cache.read().get(value) {
+        return Ok(re.clone());
+    }
+    let compiled = RegexBuilder::new(value)
         .case_insensitive(true)
         .size_limit(1024 * 1024)
         .dfa_size_limit(1024 * 1024)
         .build()
-        .map_err(|error| format!("模型匹配表达式无效：{error}"))
+        .map_err(|error| format!("模型匹配表达式无效：{error}"))?;
+    let mut write = cache.write();
+    if write.len() < MAX_CACHED_REGEXES {
+        write.insert(value.to_string(), compiled.clone());
+    }
+    Ok(compiled)
 }
 
 fn valid_rule_id(value: &str) -> bool {
@@ -866,8 +879,9 @@ fn strip_text_sections(text: &str) -> Option<String> {
 fn strip_paired_behavior(text: &str, regexes: &BehaviorRegexes) -> String {
     let mut next = text.to_string();
     for re in regexes.paired.iter().flatten() {
-        let replaced = re.replace_all(&next, "");
-        next = replaced.into_owned();
+        if let std::borrow::Cow::Owned(s) = re.replace_all(&next, "") {
+            next = s;
+        }
     }
     next
 }
@@ -901,17 +915,16 @@ fn strip_unclosed_section(text: &str, regexes: &BehaviorRegexes) -> Option<Strin
 
 /// 去掉所有标签后是否还剩实质内容。
 fn has_substantive_content(text: &str) -> bool {
-    let mut out = String::new();
     let mut in_tag = false;
     for ch in text.chars() {
         match ch {
             '<' => in_tag = true,
             '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
+            _ if !in_tag && !ch.is_whitespace() => return true,
             _ => {}
         }
     }
-    !out.trim().is_empty()
+    false
 }
 
 /// 从一段提醒块取 data-role（支持双引号/单引号/无引号）。
