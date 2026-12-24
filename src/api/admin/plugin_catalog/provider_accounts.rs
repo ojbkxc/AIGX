@@ -1580,7 +1580,7 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        use crate::plugin_package::provider_accounts::{CreateInput, CreateRequest};
+        use crate::plugin_package::provider_accounts::{CreateInput, CreateRequest, InitialDisplay};
         let request: CreateRequest = read_json(request, 8 * 1024).await?;
         let channel_id = request.channel_id.unwrap_or_default();
         let (provider, direct_plugin_binding) = if channel_id.is_empty() {
@@ -1639,21 +1639,17 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
             pre_enroll_account_id: request.pre_enroll_account_id,
         };
         run(state, move |accounts| {
-            let account = if direct_plugin_binding {
-                accounts.create_plugin_bound(
-                    input,
-                    expected_pre_enroll_revision,
-                    actor,
-                    now_ms(),
-                )?
-            } else {
-                accounts.create_with_mapping_revision(
-                    input,
-                    expected_pre_enroll_revision,
-                    actor,
-                    now_ms(),
-                )?
-            };
+            let account = accounts.create_gated(
+                input,
+                expected_pre_enroll_revision,
+                actor,
+                now_ms(),
+                direct_plugin_binding,
+                InitialDisplay {
+                    label: request.label,
+                    group: request.group,
+                },
+            )?;
             Ok(serde_json::json!({ "account": account }))
         })
         .await

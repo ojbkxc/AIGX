@@ -11,12 +11,12 @@ vi.mock('./api',()=>({
   accountRpmPolicy:vi.fn(),accountUsageSchedule:vi.fn(),failureStatus:()=>undefined,
 }));
 afterEach(()=>{cleanup();vi.clearAllMocks();});
-const account={id:'id', provider:'test',revision:1,generation:2,tenant_id:'own',status:'active',
+const account={id:'00000000-0000-4000-8000-000000000001', provider:'test',revision:1,generation:2,tenant_id:'own',status:'active',
   credential:{present:false},source_lock:{id:'example',version:'1',archive_sha256:'fixed'},pre_enroll_account_id:'catalog'} as Account;
 /** A2A accounts-settings-dialog 的分组：基本信息 / 凭据 / 查询 / 限流 / 代理 / 提供商，外加用量窗口与导出。 */
 const TABS=['概览','凭据','查询','提供商','代理','限流','用量窗口','导出'] as const;
 function show(status:Account['status']='active', groups:string[]=[]) {
-  const props={account:{...account,status},pending:false,groups,onSaveMeta:vi.fn(),onClose:vi.fn(),onRevoke:vi.fn(),onLogin:vi.fn(),onRenew:vi.fn(),onLinkCatalog:vi.fn()};
+  const props={account:{...account,status},pending:false,groups,onSaveSettings:vi.fn(),onClose:vi.fn(),onRevoke:vi.fn(),onLogin:vi.fn(),onRenew:vi.fn(),onLinkCatalog:vi.fn()};
   render(<MemoryRouter><AccountSettingsDialog {...props}/></MemoryRouter>);return props;
 }
 it('exposes every A2A settings group as an accessible tab with roving keyboard navigation',()=>{
@@ -52,7 +52,7 @@ it('keeps AIGX-only provider facts inside the provider pane',()=>{
   expect(within(provider).getByRole('link',{name:'查看审核模型'}).getAttribute('href')).toContain('account=catalog');
 });
 
-it('renders the proxy, limiter and export groups as read-only explanations, never as fake controls',()=>{
+it('exposes the real native RPM editor on the limiter tab without pretending other limits are supported',()=>{
   show();
   fireEvent.click(screen.getByRole('tab',{name:'代理'}));
   const proxy=screen.getByRole('tabpanel',{name:'代理'});
@@ -65,7 +65,7 @@ it('renders the proxy, limiter and export groups as read-only explanations, neve
   fireEvent.click(screen.getByRole('tab',{name:'限流'}));
   const limiter=screen.getByRole('tabpanel',{name:'限流'});
   expect(within(limiter).getByText(/尚无保存接口/)).toBeTruthy();
-  expect(within(limiter).queryAllByRole('button')).toHaveLength(0);
+  expect(within(limiter).getByRole('button',{name:'读取 RPM 策略'})).toBeTruthy();
 
   fireEvent.click(screen.getByRole('tab',{name:'导出'}));
   const exported=screen.getByRole('tabpanel',{name:'导出'});
@@ -91,6 +91,19 @@ it('reads the saved reading only when the usage-window pane opens and shows the 
   expect(within(pane).queryByText('剩余')).toBeNull();
 });
 
+it('distinguishes a failed saved-reading fetch from absence and retries locally',async()=>{
+  const readings=vi.mocked(getAccountDetailReadings);
+  readings.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({usage:null,bodyPhases:[],usageFields:{balance:0}});
+  show();
+  fireEvent.click(screen.getByRole('tab',{name:'用量窗口'}));
+  const pane=within(screen.getByRole('tabpanel',{name:'用量窗口'}));
+  expect(await pane.findByRole('alert')).toBeTruthy();
+  expect(pane.queryByText(/还没有该账号的额度读数/)).toBeNull();
+  fireEvent.click(pane.getByRole('button',{name:'重新读取'}));
+  expect(await pane.findByText('0')).toBeTruthy();
+  expect(readings).toHaveBeenCalledTimes(2);
+});
+
 it('says no reading exists instead of inventing window numbers',async()=>{
   vi.mocked(getAccountDetailReadings).mockResolvedValue({usage:null,bodyPhases:[],usageFields:null});
   show();
@@ -113,7 +126,7 @@ it('maps only the额度 fields the backend actually returned',()=>{
 
 it('offers delete in the credential pane only when wired, next to revoke',()=>{
   const onDelete=vi.fn();
-  const props={account:{...account,status:'revoked' as const},pending:false,groups:[],onSaveMeta:vi.fn(),onClose:vi.fn(),onRevoke:vi.fn(),onDelete,onLogin:vi.fn(),onRenew:vi.fn(),onLinkCatalog:vi.fn()};
+  const props={account:{...account,status:'revoked' as const},pending:false,groups:[],onSaveSettings:vi.fn(),onClose:vi.fn(),onRevoke:vi.fn(),onDelete,onLogin:vi.fn(),onRenew:vi.fn(),onLinkCatalog:vi.fn()};
   render(<MemoryRouter><AccountSettingsDialog {...props}/></MemoryRouter>);
   fireEvent.click(screen.getByRole('tab',{name:'凭据'}));
   const panel=screen.getByRole('tabpanel',{name:'凭据'});
@@ -125,13 +138,13 @@ it('offers delete in the credential pane only when wired, next to revoke',()=>{
   expect(onDelete).toHaveBeenCalledWith(props.account);
 });
 
-it('preserves unsaved basic inputs across panes; revoked account cannot use credential lifecycle',()=>{
-  const p=show('revoked');
+it('preserves unsaved basic inputs across panes and blocks credential changes until saved',()=>{
+  const p=show('active');
   const input=screen.getByPlaceholderText('例如：主力 / 备用');
   fireEvent.change(input,{target:{value:'draft'}});
   fireEvent.click(screen.getByRole('tab',{name:'凭据'}));
-  expect(screen.queryByRole('button',{name:'登录'})).toBeNull();
-  expect(screen.queryByRole('button',{name:'续期'})).toBeNull();
+  expect((screen.getByRole('button',{name:'登录'}) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button',{name:'续期'}) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole('tab',{name:'概览'}));
   expect((input as HTMLInputElement).value).toBe('draft');
   fireEvent.click(screen.getAllByRole('button',{name:'关闭'}).slice(-1)[0]!);
@@ -153,4 +166,20 @@ it('shows dirty-state inline hint on the panes that can act and scopes the group
     const panel=screen.getByRole('tabpanel',{name:tab});
     expect(within(panel).getByText('概览页有未保存修改，请先保存或放弃后再执行此操作。')).toBeTruthy();
   }
+});
+
+it('submits a single scoped save intent when metadata and status both change',()=>{
+  const p=show();
+  fireEvent.change(screen.getByPlaceholderText('例如：主力 / 备用'),{target:{value:'  Main  '}});
+  fireEvent.click(screen.getByRole('switch'));
+  fireEvent.click(screen.getByRole('button',{name:'保存账号信息'}));
+  expect(p.onSaveSettings).toHaveBeenCalledOnce();
+  expect(p.onSaveSettings).toHaveBeenCalledWith(p.account,'','Main',false);
+});
+it('does not offer metadata changes or credential renewal for a revoked account',()=>{
+  show('revoked');
+  expect((screen.getByPlaceholderText('例如：主力 / 备用') as HTMLInputElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('tab',{name:'凭据'}));
+  expect(screen.queryByRole('button',{name:'登录'})).toBeNull();
+  expect(screen.queryByRole('button',{name:'续期'})).toBeNull();
 });

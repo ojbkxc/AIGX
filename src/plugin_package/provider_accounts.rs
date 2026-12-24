@@ -1019,11 +1019,32 @@ pub(crate) struct CreateRequest {
     /// Installed provider plugin id; required when `channel_id` is absent.
     #[serde(default)]
     pub(crate) provider: Option<String>,
+    #[serde(default)]
+    pub(crate) label: Option<String>,
+    #[serde(default)]
+    pub(crate) group: Option<String>,
     pub(crate) source_lock: Lock,
     #[serde(default)]
     pub(crate) pre_enroll_account_id: Option<String>,
     #[serde(default)]
     pub(crate) expected_pre_enroll_revision: Option<u64>,
+}
+
+/// Optional initial display settings; never used as identity or routing authority.
+#[derive(Default)]
+pub(crate) struct InitialDisplay {
+    pub(crate) label: Option<String>,
+    pub(crate) group: Option<String>,
+}
+
+fn initial_display_text(value: Option<String>) -> anyhow::Result<Option<String>> {
+    let Some(value) = value else { return Ok(None) };
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    anyhow::ensure!(valid_account_label(value), Refusal::Input);
+    Ok(Some(value.to_owned()))
 }
 
 pub(crate) struct CreateInput {
@@ -1447,9 +1468,10 @@ impl<'a> ProviderAccounts<'a> {
         actor: String,
         now_ms: u64,
     ) -> anyhow::Result<AccountView> {
-        self.create_inner(input, None, actor, now_ms, false)
+        self.create_inner(input, None, actor, now_ms, false, InitialDisplay::default())
     }
 
+    #[cfg(test)]
     pub(crate) fn create_with_mapping_revision(
         &self,
         input: CreateInput,
@@ -1457,7 +1479,7 @@ impl<'a> ProviderAccounts<'a> {
         actor: String,
         now_ms: u64,
     ) -> anyhow::Result<AccountView> {
-        self.create_gated(input, expected, actor, now_ms, false)
+        self.create_gated(input, expected, actor, now_ms, false, InitialDisplay::default())
     }
 
     /// Direct plugin binding: the API layer has already verified
@@ -1465,6 +1487,7 @@ impl<'a> ProviderAccounts<'a> {
     /// evidence (derived from the install record, or a recorded local KV
     /// source lock). The local KV list is only populated by offline imports,
     /// so it is not required for this path.
+    #[cfg(test)]
     pub(crate) fn create_plugin_bound(
         &self,
         input: CreateInput,
@@ -1472,21 +1495,24 @@ impl<'a> ProviderAccounts<'a> {
         actor: String,
         now_ms: u64,
     ) -> anyhow::Result<AccountView> {
-        self.create_gated(input, expected, actor, now_ms, true)
+        self.create_gated(input, expected, actor, now_ms, true, InitialDisplay::default())
     }
 
-    fn create_gated(
+    pub(crate) fn create_gated(
         &self,
         input: CreateInput,
         expected: Option<u64>,
         actor: String,
         now_ms: u64,
         installed_evidence: bool,
+        display: InitialDisplay,
     ) -> anyhow::Result<AccountView> {
         match (input.pre_enroll_account_id.as_ref(), expected) {
-            (None, None) => self.create_inner(input, None, actor, now_ms, installed_evidence),
+            (None, None) => {
+                self.create_inner(input, None, actor, now_ms, installed_evidence, display)
+            }
             (Some(_), Some(revision)) if revision > 0 => {
-                self.create_inner(input, Some(revision), actor, now_ms, installed_evidence)
+                self.create_inner(input, Some(revision), actor, now_ms, installed_evidence, display)
             }
             _ => Err(Refusal::Input.into()),
         }
@@ -1499,6 +1525,7 @@ impl<'a> ProviderAccounts<'a> {
         actor: String,
         now_ms: u64,
         installed_evidence: bool,
+        display: InitialDisplay,
     ) -> anyhow::Result<AccountView> {
         let tenant_id = input.tenant_id.unwrap_or_else(|| DEFAULT_TENANT.to_owned());
         anyhow::ensure!(
@@ -1523,8 +1550,8 @@ impl<'a> ProviderAccounts<'a> {
             channel_id: input.channel_id,
             provider: input.provider,
             pre_enroll_account_id: input.pre_enroll_account_id,
-            label: None,
-            group: None,
+            label: initial_display_text(display.label)?,
+            group: initial_display_text(display.group)?,
             source_lock: input.source_lock,
             revision: 1,
             generation: 1,
@@ -1556,7 +1583,11 @@ impl<'a> ProviderAccounts<'a> {
                             .any(|row| row.pre_enroll_account_id.as_deref() == Some(pre_enroll_id))
                     });
             anyhow::ensure!(!duplicate_pre_enroll, Refusal::Conflict);
+            let has_group = account.group.is_some();
             book.accounts.push(account);
+            if has_group {
+                book.ensure_groups()?;
+            }
             book.order.push(created_order_id);
             Ok((book, vec![event]))
         };

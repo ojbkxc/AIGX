@@ -74,7 +74,7 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     ]);
     render(wrap(<AddAccountDialog open accounts={[]} onClose={vi.fn()} onCreated={vi.fn()} />));
     const picker = await screen.findByRole('region', { name: '选择提供商' });
-    expect(picker.querySelectorAll('.pa-cards li')).toHaveLength(2);
+    expect(picker.querySelectorAll('.pa-cards:not(.pa-native-cards) li')).toHaveLength(2);
     const native = screen.getByRole('link', { name: '已建 API：管理供应商' });
     expect(native.getAttribute('href')).toBe('/channels?tab=providers');
     expect(picker.contains(native)).toBe(false);
@@ -91,6 +91,19 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     expect(api.createProviderAccount).not.toHaveBeenCalled();
   });
 
+  it('keeps cross-category search and opens the selected native API preset as an unsaved draft', async () => {
+    vi.mocked(api.listCreateProviders).mockResolvedValue([provider({provider:'codearts'})]);
+    render(wrap(<AddAccountDialog open accounts={[]} onClose={vi.fn()} onCreated={vi.fn()} />));
+    fireEvent.click(await screen.findByRole('button',{name:/^Web/}));
+    const search = screen.getByRole('searchbox');
+    fireEvent.change(search,{target:{value:'Gemini'}});
+    fireEvent.click(screen.getByRole('button',{name:'看全部匹配'}));
+    expect((search as HTMLInputElement).value).toBe('Gemini');
+    expect(screen.getByRole('link',{name:/Google Gemini/}).getAttribute('href')).toBe('/channels?tab=providers&intent=choose-template&preset=google-gemini');
+    expect(screen.queryByRole('button',{name:/codearts/})).toBeNull();
+    expect(api.createProviderAccount).not.toHaveBeenCalled();
+  });
+
   it('never mentions channels; creating posts the installed-plugin provider contract', async () => {
     const lockA = lock('codearts');
     vi.mocked(api.listCreateProviders).mockResolvedValue([provider({ provider: 'codearts', label: 'CodeArts', sourceLocks: [lockA] })]);
@@ -104,11 +117,13 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     expect(heading.querySelector('.pa-head-mark img')?.getAttribute('src')).toBe('/providers/codearts.png');
     expect(screen.getByRole('button', { name: '更换提供商' })).toBeTruthy();
     expect(screen.queryByText(/渠道/)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/备注名（可选/), {target:{value:' Team A '}});
+    fireEvent.change(screen.getByLabelText(/自定义分组（可选/), {target:{value:' Alpha '}});
     expect(screen.getByText(/原包来源/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '创建账号' }));
     await waitFor(() => expect(api.createProviderAccount).toHaveBeenCalled());
     const input = vi.mocked(api.createProviderAccount).mock.calls[0][1];
-    expect(input).toMatchObject({ provider: 'codearts', lock: lockA, tenant: '' });
+    expect(input).toMatchObject({ provider: 'codearts', lock: lockA, tenant: '', label: 'Team A', group: 'Alpha' });
     expect(input.preEnrollment).toBeUndefined();
     expect(onCreated).toHaveBeenCalledWith('账号已创建，尚未完成授权登录。');
   });
@@ -155,8 +170,10 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     vi.mocked(api.createProviderAccount).mockResolvedValue(account('codearts'));
     render(wrap(<AddAccountDialog open accounts={[]} onClose={() => {}} onCreated={() => {}} />));
     fireEvent.click(await screen.findByRole('button', { name: /codearts/ }));
+    fireEvent.click(screen.getByRole('tab', {name:'模型目录'}));
     fireEvent.change(screen.getByLabelText('模型目录预登记（可选）'), { target: { value: match.id } });
     // 修改租户不清空已选预登记（只在来源确实不匹配时才清）
+    fireEvent.click(screen.getByRole('tab', {name:'基本设置'}));
     fireEvent.change(screen.getByLabelText('租户标识（可选）'), { target: { value: 'tenant-x' } });
     expect((screen.getByLabelText('模型目录预登记（可选）') as HTMLSelectElement).value).toBe(match.id);
     fireEvent.click(screen.getByRole('button', { name: '创建账号' }));
@@ -203,7 +220,9 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     expect(screen.getByRole('heading', { name: /添加 \{\{name\}\} 账号/ }).textContent)
       .toContain('agent2api-wasm-codearts');
     fireEvent.change(screen.getByLabelText('已记录的原包来源'), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('tab', {name:'模型目录'}));
     fireEvent.change(screen.getByLabelText('模型目录预登记（可选）'), { target: { value: matchA.id } });
+    fireEvent.click(screen.getByRole('tab', {name:'基本设置'}));
     fireEvent.change(screen.getByLabelText('租户标识（可选）'), { target: { value: 't1' } });
     expect((screen.getByLabelText('模型目录预登记（可选）') as HTMLSelectElement).value).toBe(matchA.id);
     fireEvent.change(screen.getByLabelText('已记录的原包来源'), { target: { value: '1' } });
@@ -228,7 +247,7 @@ describe('AddAccountDialog (installed plugins picker)', () => {
       provider({ provider: 'other', label: 'Other' }),
     ]);
     const declaredLogin = {
-      provider: 'codearts',
+      provider: 'codearts', sourceLock: lock('codearts'),
       methods: [{
         kind: 'api' as const, label: 'API 令牌', availability: 'available' as const,
         fields: [{

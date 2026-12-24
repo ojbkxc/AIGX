@@ -4768,3 +4768,41 @@ fn book_validate_rejects_bad_group_table_but_accepts_legacy_empty() {
     // 落盘的那份仍然能正常读。
     assert_eq!(registry.list_groups().unwrap().len(), 1);
 }
+
+#[test]
+fn initial_display_is_committed_with_pending_account_and_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let input = || CreateInput {
+        tenant_id: None,
+        channel_id: String::new(),
+        provider: "agent2api-wasm-atomcode".to_owned(),
+        source_lock: lock(),
+        pre_enroll_account_id: None,
+    };
+    let invalid = InitialDisplay {
+        label: Some("x".repeat(MAX_LABEL_CHARS + 1)),
+        group: Some("should-not-exist".into()),
+    };
+    refusal(
+        registry.create_gated(input(), None, ACTOR.into(), 1_000, true, invalid),
+        is_input,
+    );
+    assert!(registry.list(1_000).unwrap().is_empty());
+    let display = InitialDisplay {
+        label: Some("  自用  ".into()),
+        group: Some("  测试  ".into()),
+    };
+    let created = registry
+        .create_gated(input(), None, ACTOR.into(), 1_001, true, display)
+        .unwrap();
+    let book = registry.read_book().unwrap();
+    let account = book.find_account(&created.id).unwrap();
+    assert_eq!(account.label.as_deref(), Some("自用"));
+    assert_eq!(account.group.as_deref(), Some("测试"));
+    assert_eq!(account.revision, 1);
+    assert_eq!(account.status, Status::PendingLogin);
+    assert_eq!(book.groups.len(), 1);
+    assert_eq!(book.groups[0].name, "测试");
+}

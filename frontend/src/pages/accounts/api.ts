@@ -196,7 +196,7 @@ export async function listCreateProviders(signal: AbortSignal): Promise<Provider
 
 export async function createProviderAccount(
   signal: AbortSignal,
-  input: { provider: string; lock: PluginSourceMatch; preEnrollment?: PreEnrollment; tenant: string },
+  input: { provider: string; lock: PluginSourceMatch; preEnrollment?: PreEnrollment; tenant: string; label?: string; group?: string },
 ): Promise<Account> {
   const payload: Record<string, unknown> = {
     provider: input.provider,
@@ -207,6 +207,8 @@ export async function createProviderAccount(
     payload.expected_pre_enroll_revision = input.preEnrollment.revision;
   }
   if (input.tenant.trim() !== '') payload.tenant_id = input.tenant.trim();
+  if (input.label?.trim()) payload.label = input.label.trim();
+  if (input.group?.trim()) payload.group = input.group.trim();
   const { account } = await call(signal, ACCOUNT_PATH, payload);
   if (!isAccount(account)) throw new Error('Invalid provider account receipt');
   return account;
@@ -301,13 +303,15 @@ export async function getAccountDetailReadings(signal:AbortSignal, expected:Pick
       || data.account.tenant_id !== expected.tenant_id || data.account.generation !== expected.generation) {
     return { usage:null, bodyPhases:[], usageFields:null as Record<string, unknown> | null };
   }
-  // 最近一次保存的读数结构（只取标量字段供「用量窗口」页只读展示）；形状不对就当没有。
-  const snapshot = object(data.usage_snapshot);
-  const fields = object(snapshot?.usage);
+  // The persisted UsageReceipt is flat; unlike the live response it has no
+  // nested usage object. Use the same validated, generation-scoped projection.
+  const usage = readUsageSnapshot(data.usage_snapshot, expected.generation);
   return {
-    usage: readUsageSnapshot(data.usage_snapshot, expected.generation),
+    usage,
     bodyPhases: readLocalBodyPhases(data),
-    usageFields: fields ?? null,
+    usageFields: usage?.supported && usage.balance !== null
+      ? { balance: usage.balance, ...(usage.unit ? { unit: usage.unit } : {}) } as Record<string, unknown>
+      : null,
   };
 }
 /** 设置/清空管理员备注名与自定义分组（PATCH /:id；空串与 null 等价于清空）。 */

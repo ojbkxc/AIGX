@@ -129,7 +129,7 @@ describe('PluginAccountsPage', () => {
     vi.mocked(api.runAccountAction).mockResolvedValueOnce({ ...a, revision: 2, generation: 2, credential: { ...a.credential, version: 2 } })
       .mockResolvedValueOnce(b);
     renderPage();
-    fireEvent.click(await screen.findByRole('checkbox', { name: '选择当前显示的账号' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: '选择全部筛选结果' }));
     fireEvent.click(screen.getByRole('button', { name: '批量操作' }));
     const hub = await screen.findByRole('dialog');
     fireEvent.click(within(hub).getByRole('button', { name: '逐个续期' }));
@@ -155,17 +155,38 @@ describe('PluginAccountsPage', () => {
     expect(await screen.findByText('无法读取账号。')).toBeTruthy();
   });
 
+  it('keeps empty saved groups searchable and separates an ungrouped account from a similarly named group', async () => {
+    vi.mocked(api.listAccountGroups).mockResolvedValueOnce([{ name: '空组', order: 1, account_count: 0 }]);
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [
+      { ...account(id(1), 'WB', 'active'), group: '未分组' }, account(id(2), 'OTHER', 'active'),
+    ] });
+    renderPage();
+    const group = await screen.findByLabelText('按分组筛选');
+    await waitFor(() => expect(within(group).getByRole('option', { name: '空组 (0)' })).toBeTruthy());
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索账号分组' }), { target: { value: '空' } });
+    expect(within(group).queryByRole('option', { name: '未分组 (1)' })).toBeNull();
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索账号分组' }), { target: { value: '' } });
+    expect(within(group).getByRole('option', { name: '未分组 (1)' })).toBeTruthy();
+    expect(within(group).getByRole('option', { name: /自定义分组.*未分组/ })).toBeTruthy();
+    fireEvent.change(group, { target: { value: 'ungrouped' } });
+    await waitFor(() => expect(screen.getAllByText('OTHER').length).toBeGreaterThan(0));
+    expect(screen.queryByText('WB')).toBeNull();
+    fireEvent.change(group, { target: { value: 'named:未分组' } });
+    await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
+    expect(screen.queryByText('OTHER')).toBeNull();
+  });
+
   it('supports custom group: badge, filter and save through updateAccountMeta', async () => {
     vi.mocked(api.listProviderAccounts).mockResolvedValue({
       accounts: [{ ...account(id(1), 'WB', 'active'), group: '主力' }, account(id(2), 'WB', 'disabled')],
     });
-    vi.mocked(api.updateAccountMeta).mockResolvedValue({ ...account(id(1), 'WB', 'active'), group: '备用' });
+    vi.mocked(api.updateAccountMeta).mockResolvedValue({ ...account(id(1), 'WB', 'active'), revision: 2, group: '备用' });
     const { container } = renderPage();
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
     expect(screen.getByText(/分组.*主力/)).toBeTruthy();
     expect(screen.getByText(/共 \{\{total\}\} 个账号/)).toBeTruthy();
     // 分组筛选（仅剩带「主力」分组的账号）
-    fireEvent.change(screen.getByLabelText('按分组筛选'), { target: { value: '主力' } });
+    fireEvent.change(screen.getByLabelText('按分组筛选'), { target: { value: 'named:主力' } });
     await waitFor(() => expect(screen.getByText(/共 \{\{total\}\} 个账号 \{"total":1\}/)).toBeTruthy());
     expect(screen.getAllByText('WB').length).toBeGreaterThan(0);
     fireEvent.change(screen.getByLabelText('按分组筛选'), { target: { value: '' } });
@@ -180,6 +201,27 @@ describe('PluginAccountsPage', () => {
       expect.objectContaining({ group: '备用' }),
     ));
     expect(container).toBeTruthy();
+  });
+
+  it.each(['success', 'status-failed', 'stale'] as const)('saves edited metadata and status in CAS order: %s', async outcome => {
+    const original = account(id(7), 'WB', 'active');
+    const updated = { ...original, revision: outcome === 'stale' ? 1 : 2, group: '新组' };
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [original] });
+    vi.mocked(api.updateAccountMeta).mockResolvedValue(updated);
+    if (outcome === 'status-failed') vi.mocked(api.runAccountAction).mockRejectedValueOnce(new Error('status unknown'));
+    else vi.mocked(api.runAccountAction).mockResolvedValue({ ...updated, status: 'disabled', revision: 3 });
+    renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: '设置' }))[0]);
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.change(dialog.getByPlaceholderText('例如：主力 / 备用'), { target: { value: '新组' } });
+    fireEvent.click(dialog.getByRole('switch'));
+    fireEvent.click(dialog.getByRole('button', { name: '保存账号信息' }));
+    const expected = outcome === 'success' ? '账号信息已保存。' : outcome === 'stale'
+      ? '无法确认操作结果，请先核对列表再试。' : '备注与分组已保存，启停状态未确认。请核对账号状态后再试。';
+    await waitFor(() => expect(screen.getAllByText(expected).length).toBeGreaterThan(0));
+    expect(api.updateAccountMeta).toHaveBeenCalledTimes(1);
+    if (outcome === 'stale') expect(api.runAccountAction).not.toHaveBeenCalled();
+    else expect(api.runAccountAction).toHaveBeenCalledWith(expect.anything(), updated, 'disable');
   });
 
   it('renders real per-account usage when supported by the provider runtime', async () => {
@@ -222,6 +264,7 @@ describe('PluginAccountsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: /^已停用/ }));
     expect(await screen.findByText(/另有.*个已选账号被当前筛选隐藏/)).toBeTruthy();
     expect(screen.getByText(/已选 \{\{n\}\} \/ 共 \{\{total\}\} 个/).textContent).toContain('"total":1');
+    expect(screen.getByText(/已选 \{\{n\}\} \/ 共 \{\{total\}\} 个/).textContent).toContain('"n":0');
     const disable = screen.getByRole('button', { name: '批量操作' }) as HTMLButtonElement;
     expect(disable.disabled).toBe(false);
     // 中枢名单里只列出未隐藏的账号（id2），隐藏的 id1 不会被带进去
@@ -253,6 +296,29 @@ describe('PluginAccountsPage', () => {
     await waitFor(() => expect(api.listCreateProviders).toHaveBeenCalled());
   });
 
+  it('filters mobile cards by known expiry and resets without a provider call', async () => {
+    vi.stubGlobal('matchMedia', vi.fn().mockImplementation((q: string) => ({
+      matches: q.includes('max-width'), media: q,
+      addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    })));
+    const soon = account(id(1), 'WB', 'active');
+    soon.credential.expires_at_ms = Date.now() + 60_000;
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [soon, account(id(2), 'WB', 'active')] });
+    renderPage();
+    const cards = () => Array.from(document.querySelectorAll('article[data-account-id]'), el => el.getAttribute('data-account-id'));
+    await waitFor(() => expect(cards()).toHaveLength(2));
+    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+    const sheet = within(screen.getByRole('dialog'));
+    fireEvent.change(sheet.getByLabelText('凭据有效期'), { target: { value: 'soon' } });
+    expect(cards()).toEqual([id(1)]);
+    fireEvent.change(sheet.getByLabelText('余额读数'), { target: { value: 'observed' } });
+    expect(cards()).toEqual([]);
+    fireEvent.click(sheet.getByRole('button', { name: '重置' }));
+    expect(cards()).toHaveLength(2);
+    expect(api.queryProviderUsage).not.toHaveBeenCalled();
+    expect(api.listProviderAccounts).toHaveBeenCalledTimes(1);
+  });
+
   it('collapses disabled batch actions on mobile until a row is selected', async () => {
     vi.stubGlobal('matchMedia', vi.fn().mockImplementation((q: string) => ({
       matches: q.includes('max-width'), media: q, onchange: null,
@@ -265,7 +331,7 @@ describe('PluginAccountsPage', () => {
     renderPage();
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
     expect(screen.queryByRole('button', { name: '批量操作' })).toBeNull();
-    expect(screen.getByRole('checkbox', { name: '选择当前显示的账号' })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: '选择全部筛选结果' })).toBeTruthy();
     fireEvent.click(screen.getAllByRole('checkbox', { name: /^选择 / })[0]);
     expect(screen.getByRole('button', { name: '批量操作' })).toBeTruthy();
   });

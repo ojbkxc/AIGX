@@ -5,7 +5,7 @@
  * A2A 的列：选择 / 顺序 / 账号 / 代理 / 连接数 / 状态 / 限流 / 有效期 / 余额 /
  * 今日消耗（默认隐藏）/ 操作。AIGX 后端（accounts-api 契约）能真实提供的：
  *   选择、顺序、账号、状态、有效期、余额（查询余额 / usage snapshot）、操作、模型目录；
- * 其余列（代理 / 连接数 / 限流 / 今日消耗）后端明确未实现 —— 列照样渲染，
+ * 其余列（代理 / 限流 / 今日消耗）后端明确未实现 —— 列照样渲染，
  * 单元格显示「—」并在 title 写明原因（不显示假 0）。
  */
 import type { TableColumnDef } from '../../lib/tableColumns';
@@ -16,13 +16,12 @@ export type AccountColumnKey =
 
 /** 有真实后端数据的列 */
 export const AVAILABLE_COLUMN_KEYS: ReadonlySet<AccountColumnKey> = new Set<AccountColumnKey>([
-  'pick', 'order', 'account', 'status', 'expiry', 'catalog', 'usage', 'actions',
+  'pick', 'order', 'account', 'connections', 'status', 'expiry', 'catalog', 'usage', 'actions',
 ]);
 
 /** 后端未实现、单元格显示「—」+ 原因的列（列设置面板里也标注「不可用」）。 */
 export const UNAVAILABLE_COLUMNS: Partial<Record<AccountColumnKey, { reasonKey: string }>> = {
   proxy: { reasonKey: '当前后端不支持账号级代理设置（PATCH 返回 501）；可在「网络代理」页查看全局代理池' },
-  connections: { reasonKey: '当前后端没有账号级活跃连接数接口（A2A: /api/panel/events 推送）' },
   limits: { reasonKey: '当前后端没有账号级限流快照；按账号的 RPM 策略在设置 → 提供商页' },
   dailyburn: { reasonKey: '今日消耗需要历史余额序列，当前后端只保存单条余额回执，暂不支持' },
 };

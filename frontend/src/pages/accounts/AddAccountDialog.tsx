@@ -1,3 +1,4 @@
+import { PRESET_PROVIDERS } from '../../lib/channelPresets';
 import { NATIVE_CHANNEL_LIST, NATIVE_CHANNEL_TEMPLATE } from '../../lib/channelTemplateEntry';
 import { useTranslation } from 'react-i18next';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -10,15 +11,22 @@ import Skeleton from '../../components/ui/Skeleton';
 import { sameEvidence } from '../../api/pluginPreview';
 import { createProviderAccount, listCreateProviders } from './api';
 import type { DeclaredMethod } from './addAccountDeclaredFields';
+import AddAccountConfigPanes from './AddAccountConfigPanes';
 import DeclaredLoginFields from './AddAccountDeclaredFieldsPane';
 import { sourceLabel } from './mappers';
 import ProviderIcon from './ProviderIcon';
+import SavedApiPicker from './SavedApiPicker';
 import type { Account, PreEnrollment, ProviderOption } from './types';
 import './accounts.css';
 import './AddAccountPicker.css';
 
 type Options = { kind: 'loading' | 'error' } | { kind: 'ready'; value: ProviderOption[] };
-type Segment = 'all' | 'agent' | 'web';
+type Segment = 'all' | 'agent' | 'web' | 'api' | 'custom';
+
+const subscriptionIds = new Set(['claude-subscription', 'chatgpt-subscription', 'codex-subscription']);
+function pickerFamily(item: ProviderOption): 'api' | 'web' | 'agent' {
+  return subscriptionIds.has(item.provider.replace(/^agent2api-wasm-/, '')) ? 'api' : item.family === 'web' ? 'web' : 'agent';
+}
 
 /**
  * 「添加账号」弹窗 —— 照 A2A add-account 向导的两步形态：
@@ -35,7 +43,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
   onContinueLogin?: (account: Account) => void;
   authorization?: { accountId: string; panel: React.ReactNode; busy: boolean; notice: string };
   /** 上一次登录时读到的该提供商登录声明（按 provider 匹配），用于第二步只读预览。 */
-  declaredLogin?: { provider: string; methods: DeclaredMethod[] } | null;
+  declaredLogin?: { provider: string; sourceLock: Account['source_lock']; methods: DeclaredMethod[] } | null;
 }) {
   const { t } = useTranslation();
   const titleId = useId();
@@ -53,11 +61,10 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
   const createRequest = useRef<AbortController | null>(null);
   const submitted = useRef(false);
   const [error, setError] = useState('');
-  /**
-   * 第二步的「登录声明」预览：创建前读不到（没有账号 ID），所以由页面把上次登录时
-   * 读到的该提供商声明传进来；没有就是 loading，不假装知道字段。
-   */
-  const [declared, setDeclared] = useState<{ provider: string; methods: DeclaredMethod[] } | null>(null);
+  const [label, setLabel] = useState('');
+  const [group, setGroup] = useState('');
+  const [configSaving, setConfigSaving] = useState(false);
+  const [created, setCreated] = useState<Account | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -72,6 +79,10 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
     setLockIndex('');
     setPreEnrollId('');
     setTenant('');
+    setLabel('');
+    setGroup('');
+    setConfigSaving(false);
+    setCreated(null);
     setError('');
     listCreateProviders(controller.signal).then(
       value => { if (!controller.signal.aborted) setOptions({ kind: 'ready', value }); },
@@ -90,35 +101,34 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
     return map;
   }, [accounts]);
   const segmentCounts = useMemo(() => {
-    const out: Record<Segment, number> = { all: providers.length, agent: 0, web: 0 };
+    const out: Record<Segment, number> = { all: providers.length + PRESET_PROVIDERS.length, agent: 0, web: 0, api: PRESET_PROVIDERS.length, custom: 0 };
     for (const item of providers) {
-      if (item.family === 'agent') out.agent += 1;
-      else if (item.family === 'web') out.web += 1;
+      out[pickerFamily(item)] += 1;
     }
     return out;
   }, [providers]);
   const visibleProviders = useMemo(() => {
     const query = providerQuery.trim().toLowerCase();
     return providers.filter(item => {
-      if (segment === 'agent' && item.family !== 'agent') return false;
-      if (segment === 'web' && item.family !== 'web') return false;
+      if (segment !== 'all' && segment !== pickerFamily(item)) return false;
       if (query === '') return true;
       return [item.label, item.provider].some(value => (value ?? '').toLowerCase().includes(query));
     });
   }, [providers, segment, providerQuery]);
 
+  const query = providerQuery.trim().toLowerCase();
+  const presetHits = PRESET_PROVIDERS.filter(p => [p.key, p.name, p.protocol].some(v => v.toLowerCase().includes(query)));
+  const showPresets = segment === 'all' || segment === 'api';
   const picked = providerId !== null ? providers.find(item => item.provider === providerId) : undefined;
-  useEffect(() => {
-    if (!open) return;
-    setDeclared(declaredLogin ?? null);
-  }, [open, declaredLogin]);
-  /** 第二步预览用的登录声明：来源必须与当前选中的 provider 完全一致，否则视为「不知道」。 */
-  const declaredState: { kind: 'loading' | 'unknown' } | { kind: 'ready'; methods: DeclaredMethod[] } =
-    picked && declared && declared.provider === picked.provider
-      ? { kind: 'ready', methods: declared.methods }
-      : declared === null ? { kind: 'loading' } : { kind: 'unknown' };
   const locks = picked?.sourceLocks ?? [];
   const lock = lockIndex !== '' ? locks[Number(lockIndex)] : undefined;
+  const declaredState = picked && lock && declaredLogin && declaredLogin.provider === picked.provider &&
+    sameEvidence(declaredLogin.sourceLock, lock)
+    ? { kind: 'ready' as const, methods: declaredLogin.methods } : { kind: 'unknown' as const };
+  const activeReceipt = authorization && created?.id === authorization.accountId ? created : null;
+  const configAccount = activeReceipt && (accounts.find(a => a.id === activeReceipt.id &&
+    a.provider === activeReceipt.provider && a.tenant_id === activeReceipt.tenant_id &&
+    sameEvidence(a.source_lock, activeReceipt.source_lock) && a.revision >= activeReceipt.revision) ?? activeReceipt);
   const used = useMemo(() => new Set(accounts.map(account => account.pre_enroll_account_id)), [accounts]);
   const eligible: PreEnrollment[] = picked && lock
     ? picked.preEnrollments.filter(pre =>
@@ -128,6 +138,8 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
 
   const pickProvider = (item: ProviderOption) => {
     if (item.sourceLocks.length === 0) return;
+    setLabel('');
+    setGroup('');
     setProviderId(item.provider);
     setLockIndex(item.sourceLocks.length === 1 ? '0' : '');
     setPreEnrollId('');
@@ -150,7 +162,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
   };
 
   const submit = async () => {
-    if (!picked || !lock || submitted.current || authorization) return;
+    if (!picked || !lock || submitted.current || configSaving || authorization) return;
     submitted.current = true;
     setPending(true);
     setError('');
@@ -159,10 +171,12 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
       createRequest.current = controller;
       const receipt = await createProviderAccount(controller.signal, {
         provider: picked.provider, lock, preEnrollment, tenant,
+        ...(label.trim() && { label: label.trim() }), ...(group.trim() && { group: group.trim() }),
       });
       if (controller.signal.aborted) return;
       onCreated(t('账号已创建，尚未完成授权登录。'));
-      if (onContinueLogin && receipt.provider === picked.provider && sameEvidence(receipt.source_lock, lock)) {
+      if (onContinueLogin && receipt.provider === picked.provider && receipt.tenant_id === (tenant.trim() || 'default') && sameEvidence(receipt.source_lock, lock)) {
+        setCreated(receipt);
         onContinueLogin(receipt);
         return;
       }
@@ -196,27 +210,32 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
       onClose={onClose}
       title={title}
       size={picked ? 'lg' : 'xl'}
-      disabledClose={pending || authorization?.busy}
+      disabledClose={pending || configSaving || authorization?.busy}
       footer={
         authorization ? undefined : picked ? (
           <>
-            <Button variant="ghost" disabled={pending} onClick={backToPick}>{t('更换提供商')}</Button>
-            <Button variant="ghost" onClick={onClose} disabled={pending}>{t('取消')}</Button>
-            <Button onClick={() => void submit()} loading={pending} disabled={!lock}>
+            <Button variant="ghost" disabled={pending || configSaving} onClick={backToPick}>{t('更换提供商')}</Button>
+            <Button variant="ghost" onClick={onClose} disabled={pending || configSaving}>{t('取消')}</Button>
+            <Button onClick={() => void submit()} loading={pending} disabled={!lock || configSaving}>
               {t('创建账号')}
             </Button>
           </>
         ) : (
-          <Button variant="ghost" onClick={onClose} disabled={pending}>{t('取消')}</Button>
+          <Button variant="ghost" onClick={onClose} disabled={pending || configSaving}>{t('取消')}</Button>
         )
       }
     >
       {authorization && (
         <div className="pa-add-form" key={authorization.accountId}>
+          <AddAccountConfigPanes account={configAccount} disabled={authorization.busy} onSaving={setConfigSaving}
+            models={configAccount?.pre_enroll_account_id ? <Link to={'/model-manage?tab=review&'+new URLSearchParams({
+              account: configAccount.pre_enroll_account_id, fromProvider: configAccount.id,
+            })}>{t('查看审核模型')}</Link> : <Link to="/model-manage?tab=review">{t('前往模型审核')}</Link>}>
           <p>{t('账号已创建，尚未完成授权登录。')}</p>
           <p><strong>{t('账号')}</strong>：<code>{authorization.accountId}</code></p>
           {authorization.notice && <p role="status">{authorization.notice}</p>}
           {authorization.panel}
+          </AddAccountConfigPanes>
         </div>
       )}
       {!authorization && !picked && options.kind !== 'ready' && nativeEntries}
@@ -231,20 +250,15 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
             {(() => {
               // A2A 第 1 步的「跨分类命中」提示：当前分段搜索没有命中、但其它分段有。
               const kw = providerQuery.trim().toLowerCase();
-              const inSegment = providers.filter(item => {
-                if (segment === 'agent' && item.family !== 'agent') return false;
-                if (segment === 'web' && item.family !== 'web') return false;
-                return kw === '' || [item.label, item.provider].some(value => (value ?? '').toLowerCase().includes(kw));
-              });
-              if (kw === '' || inSegment.length > 0) return null;
+              if (!kw || segment === 'custom' || visibleProviders.length || (showPresets && presetHits.length)) return null;
               const otherHit = providers.filter(item => [item.label, item.provider]
-                .some(value => (value ?? '').toLowerCase().includes(kw))).length;
+                .some(value => (value ?? '').toLowerCase().includes(kw))).length + presetHits.length;
               return <p className="pa-picker-hint" role="status">
                 {otherHit > 0
                   ? t('当前分类里没有「{{keyword}}」，其它分类有 {{n}} 个匹配', { keyword: providerQuery.trim(), n: otherHit })
                   : t('没有匹配「{{keyword}}」的提供商', { keyword: providerQuery.trim() })}
                 {otherHit > 0 && (
-                  <Button size="xs" variant="ghost" onClick={() => { setSegment('all'); setProviderQuery(''); }}>
+                  <Button size="xs" variant="ghost" onClick={() => setSegment('all')}>
                     {t('看全部匹配')}
                   </Button>
                 )}
@@ -252,12 +266,12 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
             })()}
             <div className="pa-picker-toolbar">
               <div className="pa-segments" role="group" aria-label={t('插件类型')}>
-                {(['all', 'agent', 'web'] as const).map(key => (
+                {(['all', 'agent', 'web', 'api', 'custom'] as const).map(key => (
                   <button key={key} type="button" className="pa-segment"
                     aria-pressed={segment === key}
                     onClick={() => setSegment(key)}>
-                    {key === 'all' ? t('全部') : key === 'agent' ? 'Agent' : 'Web'}
-                    <span>{segmentCounts[key]}</span>
+                    {key === 'all' ? t('全部') : key === 'agent' ? 'Agent' : key === 'web' ? 'Web' : key === 'api' ? t('API 模板：新建供应商') : t('已建 API：管理供应商')}
+                    {key !== 'custom' && <span>{segmentCounts[key]}</span>}
                   </button>
                 ))}
               </div>
@@ -275,7 +289,7 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
                   aria-label={t('清除搜索')} onClick={() => { setProviderQuery(''); searchInput.current?.focus(); }}>×</button>}
               </div>
             </div>
-          {providers.length === 0
+          {segment !== 'custom' && (providers.length === 0 && segment !== 'api'
             ? (
               <p role="status">
                 {t('暂无已安装的提供商插件。')}{' '}
@@ -283,10 +297,17 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
               </p>
             )
             : visibleProviders.length === 0
-              ? <p role="status">{t('没有匹配的提供商')}</p>
+              ? (showPresets && presetHits.length ? null : <p role="status">{t('没有匹配的提供商')}</p>)
               : (
-                <ul className="pa-cards" aria-label={t('已安装的提供商插件')}>
-                  {visibleProviders.map(item => {
+                (['agent','web','api'] as const).map(family => {
+                  const items = visibleProviders.filter(item => pickerFamily(item) === family);
+                  if (!items.length) return null;
+                  return <section key={family}>
+                    {segment === 'all' && <h4>{family === 'agent' ? 'Agent' : family === 'web' ? 'Web' : 'API'}
+                      {' '}<button className="pa-link" type="button" onClick={() => setSegment(family)}>{t('筛选')}</button>
+                    </h4>}
+                    <ul className="pa-cards" aria-label={t('已安装的提供商插件')}>
+                  {items.map(item => {
                     const accountCount = counts.get(item.provider) ?? 0;
                     const ready = item.sourceLocks.length > 0;
                     const name = item.label?.trim() || item.provider;
@@ -314,9 +335,18 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
                       </li>
                     );
                   })}
-                </ul>
-              )}
-          {providers.some(item => item.sourceLocks.length === 0) && (
+                </ul></section>;
+                })
+              ))}
+          {showPresets && presetHits.length > 0 && <section aria-label={t('API 模板：新建供应商')}>
+            <h4>{t('API 模板：新建供应商')}</h4>
+            <ul className="pa-cards pa-native-cards">{presetHits.map(preset => <li key={preset.key}>
+              <Link className="pa-card" to={NATIVE_CHANNEL_TEMPLATE+'&preset='+encodeURIComponent(preset.key)}>
+                <ProviderIcon provider={preset.key} label={preset.name} className="pa-card-logo" />
+                <span className="pa-card-info"><strong>{preset.name}</strong><small>{preset.protocol}</small></span>
+              </Link></li>)}</ul></section>}
+          {segment === 'custom' && <SavedApiPicker query={providerQuery}/>}
+          {visibleProviders.some(item => item.sourceLocks.length === 0) && (
             <p className="form-hint" role="status">
               {t('灰色提供商尚未完成安装包核验，请先在安装管理页完成校验后再添加账号。')}{' '}
               <Link to="/plugin-installations">{t('前往安装管理')}</Link>
@@ -328,32 +358,12 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
       )}
       {!authorization && options.kind === 'ready' && picked !== undefined && (
         <div className="pa-add-form">
-          <p>{t('账号绑定到已安装插件，凭据只保存在服务端。创建后仍需在本页完成授权登录。')}</p>
-          {locks.length > 1 && (
-            <Select
-              label={t('已记录的原包来源')}
-              value={lockIndex}
-              disabled={pending}
-              onChange={event => { setLockIndex(event.target.value); setPreEnrollId(''); }}
-            >
-              <option value="">{t('选择已记录的来源')}</option>
-              {locks.map((item, index) => (
-                <option key={`${item.id}:${item.version}:${item.archive_sha256}`} value={String(index)}>
-                  {sourceLabel(item)} · {item.archive_sha256.slice(0, 12)}
-                </option>
-              ))}
-            </Select>
-          )}
-          {locks.length === 1 && (
-            <p>{t('原包来源')}：{sourceLabel(locks[0])} · <code>{locks[0].archive_sha256.slice(0, 12)}</code></p>
-          )}
-          {locks.length === 0 && <p role="alert">{t('该插件还没有记录原包来源，请先在插件页完成安装或校验原包。')}</p>}
-
+          <AddAccountConfigPanes account={null} disabled={pending} onSaving={setConfigSaving} models={<>
           {lock && eligible.length > 0 && (
             <Select
               label={t('模型目录预登记（可选）')}
               value={preEnrollId}
-              disabled={pending}
+              disabled={pending || configSaving}
               onChange={event => setPreEnrollId(event.target.value)}
             >
               <option value="">{t('暂不关联模型目录')}</option>
@@ -369,18 +379,45 @@ export default function AddAccountDialog({ open, accounts, onClose, onCreated, o
             </p>
           )}
 
+          </>}>
+          <p>{t('账号绑定到已安装插件，凭据只保存在服务端。创建后仍需在本页完成授权登录。')}</p>
+          {locks.length > 1 && (
+            <Select
+              label={t('已记录的原包来源')}
+              value={lockIndex}
+              disabled={pending || configSaving}
+              onChange={event => { setLockIndex(event.target.value); setPreEnrollId(''); }}
+            >
+              <option value="">{t('选择已记录的来源')}</option>
+              {locks.map((item, index) => (
+                <option key={`${item.id}:${item.version}:${item.archive_sha256}`} value={String(index)}>
+                  {sourceLabel(item)} · {item.archive_sha256.slice(0, 12)}
+                </option>
+              ))}
+            </Select>
+          )}
+          {locks.length === 1 && (
+            <p>{t('原包来源')}：{sourceLabel(locks[0])} · <code>{locks[0].archive_sha256.slice(0, 12)}</code></p>
+          )}
+          {locks.length === 0 && <p role="alert">{t('该插件还没有记录原包来源，请先在插件页完成安装或校验原包。')}</p>}
+
           <label className="pa-add-tenant">
             <span>{t('租户标识（可选）')}</span>
             <input
               className="pa-input"
               value={tenant}
               maxLength={64}
-              disabled={pending}
+              disabled={pending || configSaving}
               placeholder="default"
               onChange={event => setTenant(event.target.value)}
             />
           </label>
+          <label className="pa-add-tenant"><span>{t('备注名（可选，仅用于展示，不参与路由或凭据）')}</span>
+            <input className="pa-input" maxLength={64} value={label} disabled={pending} onChange={e => setLabel(e.target.value)} /></label>
+          <label className="pa-add-tenant"><span>{t('自定义分组（可选，仅用于账号页筛选与展示）')}</span>
+            <input className="pa-input" maxLength={64} value={group} disabled={pending} onChange={e => setGroup(e.target.value)} /></label>
           <DeclaredLoginFields state={declaredState} />
+          </AddAccountConfigPanes>
         </div>
       )}
       {error && <p role="alert">{error}</p>}

@@ -1,3 +1,4 @@
+import { AccountGroupFacet, inAccountGroup } from './AccountGroupFacet';
 import { restoreHiddenQueueSlots, useAccountPluginAvailability } from './AccountPluginAvailability';
 import { HiddenAccountsNotice, requeryPluginInstalls } from './HiddenAccountsDrawer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -21,7 +22,8 @@ import {
   customGroups, displayName, formatDateTime, groupByProvider, hiddenSelectionIds, matchesAccount, moveToAccountAnchor, moveWithinProviderGroup,
   rowsByProvider, selectionSummary, statusCounts,
 } from './mappers';
-import { AccountMobileEmpty, AccountMobileFilters, useAccountMobile } from './AccountMobileView';
+import { AccountMobileEvidenceFilters, AccountMobileEmpty, AccountMobileFilters, useAccountMobile } from './AccountMobileView';
+import { hasBalanceReading, mobileExpiry, noMobileFacets } from './mobileAccountFacets';
 import AccountTable, { type RowActionHandlers } from './AccountTable';
 import { canRenew, renewSelected } from './renewSelected';
 import { deleteSelected } from './deleteSelected';
@@ -104,6 +106,8 @@ export default function PluginAccountsPage() {
   const [providers, setProviders] = useState<string[]>([]);
   const provider = providers.length > 1 ? '::multi::' : (providers[0] ?? '');
   const setProvider = (next: string) => setProviders(next ? [next] : []);
+  const [mobileFacets, setMobileFacets] = useState(noMobileFacets);
+  const mobileFacetCount = mobile ? Number(mobileFacets.expiry !== 'all') + Number(mobileFacets.usage !== 'all') : 0;
   const [status, setStatus] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
   const [query, setQuery] = useState('');
@@ -117,7 +121,7 @@ export default function PluginAccountsPage() {
   const [notice, setNotice] = useState('');
   const [addOpen, setAddOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
-  const [declaredLogin, setDeclaredLogin] = useState<{ provider: string; methods: DeclaredMethod[] } | null>(null);
+  const [declaredLogin, setDeclaredLogin] = useState<{ provider: string; sourceLock: Account['source_lock']; methods: DeclaredMethod[] } | null>(null);
   const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
   const [reveal, setReveal] = useState<RevealedCredential | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(readAutoRefresh);
@@ -257,14 +261,23 @@ export default function PluginAccountsPage() {
   // 表格 usage 列：手动查询优先；没查过就回退到最近一轮快照的读数（都没有就显示「—」）。
   const tableUsageRows = usage.kind === 'supported' ? usageRows : snapshotRows;
   const tableUsageQueried = usage.kind === 'supported' || snapshotRows.length > 0;
-  const groups = useMemo(() => groupByProvider(shown), [shown]);
-  const savedGroups = useMemo(() => customGroups(shown), [shown]);
-  const facetMatches = useMemo(() => shown.filter(account =>
+  const inGroup = useMemo(() => shown.filter(a => inAccountGroup(a.group, groupFilter)), [shown, groupFilter]);
+  const groups = useMemo(() => groupByProvider(inGroup), [inGroup]);
+  const savedGroups = useMemo(() => [...new Set([...customGroups(shown), ...accountGroups.map(g => g.name)])].sort((a, b) => a.localeCompare(b)), [shown, accountGroups]);
+  const facetMatches = useMemo(() => inGroup.filter(account =>
     (!providers.length || providers.includes(account.provider)) &&
-    matchesAccount(account, { query, group: groupFilter || undefined })),
-    [shown, providers, query, groupFilter]);
+    matchesAccount(account, { query })),
+    [inGroup, providers, query]);
   const facetCounts = useMemo(() => statusCounts(facetMatches), [facetMatches]);
-  const visible = useMemo(() => facetMatches.filter(account => !status || account.status === status), [facetMatches, status]);
+  const visible = useMemo(() => {
+    const knownBalance = mobile && mobileFacets.usage !== 'all'
+      ? new Set(tableUsageRows.filter(hasBalanceReading).map(row => row.account_id)) : null;
+    const now = Date.now();
+    return facetMatches.filter(account => (!status || account.status === status) && (!mobile || (
+      (mobileFacets.expiry === 'all' || mobileExpiry(account.credential, now) === mobileFacets.expiry) &&
+      (!knownBalance || knownBalance.has(account.id) === (mobileFacets.usage === 'observed'))
+    )));
+  }, [facetMatches, status, mobile, mobileFacets, tableUsageRows]);
   const orderedRows = useMemo(() => rowsByProvider(shown), [shown]);
   const rows = useMemo(() => rowsByProvider(visible), [visible]);
   const counts = useMemo(() => statusCounts(visible), [visible]);
@@ -548,21 +561,32 @@ export default function PluginAccountsPage() {
     });
   };
 
-  const saveMeta = (account: Account, label: string, group: string) => {
+  const saveSettings = (account: Account, label: string, group: string, enabled: boolean) => {
+    // The two endpoints have separate revision checks. Keep one UI write lock and
+    // use the PATCH receipt for a subsequent status change; never replay a write.
     void mutate(async signal => {
-      await updateAccountMeta(signal, account, {
-        label: label.trim() === '' ? null : label.trim(),
-        group: group.trim() === '' ? null : group.trim(),
-      });
+      const metadataChanged = label !== (account.label ?? '') || group !== (account.group ?? '');
+      const statusChanged = enabled !== (account.status === 'active');
+      let fresh = account;
+      if (metadataChanged) {
+        fresh = await updateAccountMeta(signal, account, { label: label || null, group: group || null });
+        if (fresh.id !== account.id || fresh.provider !== account.provider || fresh.tenant_id !== account.tenant_id ||
+          fresh.generation !== account.generation || fresh.status !== account.status || fresh.revision <= account.revision ||
+          (fresh.label ?? '') !== label || (fresh.group ?? '') !== group) throw new Error('Invalid metadata receipt');
+      }
+      if (statusChanged && !signal.aborted) {
+        try {
+          const changed = await runAccountAction(signal, fresh, enabled ? 'enable' : 'disable');
+          if (changed.id !== fresh.id || changed.tenant_id !== fresh.tenant_id || changed.provider !== fresh.provider ||
+            changed.revision <= fresh.revision || changed.status !== (enabled ? 'active' : 'disabled')) throw new Error('Invalid status receipt');
+        } catch (error) {
+          if (!metadataChanged) throw error;
+          const partial = t('备注与分组已保存，启停状态未确认。请核对账号状态后再试。');
+          toast(partial, 'error');
+          return partial;
+        }
+      }
       return t('账号信息已保存。');
-    });
-  };
-
-  const saveEnabled = (account: Account, enabled: boolean) => {
-    if ((account.status === 'active') === enabled) return;
-    void mutate(async signal => {
-      await runAccountAction(signal, account, enabled ? 'enable' : 'disable');
-      return enabled ? t('账号已重新启用。') : t('账号已停用，新派发资格已取消。');
     });
   };
 
@@ -593,7 +617,7 @@ export default function PluginAccountsPage() {
             new Set(methods.map(method => isLoginMethod(method) ? method.method_index : -1)).size === methods.length) {
           const declared = methods.filter(isLoginMethod);
           // 记住这家插件声明的字段：下一次「添加账号」第二步据此预览要填什么（只读）。
-          setDeclaredLogin({ provider: account.provider, methods: declaredMethodList(declared) });
+          setDeclaredLogin({ provider: account.provider, sourceLock: account.source_lock, methods: declaredMethodList(declared) });
           setLogin({
             kind: 'picking', accountId: account.id, revision: account.revision,
             generation: account.generation, methods: declared,
@@ -680,6 +704,7 @@ export default function PluginAccountsPage() {
         onImport={(id, method, inputs) => importMethod(id, loginMethodIndex(method), inputs, method.kind === 'desktop')}
         onStep={runStep}
         onCancel={cancelLogin}
+        onRetryDiscovery={() => openLogin(account)}
         onClose={closeLogin}
       />
     );
@@ -780,7 +805,7 @@ export default function PluginAccountsPage() {
     });
   };
 
-  const handlers: RowActionHandlers = {
+  const handlers: RowActionHandlers & { onPickPage: typeof setAllPicked } = {
     onLogin: account => openLogin(account),
     onCopyId: (account, ok) => setNotice(ok
       ? t('已复制账号 {{name}} 的 ID。', { name: displayName(account) })
@@ -811,6 +836,7 @@ export default function PluginAccountsPage() {
     onTogglePick: togglePick,
     onMove: move,
     onPickVisible: toggleAllVisible,
+    onPickPage: setAllPicked,
     onDropAt: (sourceId, targetId, after) => {
       const queue = moveToAccountAnchor(shown, sourceId, targetId, after);
       if (queue) void mutate(async signal => { await reorderAccounts(signal, restoreHiddenQueueSlots(accounts, queue)); });
@@ -828,7 +854,7 @@ export default function PluginAccountsPage() {
 
   const allCollapsed = rows.length > 0 && rows.every(row => collapsed.has(row.provider));
   const locale = i18n.language || 'zh';
-  const filterActive = provider !== '' || status !== '' || groupFilter !== '' || query.trim() !== '';
+  const filterActive = mobileFacetCount > 0 || provider !== '' || status !== '' || groupFilter !== '' || query.trim() !== '';
 
   const accountSearch = (<label className="pa-search">
           <Search size={14} aria-hidden />
@@ -848,12 +874,9 @@ export default function PluginAccountsPage() {
           setProviders(values => checked ? [...values, group.provider] : values.filter(id => id !== group.provider));
         }} />{group.provider}（{group.total}）</label>)}
       </fieldset> : <AccountProviderFilter groups={groups} value={providers} onChange={setProviders} />}
-        <select className="pa-input pa-group-filter" aria-label={t('按分组筛选')}
-          value={groupFilter} onChange={event => setGroupFilter(event.target.value)}>
-          <option value="">{t('全部分组')}</option>
-          {savedGroups.map(name => <option key={name} value={name}>{name}</option>)}
-          {groupFilter !== '' && !savedGroups.includes(groupFilter) && <option value={groupFilter}>{groupFilter}</option>}
-        </select>
+    <AccountGroupFacet names={savedGroups} rows={shown} value={groupFilter}
+      onChange={value => { setGroupFilter(value); setProviders([]); }} />
+
 
         <div className="pa-segments" role="group" aria-label={t('按状态筛选')}>
           {STATUS_FILTERS.map(item => (
@@ -872,7 +895,7 @@ export default function PluginAccountsPage() {
       <header className="pa-toolbar">
         <div className="pa-toolbar-title">
           <h2>{t('账号')}</h2>
-          <p>{t('上游供应商账号绑定到已安装插件，凭据只以加密引用保存在服务端，不会返回浏览器、日志或路由快照。')}</p>
+          <p>{t('在此添加已安装插件的账号，检查登录状态，并管理账号顺序和分组。')}</p>
         </div>
         <div className="pa-toolbar-actions">
           <Link className="pa-link" to="/routing?tab=plugins">{t('按渠道配置派发顺序')}</Link>
@@ -893,7 +916,8 @@ export default function PluginAccountsPage() {
             onClick={toggleAutoRefresh}>
             {autoRefresh ? t('自动刷新：开') : t('自动刷新：关')}
           </Button>
-          <Button variant="outline" size="sm" disabled={pending || state.kind === 'loading'} onClick={refresh}>
+          <Button variant="outline" size="sm" title={t('重新读取账号列表和已保存的状态，不刷新令牌或向提供商查询余额。')}
+            disabled={pending || state.kind === 'loading'} onClick={refresh}>
             <RefreshCw size={14} aria-hidden /> {t('刷新')}
           </Button>
           <Button size="sm" disabled={pending || state.kind !== 'ready'} onClick={() => setAddOpen(true)}>
@@ -906,9 +930,10 @@ export default function PluginAccountsPage() {
         <HiddenAccountsNotice hidden={hidden} onRefreshStatus={requeryPluginInstalls} />
       )}
 
-      {mobile ? <AccountMobileFilters search={accountSearch} active={providers.length + Number(!!status) + Number(!!groupFilter)}
-        reset={() => { setProviders([]); setGroupFilter(''); setStatus(''); }}>
+      {mobile ? <AccountMobileFilters search={accountSearch} active={Number(providers.length > 0) + Number(!!status) + Number(!!groupFilter) + mobileFacetCount}
+        reset={() => { setProviders([]); setGroupFilter(''); setStatus(''); setMobileFacets(noMobileFacets); }}>
         {accountFilters}
+        <AccountMobileEvidenceFilters facets={mobileFacets} onChange={setMobileFacets} />
       </AccountMobileFilters> : <div className="pa-filters">{accountSearch}{accountFilters}</div>}
 
       <div role="status" aria-live="polite" className="pa-notice">{notice}</div>
@@ -997,10 +1022,10 @@ export default function PluginAccountsPage() {
               checked={selection.allPicked}
               ref={node => { if (node) node.indeterminate = selection.somePicked; }}
               disabled={visible.length === 0 || pending}
-              aria-label={t('选择当前显示的账号')}
+              aria-label={t('选择全部筛选结果')}
               onChange={event => toggleAllVisible(event.target.checked)}
             />
-            <span>{t('已选 {{n}} / 共 {{total}} 个', { n: selected.size, total: visible.length })}</span>
+            <span>{t('已选 {{n}} / 共 {{total}} 个', { n: selected.size - hiddenSelected.length, total: visible.length })}</span>
           </label>
           {(!mobile || selected.size > 0) && (
             <Button size="xs" variant="ghost" disabled={pending || selected.size === 0} onClick={clearSelection}>{t('取消选择')}</Button>
@@ -1014,7 +1039,7 @@ export default function PluginAccountsPage() {
             </>
           )}
           {filterActive && (
-            <Button size="xs" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); }}>
+            <Button size="xs" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }}>
               {t('清除筛选')}
             </Button>
           )}
@@ -1073,7 +1098,7 @@ export default function PluginAccountsPage() {
       {state.kind === 'ready' && (
         accounts.length === 0 ? (
           mobile ? <AccountMobileEmpty empty onAdd={() => setAddOpen(true)} hasFilter={filterActive}
-              onReset={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); }} />
+              onReset={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }} />
             : (
           <div className="pa-empty">
             <p>{t('暂无账号，请点击右上角「添加账号」')}</p>
@@ -1082,12 +1107,12 @@ export default function PluginAccountsPage() {
             )
         ) : visible.length === 0 ? (
           mobile ? <AccountMobileEmpty empty={false} onAdd={() => setAddOpen(true)} hasFilter={filterActive}
-              onReset={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); }} />
+              onReset={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }} />
             : (
           <div className="pa-empty" role="status">
             <p>{hidden.length && !shown.length ? t('当前没有可显示的插件账号，请查看未显示的插件账号。') : t('当前筛选条件下没有账号')}</p>
             {filterActive && (
-              <Button size="sm" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); }}>
+              <Button size="sm" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }}>
                 {t('清除筛选')}
               </Button>
             )}
@@ -1097,7 +1122,7 @@ export default function PluginAccountsPage() {
           <AccountTable
             rows={rows}
             orderedRows={orderedRows}
-            windowScope={JSON.stringify([providers, status, groupFilter, query])}
+            windowScope={JSON.stringify([providers, status, groupFilter, query, mobile && mobileFacets])}
             counts={counts}
             pending={pending}
             locale={locale}
@@ -1149,10 +1174,9 @@ export default function PluginAccountsPage() {
       <AccountSettingsDialog
         account={settingsAccount}
         pending={pending}
-        groups={[...new Set([...savedGroups, ...accountGroups.map(row => row.name)])].sort((a, b) => a.localeCompare(b))}
+        groups={savedGroups}
         onClose={() => setSettingsFor(null)}
-        onSaveMeta={saveMeta}
-        onSaveEnabled={saveEnabled}
+        onSaveSettings={saveSettings}
         onExport={account => { setSettingsFor(null); handlers.onExport?.(account); }}
         onReveal={account => { setSettingsFor(null); handlers.onReveal?.(account); }}
         onLogin={account => { setSettingsFor(null); handlers.onLogin(account); }}

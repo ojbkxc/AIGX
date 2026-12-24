@@ -1,5 +1,5 @@
 import { isLoginMethod, type LoginMethodInfo } from './types';
-import { methodInputs, visiblePrompts } from './methodInputs';
+import { methodInputs } from './methodInputs';
 
 /**
  * 「添加账号」第二步的**插件登录声明字段**（对照 A2A `add-account-configs.ts` 的
@@ -54,12 +54,14 @@ export function declaredMethods(raw: unknown[]): LoginMethodInfo[] {
 export function declaredMethodOf(method: LoginMethodInfo): DeclaredMethod {
   const prompts = method.prompts ?? [];
   const byKey = new Map(prompts.map(prompt => [prompt.key, prompt]));
-  // 用空输入跑一遍真实的可见性解析：没有 when 的字段一定可见。
-  const visible = new Set(visiblePrompts(method, {}).map(prompt => prompt.key));
+  // 预览列出每个可选分支，实际登录表单仍仅提交当前可见字段。
+
   const fields: DeclaredField[] = [];
   for (const prompt of prompts) {
-    if (!visible.has(prompt.key) || UNSAFE.has(prompt.key)) continue;
+    if (UNSAFE.has(prompt.key)) continue;
     const control = prompt.when ? byKey.get(prompt.when.key) : undefined;
+    const option = control?.options?.find(o => o.value === prompt.when?.value);
+    if (prompt.when && (!control || control.secret || !option || control.when)) continue;
     fields.push({
       key: prompt.key,
       label: prompt.label,
@@ -67,7 +69,7 @@ export function declaredMethodOf(method: LoginMethodInfo): DeclaredMethod {
       secret: prompt.secret,
       required: !prompt.optional,
       ...(prompt.options?.length ? { options: prompt.options } : {}),
-      ...(control ? { dependsOn: control.label } : {}),
+      ...(control ? { dependsOn: control.label + (option ? " = " + option.label : "") } : {}),
       ...(prompt.default !== undefined && !prompt.secret ? { defaultValue: prompt.default } : {}),
     });
   }
@@ -93,5 +95,4 @@ export const UNSUPPORTED_FIELDS = [
   '自定义 UA（请求标识）',
   '账号级代理',
   '短信通道 / 手机号',
-  '备注名与分组（创建后再到账号设置里填）',
 ] as const;

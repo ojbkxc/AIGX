@@ -4,6 +4,7 @@ import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import ProviderIcon from './ProviderIcon';
 import type { Account } from './types';
+import type { MobileFacets, MobileExpiry, MobileUsage } from './mobileAccountFacets';
 import type { ProviderAccountRow } from './mappers';
 import './account-mobile.css';
 
@@ -88,4 +89,30 @@ export function AccountMobileEmpty({ empty, onAdd, onReset, hasFilter }: {
     <p className="pa-muted">{t('尝试更换筛选条件或搜索关键词')}</p>
     {hasFilter && <Button size="sm" variant="ghost" onClick={onReset}>{t('重置筛选')}</Button>}
   </div>;
+}
+
+/** Uses only visible list/read-only observation data; selecting a facet never
+ * queries a provider, renews a token, or changes a configured account. */
+export function AccountMobileEvidenceFilters({ facets, onChange }: {
+  facets: MobileFacets; onChange: (facets: MobileFacets) => void;
+}) {
+  const { t } = useTranslation();
+  return <>
+    <label>{t('凭据有效期')}
+      <select className="pa-input" value={facets.expiry} onChange={e => onChange({ ...facets, expiry: e.target.value as MobileExpiry })}>
+        <option value="all">{t('全部')}</option>
+        <option value="soon">{t('7 天内到期')}</option>
+        <option value="expired">{t('已过期')}</option>
+        <option value="later">{t('7 天后到期')}</option>
+        <option value="no_date">{t('无已知到期日')}</option>
+      </select>
+    </label>
+    <label>{t('余额读数')}
+      <select className="pa-input" value={facets.usage} onChange={e => onChange({ ...facets, usage: e.target.value as MobileUsage })}>
+        <option value="all">{t('全部')}</option>
+        <option value="observed">{t('有余额读数')}</option>
+        <option value="no_reading">{t('无余额读数')}</option>
+      </select>
+    </label>
+  </>;
 }

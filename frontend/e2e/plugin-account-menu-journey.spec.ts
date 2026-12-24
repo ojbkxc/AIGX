@@ -37,7 +37,11 @@ test('account menu: browse by keyboard, filter, and dismiss add without changing
     if (path === root + '/groups') return route.fulfill({ json: { success: true, data: { groups: [] } } });
     return route.fulfill({ status: 404, json: { success: false } });
   });
-  await page.goto('/channels?tab=provider-accounts');
+  await page.goto('/plugins');
+  const accountTab = page.getByRole('navigation', { name: '插件工作台' }).getByRole('link', { name: '账号', exact: true });
+  await accountTab.click();
+  await expect(accountTab).toHaveAttribute('aria-current', 'page');
+  await expect(page).toHaveURL(/\/channels\?tab=provider-accounts$/);
   const accounts = page.getByRole('region', { name: '账号', exact: true });
   const band = accounts.getByRole('button', { name: '折叠 ' + provider, exact: true });
   await expect(band).toHaveAttribute('aria-expanded', 'true');
@@ -67,9 +71,24 @@ test('account menu: browse by keyboard, filter, and dismiss add without changing
     await expect(sheet).toHaveCount(0);
     await expect(card).toBeVisible();
     await expect(accounts.getByRole('article')).toHaveCount(2);
-    await accounts.getByRole('button', { name: /筛选.*2/ }).click();
+    await accounts.getByRole('button', { name: /筛选.*1/ }).click();
     await page.getByRole('dialog').getByRole('button', { name: '重置' }).click();
     await expect(page.getByRole('dialog').getByRole('checkbox', { checked: true })).toHaveCount(0);
+    // All three accounts have no credential expiry or numeric balance observation.
+    // Combining facets and resetting is local-only, including the empty-list case.
+    await sheet.getByRole('combobox', { name: '凭据有效期' }).selectOption('soon');
+    await sheet.getByRole('combobox', { name: '余额读数' }).selectOption('observed');
+    await sheet.getByRole('button', { name: '完成' }).click();
+    await expect(accounts.getByText('没有匹配的账号')).toBeVisible();
+    await accounts.getByRole('button', { name: /筛选.*2/ }).click();
+    await sheet.getByRole('combobox', { name: '凭据有效期' }).selectOption('no_date');
+    await sheet.getByRole('combobox', { name: '余额读数' }).selectOption('no_reading');
+    await sheet.getByRole('button', { name: '完成' }).click();
+    await expect(accounts.getByRole('article')).toHaveCount(3);
+    await accounts.getByRole('button', { name: /筛选.*2/ }).click();
+    await sheet.getByRole('button', { name: '重置' }).click();
+    await expect(sheet.getByRole('combobox', { name: '凭据有效期' })).toHaveValue('all');
+    await expect(sheet.getByRole('combobox', { name: '余额读数' })).toHaveValue('all');
     await page.getByRole('dialog').getByRole('button', { name: '完成' }).click();
   } else {
     await expect(accounts.getByRole('table')).toBeVisible();

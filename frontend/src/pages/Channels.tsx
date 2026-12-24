@@ -1,4 +1,4 @@
-import { opensChannelTemplate } from '../lib/channelTemplateEntry';
+import { channelTemplatePreset, opensChannelTemplate } from '../lib/channelTemplateEntry';
 import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { lazy, Suspense, Fragment, useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
 import { UNGROUPED_LABEL, groupChannels } from '../lib/channel-groups';
@@ -1111,16 +1111,21 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
 
   // This explicit, same-site entry opens only an empty draft. Reload/back must not recreate it.
   const [templateEntry] = useState(() => opensChannelTemplate(searchParams));
+  const [entryPreset] = useState(() => channelTemplatePreset(searchParams));
   const [showModal, setShowModal] = useState(templateEntry);
   useEffect(() => {
     if (templateEntry && opensChannelTemplate(searchParams)) {
       const next = new URLSearchParams(searchParams);
       next.delete('intent');
+      next.delete('preset');
       setSearchParams(next, {replace:true});
     }
   }, [templateEntry, searchParams, setSearchParams]);
   const [editChannel, setEditChannel] = useState<ChannelItem | null>(null);
-  const [form, setForm] = useState<ChannelFormState>(() => templateEntry ? {...defaultForm(),api_keys:[emptyKeyRow()]} : defaultForm());
+  const [form, setForm] = useState<ChannelFormState>(() => {
+    const blank = templateEntry ? {...defaultForm(),api_keys:[emptyKeyRow()]} : defaultForm();
+    return entryPreset ? formWithPreset(blank, entryPreset) : blank;
+  });
   const savedDirectImageScope = editChannel?.channel_type === 'openai_compatible'
     && !(editChannel.backup_base_urls?.length);
   const savedImageSizes = formatChannelImageSizes(editChannel?.quirks?.image_generation_sizes);
@@ -1153,7 +1158,7 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
   /** 正在拉取明文的 keyId（按钮 loading 态） */
   const [revealingKeyId, setRevealingKeyId] = useState<string | null>(null);
   /** 当前选中的预置供应商 key（仅新增时；编辑回填 null） */
-  const [activePreset, setActivePreset] = useState<string | null>(null);
+  const [activePreset, setActivePreset] = useState<string | null>(entryPreset?.key ?? null);
 
   // ── 断路器快照（诊断接口逐渠道三态；行内徽章 + 一键 Reset 的数据源）──
   const [breakerMap, setBreakerMap] = useState<Record<string, BreakerInfo>>({});
@@ -1559,9 +1564,8 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
     return Object.keys(quirks).length > 0 ? quirks : undefined;
   }
 
-  /** 选中预置供应商：把名称 / 协议 / 地址 / quirks / 余额方案填进表单 */
-  function applyPreset(preset: PresetProvider): void {
-    setForm((prev) => ({
+  function formWithPreset(prev: ChannelFormState, preset: PresetProvider): ChannelFormState {
+    return {
       ...prev,
       name: prev.name || preset.name,
       channel_type: preset.protocol,
@@ -1570,7 +1574,12 @@ function ChannelManagement({ embedded = false }: ChannelsProps): JSX.Element {
       quirks: quirksToForm(preset.quirks),
       balance_scheme: preset.balanceScheme || '',
       balance_fields: {},
-    }));
+    };
+  }
+
+  /** 选中预置供应商：把名称 / 协议 / 地址 / quirks / 余额方案填进表单 */
+  function applyPreset(preset: PresetProvider): void {
+    setForm(prev => formWithPreset(prev, preset));
     setActivePreset(preset.key);
   }
 

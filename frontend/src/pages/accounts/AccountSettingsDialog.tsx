@@ -20,21 +20,19 @@ import './accounts.css';
  * 标签页对照 A2A 的 代理 / 限流 / 用量窗口 / 导出 四组：AIGX 没有对应后端能力的页
  * 一律只读说明（AccountSettingsPanes），不摆点了没反应的表单。
  */
-export default function AccountSettingsDialog({ account, pending, groups = [], onClose, onSaveMeta, onLogin, onRenew, onRevoke, onDelete, onLinkCatalog, onSaveEnabled, onExport, onReveal }: {
+export default function AccountSettingsDialog({ account, pending, groups = [], onClose, onSaveSettings, onLogin, onRenew, onRevoke, onDelete, onLinkCatalog, onExport, onReveal }: {
   account: Account | null;
   pending: boolean;
   /** 已有自定义分组（供输入建议，不强制选择）。 */
   groups?: string[];
   onClose: () => void;
-  onSaveMeta: (account: Account, label: string, group: string) => void;
+  onSaveSettings: (account: Account, label: string, group: string, enabled: boolean) => void;
   onLogin: (account: Account) => void;
   onRenew: (account: Account) => void;
   onRevoke: (account: Account) => void;
   /** 物理删除账号（不可恢复）；不传就不渲染删除入口。 */
   onDelete?: (account: Account) => void;
   onLinkCatalog: (account: Account) => void;
-  /** A2A 设置「基本信息」里的启用开关（AIGX 走 /enable 与 /disable）。 */
-  onSaveEnabled?: (account: Account, enabled: boolean) => void;
   /** 导出页：导出账号文件（含凭据）/ 查看凭据（均由页面弹二次确认）。 */
   onExport?: (account: Account) => void;
   onReveal?: (account: Account) => void;
@@ -50,7 +48,8 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
   const id = useId();
   const groupListId = `${id}-group-options`;
   const [discard, setDiscard] = useState(false);
-  const [usageFields, setUsageFields] = useState<{ key: string; fields: Record<string, unknown> | null } | null>(null);
+  const [usageFields, setUsageFields] = useState<{ key: string; status: 'ready' | 'error'; reason?: string; fields: Record<string, unknown> | null } | null>(null);
+  const [readAttempt, setReadAttempt] = useState(0);
   useEffect(() => { setPane(0); setDiscard(false); }, [account?.id]);
   useEffect(() => {
     setLabel(account?.label ?? '');
@@ -58,15 +57,16 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
     setEnabled(account?.status === 'active');
   }, [account?.id, account?.label, account?.group, account?.status]);
   // 「用量窗口」页只读展示该账号最近一次保存的读数；只在打开这个页时读一次，不改写。
-  const usageScope = account ? JSON.stringify([account.id, account.provider, account.generation, account.revision]) : '';
+  const usageScope = account ? JSON.stringify([account.tenant_id, account.id, account.provider, account.generation, account.revision, readAttempt]) : '';
   useEffect(() => {
     if (!account || pane !== 6) return;
+    setUsageFields(null);
     let live = true;
     const controller = new AbortController();
     void getAccountDetailReadings(controller.signal, account).then(readings => {
-      if (live && !controller.signal.aborted) setUsageFields({ key: usageScope, fields: readings.usageFields });
+      if (live && !controller.signal.aborted) setUsageFields({ key: usageScope, status: 'ready', reason: readings.usage?.supported === false ? readings.usage.reason ?? 'unsupported' : undefined, fields: readings.usageFields });
     }).catch(() => {
-      if (live && !controller.signal.aborted) setUsageFields({ key: usageScope, fields: null });
+      if (live && !controller.signal.aborted) setUsageFields({ key: usageScope, status: 'error', fields: null });
     });
     return () => { live = false; controller.abort(); };
     // pane 切换时才重读；账号标识变化由 usageScope 带入
@@ -93,9 +93,8 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
             <Button variant="ghost" onClick={() => setDiscard(false)}>{t('继续编辑')}</Button>
             <Button variant="outline" onClick={onClose}>{t('放弃修改')}</Button>
           </> : <Button variant="ghost" onClick={() => dirty ? setDiscard(true) : onClose()} disabled={pending || rpmSaving}>{t('关闭')}</Button>}
-          <Button loading={pending} disabled={!dirty || pending || rpmSaving} onClick={() => {
-            if (label.trim() !== (account.label ?? '') || group.trim() !== (account.group ?? '')) onSaveMeta(account, label, group);
-            if (onSaveEnabled && enabled !== (account.status === 'active')) onSaveEnabled(account, enabled);
+          <Button loading={pending} disabled={!dirty || pending || rpmSaving || account.status === 'revoked'} onClick={() => {
+            onSaveSettings(account, label.trim(), group.trim(), enabled);
           }}>
             {t('保存账号信息')}
           </Button>
@@ -116,13 +115,14 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
             }}>{t(item)}</button>)}
         </div>
         <section role="tabpanel" id={id+'-panel-0'} aria-labelledby={id+'-tab-0'} hidden={pane!==0}>
+        <dl className="pa-row-detail"><div><dt>{t('账号 ID')}</dt><dd><code>{account.id}</code></dd></div></dl>
         <label className="pa-field">
           <span>{t('备注名（可选，仅用于展示，不参与路由或凭据）')}</span>
           <input
             className="pa-input"
             value={label}
             maxLength={64}
-            disabled={pending}
+            disabled={pending || account.status === 'revoked'}
             placeholder={sourceLabel(account.source_lock)}
             onChange={event => setLabel(event.target.value)}
           />
@@ -136,7 +136,7 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
             value={group}
             maxLength={64}
             list={groupListId}
-            disabled={pending}
+            disabled={pending || account.status === 'revoked'}
             placeholder={t('例如：主力 / 备用')}
             onChange={event => setGroup(event.target.value)}
           />
@@ -190,7 +190,7 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
         <section role="tabpanel" id={id+'-panel-2'} aria-labelledby={id+'-tab-2'} hidden={pane!==2}>
         {dirtyHint}
         {pane===2 && <AccountUsageSchedule key={JSON.stringify([account.id,account.revision,account.generation,account.tenant_id])} account={account} disabled={pending || dirty} onSaving={setRpmSaving} />}
-        {pane===2 && <AccountUsageDetail key={JSON.stringify([account.id,account.provider,account.generation,account.revision])} account={account} disabled={pending} />}
+        {pane===2 && <AccountUsageDetail key={JSON.stringify([account.id,account.provider,account.generation,account.revision])} account={account} disabled={pending || dirty} />}
         </section>
         <section role="tabpanel" id={id+'-panel-3'} aria-labelledby={id+'-tab-3'} hidden={pane!==3}>
         <dl className="pa-row-detail">
@@ -210,8 +210,6 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
           ? <Link className="pa-link" to={`/routing?${new URLSearchParams({tab:'plugins',account:account.pre_enroll_account_id})}`}>{t('前往插件路由配置本渠道的账号顺序')}</Link>
           : t('此账号未关联模型目录，不能用于渠道派发顺序。')}</p>
         {dirtyHint}
-        {pane===3 && <AccountRpmPolicy key={JSON.stringify([account.id,account.revision,account.generation,account.tenant_id])}
-          account={account} disabled={pending || dirty} onSaving={setRpmSaving} />}
 
         <div className="pa-login-actions">
           {!account.pre_enroll_account_id && account.status !== 'revoked' && account.login_session?.phase !== 'pending' && (
@@ -225,10 +223,16 @@ export default function AccountSettingsDialog({ account, pending, groups = [], o
           <AccountProxyPane account={account} />
         </section>
         <section role="tabpanel" id={id+'-panel-5'} aria-labelledby={id+'-tab-5'} hidden={pane!==5}>
+          {dirtyHint}
           <AccountLimiterPane />
+        {pane===5 && <AccountRpmPolicy key={JSON.stringify([account.id,account.revision,account.generation,account.tenant_id])}
+          account={account} disabled={pending || dirty} onSaving={setRpmSaving} />}
         </section>
         <section role="tabpanel" id={id+'-panel-6'} aria-labelledby={id+'-tab-6'} hidden={pane!==6}>
           <AccountUsageWindowPane account={account}
+            reason={usageFields?.key === usageScope ? usageFields.reason : undefined}
+            readStatus={usageFields?.key === usageScope ? usageFields.status : 'loading'}
+            onReload={() => setReadAttempt(attempt => attempt + 1)}
             usage={usageFields?.key === usageScope ? usageFields.fields ?? undefined : undefined} />
         </section>
         <section role="tabpanel" id={id+'-panel-7'} aria-labelledby={id+'-tab-7'} hidden={pane!==7}>

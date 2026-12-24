@@ -20,7 +20,7 @@ export type LoginPanelState =
  */
 export default function LoginPanel({
   accountId, state, session, disabled,
-  onStart, onImport, onStep, onCancel, onClose,
+  onStart, onImport, onStep, onCancel, onClose, onRetryDiscovery,
 }: {
   accountId: string;
   state: LoginPanelState;
@@ -31,6 +31,7 @@ export default function LoginPanel({
   onStep: (accountId: string, action: 'submit' | 'poll' | 'callback' | 'sms_send' | 'sms_verify', values: Record<string, string>, callbackUrl?: string) => void;
   onCancel: (accountId: string) => void;
   onClose: () => void;
+  onRetryDiscovery?: () => void;
 }) {
   const { t } = useTranslation();
   if (session) {
@@ -51,6 +52,7 @@ export default function LoginPanel({
     return (
       <section className="pa-login-panel-inner" aria-label={t('登录')}>
         <p role="alert">{state.message}</p>
+        {onRetryDiscovery && <Button size="sm" disabled={disabled} onClick={onRetryDiscovery}>{t('重试')}</Button>}
         <Button size="sm" variant="ghost" onClick={onClose}>{t('关闭')}</Button>
       </section>
     );

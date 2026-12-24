@@ -15,8 +15,8 @@ import { accountStatusLabel, dispatchReasonLabel } from '../../lib/pluginStatus'
 import { AccountWindowControls, accountPageWindow, useAccountWindow } from './AccountListControls';
 import ProviderIcon from './ProviderIcon';
 import { AccountMobileList, useAccountMobile } from './AccountMobileView';
-import { usageSummary } from './safeUsageReadings';
-import type { ProviderUsageItem } from './api';
+import { matchedUsage, usageSummary } from './safeUsageReadings';
+import { querySingleAccountUsage, type ProviderUsageItem } from './api';
 import {
   credentialView, displayName, expiryState, formatDateTime, sourceLabel,
   type AccountStatusCounts, type ExpiryState, type ProviderAccountRow,
@@ -77,6 +77,7 @@ export type RowActionHandlers = {
   onTogglePick: (accountId: string, next: boolean) => void;
   onMove: (accountId: string, delta: -1 | 1) => void;
   onDropAt?: (sourceId: string, targetId: string, after: boolean) => void;
+  onPickPage?: (ids: string[], next: boolean) => void;
   onPickVisible?: (next: boolean) => void;
   onToggleGroup: (provider: string) => void;
   /** 失败重查：重新读取该账号的服务端状态（不改写）。 */
@@ -98,11 +99,12 @@ export type RowActionHandlers = {
  * 行尾「⋯」更多操作菜单（照 A2A MoreMenu）：启用/停用、复制账号 ID、重新读取、
  * 刷新 Token、导出账号、查看凭据、删除账号。后端未提供的项禁用并标原因（不假成功）。
  */
-function AccountMoreMenu({ account, pending, on, onCopyId }: {
+function AccountMoreMenu({ account, pending, on, onCopyId, moveToFront }: {
   account: Account;
   pending: boolean;
   on: RowActionHandlers;
   onCopyId: () => void;
+  moveToFront?: () => void;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -134,6 +136,8 @@ function AccountMoreMenu({ account, pending, on, onCopyId }: {
             onClick={() => close(() => on.onToggleStatus(account, !enabled))}>
             {enabled ? t('禁用') : t('启用')}
           </button>
+          {on.onDropAt && <button type="button" role="menuitem" className="pa-more-item"
+            disabled={pending || !moveToFront} onClick={() => moveToFront && close(moveToFront)}>{t('移至组首')}</button>}
           <button type="button" role="menuitem" className="pa-more-item"
             title={t('把该账号 ID 复制到剪贴板')}
             onClick={() => close(onCopyId)}>
@@ -192,10 +196,11 @@ function expiryText(t: ReturnType<typeof useTranslation>['t'], expiry: ExpirySta
 
 function AccountTableRow({
   account, rank, groupSize, pending, locale, on, selected, loginPanel, columns, usageRow, usageQueried,
-  connections, connectionsNote, compact = false,
+  connections, connectionsNote, groupHead, compact = false,
 }: {
   account: Account;
   compact?: boolean;
+  groupHead?: string;
   rank: number;
   groupSize: number;
   pending: boolean;
@@ -222,7 +227,29 @@ function AccountTableRow({
   const sessionPending = account.login_session?.phase === 'pending';
   const enabled = account.status === 'active';
   const statusToggleable = account.status === 'active' || account.status === 'disabled';
-  const usageReading = usageRow ? usageSummary(usageRow, t) : null;
+  const request = useRef<AbortController | null>(null);
+  const [reading, setReading] = useState<{ value: ProviderUsageItem; baseline?: ProviderUsageItem } | null>(null);
+  const [queryState, setQueryState] = useState<'idle' | 'loading' | 'error'>('idle');
+  useEffect(() => () => { request.current?.abort(); }, []);
+  const query = async () => {
+    if (request.current || pending || !enabled || !account.credential.present || !account.dispatch?.eligible || expiry.kind === 'expired') return;
+    const controller = new AbortController();
+    request.current = controller;
+    setQueryState('loading');
+    try {
+      const result = await querySingleAccountUsage(controller.signal, account.id);
+      if (controller.signal.aborted) return;
+      if (!matchedUsage([account], [result]).length) throw new Error('Unexpected account');
+      setReading({ value: result, baseline: usageRow });
+      setQueryState('idle');
+    } catch {
+      if (!controller.signal.aborted) setQueryState('error');
+    } finally {
+      if (request.current === controller) request.current = null;
+    }
+  };
+  const receipt = reading && reading.baseline === usageRow ? reading.value : usageRow;
+  const usageReading = receipt ? usageSummary(receipt, t) : null;
   const usageEmptyTitle = usageQueried
     ? t('本次「查询余额」没有返回该账号的读数')
     : t('尚未查询余额，点击工具栏「查询余额」');
@@ -373,13 +400,18 @@ function AccountTableRow({
             {enabled && (
               <Button size="xs" variant="outline" disabled={pending} onClick={() => on.onRenew(account)}>{t('续期')}</Button>
             )}
+            {enabled && account.credential.present && account.dispatch?.eligible && expiry.kind !== 'expired' &&
+              <Button size="xs" variant="outline" disabled={pending || queryState === 'loading'}
+                aria-busy={queryState === 'loading'} onClick={() => { void query(); }}>{t('查询该账号余额')}</Button>}
+            {queryState === 'error' && <span role="alert">{t('查询失败')}</span>}
             <Button size="xs" variant="outline" disabled={pending} onClick={() => on.onSettings(account)}>{t('设置')}</Button>
             <Button size="xs" variant="ghost" disabled={pending} title={t('重新读取该账号的服务端状态，不改写')}
               onClick={() => on.onRequery(account)}>{t('重查')}</Button>
             <Button size="xs" variant="ghost" onClick={() => setExpanded(value => !value)} aria-expanded={expanded}>
               {expanded ? t('收起详情') : t('详情')}
             </Button>
-            <AccountMoreMenu account={account} pending={pending} on={on}
+            <AccountMoreMenu moveToFront={groupHead && groupHead !== account.id && on.onDropAt
+              ? () => on.onDropAt?.(account.id, groupHead, false) : undefined} account={account} pending={pending} on={on}
               onCopyId={() => { void copyText(account.id).then(ok => on.onCopyId?.(account, ok)); }} />
             {account.status !== 'revoked' && (
               <Button size="xs" variant="danger" disabled={pending} onClick={() => on.onRevoke(account)}>{t('撤销')}</Button>
@@ -464,9 +496,7 @@ export default function AccountTable({
     ? t('连接数读取失败（HTTP {{status}}），未显示读数', { status: connectionsError })
     : t('暂无活跃连接数读数');
   const ranks = useMemo(() => new Map(orderedRows.flatMap(group => group.accounts.map((account, index) =>
-    [account.id, { rank: index + 1, size: group.accounts.length }] as const))), [orderedRows]);
-  const matched = rows.flatMap(group => group.accounts);
-  const pickCount = matched.reduce((count, account) => count + Number(selected.has(account.id)), 0);
+    [account.id, { rank: index + 1, size: group.accounts.length, first: group.accounts[0]?.id }] as const))), [orderedRows]);
   const [columnState, setColumnState] = useState(() => readTableColumns(columnKey, columnDefs));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const anchorRef = useRef<HTMLDivElement>(null);
@@ -480,6 +510,8 @@ export default function AccountTable({
   const pageRows = mobile
     ? accountPageWindow(rows, collapsed, 0, mobileShown)
     : accountPageWindow(rows, collapsed, win.offset, win.end);
+  const matched = pageRows.flatMap(group => collapsed.has(group.provider) ? [] : group.pageMembers);
+  const pickCount = matched.reduce((n, account) => n + Number(selected.has(account.id)), 0);
   const columns = applyTableColumns(columnState, columnDefs);
   const unavailableMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -528,8 +560,8 @@ export default function AccountTable({
         shownCount={mobileShown}
         totalCount={displayTotal}
         onLoadMore={() => setMobileCursor({ scope: windowScope, count: mobileLimit + mobileStep })}
-        renderAccount={account => <AccountTableRow key={account.id} compact
-          account={account} rank={ranks.get(account.id)?.rank ?? 1} groupSize={ranks.get(account.id)?.size ?? 1}
+        renderAccount={account => <AccountTableRow key={JSON.stringify([account.tenant_id, account.provider, account.id, account.generation, account.revision])} compact
+          account={account} rank={ranks.get(account.id)?.rank ?? 1} groupHead={ranks.get(account.id)?.first} groupSize={ranks.get(account.id)?.size ?? 1}
           pending={pending} locale={locale} on={handlers} selected={selected.has(account.id)}
           loginPanel={loginPanelFor(account)} columns={columns}
           usageRow={usageByAccount.get(account.id)} usageQueried={usageQueried}
@@ -543,8 +575,8 @@ export default function AccountTable({
       <div className="pa-scroll">
         <table className="pa-table">
           <colgroup>
-            {columns.map(column => <col data-col={column.key} key={column.key}
-              style={{ width: `${colResize.effectiveWidth(column.key) ?? column.width}px` }} />)}
+            {columns.map(column => <col data-col-key={column.key} data-col={column.key} key={column.key}
+              style={{ width: colResize.effectiveWidth(column.key) ?? column.width }} />)}
           </colgroup>
           <thead>
             <tr>
@@ -559,14 +591,29 @@ export default function AccountTable({
                 <th key={column.key} data-col={column.key} scope="col"
                   title={note ? t(note) : (reason ? `${t('不可用')}：${t(reason)}` : undefined)}
                   style={{ textAlign: column.align }}>
-                  {column.key === 'pick' && handlers.onPickVisible ? <input type="checkbox"
-                    aria-label={t('全选当前结果')} disabled={pending || !matched.length}
+                  {column.key === 'pick' && (handlers.onPickPage || handlers.onPickVisible) ? <input type="checkbox"
+                    aria-label={t('选择本页账号')} disabled={pending || !matched.length}
                     checked={matched.length > 0 && pickCount === matched.length}
                     ref={node => { if (node) node.indeterminate = pickCount > 0 && pickCount < matched.length; }}
-                    onChange={event => handlers.onPickVisible?.(event.target.checked)} />
+                    onChange={event => {
+                      const next = event.target.checked;
+                      if (handlers.onPickPage) handlers.onPickPage(matched.map(a => a.id), next);
+                      else matched.forEach(a => { if (selected.has(a.id) !== next) handlers.onTogglePick(a.id, next); });
+                    }} />
                     : t(def?.label ?? column.key)}
-                  {def?.width != null && index < columns.length - 1 && (
-                    <span className="pa-col-grip" title={t('拖动调整列宽 · 双击还原')} {...grip} />
+                  {!def?.locked && def?.width != null && index < columns.length - 1 && (
+                    <span className="pa-col-grip" role="separator" tabIndex={0} aria-orientation="vertical"
+                      aria-label={t(def.label)} aria-valuemin={Math.min(60, def.width)} aria-valuemax={4096}
+                      aria-valuenow={colResize.effectiveWidth(column.key) ?? def.width}
+                      onKeyDown={event => {
+                        if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return;
+                        event.preventDefault();
+                        const next = { ...colResize.widths };
+                        if (event.key === 'Home') delete next[column.key];
+                        else next[column.key] = Math.max(60, Math.min(4096,
+                          (colResize.effectiveWidth(column.key) ?? def.width ?? 60) + (event.key === 'ArrowRight' ? 8 : -8)));
+                        colResize.setWidths(next);
+                      }} title={t('拖动调整列宽 · 双击还原')} {...grip} />
                   )}
                 </th>
               );})}
@@ -593,9 +640,10 @@ export default function AccountTable({
                   </tr>
                   {!isCollapsed && row.pageMembers.map((account, index) => (
                     <AccountTableRow
-                      key={account.id}
+                      key={JSON.stringify([account.tenant_id, account.provider, account.id, account.generation, account.revision])}
                       account={account}
                       rank={ranks.get(account.id)?.rank ?? index + 1}
+                      groupHead={ranks.get(account.id)?.first}
                       groupSize={total}
                       pending={pending}
                       locale={locale}

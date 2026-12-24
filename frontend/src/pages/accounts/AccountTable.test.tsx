@@ -1,8 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AccountTable, { ACCOUNT_TABLE_COLUMNS, type RowActionHandlers } from './AccountTable';
 import type { Account } from './types';
+import * as api from './api';
 import { moveToAccountAnchor } from './mappers';
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -35,6 +36,26 @@ const handlers = (): RowActionHandlers => ({
 const counts = { all: 2, active: 1, pending_login: 0, disabled: 1, revoked: 0 };
 
 describe('AccountTable', () => {
+  it('requests only the clicked eligible account and rejects a mismatched receipt', async () => {
+    const query = vi.spyOn(api, 'querySingleAccountUsage').mockResolvedValue({
+      account_id: 'other', provider: 'CodeArts', supported: true, usage: { balance: 999 }
+    });
+    try {
+      render(<MemoryRouter><AccountTable rows={[{provider:'CodeArts',accounts:[base({id:'first'}),base({id:'second'})]}]}
+        counts={counts} pending={false} locale="zh" handlers={handlers()} loginPanelFor={() => null}
+        unsupported={new Set()} selected={new Set()} collapsed={new Set()} /></MemoryRouter>);
+      expect(query).not.toHaveBeenCalled();
+      fireEvent.click(screen.getAllByRole('button', {name:'查询该账号余额'})[1]);
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('查询失败'));
+      expect(query).toHaveBeenCalledWith(expect.any(AbortSignal), 'second');
+      expect(screen.queryByText(/999/)).toBeNull();
+      query.mockResolvedValue({ account_id:'second', provider:'CodeArts', supported:true, usage:{ balance:0, unit:'USD' } });
+      fireEvent.click(screen.getAllByRole('button', {name:'查询该账号余额'})[1]);
+      expect(await screen.findByText('余额: 0 · USD')).toBeTruthy();
+      expect(screen.queryByRole('alert')).toBeNull();
+    } finally { query.mockRestore(); }
+  });
+
   it('renders the A2A-style column set, group band and per-state row actions', () => {
     const on = handlers();
     const active = base({ id: 'a1', status: 'active' });
@@ -113,7 +134,7 @@ describe('AccountTable', () => {
   });
 
   it('retains queue position through filters and limits select-all to the matched results', () => {
-    const on = { ...handlers(), onPickVisible: vi.fn(), onDropAt: vi.fn() };
+    const on = { ...handlers(), onPickPage: vi.fn(), onDropAt: vi.fn() };
     const a = base({ id: 'a' }), b = base({ id: 'b' }), c = base({ id: 'c' });
     render(<MemoryRouter><AccountTable rows={[{ provider: 'CodeArts', accounts: [b, c] }]}
       orderedRows={[{ provider: 'CodeArts', accounts: [a, b, c] }]} counts={counts} pending={false}
@@ -122,13 +143,16 @@ describe('AccountTable', () => {
     expect(screen.getByText('#2')).toBeTruthy();
     expect(screen.getByText('2 / 3')).toBeTruthy();
     expect(screen.queryByText('#1')).toBeNull();
-    const all = screen.getByRole('checkbox', { name: '全选当前结果' }) as HTMLInputElement;
+    const all = screen.getByRole('checkbox', { name: '选择本页账号' }) as HTMLInputElement;
     expect(all.indeterminate).toBe(true);
     fireEvent.click(all);
-    expect(on.onPickVisible).toHaveBeenCalledWith(true);
+    expect(on.onPickPage).toHaveBeenCalledWith(['b', 'c'], true);
     fireEvent.keyDown(screen.getAllByRole('button', { name: /拖动调整顺序/ })[0], { key: 'ArrowUp' });
     expect(on.onMove).toHaveBeenCalledWith('b', -1);
     expect(on.onDropAt).not.toHaveBeenCalled();
+    fireEvent.click(screen.getAllByRole('button', {name:'更多操作'})[0]);
+    fireEvent.click(screen.getByRole('menuitem', {name:'移至组首'}));
+    expect(on.onDropAt).toHaveBeenCalledWith('b', 'a', false);
   });
 
   it('anchors drag against the complete provider queue, rejecting cross-provider or stale targets', () => {

@@ -15,6 +15,17 @@ function view(s: Session, step = vi.fn()) {
     onStep={step} onStart={vi.fn()} onImport={vi.fn()} onClose={vi.fn()} onCancel={vi.fn()} />;
 }
 describe('account authorization challenges', () => {
+  it('retries failed discovery only by explicit click without starting or recreating an account', () => {
+    const retry = vi.fn(), start = vi.fn(), importer = vi.fn();
+    render(<LoginPanel accountId="synthetic" state={{kind:'error',accountId:'synthetic', message:'offline'}}
+      session={null} disabled={false} onRetryDiscovery={retry} onStart={start} onImport={importer}
+      onStep={vi.fn()} onClose={vi.fn()} onCancel={vi.fn()} />);
+    expect(retry).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'重试'}));
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+    expect(importer).not.toHaveBeenCalled();
+  });
   it('shows device hints as text and only polls on manual action after the delay', () => {
     vi.useFakeTimers();
     const step = vi.fn();

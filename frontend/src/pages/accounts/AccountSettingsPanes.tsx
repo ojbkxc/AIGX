@@ -11,13 +11,12 @@ import type { Account } from './types';
  * 做、该去哪儿做」，不摆一个点了没反应的表单。
  */
 
-/** 限流页：A2A 有按模型的条件规则；AIGX 只有 RPM 策略（写在「提供商」页）。 */
+/** 限流页：A2A 有按模型的条件规则；AIGX 仅支持原生对话实际尝试数的 RPM 策略。 */
 export default function AccountLimiterPane() {
   const { t } = useTranslation();
   return (
     <section className="pa-settings" aria-label={t('限流')}>
       <h3>{t('限流')}</h3>
-      <p>{t('AIGX 当前只提供「原生账号每分钟出站尝试上限」这一种限流：请到「提供商」页读取并设置 RPM 策略。超限直接拒绝、不排队，每次重试单独计数，与当前连接数无关。')}</p>
       <p>{t('按模型限流（RPM / TPM / 并发 / 余额阈值等条件规则）AIGX 尚无保存接口，这里不提供设置。')}</p>
       <p><Link className="pa-link" to="/routing?tab=plugins">{t('前往插件路由配置账号顺序')}</Link></p>
     </section>
@@ -73,10 +72,12 @@ export function usageWindowsOf(
 }
 
 /** 用量窗口页：只读展示该账号最近一次读数里真实给出的额度字段。 */
-export function AccountUsageWindowPane({ account, usage, reason }: {
+export function AccountUsageWindowPane({ account, usage, reason, readStatus = 'ready', onReload }: {
   account: Account;
   usage?: Record<string, unknown>;
   reason?: string;
+  readStatus?: 'loading' | 'ready' | 'error';
+  onReload?: () => void;
 }) {
   const { t } = useTranslation();
   const windows = usageWindowsOf(usage, t);
@@ -84,8 +85,10 @@ export function AccountUsageWindowPane({ account, usage, reason }: {
   return (
     <section className="pa-settings" aria-label={t('用量窗口')}>
       <h3>{t('用量窗口')}</h3>
-      <p>{t('AIGX 目前只返回整体额度读数（余额 / 剩余 / 已用 / 总额），没有按窗口（如 5 小时 / 一周）拆分的用量；这里展示的是该账号最近一次读数里实际给出的字段。')}</p>
-      {windows.length > 0 ? (
+      <p>{t('这里只读取已保存的账号余额，不会请求上游。当前不保存分时段用量（如 5 小时 / 一周）。')}</p>
+      {onReload && <button type="button" className="btn btn-secondary" disabled={readStatus === 'loading'} onClick={onReload}>{t('重新读取')}</button>}
+      {readStatus === 'loading' ? <p role="status">{t('读取中…')}</p>
+        : readStatus === 'error' ? <p role="alert">{t('读取失败，请稍后重试。')}</p> : windows.length > 0 ? (
         <dl className="pa-row-detail">
           {windows.map(item => <div key={item.key}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}
           {unit && <div><dt>{t('单位')}</dt><dd>{unit}</dd></div>}

@@ -17,7 +17,7 @@ vi.mock('../../api/pluginPreview', async importOriginal => ({
 
 import {
   batchAccounts, createAccountGroup, createProviderAccount, deleteAccountGroup, deleteProviderAccount, failureStatus,
-  getUsageSnapshot, listAccountConnections, listAccountGroups, listCreateProviders, listProviderAccounts,
+  getAccountDetailReadings, getUsageSnapshot, listAccountConnections, listAccountGroups, listCreateProviders, listProviderAccounts,
   reorderAccounts, runAccountAction, stepSession, updateAccountGroup, updateAccountLabel,
 } from './api';
 import type { PreEnrollment } from './types';
@@ -39,6 +39,17 @@ describe('provider account api', () => {
     const signal = new AbortController().signal;
     await expect(listProviderAccounts(signal)).resolves.toEqual({ accounts: [{ id: 'x' }] });
   });
+
+  it.each([[1, true, {balance:0,unit:'credits'}], [2, true, null], [1, false, null]] as const)(
+    'projects the stored balance for generation %s, supported %s', async (generation, supported, fields) => {
+      vi.stubGlobal('fetch',vi.fn(()=>ok({account:receipt,usage_snapshot:{
+        generation, supported, started_at_ms:10, checked_at_ms:20, balance:0, unit:'credits',
+        usage:{balance:999},
+      }})));
+      const reading=await getAccountDetailReadings(new AbortController().signal,receipt);
+      expect(reading.usageFields).toEqual(fields);
+    },
+  );
 
   it('surfaces status and blockers on error responses', async () => {
     vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify({ blockers: ['runner_unavailable'] }), { status: 409 }))));

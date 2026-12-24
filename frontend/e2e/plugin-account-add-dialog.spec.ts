@@ -120,7 +120,9 @@ test('add-account wizard shows provider icons, friendly label, header mark and k
 
   // 选预登记后修改租户：不得静默清空已选预登记
   const preSelect = dialog.getByLabel('模型目录预登记（可选）');
+  await dialog.getByRole('tab', { name: '模型目录' }).click();
   await preSelect.selectOption(preEnroll.id);
+  await dialog.getByRole('tab', { name: '基本设置' }).click();
   await dialog.getByLabel('租户标识（可选）').fill('tenant-x');
   await expect(preSelect).toHaveValue(preEnroll.id);
 
@@ -134,4 +136,19 @@ test('add-account wizard shows provider icons, friendly label, header mark and k
     tenant_id: 'tenant-x',
   });
   await expect(page.getByText('账号已创建，尚未完成授权登录。')).toBeVisible();
+});
+
+test('native API preset navigation opens a prefilled draft without submitting', async ({ page }) => {
+  await loginAsAdmin(page);
+  let writes = 0;
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/channels') writes += 1;
+  });
+  await page.goto('/channels?tab=providers&intent=choose-template&preset=openai');
+  const dialog = page.getByRole('dialog', { name: '添加供应商' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel('名称 *', { exact: true })).toHaveValue('OpenAI');
+  await expect(dialog.getByLabel('Base URL', { exact: true })).toHaveValue('https://api.openai.com/v1');
+  await expect(dialog.getByLabel('供应商类型')).toHaveValue('openai_compatible');
+  expect(writes).toBe(0);
 });

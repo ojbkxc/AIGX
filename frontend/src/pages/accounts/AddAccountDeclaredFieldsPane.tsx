@@ -72,7 +72,7 @@ export default function DeclaredLoginFields({ state }: {
         <summary>{t('这个向导不支持的字段')}</summary>
         <ul>{UNSUPPORTED_FIELDS.map(item => <li key={item}>{t(item)}</li>)}</ul>
         <p className="pa-muted">
-          {t('这些字段 AIGX 的账号数据模型里没有对应位置：备注名与分组请在创建后到「账号设置」里填，其余请在该插件自身的配置里设置。')}
+          {t('额外设置取决于插件与当前运行环境支持的功能。')}
         </p>
       </details>
     </section>

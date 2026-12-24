@@ -37,7 +37,7 @@ describe('declared login fields (A2A add-account-configs kinds)', () => {
     expect(declared.needsInput).toBe(true);
   });
 
-  it('hides conditional fields under the empty state and names their controlling field', () => {
+  it('previews every declared conditional branch and names their controlling field', () => {
     const [declared] = declaredMethodList([method({ prompts: [
       { key: 'mode', label: '模式', placeholder: '', secret: false, optional: false,
         options: [{ value: 'jwt', label: 'JWT' }, { value: 'cookie', label: 'Cookie' }] },
@@ -46,8 +46,9 @@ describe('declared login fields (A2A add-account-configs kinds)', () => {
       // when: mode === 'cookie' → 空输入（默认 JWT）时不可见
       { key: 'cookie', label: 'Cookie', placeholder: '', secret: true, optional: false, when: { key: 'mode', op: 'eq', value: 'cookie' } },
     ] })]);
-    expect(declared.fields.map(field => field.key)).toEqual(['mode', 'jwt']);
-    expect(declared.fields[1].dependsOn).toBe('模式');
+    expect(declared.fields.map(field => field.key)).toEqual(['mode', 'jwt', 'cookie']);
+    expect(declared.fields[1].dependsOn).toBe('模式 = JWT');
+    expect(declared.fields[2].dependsOn).toBe('模式 = Cookie');
   });
 
   it('does not treat a method whose required fields are satisfied by defaults as needing input', () => {
