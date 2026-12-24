@@ -893,20 +893,25 @@ impl GeminiBridge {
                 id,
                 model,
                 VecDeque::<std::result::Result<ChatChunk, BridgeError>>::new(),
+                Vec::<crate::sse::SseEvent>::new(),
             ),
-            |(mut byte_stream, mut decoder, mut state, id, model, mut pending)| async move {
+            |(mut byte_stream, mut decoder, mut state, id, model, mut pending, mut events)| async move {
                 use futures::StreamExt;
                 loop {
                     if let Some(first) = pending.pop_front() {
-                        return Some((first, (byte_stream, decoder, state, id, model, pending)));
+                        return Some((
+                            first,
+                            (byte_stream, decoder, state, id, model, pending, events),
+                        ));
                     }
                     if state.ended {
                         return None;
                     }
                     match byte_stream.next().await {
                         Some(Ok(bytes)) => {
-                            let events = decoder.feed(bytes.as_ref());
-                            for ev in events {
+                            events.clear();
+                            decoder.feed_into(bytes.as_ref(), &mut events);
+                            for ev in events.drain(..) {
                                 match ev {
                                     crate::sse::SseEvent::Data(payload) => {
                                         if let Some(chunk) =

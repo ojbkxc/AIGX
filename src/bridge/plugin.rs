@@ -450,75 +450,121 @@ impl PluginTransport for HttpPluginTransport {
             return Err(Self::error_from_response(status, &body));
         }
         let bytes = response.bytes_stream();
-        let stream =
-            futures::stream::unfold(
-                (bytes, Vec::<u8>::new(), false),
-                |(mut bytes, mut buffer, mut finished)| async move {
-                    loop {
-                        if let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
-                            let line: Vec<u8> = buffer.drain(..=position).collect();
-                            let line = String::from_utf8_lossy(&line);
-                            let trimmed = line.trim();
-                            if trimmed.is_empty() {
-                                continue;
-                            }
-                            let parsed = serde_json::from_str::<PluginStreamEvent>(trimmed)
-                                .map_err(|error| PluginTransportError {
+        let stream = futures::stream::unfold(
+            (bytes, Vec::<u8>::new(), 0usize, 0usize, false, false),
+            |(mut bytes, mut buffer, mut start, mut scan, mut finished, mut aborted)| async move {
+                loop {
+                    if aborted {
+                        return None;
+                    }
+                    if let Some(rel) = buffer[scan..].iter().position(|byte| *byte == b'\n') {
+                        let pos = scan + rel;
+                        let line = String::from_utf8_lossy(&buffer[start..pos]).into_owned();
+                        start = pos + 1;
+                        scan = start;
+                        if start == buffer.len() {
+                            buffer.clear();
+                            start = 0;
+                            scan = 0;
+                        } else if start >= 16 * 1024 {
+                            buffer.drain(..start);
+                            start = 0;
+                            scan = 0;
+                        }
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let parsed =
+                            serde_json::from_str::<PluginStreamEvent>(trimmed).map_err(|error| {
+                                PluginTransportError {
                                     message: format!("Invalid plugin stream event: {error}"),
                                     retryable: false,
                                     pre_send: false,
                                     status: None,
                                     auth: false,
                                     aborted: true,
-                                });
-                            let event = match parsed {
-                                Ok(event) => Ok(event),
-                                Err(error) => {
-                                    finished = true;
-                                    Err(error)
                                 }
-                            };
-                            return Some((event, (bytes, buffer, finished)));
-                        }
-                        if finished {
-                            let rest = String::from_utf8_lossy(&buffer).trim().to_string();
-                            buffer.clear();
-                            if rest.is_empty() {
-                                return None;
+                            });
+                        let event = match parsed {
+                            Ok(event) => Ok(event),
+                            Err(error) => {
+                                aborted = true;
+                                finished = true;
+                                buffer.clear();
+                                start = 0;
+                                scan = 0;
+                                Err(error)
                             }
-                            let event =
-                                serde_json::from_str::<PluginStreamEvent>(&rest).map_err(|error| {
-                                    PluginTransportError {
-                                        message: format!("Invalid plugin stream event: {error}"),
-                                        retryable: false,
-                                        pre_send: false,
-                                        status: None,
-                                        auth: false,
-                                        aborted: true,
-                                    }
-                                });
-                            return Some((event, (bytes, buffer, true)));
+                        };
+                        return Some((event, (bytes, buffer, start, scan, finished, aborted)));
+                    }
+                    scan = buffer.len();
+                    if finished {
+                        let rest = String::from_utf8_lossy(&buffer[start..]).trim().to_string();
+                        buffer.clear();
+                        start = 0;
+                        scan = 0;
+                        if rest.is_empty() {
+                            return None;
                         }
-                        match bytes.next().await {
-                            Some(Ok(chunk)) => buffer.extend_from_slice(&chunk),
-                            Some(Err(error)) => {
+                        let event =
+                            serde_json::from_str::<PluginStreamEvent>(&rest).map_err(|error| {
+                                PluginTransportError {
+                                    message: format!("Invalid plugin stream event: {error}"),
+                                    retryable: false,
+                                    pre_send: false,
+                                    status: None,
+                                    auth: false,
+                                    aborted: true,
+                                }
+                            });
+                        return Some((event, (bytes, buffer, start, scan, true, true)));
+                    }
+                    match bytes.next().await {
+                        Some(Ok(chunk)) => {
+                            buffer.extend_from_slice(&chunk);
+                            if buffer.len() - start > crate::sse::MAX_EVENT_BYTES {
+                                buffer.clear();
+                                start = 0;
+                                scan = 0;
                                 return Some((
                                     Err(PluginTransportError {
-                                        message: format!("Plugin stream interrupted: {error}"),
+                                        message: format!(
+                                            "Plugin stream line exceeds {} bytes",
+                                            crate::sse::MAX_EVENT_BYTES
+                                        ),
                                         retryable: false,
                                         pre_send: false,
                                         status: None,
                                         auth: false,
                                         aborted: true,
                                     }),
-                                    (bytes, buffer, true),
+                                    (bytes, buffer, start, scan, true, true),
                                 ));
                             }
-                            None => finished = true,
                         }
+                        Some(Err(error)) => {
+                            buffer.clear();
+                            start = 0;
+                            scan = 0;
+                            return Some((
+                                Err(PluginTransportError {
+                                    message: format!("Plugin stream interrupted: {error}"),
+                                    retryable: false,
+                                    pre_send: false,
+                                    status: None,
+                                    auth: false,
+                                    aborted: true,
+                                }),
+                                (bytes, buffer, start, scan, true, true),
+                            ));
+                        }
+                        None => finished = true,
                     }
-                },
-            );
+                }
+            },
+        );
         Ok(Box::pin(stream))
     }
 }

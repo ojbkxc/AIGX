@@ -1837,6 +1837,20 @@ impl RequestLogStore {
             .find(|l| l.id == request_id || l.request_id.as_deref() == Some(request_id))
     }
 
+    fn window_key_bounds(from_ts: i64, to_ts: i64) -> Option<(String, String)> {
+        // `reqlog:{ts}:{id}` 未补零，仅 10 位 Unix 秒区间与字典序一致；
+        // 小时间戳直接上界比较会使 `"reqlog:6" > "reqlog:17..."` 误扫全部现代日志。
+        const MIN_10_DIGIT_TS: i64 = 1_000_000_000;
+        if from_ts > to_ts || to_ts < MIN_10_DIGIT_TS {
+            return None;
+        }
+        let from = from_ts.max(MIN_10_DIGIT_TS);
+        Some((
+            format!("reqlog:{from:010}"),
+            format!("reqlog:{:010}", to_ts.saturating_add(1)),
+        ))
+    }
+
     /// 键区间读：`created_at ∈ [from_ts, to_ts]`（含两端）。
     ///
     /// 对有上限的调用，多取一个索引键判断是否截断；不物化整个时间窗，
@@ -1847,11 +1861,9 @@ impl RequestLogStore {
         to_ts: i64,
         max_rows: usize,
     ) -> anyhow::Result<(Vec<RequestLog>, bool)> {
-        if from_ts > to_ts {
+        let Some((from, to)) = Self::window_key_bounds(from_ts, to_ts) else {
             return Ok((Vec::new(), false));
-        }
-        let from = format!("reqlog:{from_ts}");
-        let to = format!("reqlog:{}", to_ts.saturating_add(1));
+        };
         let keys = if max_rows < crate::storage::MAX_KEY_RANGE_LIMIT {
             self.store
                 .list_range_asc("reqlog:", &from, &to, max_rows + 1)?
@@ -1879,11 +1891,9 @@ impl RequestLogStore {
         to_ts: i64,
     ) -> anyhow::Result<RealtimeLogSummary> {
         let mut summary = RealtimeLogSummary::default();
-        if from_ts > to_ts {
+        let Some((from, to)) = Self::window_key_bounds(from_ts, to_ts) else {
             return Ok(summary);
-        }
-        let from = format!("reqlog:{from_ts}");
-        let to = format!("reqlog:{}", to_ts.saturating_add(1));
+        };
         let keys = self.store.list_range("reqlog:", &from, &to)?;
         let mut users = std::collections::HashSet::new();
         let mut channels = std::collections::HashSet::new();
@@ -1930,21 +1940,17 @@ impl RequestLogStore {
         to_ts: i64,
         limit: usize,
     ) -> anyhow::Result<Vec<String>> {
-        if from_ts > to_ts {
+        let Some((from, to)) = Self::window_key_bounds(from_ts, to_ts) else {
             return Ok(Vec::new());
-        }
-        let from = format!("reqlog:{from_ts}");
-        let to = format!("reqlog:{}", to_ts.saturating_add(1));
+        };
         self.store.list_range_desc(&from, &to, limit)
     }
 
     /// 时间窗 `[from_ts, to_ts]` 内的日志条数（`COUNT(*)`，不物化键）。
     pub fn count_window(&self, from_ts: i64, to_ts: i64) -> anyhow::Result<usize> {
-        if from_ts > to_ts {
+        let Some((from, to)) = Self::window_key_bounds(from_ts, to_ts) else {
             return Ok(0);
-        }
-        let from = format!("reqlog:{from_ts}");
-        let to = format!("reqlog:{}", to_ts.saturating_add(1));
+        };
         self.store.count_range(&from, &to)
     }
 
@@ -1966,12 +1972,16 @@ impl RequestLogStore {
         to_ts: Option<i64>,
     ) -> anyhow::Result<(usize, usize, Option<i64>, Option<i64>)> {
         let total_all = self.store.count_prefix("reqlog:")?;
+        const MIN_10_DIGIT_TS: i64 = 1_000_000_000;
+        if to_ts.is_some_and(|t| t < MIN_10_DIGIT_TS) {
+            return Ok((total_all, 0, None, None));
+        }
         let lower = match from_ts {
-            Some(t) => format!("reqlog:{t}"),
+            Some(t) => format!("reqlog:{:010}", t.max(MIN_10_DIGIT_TS)),
             None => "reqlog:".to_string(),
         };
         let upper = match to_ts {
-            Some(t) => format!("reqlog:{}", t.saturating_add(1)),
+            Some(t) => format!("reqlog:{:010}", t.saturating_add(1)),
             None => format!("reqlog:{}", '\u{10FFFF}'),
         };
         let window_count = self.store.count_range(&lower, &upper)?;
@@ -2652,7 +2662,12 @@ impl AuditLogStore {
     ///
     /// key 格式 `auditlog:{created_at}:{id}` 时间戳前缀，范围扫描即删。
     pub fn delete_older_than(&self, before_ts: i64) -> anyhow::Result<usize> {
-        let keys = self.store.list("auditlog:")?;
+        let keys = if before_ts >= 1_000_000_000 {
+            let upper = format!("auditlog:{before_ts:010}:");
+            self.store.list_range("auditlog:", "auditlog:0", &upper)?
+        } else {
+            self.store.list("auditlog:")?
+        };
         let doomed: Vec<String> = keys
             .into_iter()
             .filter(|k| {
@@ -2714,7 +2729,7 @@ impl AuditLogStore {
     pub fn list_paged(&self, page: usize, size: usize) -> (Vec<AuditLog>, usize) {
         let page = page.clamp(1, 10_000);
         let size = size.clamp(1, RequestLogStore::PAGE_SIZE_MAX);
-        let total = self.store.list("auditlog:").map(|k| k.len()).unwrap_or(0);
+        let total = self.store.count_prefix("auditlog:").unwrap_or(0);
         let limit = page.saturating_mul(size);
         let keys = self
             .store
@@ -2848,6 +2863,12 @@ impl SecurityEventStore {
 
     /// 容量超限时删除最旧事件（best-effort，失败仅告警）。
     fn purge_overflow(&self) {
+        let Ok(total) = self.store.count_prefix("security_event:") else {
+            return;
+        };
+        if total <= self.max_events {
+            return;
+        }
         let Ok(keys) = self.store.list("security_event:") else {
             return;
         };

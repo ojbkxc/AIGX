@@ -745,10 +745,24 @@ impl OpenaiCompatibleBridge {
                 model,
                 false,
                 false,
+                false,
             ),
-            |(mut byte_stream, mut buf, mut start, mut scan, id, model, mut started, mut ended)| async move {
+            |(
+                mut byte_stream,
+                mut buf,
+                mut start,
+                mut scan,
+                id,
+                model,
+                mut started,
+                mut ended,
+                mut aborted,
+            )| async move {
                 use futures::StreamExt;
                 loop {
+                    if aborted {
+                        return None;
+                    }
                     // start=已消费起点；scan=已扫描上限。不变量：start>0 时 scan==start。
                     // 以字节方式缓冲，多字节 UTF-8 字符跨 chunk 边界不会被截断损坏。
                     // 事件分隔符兼容 \n\n / \r\n\r\n / \r\r（部分上游输出 CRLF 行尾）。
@@ -792,7 +806,17 @@ impl OpenaiCompatibleBridge {
                             ended |= !matches!(&chunk, Ok(frame) if frame.finish_reason.is_none());
                             return Some((
                                 chunk,
-                                (byte_stream, buf, start, scan, id, model, started, ended),
+                                (
+                                    byte_stream,
+                                    buf,
+                                    start,
+                                    scan,
+                                    id,
+                                    model,
+                                    started,
+                                    ended,
+                                    aborted,
+                                ),
                             ));
                         }
                         continue;
@@ -804,7 +828,7 @@ impl OpenaiCompatibleBridge {
                         Some(Ok(bytes)) => {
                             buf.extend_from_slice(&bytes);
                             // 上限：自 start 起的未消费残余就是「正在攒的那个事件」，
-                            // 上游不发终结符时它会无限增长（OOM）。超限即终止本流，
+                            // 上游不发终结符时它会无限增长（OOM）。超限即清空缓冲并终止本流，
                             // 与 SseDecoder 的单事件上限同口径（8MB）。
                             if buf.len() - start > crate::sse::MAX_EVENT_BYTES {
                                 tracing::warn!(
@@ -812,20 +836,47 @@ impl OpenaiCompatibleBridge {
                                     crate::sse::MAX_EVENT_BYTES,
                                     buf.len() - start
                                 );
+                                buf.clear();
+                                start = 0;
+                                scan = 0;
                                 return Some((
                                     Err(BridgeError::UpstreamDecode(format!(
                                         "SSE event exceeds {} bytes without terminator",
                                         crate::sse::MAX_EVENT_BYTES
                                     ))),
-                                    (byte_stream, buf, start, scan, id, model, started, true),
+                                    (
+                                        byte_stream,
+                                        buf,
+                                        start,
+                                        scan,
+                                        id,
+                                        model,
+                                        started,
+                                        true,
+                                        true,
+                                    ),
                                 ));
                             }
                         }
                         Some(Err(e)) => {
                             ended = true;
+                            aborted = true;
+                            buf.clear();
+                            start = 0;
+                            scan = 0;
                             return Some((
                                 Err(BridgeError::Transport(e.to_string())),
-                                (byte_stream, buf, start, scan, id, model, started, ended),
+                                (
+                                    byte_stream,
+                                    buf,
+                                    start,
+                                    scan,
+                                    id,
+                                    model,
+                                    started,
+                                    ended,
+                                    aborted,
+                                ),
                             ));
                         }
                         None => {
@@ -855,7 +906,17 @@ impl OpenaiCompatibleBridge {
                                     ended |= !matches!(&chunk, Ok(frame) if frame.finish_reason.is_none());
                                     return Some((
                                         chunk,
-                                        (byte_stream, buf, start, scan, id, model, started, ended),
+                                        (
+                                            byte_stream,
+                                            buf,
+                                            start,
+                                            scan,
+                                            id,
+                                            model,
+                                            started,
+                                            ended,
+                                            aborted,
+                                        ),
                                     ));
                                 }
                             }
@@ -864,7 +925,17 @@ impl OpenaiCompatibleBridge {
                             if started && !ended {
                                 return Some((
                                     Err(BridgeError::StreamAborted),
-                                    (byte_stream, buf, start, scan, id, model, started, true),
+                                    (
+                                        byte_stream,
+                                        buf,
+                                        start,
+                                        scan,
+                                        id,
+                                        model,
+                                        started,
+                                        true,
+                                        true,
+                                    ),
                                 ));
                             }
                             return None;

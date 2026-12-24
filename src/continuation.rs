@@ -526,17 +526,41 @@ pub fn wrap_stream(
         let mut joined_reasoning = String::new();
         let mut any_tool_calls = false;
         let mut last_round_text: Option<String> = None;
+        // 累积文本与思考上限：超过后放弃本轮续写并释放缓冲，避免超长流无界占内存。
+        const MAX_ACCUMULATED_BYTES: usize = 4 * 1024 * 1024;
         loop {
             let mut acc = TurnAccumulator::default();
             let mut held: Vec<Result<ChatChunk, BridgeError>> = Vec::new();
             let mut held_bytes = 0usize;
             let mut holding = false;
-            // 暂存超上限 / 客户端断连时置真：此后帧一律直通，不再续。
+            // 暂存/累积超上限或客户端断连时置真：此后帧一律直通，不再续。
             let mut no_more = false;
             while let Some(item) = stream.next().await {
-                // 判据照常吃满（即便不再续，也不影响正确性，省一个分支）。
-                let terminal = acc.push_chunk(&item);
                 if no_more {
+                    if tx.send(item).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                let terminal = acc.push_chunk(&item);
+                let accumulated_bytes = joined_text
+                    .len()
+                    .saturating_add(joined_reasoning.len())
+                    .saturating_add(acc.parts().text.len())
+                    .saturating_add(acc.parts().reasoning.len());
+                if accumulated_bytes > MAX_ACCUMULATED_BYTES {
+                    no_more = true;
+                    acc = TurnAccumulator::default();
+                    joined_text.clear();
+                    joined_text.shrink_to_fit();
+                    joined_reasoning.clear();
+                    joined_reasoning.shrink_to_fit();
+                    last_round_text = None;
+                    for h in held.drain(..) {
+                        if tx.send(h).await.is_err() {
+                            return;
+                        }
+                    }
                     if tx.send(item).await.is_err() {
                         return;
                     }
@@ -548,6 +572,12 @@ pub fn wrap_stream(
                     held.push(item);
                     if held_bytes > MAX_HELD_BYTES {
                         no_more = true;
+                        acc = TurnAccumulator::default();
+                        joined_text.clear();
+                        joined_text.shrink_to_fit();
+                        joined_reasoning.clear();
+                        joined_reasoning.shrink_to_fit();
+                        last_round_text = None;
                         for h in held.drain(..) {
                             if tx.send(h).await.is_err() {
                                 return;
@@ -558,20 +588,27 @@ pub fn wrap_stream(
                     return;
                 }
             }
-            let parts = acc.parts().clone();
-            let mut cur_joined = joined_text.clone();
-            cur_joined.push_str(&parts.text);
-            let mut cur_reasoning = joined_reasoning.clone();
-            cur_reasoning.push_str(&parts.reasoning);
-            let want = !no_more
-                && !acc.saw_error()
+            if no_more {
+                for h in held.drain(..) {
+                    if tx.send(h).await.is_err() {
+                        return;
+                    }
+                }
+                return;
+            }
+            let produced_anything = acc.produced_anything();
+            let saw_error = acc.saw_error();
+            let parts = std::mem::take(&mut acc.parts);
+            joined_text.push_str(&parts.text);
+            joined_reasoning.push_str(&parts.reasoning);
+            let want = !saw_error
                 && wants_another_round(
-                    &cur_joined,
-                    &cur_reasoning,
+                    &joined_text,
+                    &joined_reasoning,
                     any_tool_calls,
                     last_round_text.as_deref(),
                     &parts,
-                    acc.produced_anything(),
+                    produced_anything,
                     rounds_done,
                     max_rounds,
                 );
@@ -589,10 +626,8 @@ pub fn wrap_stream(
             drop(held);
             append_continuation(&mut req.messages, &parts.text, looks_reasoning_only(&parts));
             rounds_done += 1;
-            last_round_text = Some(parts.text.clone());
-            joined_text = cur_joined;
-            joined_reasoning = cur_reasoning;
             any_tool_calls = any_tool_calls || parts.has_tool_calls;
+            last_round_text = Some(parts.text);
             match bridge.chat_stream(&req, &ctx).await {
                 Ok(s) => stream = s,
                 Err(e) => {

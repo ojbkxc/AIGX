@@ -1312,18 +1312,45 @@ impl AnthropicBridge {
                 id,
                 model,
                 VecDeque::<std::result::Result<ChatChunk, BridgeError>>::new(),
+                Vec::<crate::sse::SseEvent>::new(),
+                false,
             ),
-            |(mut byte_stream, mut decoder, mut state, id, model, mut pending)| async move {
+            |(
+                mut byte_stream,
+                mut decoder,
+                mut state,
+                id,
+                model,
+                mut pending,
+                mut events,
+                mut ended,
+            )| async move {
                 use futures::StreamExt;
                 loop {
                     // 优先吐出上一批积压的 chunk
                     if let Some(first) = pending.pop_front() {
-                        return Some((first, (byte_stream, decoder, state, id, model, pending)));
+                        return Some((
+                            first,
+                            (
+                                byte_stream,
+                                decoder,
+                                state,
+                                id,
+                                model,
+                                pending,
+                                events,
+                                ended,
+                            ),
+                        ));
+                    }
+                    if ended {
+                        return None;
                     }
                     match byte_stream.next().await {
                         Some(Ok(bytes)) => {
-                            let events = decoder.feed(bytes.as_ref());
-                            for ev in events {
+                            events.clear();
+                            decoder.feed_into(bytes.as_ref(), &mut events);
+                            for ev in events.drain(..) {
                                 match ev {
                                     crate::sse::SseEvent::Data(payload) => {
                                         if let Some(chunk) =
@@ -1336,25 +1363,23 @@ impl AnthropicBridge {
                                     // 事件在此不会触发；流结束由 message_stop 事件处理。
                                     crate::sse::SseEvent::Done => {}
                                     crate::sse::SseEvent::Error(msg) => {
-                                        return Some((
-                                            Err(BridgeError::UpstreamDecode(msg)),
-                                            (byte_stream, decoder, state, id, model, pending),
-                                        ));
+                                        ended = true;
+                                        pending.push_back(Err(BridgeError::UpstreamDecode(msg)));
+                                        break;
                                     }
                                 }
                             }
                             // 继续循环：下一次迭代吐出积压 chunk 或拉取更多数据
                         }
                         Some(Err(e)) => {
-                            return Some((
-                                Err(BridgeError::Transport(e.to_string())),
-                                (byte_stream, decoder, state, id, model, pending),
-                            ));
+                            ended = true;
+                            pending.push_back(Err(BridgeError::Transport(e.to_string())));
                         }
                         None => {
                             // 流结束：缓冲区里可能还有最后一帧没有尾随空行
                             // （部分上游省略最后的 `\n\n`）。补解析一次，
                             // 否则会丢掉终帧（常含 message_delta.usage）。
+                            ended = true;
                             match decoder.finish() {
                                 Some(crate::sse::SseEvent::Data(payload)) => {
                                     if let Some(chunk) =
@@ -1362,14 +1387,32 @@ impl AnthropicBridge {
                                     {
                                         return Some((
                                             chunk,
-                                            (byte_stream, decoder, state, id, model, pending),
+                                            (
+                                                byte_stream,
+                                                decoder,
+                                                state,
+                                                id,
+                                                model,
+                                                pending,
+                                                events,
+                                                ended,
+                                            ),
                                         ));
                                     }
                                 }
                                 Some(crate::sse::SseEvent::Error(msg)) => {
                                     return Some((
                                         Err(BridgeError::UpstreamDecode(msg)),
-                                        (byte_stream, decoder, state, id, model, pending),
+                                        (
+                                            byte_stream,
+                                            decoder,
+                                            state,
+                                            id,
+                                            model,
+                                            pending,
+                                            events,
+                                            ended,
+                                        ),
                                     ));
                                 }
                                 _ => {}
