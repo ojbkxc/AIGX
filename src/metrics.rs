@@ -767,7 +767,10 @@ impl Metrics {
 
 /// 转义 label 值中的双引号与反斜杠，避免破坏 Prometheus 文本协议。
 fn escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
 }
 
 #[cfg(test)]

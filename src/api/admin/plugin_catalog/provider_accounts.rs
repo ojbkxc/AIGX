@@ -2901,12 +2901,10 @@ mod tests {
         assert_eq!(cleared.max_concurrent, Some(None));
         let omitted = parse(serde_json::json!({"expected_revision":1,"label":"x"}));
         assert_eq!(omitted.max_concurrent, None);
-        assert!(
-            serde_json::from_value::<UpdateRequest>(
-                serde_json::json!({"expected_revision":1,"proxy":{"mode":"invalid"}})
-            )
-            .is_err()
-        );
+        assert!(serde_json::from_value::<UpdateRequest>(
+            serde_json::json!({"expected_revision":1,"proxy":{"mode":"invalid"}})
+        )
+        .is_err());
     }
 
     #[test]

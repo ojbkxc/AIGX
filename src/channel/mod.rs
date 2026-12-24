@@ -1477,6 +1477,10 @@ impl ChannelStore {
             self.refresh_cooldown_gauge();
         }
         self.snapshot_cache.store(Arc::new(channels.to_vec()));
+        // 无锁候选快照必须与 snapshot_cache 同步发布；漏掉这行会让热路径选路永远读到空候选。
+        self.snapshot_arc_cache.store(Arc::new(
+            channels.iter().cloned().map(Arc::new).collect(),
+        ));
     }
 
     fn persist(&self, ch: &Channel) -> anyhow::Result<()> {
