@@ -1008,11 +1008,11 @@ mod tests {
     fn latency_map_respects_series_cap() {
         let m = Metrics::new();
         for i in 0..(MAX_LABEL_SERIES + 5) {
-            m.record_request(&format!("m-{i}"), "ch", 200, 10);
+            m.record_request(&format!("m-{i}"), "ch", "200", 10);
         }
         assert_eq!(m.latency.lock().len(), MAX_LABEL_SERIES);
         // 既有序列仍可继续更新
-        m.record_request("m-0", "ch", 200, 20);
+        m.record_request("m-0", "ch", "200", 20);
         assert_eq!(m.latency.lock()["m-0"].count.load(Ordering::Relaxed), 2);
     }
 }
