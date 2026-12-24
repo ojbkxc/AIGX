@@ -1047,8 +1047,7 @@ pub struct ChannelStore {
     /// 写仍走 `RwLock<Vec<Channel>>` 就地修改（写远少于读），改完把新向量
     /// 发布到此，二者在同一把写锁内更新，天然一致。
     snapshot_cache: arc_swap::ArcSwap<Vec<Channel>>,
-    /// 无锁候选选择快照：与 `snapshot_cache` 在同一写锁内重建，
-    /// 热路径选路直接 `Arc::clone`，不再持 `channels.read()` 深拷贝 `Channel`。
+    /// 只读快照副本（写锁内随 `snapshot_cache` 同步发布），供外部缓存消费者使用。
     snapshot_arc_cache: arc_swap::ArcSwap<Vec<Arc<Channel>>>,
     store: Arc<FileStore>,
     /// channel cooldown table: channel_id -> cooldown expiry. Cooled-down channels are skipped during scheduling.
@@ -1478,9 +1477,8 @@ impl ChannelStore {
         }
         self.snapshot_cache.store(Arc::new(channels.to_vec()));
         // 无锁候选快照必须与 snapshot_cache 同步发布；漏掉这行会让热路径选路永远读到空候选。
-        self.snapshot_arc_cache.store(Arc::new(
-            channels.iter().cloned().map(Arc::new).collect(),
-        ));
+        self.snapshot_arc_cache
+            .store(Arc::new(channels.iter().cloned().map(Arc::new).collect()));
     }
 
     fn persist(&self, ch: &Channel) -> anyhow::Result<()> {
@@ -1724,8 +1722,8 @@ impl ChannelStore {
         dispatch_exclusion: impl Fn(&str) -> Option<&'static str>,
         mut record_exclusion: impl FnMut(&Channel, &'static str),
     ) -> Vec<Arc<Channel>> {
-        self.snapshot_arc_cache
-            .load()
+        self.channels
+            .read()
             .iter()
             .filter(|c| c.channel_type.has_runtime_dispatch())
             .filter(|c| {

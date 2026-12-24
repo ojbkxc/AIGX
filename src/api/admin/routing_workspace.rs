@@ -113,6 +113,24 @@ pub(crate) fn window_logs_desc(
 ) -> WindowScan {
     // 键区间 + DESC + LIMIT 全部在存储层完成：不再先枚举全部 reqlog 键
     // （日志保留量 10 万时那是 10 万个 String + 一次全表扫）。
+    // 注意键 `reqlog:{ts}:{id}` 未补零，非 10 位时间戳的字典序与时间序不一致，
+    // 这种窗口（如历史小时间戳导入/测试）回退到按值过滤，不走进键范围扫。
+    if start < 1_000_000_000 || end < 1_000_000_000 {
+        let mut matched: Vec<_> = store
+            .all_sorted_asc()
+            .into_iter()
+            .filter(|log| log.created_at >= start && log.created_at <= end)
+            .collect();
+        let total = matched.len();
+        let truncated = total > cap;
+        matched.reverse();
+        matched.truncate(cap);
+        return WindowScan {
+            logs: matched,
+            total,
+            truncated,
+        };
+    }
     let total = store.count_window(start, end).unwrap_or(0);
     let truncated = total > cap;
     let picked = store.list_range_desc(start, end, cap).unwrap_or_default();
