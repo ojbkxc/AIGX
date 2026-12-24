@@ -161,9 +161,10 @@ impl AccountUsageQueryConfig {
             && self.credential_mode.as_deref().is_none_or(|mode| {
                 mode.chars().count() <= 128 && !mode.chars().any(char::is_control)
             })
-            && self.credential_value.as_deref().is_none_or(|value| {
-                value.len() <= 16 * 1024 && !value.contains('\0')
-            })
+            && self
+                .credential_value
+                .as_deref()
+                .is_none_or(|value| value.len() <= 16 * 1024 && !value.contains('\0'))
             && self
                 .low_balance_threshold
                 .is_none_or(|value| value.is_finite() && value >= 0.0)
@@ -308,16 +309,15 @@ struct Account {
 impl Account {
     fn config_valid(&self) -> bool {
         self.proxy.as_ref().is_none_or(AccountProxyConfig::valid)
-            && self.max_concurrent.is_none_or(|value| value <= MAX_ACCOUNT_CONCURRENT)
+            && self
+                .max_concurrent
+                .is_none_or(|value| value <= MAX_ACCOUNT_CONCURRENT)
             && self.user_agent.as_deref().is_none_or(valid_user_agent)
             && self
                 .usage_query
                 .as_ref()
                 .is_none_or(AccountUsageQueryConfig::valid)
-            && self
-                .limiters
-                .as_deref()
-                .is_none_or(valid_limiters)
+            && self.limiters.as_deref().is_none_or(valid_limiters)
     }
 }
 
@@ -2748,11 +2748,14 @@ impl<'a> ProviderAccounts<'a> {
             Refusal::Input
         );
         anyhow::ensure!(
-            input.label.as_deref().is_none_or(|raw| {
-                raw.trim().is_empty() || valid_account_label(raw.trim())
-            }) && input.group.as_deref().is_none_or(|raw| {
-                raw.trim().is_empty() || valid_account_label(raw.trim())
-            }),
+            input
+                .label
+                .as_deref()
+                .is_none_or(|raw| { raw.trim().is_empty() || valid_account_label(raw.trim()) })
+                && input
+                    .group
+                    .as_deref()
+                    .is_none_or(|raw| { raw.trim().is_empty() || valid_account_label(raw.trim()) }),
             Refusal::Input
         );
         if let Some(Some(proxy)) = input.proxy.as_ref() {
@@ -2832,8 +2835,7 @@ impl<'a> ProviderAccounts<'a> {
                     let account = &mut book.accounts[account_index];
                     anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
                     anyhow::ensure!(
-                        account.revision == expected_revision
-                            && account.status != Status::Revoked,
+                        account.revision == expected_revision && account.status != Status::Revoked,
                         Refusal::Conflict
                     );
                     if let Some(label) = normalized_label {

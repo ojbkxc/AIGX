@@ -4989,7 +4989,6 @@ fn initial_display_is_committed_with_pending_account_and_group() {
     assert_eq!(account.status, Status::PendingLogin);
     assert_eq!(book.groups.len(), 1);
     assert_eq!(book.groups[0].name, "测试");
-
 }
 
 #[test]
@@ -4997,7 +4996,13 @@ fn set_config_persists_fields_and_redacts_usage_credential() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let registry = accounts(&store, dir.path());
-    let a = create(&registry, Some("tenant-a"), "channel-a", "provider-a", 1_000);
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
     let secret_marker = "usage-credential-plaintext-marker-77";
 
     let configured = registry
@@ -5055,7 +5060,10 @@ fn set_config_persists_fields_and_redacts_usage_credential() {
     assert_eq!(view_json["rpmWaitSeconds"], json!(5));
     assert_eq!(view_json["userAgent"], json!("CustomAgent/1.0"));
     assert_eq!(view_json["proxy"]["mode"], json!("round-robin"));
-    assert_eq!(view_json["usageQuery"]["credential_configured"], json!(true));
+    assert_eq!(
+        view_json["usageQuery"]["credential_configured"],
+        json!(true)
+    );
     assert!(view_json["usageQuery"].get("credential_value").is_none());
     assert_eq!(view_json["priority"], json!(-3));
     assert_eq!(view_json["limiters"][0]["kind"], json!("token"));
@@ -5099,9 +5107,13 @@ fn set_config_persists_fields_and_redacts_usage_credential() {
     assert_eq!(merged.revision, 3);
     let merged_json = serde_json::to_value(&merged).unwrap();
     assert_eq!(merged_json["usageQuery"]["interval_seconds"], json!(120));
-    assert_eq!(merged_json["usageQuery"]["credential_configured"], json!(true));
+    assert_eq!(
+        merged_json["usageQuery"]["credential_configured"],
+        json!(true)
+    );
     assert!(merged_json["usageQuery"].get("credential_value").is_none());
-    let stored_book: Book = serde_json::from_value(store.get::<Value>(KEY).unwrap().unwrap()).unwrap();
+    let stored_book: Book =
+        serde_json::from_value(store.get::<Value>(KEY).unwrap().unwrap()).unwrap();
     assert_eq!(
         stored_book.accounts[0]
             .usage_query
@@ -5138,7 +5150,8 @@ fn set_config_persists_fields_and_redacts_usage_credential() {
         json!(false)
     );
     assert!(cleared_uq["usageQuery"].get("credential_value").is_none());
-    let stored_book: Book = serde_json::from_value(store.get::<Value>(KEY).unwrap().unwrap()).unwrap();
+    let stored_book: Book =
+        serde_json::from_value(store.get::<Value>(KEY).unwrap().unwrap()).unwrap();
     assert_eq!(
         stored_book.accounts[0]
             .usage_query
@@ -5153,7 +5166,10 @@ fn set_config_persists_fields_and_redacts_usage_credential() {
     for key in audit_keys {
         let event = store.get::<Value>(&key).unwrap().unwrap();
         let text = event.to_string();
-        assert!(!text.contains(secret_marker), "audit leaked credential: {text}");
+        assert!(
+            !text.contains(secret_marker),
+            "audit leaked credential: {text}"
+        );
         if event["action"] == json!("configured") {
             found_configured = true;
             assert!(!text.contains("CustomAgent/1.0"), "audit leaked UA: {text}");
@@ -5201,7 +5217,13 @@ fn set_config_null_clears_fields_and_label_shares_one_revision() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let registry = accounts(&store, dir.path());
-    let a = create(&registry, Some("tenant-a"), "channel-a", "provider-a", 1_000);
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
 
     let initial = registry
         .set_config(
@@ -5315,7 +5337,8 @@ fn set_config_rejects_invalid_proxy_limiter_and_ranges() {
     assert!(serde_json::from_value::<AccountProxyConfig>(json!({"mode": "round_robin"})).is_err());
     assert!(serde_json::from_value::<AccountProxyConfig>(json!({})).is_err());
     assert!(
-        serde_json::from_value::<AccountProxyConfig>(json!({"mode": "direct", "extra": 1})).is_err()
+        serde_json::from_value::<AccountProxyConfig>(json!({"mode": "direct", "extra": 1}))
+            .is_err()
     );
     assert!(serde_json::from_value::<AccountLimiterRule>(json!({
         "id": "r1", "enabled": true, "kind": "bogus", "threshold": 1, "window_seconds": 60
@@ -5330,7 +5353,13 @@ fn set_config_rejects_invalid_proxy_limiter_and_ranges() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let registry = accounts(&store, dir.path());
-    let a = create(&registry, Some("tenant-a"), "channel-a", "provider-a", 1_000);
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
 
     refusal(
         registry.set_config(

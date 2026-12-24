@@ -90,7 +90,16 @@ export const endpoints = {
       signal,
     });
     if (res.status === 401) {
-      handleUnauthorized();
+      // 先取服务端 JSON 错误文案，再执行 handleUnauthorized 的清理/跳转副作用；
+      // 有具体文案时抛出可读原因（测试与页面展示依赖），没有才回退 Unauthorized。
+      const text = await res.text().catch(() => '');
+      const message = agentErrorText(text);
+      try {
+        handleUnauthorized();
+      } catch (error) {
+        if (message) throw new Error(message);
+        throw error;
+      }
     }
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => '');
