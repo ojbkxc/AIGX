@@ -213,7 +213,8 @@ jobs:
   # -----------------------------------------------------------------
   build-macos-intel:
     name: Build macOS Intel
-    if: env.ENABLE_MACOS_BUILD == 'true'
+    # 暂缓（job 级 if 不支持 env 上下文，故用字面量 false；与上方 ENABLE_MACOS_BUILD 开关同步恢复）
+    if: false
     # macos-latest 已切到 ARM64 (macos-15) 池：既与 ARM64 构建抢同一池、又需交叉编译 x86_64，
     # 且在持续排队满 15 分钟时被取消。改用 Intel x86_64 专用标签 macos-13 原生编译。
     runs-on: macos-13
@@ -258,7 +259,7 @@ jobs:
   # -----------------------------------------------------------------
   build-macos-arm64:
     name: Build macOS ARM64
-    if: env.ENABLE_MACOS_BUILD == 'true'
+    if: false
     # macos-latest (ARM64 池) 容量枯竭：排队整 15 分钟被平台取消。与 Intel 共用 macos-13 池交叉编译 aarch64。
     runs-on: macos-13
     timeout-minutes: 45
