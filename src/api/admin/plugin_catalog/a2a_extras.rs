@@ -145,21 +145,86 @@ fn load_settings(state: &AppState) -> PluginSettings {
         .unwrap_or_default()
 }
 
+/// Effective outbound proxy policy for plugin source/package downloads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PluginProxyChoice {
+    System,
+    Direct,
+    Pool(String),
+}
+
+fn proxy_choice_from(settings: &PluginSettings) -> Result<PluginProxyChoice, String> {
+    match settings.proxy_mode.as_str() {
+        "system" => Ok(PluginProxyChoice::System),
+        "direct" => Ok(PluginProxyChoice::Direct),
+        "pool" => {
+            let id = settings.proxy_id.trim();
+            if id.is_empty() {
+                return Err("Proxy pool mode requires selecting a proxy pool node".to_owned());
+            }
+            match crate::proxy_pool::resolve_proxy(Some(&format!("pool:{id}"))) {
+                Ok(Some(url)) if !url.trim().is_empty() => Ok(PluginProxyChoice::Pool(url)),
+                _ => Err("Selected proxy pool node is missing, disabled, or invalid".to_owned()),
+            }
+        }
+        _ => Err("Invalid proxyMode".to_owned()),
+    }
+}
+
+pub(crate) fn outbound_proxy_choice(
+    store: &crate::storage::FileStore,
+) -> Result<PluginProxyChoice, String> {
+    let settings = store
+        .get::<PluginSettings>(SETTINGS_KEY)
+        .map_err(|err| format!("Could not read plugin proxy settings: {err}"))?
+        .unwrap_or_default();
+    proxy_choice_from(&settings)
+}
+
 /// `GET /api/plugins/settings`
+fn effective_settings_json(settings: &PluginSettings, config: &crate::config::AppConfig) -> Value {
+    let follow_check = config.scheduled_tasks.plugin_catalog_check_mode
+        == crate::scheduled_tasks::types::CHECK_MODE_FOLLOW;
+    let effective_check_mode = if follow_check { "follow" } else { "custom" };
+    let task = if follow_check {
+        config.scheduled_tasks.update_check
+    } else {
+        config.scheduled_tasks.plugin_catalog_check
+    };
+    let auto_check = if follow_check {
+        task.enabled
+    } else {
+        settings.auto_check
+    };
+    let interval = if follow_check {
+        u32::try_from(task.interval).unwrap_or(60).clamp(1, 1440)
+    } else {
+        settings.interval
+    };
+    let (stable, beta) = if settings.channel_mode == "custom" {
+        (settings.stable, settings.beta)
+    } else {
+        (true, config.update.include_prerelease)
+    };
+    json!({
+        "checkMode": effective_check_mode,
+        "autoCheck": auto_check,
+        "interval": interval,
+        "channelMode": settings.channel_mode,
+        "stable": stable,
+        "beta": beta,
+        "autoUpdate": false,
+        "proxyMode": settings.proxy_mode,
+        "proxyId": settings.proxy_id,
+        "scheduleIntegrated": true,
+    })
+}
+
 pub(crate) async fn get_settings(State(state): State<AppState>, headers: HeaderMap) -> Reply {
     verify_admin_principal(&state, &headers).await?;
     let settings = load_settings(&state);
-    Ok(reply(json!({
-        "checkMode": settings.check_mode,
-        "autoCheck": settings.auto_check,
-        "interval": settings.interval,
-        "channelMode": settings.channel_mode,
-        "stable": settings.stable,
-        "beta": settings.beta,
-        "autoUpdate": settings.auto_update,
-        "proxyMode": settings.proxy_mode,
-        "proxyId": settings.proxy_id,
-    })))
+    let config = state.config_manager.get().await;
+    Ok(reply(effective_settings_json(&settings, &config)))
 }
 
 /// `PATCH /api/plugins/settings`
@@ -212,9 +277,13 @@ pub(crate) async fn patch_settings(
             StatusCode::BAD_REQUEST,
         ));
     }
-    if let Some(auto_update) = patch.auto_update {
-        settings.auto_update = auto_update;
+    if patch.auto_update == Some(true) {
+        return Err(error_response(
+            "Plugin auto-update is not supported: catalog checks only report updates",
+            StatusCode::BAD_REQUEST,
+        ));
     }
+    settings.auto_update = false;
     if let Some(proxy_mode) = patch.proxy_mode {
         if !matches!(proxy_mode.as_str(), "system" | "direct" | "pool") {
             return Err(error_response(
@@ -233,19 +302,47 @@ pub(crate) async fn patch_settings(
         }
         settings.proxy_id = proxy_id;
     }
+    if let Err(message) = proxy_choice_from(&settings) {
+        return Err(error_response(&message, StatusCode::BAD_REQUEST));
+    }
     let saved = state.alert_store.put(SETTINGS_KEY, &settings).is_ok();
-    Ok(reply(json!({
-        "checkMode": settings.check_mode,
-        "autoCheck": settings.auto_check,
-        "interval": settings.interval,
-        "channelMode": settings.channel_mode,
-        "stable": settings.stable,
-        "beta": settings.beta,
-        "autoUpdate": settings.auto_update,
-        "proxyMode": settings.proxy_mode,
-        "proxyId": settings.proxy_id,
-        "saved": saved,
-    })))
+
+    // Wire checkMode / autoCheck / interval into the real scheduler so the
+    // background catalog check honors these settings instead of only KV.
+    let patch_task = if settings.check_mode == "follow" {
+        crate::scheduled_tasks::types::IntervalTaskPatch {
+            enabled: None,
+            interval: None,
+            check_mode: Some(crate::scheduled_tasks::types::CHECK_MODE_FOLLOW.to_owned()),
+            auto_update: None,
+        }
+    } else {
+        crate::scheduled_tasks::types::IntervalTaskPatch {
+            enabled: Some(settings.auto_check),
+            interval: Some(i64::from(settings.interval)),
+            check_mode: Some(crate::scheduled_tasks::types::CHECK_MODE_CUSTOM.to_owned()),
+            auto_update: None,
+        }
+    };
+    if let Err(message) = crate::scheduled_tasks::configure(
+        &state,
+        crate::scheduled_tasks::TASK_PLUGIN_CATALOG_CHECK,
+        patch_task,
+    )
+    .await
+    {
+        return Err(error_response(
+            &format!("保存插件检查排期失败: {message}"),
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+
+    let config = state.config_manager.get().await;
+    let mut payload = effective_settings_json(&settings, &config);
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("saved".to_owned(), Value::Bool(saved));
+    }
+    Ok(reply(payload))
 }
 
 // ── Diagnostics & startup status ────────────────────────────────────────────
@@ -260,6 +357,12 @@ pub(crate) async fn get_diagnostics(State(state): State<AppState>, headers: Head
         .filter(|d| d.state == RunnerState::Ready)
         .count();
     let last_error = descriptors.iter().find_map(|d| d.last_error.clone());
+    let failed_runners = descriptors
+        .iter()
+        .filter(|d| d.state == RunnerState::Failed)
+        .count();
+    let storage_available = state.alert_store.supports_plugin_metadata();
+    let host_ready = storage_available && failed_runners == 0;
     let plugins_dir = state
         .data_dir
         .join("plugin-artifacts")
@@ -271,10 +374,12 @@ pub(crate) async fn get_diagnostics(State(state): State<AppState>, headers: Head
         "target": target,
         "protocol": "1",
         "host": {
-            "running": true,
-            "ready": true,
+            "running": storage_available,
+            "ready": host_ready,
             "runnerCount": runner_count,
             "activeRunners": active_runners,
+            "failedRunners": failed_runners,
+            "storageAvailable": storage_available,
             "lastError": last_error,
         },
         "runtime": {
@@ -538,15 +643,18 @@ impl Default for SourceMeta {
     }
 }
 
-type SourceMetaMap = BTreeMap<String, SourceMeta>;
+pub(crate) type SourceMetaMap = BTreeMap<String, SourceMeta>;
 
-fn load_source_meta(state: &AppState) -> SourceMetaMap {
-    state
-        .alert_store
+pub(crate) fn load_source_meta_map(store: &crate::storage::FileStore) -> SourceMetaMap {
+    store
         .get::<SourceMetaMap>(SOURCE_META_KEY)
         .ok()
         .flatten()
         .unwrap_or_default()
+}
+
+fn load_source_meta(state: &AppState) -> SourceMetaMap {
+    load_source_meta_map(state.alert_store.as_ref())
 }
 
 /// `GET /api/plugins/sources/meta`
@@ -799,17 +907,62 @@ pub(crate) async fn remove_missing_plugin_accounts(
 
 // ── Cline headers (`GET/PUT /api/cline/headers`) ────────────────────────────
 
+/// Merge base headers with overrides case-insensitively. Empty override values
+/// remove the header; Authorization / Content-Type are never overridden.
+fn merge_cline_header_maps(
+    defaults: &BTreeMap<String, String>,
+    overrides: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut out = defaults.clone();
+    for (raw_key, value) in overrides {
+        let lower = raw_key.to_ascii_lowercase();
+        if lower == "authorization" || lower == "content-type" {
+            continue;
+        }
+        let existing_key = out
+            .keys()
+            .find(|k| k.to_ascii_lowercase() == lower)
+            .cloned();
+        if let Some(key) = existing_key {
+            out.remove(&key);
+        }
+        if !value.is_empty() {
+            out.insert(raw_key.clone(), value.clone());
+        }
+    }
+    out
+}
+
+/// Defaults come from real static `quirks.headers` of configured Cline channels
+/// (AIGX has no built-in Cline header preview RPC). Also returns matched channel
+/// count so callers never report green "effective" on channels that do not exist.
+fn cline_defaults_and_count(state: &AppState) -> (BTreeMap<String, String>, usize) {
+    let mut defaults = BTreeMap::new();
+    let mut count = 0usize;
+    for ch in state.channel_store.list() {
+        if crate::config::is_cline_channel(&ch.name, &ch.base_url) {
+            count += 1;
+            for (k, v) in &ch.quirks.headers {
+                defaults.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    (defaults, count)
+}
+
 /// `GET /api/cline/headers`
 pub(crate) async fn get_cline_headers(State(state): State<AppState>, headers: HeaderMap) -> Reply {
     verify_admin_principal(&state, &headers).await?;
     let cfg = state.config_manager.get().await;
     let overrides: BTreeMap<String, String> =
         cfg.usage.cline_headers.overrides.into_iter().collect();
-    let defaults: BTreeMap<String, String> = BTreeMap::new();
+    let (defaults, matched) = cline_defaults_and_count(&state);
+    let effective = merge_cline_header_maps(&defaults, &overrides);
     Ok(reply(json!({
         "overrides": overrides,
         "defaults": defaults,
-        "effective": overrides,
+        "effective": effective,
+        "matchedChannels": matched,
     })))
 }
 
@@ -870,6 +1023,10 @@ pub(crate) async fn put_cline_headers(
         cleaned.insert(key.to_owned(), val);
     }
     let response_map: BTreeMap<String, String> = cleaned.clone().into_iter().collect();
+    let snapshot_pairs: Vec<(String, String)> = response_map
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     state
         .config_manager
         .try_update::<(), ()>(move |cfg| {
@@ -883,11 +1040,14 @@ pub(crate) async fn put_cline_headers(
                 StatusCode::INTERNAL_SERVER_ERROR,
             )
         })?;
-    let defaults: BTreeMap<String, String> = BTreeMap::new();
+    crate::config::set_cline_header_overrides(snapshot_pairs);
+    let (defaults, matched) = cline_defaults_and_count(&state);
+    let effective = merge_cline_header_maps(&defaults, &response_map);
     Ok(reply(json!({
         "overrides": response_map,
         "defaults": defaults,
-        "effective": response_map,
+        "effective": effective,
+        "matchedChannels": matched,
     })))
 }
 
@@ -951,6 +1111,7 @@ pub(crate) async fn get_captcha_pool(State(state): State<AppState>, headers: Hea
         "zcodeCaptchaPoolTarget": cfg.zcode_captcha_pool_target,
         "zcodeCaptchaPoolPollMs": cfg.zcode_captcha_pool_poll_ms,
         "zcodeCaptchaPoolMaxPerRound": cfg.zcode_captcha_pool_max_per_round,
+        "poolIntegrated": false,
     })))
 }
 
@@ -1000,5 +1161,47 @@ pub(crate) async fn put_captcha_pool(
         "zcodeCaptchaPoolTarget": cfg.zcode_captcha_pool_target,
         "zcodeCaptchaPoolPollMs": cfg.zcode_captcha_pool_poll_ms,
         "zcodeCaptchaPoolMaxPerRound": cfg.zcode_captcha_pool_max_per_round,
+        "poolIntegrated": false,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cline_header_maps_merge_override_remove_and_fixed_protection() {
+        let mut defaults = BTreeMap::new();
+        defaults.insert("X-Client-Type".to_owned(), "cline-sdk".to_owned());
+        defaults.insert("X-Keep".to_owned(), "yes".to_owned());
+        defaults.insert("Authorization".to_owned(), "Bearer original".to_owned());
+        let mut overrides = BTreeMap::new();
+        overrides.insert("x-client-type".to_owned(), "custom-client".to_owned());
+        overrides.insert("X-Keep".to_owned(), String::new());
+        overrides.insert("authorization".to_owned(), "Bearer forged".to_owned());
+
+        let effective = merge_cline_header_maps(&defaults, &overrides);
+        assert!(effective.contains_key("x-client-type"));
+        assert_eq!(
+            effective.get("x-client-type").map(String::as_str),
+            Some("custom-client")
+        );
+        assert!(!effective.keys().any(|k| k.eq_ignore_ascii_case("X-Keep")));
+        assert_eq!(
+            effective.get("Authorization").map(String::as_str),
+            Some("Bearer original")
+        );
+        assert_eq!(effective.get("authorization"), None);
+    }
+
+    #[test]
+    fn proxy_choice_system_direct_and_invalid_pool_validation() {
+        let mut settings = PluginSettings::default();
+        assert_eq!(proxy_choice_from(&settings), Ok(PluginProxyChoice::System));
+        settings.proxy_mode = "direct".to_owned();
+        assert_eq!(proxy_choice_from(&settings), Ok(PluginProxyChoice::Direct));
+        settings.proxy_mode = "pool".to_owned();
+        settings.proxy_id = "  ".to_owned();
+        assert!(proxy_choice_from(&settings).is_err());
+    }
 }

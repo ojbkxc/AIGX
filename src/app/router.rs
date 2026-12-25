@@ -1167,6 +1167,22 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::handle_match_package_source),
         )
         .route(
+            "/api/plugins/local-packages/preview",
+            post(api::admin::plugin_catalog::local_install::preview_local_package),
+        )
+        .route(
+            "/api/plugins/local-packages/preview-url",
+            post(api::admin::plugin_catalog::local_install::preview_remote_package),
+        )
+        .route(
+            "/api/plugins/local-packages/approve",
+            post(api::admin::plugin_catalog::local_install::approve_local_package),
+        )
+        .route(
+            "/api/plugins/compatibility",
+            get(api::admin::plugin_catalog::local_install::compatibility_status),
+        )
+        .route(
             "/api/plugins/package/source-locks",
             get(api::admin::plugin_catalog::handle_list_source_locks)
                 .post(api::admin::plugin_catalog::handle_record_source_lock),

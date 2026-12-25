@@ -462,6 +462,44 @@ impl PreviewRecord {
     }
 }
 
+/// Reserved pseudo-source id recorded on locally uploaded / directly fetched
+/// packages. Local packages are digest-pinned by their own archive SHA-256 and
+/// re-verified from the content-addressed artifact store on approval; they are
+/// never auto-updated from a remote feed source.
+pub(crate) const LOCAL_UPLOAD_SOURCE_ID: &str = "local-upload";
+const LOCAL_PREVIEWS_KEY: &str = "plugin_local_previews:v1";
+const MAX_LOCAL_PREVIEWS: usize = 64;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LocalPackagePreviewRecord {
+    pub(crate) preview: PreviewRecord,
+    pub(crate) expected_install_revision: u64,
+    pub(crate) previous_permissions: Option<PermissionSet>,
+    pub(crate) permission_change_from: Option<String>,
+}
+
+type LocalPreviewMap = BTreeMap<String, LocalPackagePreviewRecord>;
+
+/// Upper bound for local package uploads / direct URL downloads (24 MiB, the
+/// largest package kind limit). Per-kind limits are enforced again after the
+/// package kind is identified from its manifest.
+pub(crate) fn local_package_max_bytes() -> usize {
+    PackageKind::ProviderWasm.max_bytes()
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct PluginCompatibilityItem {
+    pub(crate) plugin_id: String,
+    pub(crate) state: PluginState,
+    pub(crate) active_version: Option<String>,
+    pub(crate) package_compatible: bool,
+    pub(crate) runtime_ready: bool,
+    pub(crate) runner_attached: bool,
+    pub(crate) runtime_authorized: bool,
+    pub(crate) issues: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ApprovalRecord {
@@ -1561,6 +1599,453 @@ impl<'a> Registry<'a> {
             return Ok(Vec::new());
         };
         Ok(book.installs.values().cloned().collect())
+    }
+
+    /// Verify an uploaded (or directly fetched) ZIP package against its own
+    /// SHA-256, manifest identity, layout and current runner policy, stage its
+    /// artifacts by content digest, and record a pending local preview.
+    pub(crate) fn preview_local_package(
+        &self,
+        bytes: &[u8],
+        actor: String,
+    ) -> anyhow::Result<LocalPackagePreviewRecord> {
+        anyhow::ensure!(valid_actor_id(&actor), Refusal::Input);
+        anyhow::ensure!(
+            !bytes.is_empty() && bytes.len() <= local_package_max_bytes(),
+            if bytes.is_empty() {
+                Refusal::Input
+            } else {
+                Refusal::PackageTooLarge
+            }
+        );
+        let artifacts = self.artifacts.as_ref().ok_or(Refusal::Storage)?;
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        let digest_hex = hex::encode(digest);
+
+        let mut chosen: Option<(PackageKind, String, String, Category)> = None;
+        for kind in [
+            PackageKind::ProviderWasm,
+            PackageKind::LocalCollector,
+            PackageKind::ScheduledTask,
+        ] {
+            let Some(inspection) = super::inspect(bytes, Some(digest), kind) else {
+                continue;
+            };
+            if inspection.layout != super::Layout::Recognized || !inspection.findings.is_empty() {
+                continue;
+            }
+            let found = if let Some(pack) = inspection.pack.as_ref() {
+                let category = if pack.provider_category.as_deref() == Some("web") {
+                    Category::Web
+                } else {
+                    Category::Agent
+                };
+                Some((pack.id.clone(), pack.version.clone(), category))
+            } else if let Some(collector) = inspection.local_collector.as_ref() {
+                Some((
+                    collector.id.clone(),
+                    collector.version.clone(),
+                    Category::LocalCollector,
+                ))
+            } else {
+                inspection.scheduled_task.as_ref().map(|task| {
+                    (
+                        task.id.clone(),
+                        task.version.clone(),
+                        Category::ScheduledTask,
+                    )
+                })
+            };
+            if let Some((id, version, category)) = found {
+                chosen = Some((kind, id, version, category));
+                break;
+            }
+        }
+        let (kind, plugin_id, version, category) = chosen.ok_or(Refusal::NotInstallable)?;
+        anyhow::ensure!(
+            valid_id_like(&plugin_id) && super::valid_version(&version),
+            Refusal::InvalidCatalog
+        );
+        anyhow::ensure!(bytes.len() <= kind.max_bytes(), Refusal::PackageTooLarge);
+
+        let target = PackageTarget {
+            source_id: LOCAL_UPLOAD_SOURCE_ID.to_owned(),
+            source_revision: 1,
+            snapshot_revision: 1,
+            catalog_sha256: digest_hex.clone(),
+            trusted_keys: Vec::new(),
+            plugin_id: plugin_id.clone(),
+            version: version.clone(),
+            category,
+            kind,
+            asset_url: String::new(),
+            declared_bytes: bytes.len() as u64,
+            declared_sha256: digest_hex.clone(),
+            declared_module_sha256: None,
+            declared_signature: DeclaredSignature::absent(),
+            signature_format: SourceSignatureFormat::DetachedZipSha256,
+            feed_candidate: true,
+        };
+        let PackageInspection {
+            preview: draft,
+            module_bytes,
+            ..
+        } = verify_package_bytes(&target, bytes)?;
+
+        if draft.installable() {
+            let archive_sha256 = draft
+                .archive_sha256
+                .clone()
+                .ok_or(Refusal::NotInstallable)?;
+            let module_sha256 = draft.module_sha256.clone().ok_or(Refusal::NotInstallable)?;
+            let module_slice = module_bytes.as_deref().ok_or(Refusal::NotInstallable)?;
+            let stored_archive = artifacts
+                .put_archive(bytes, kind)
+                .map_err(|_| Refusal::Artifact)?;
+            anyhow::ensure!(
+                stored_archive == archive_sha256 && draft.archive_bytes == Some(bytes.len() as u64),
+                Refusal::Artifact
+            );
+            let stored_module = artifacts
+                .put_module(module_slice, kind)
+                .map_err(|_| Refusal::Artifact)?;
+            anyhow::ensure!(stored_module == module_sha256, Refusal::Artifact);
+        }
+
+        let existing = self
+            .load_book()?
+            .and_then(|book| book.installs.get(&plugin_id).cloned());
+        let expected_install_revision =
+            existing.as_ref().map(|record| record.revision).unwrap_or(0);
+        let active_permissions = existing.as_ref().and_then(|record| {
+            record
+                .active_version
+                .as_ref()
+                .and_then(|v| record.versions.get(v))
+                .or_else(|| record.versions.values().find(|v| v.installed))
+                .map(|version| version.permissions.clone())
+        });
+        let permissions_digest = draft.permissions_digest.clone();
+        let permission_change_from = existing.as_ref().and_then(|record| {
+            permissions_digest.as_ref().and_then(|digest| {
+                record
+                    .versions
+                    .values()
+                    .find(|version| version.permissions_digest != *digest)
+                    .map(|version| version.version.clone())
+            })
+        });
+        draft.verified_at_utc_ms = now_utc_ms();
+        let record = LocalPackagePreviewRecord {
+            preview: draft,
+            expected_install_revision,
+            previous_permissions: active_permissions,
+            permission_change_from,
+        };
+        let map_key = preview_key(LOCAL_UPLOAD_SOURCE_ID, &plugin_id, &version);
+        let closure_key = map_key.clone();
+        let stored = self.store.mutate_with_writes(
+            LOCAL_PREVIEWS_KEY,
+            move |prior: Option<LocalPreviewMap>| {
+                let mut map = prior.unwrap_or_default();
+                let previous_revision = map
+                    .get(&closure_key)
+                    .map(|item| item.preview.preview_revision)
+                    .unwrap_or(0);
+                if !map.contains_key(&closure_key) && map.len() >= MAX_LOCAL_PREVIEWS {
+                    if let Some(oldest) = map
+                        .iter()
+                        .min_by_key(|(_, item)| item.preview.verified_at_utc_ms)
+                        .map(|(key, _)| key.clone())
+                    {
+                        map.remove(&oldest);
+                    }
+                }
+                let mut item = record;
+                item.preview.preview_revision =
+                    previous_revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                item.preview.verified_at_utc_ms = now_utc_ms();
+                map.insert(closure_key.clone(), item);
+                Ok((map, Vec::new()))
+            },
+        )?;
+        stored
+            .get(&map_key)
+            .cloned()
+            .ok_or_else(|| Refusal::Corrupt.into())
+    }
+
+    /// Approve a local package preview into `book.installs`. Requires explicit
+    /// unsigned acknowledgement and permission-change confirmation, and
+    /// re-verifies staged archive/module digests and runner policy before commit.
+    pub(crate) fn approve_local_package(
+        &self,
+        plugin_id: String,
+        version: String,
+        expected_preview_revision: u64,
+        expected_install_revision: u64,
+        acknowledge_unsigned: bool,
+        confirm_permission_change: bool,
+        actor: String,
+    ) -> anyhow::Result<InstallRecord> {
+        anyhow::ensure!(
+            valid_id_like(&plugin_id)
+                && super::valid_version(&version)
+                && valid_actor_id(&actor)
+                && expected_preview_revision >= 1,
+            Refusal::Input
+        );
+        let key = preview_key(LOCAL_UPLOAD_SOURCE_ID, &plugin_id, &version);
+        let map: LocalPreviewMap = self.store.get(LOCAL_PREVIEWS_KEY)?.unwrap_or_default();
+        let entry = map.get(&key).cloned().ok_or(Refusal::PreviewMissing)?;
+        let preview = entry.preview.clone();
+        anyhow::ensure!(
+            preview.preview_revision == expected_preview_revision
+                && entry.expected_install_revision == expected_install_revision,
+            Refusal::Conflict
+        );
+        anyhow::ensure!(preview.installable(), Refusal::NotInstallable);
+        anyhow::ensure!(
+            preview.digest_state == DigestState::Matched
+                && matches!(
+                    preview.module_digest_state,
+                    ModuleDigestState::MatchedCatalog | ModuleDigestState::ComputedBinding
+                )
+                && preview.signature_state == SignatureState::Unsigned,
+            Refusal::NotInstallable
+        );
+        anyhow::ensure!(
+            !preview.unsigned() || acknowledge_unsigned,
+            Refusal::UnsignedNotAcknowledged
+        );
+        let archive_sha256 = preview
+            .archive_sha256
+            .clone()
+            .ok_or(Refusal::NotInstallable)?;
+        let archive_bytes = preview.archive_bytes.ok_or(Refusal::NotInstallable)?;
+        let module_sha256 = preview
+            .module_sha256
+            .clone()
+            .ok_or(Refusal::NotInstallable)?;
+        let module_bytes = preview.module_bytes.ok_or(Refusal::NotInstallable)?;
+        let permissions = preview.permissions.clone().ok_or(Refusal::NotInstallable)?;
+        let permissions_digest = preview
+            .permissions_digest
+            .clone()
+            .ok_or(Refusal::NotInstallable)?;
+        let kind = preview.category.package_kind();
+        let artifacts = self.artifacts.clone().ok_or(Refusal::Storage)?;
+        artifacts
+            .verify_archive(&archive_sha256, archive_bytes, kind)
+            .map_err(|_| Refusal::NotInstallable)?;
+        artifacts
+            .verify_module(&module_sha256, module_bytes, kind)
+            .map_err(|_| Refusal::NotInstallable)?;
+        let archive = artifacts
+            .read_archive(&archive_sha256, kind)
+            .map_err(|_| Refusal::NotInstallable)?;
+        let module = artifacts
+            .read_module(&module_sha256, kind)
+            .map_err(|_| Refusal::NotInstallable)?;
+        anyhow::ensure!(
+            runtime_policy_rejection(&archive, kind, &module).is_none(),
+            Refusal::NotInstallable
+        );
+
+        let return_id = plugin_id.clone();
+        self.store
+            .mutate_with_writes(KEY, move |prior: Option<Book>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let existing = book.installs.get(&plugin_id).cloned();
+                if let Some(record) = &existing {
+                    anyhow::ensure!(
+                        record.revision == expected_install_revision,
+                        Refusal::Conflict
+                    );
+                    if let Some(v) = record.versions.get(&version) {
+                        let same_evidence = v.source_id == LOCAL_UPLOAD_SOURCE_ID
+                            && v.archive_sha256 == archive_sha256
+                            && v.module_sha256 == module_sha256
+                            && v.permissions_digest == permissions_digest;
+                        if same_evidence && approval_valid(v).is_ok() {
+                            return Ok((book, Vec::new()));
+                        }
+                    }
+                    anyhow::ensure!(
+                        record.versions.len() < MAX_VERSIONS_PER_PLUGIN,
+                        Refusal::Capacity
+                    );
+                } else {
+                    anyhow::ensure!(expected_install_revision == 0, Refusal::Conflict);
+                    anyhow::ensure!(book.installs.len() < MAX_INSTALLS, Refusal::Capacity);
+                }
+
+                let permission_change_from = existing.as_ref().and_then(|record| {
+                    record
+                        .active_version
+                        .as_ref()
+                        .and_then(|active| record.versions.get(active))
+                        .filter(|v| v.permissions_digest != permissions_digest)
+                        .map(|v| v.version.clone())
+                        .or_else(|| {
+                            record
+                                .versions
+                                .values()
+                                .find(|v| v.permissions_digest != permissions_digest)
+                                .map(|v| v.version.clone())
+                        })
+                });
+                let permission_change = permission_change_from.is_some();
+                anyhow::ensure!(
+                    !permission_change || confirm_permission_change,
+                    Refusal::PermissionChangeRequiresApproval
+                );
+
+                let now = now_utc_ms();
+                let (previous_revision, mut record) = match existing {
+                    Some(record) => (record.revision, record),
+                    None => (
+                        0,
+                        InstallRecord {
+                            plugin_id: plugin_id.clone(),
+                            revision: 0,
+                            state: PluginState::Approved,
+                            active_version: None,
+                            versions: BTreeMap::new(),
+                        },
+                    ),
+                };
+                let revision = previous_revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                let version_record = VersionRecord {
+                    version: version.clone(),
+                    package_kind: preview.package_kind.clone(),
+                    category: preview.category,
+                    source_id: LOCAL_UPLOAD_SOURCE_ID.to_owned(),
+                    source_revision: 1,
+                    snapshot_revision: 1,
+                    catalog_sha256: archive_sha256.clone(),
+                    archive_sha256: archive_sha256.clone(),
+                    archive_bytes,
+                    module_sha256: module_sha256.clone(),
+                    module_bytes,
+                    signature_format: preview.signature_format,
+                    signature_state: preview.signature_state,
+                    signature_detail: preview.signature_detail.clone(),
+                    verification_state: preview.verification_state,
+                    permissions,
+                    permissions_digest: permissions_digest.clone(),
+                    approval: ApprovalRecord {
+                        approved_by: actor.clone(),
+                        approved_at_utc_ms: now,
+                        revision,
+                        permissions_digest: permissions_digest.clone(),
+                        archive_sha256,
+                        module_sha256,
+                        signature_format: preview.signature_format,
+                        signature_state: preview.signature_state,
+                        permission_change_confirmed: permission_change,
+                        permission_change_from: permission_change_from.clone(),
+                    },
+                    installed: false,
+                    installed_at_utc_ms: None,
+                    last_activated_at_utc_ms: None,
+                };
+                record.revision = revision;
+                if record.state == PluginState::Uninstalled {
+                    record.state = PluginState::Approved;
+                    record.active_version = None;
+                }
+                record.versions.insert(version.clone(), version_record);
+                book.installs.insert(plugin_id.clone(), record);
+                push_audit(
+                    &mut book,
+                    &actor,
+                    "install_approved",
+                    Some(LOCAL_UPLOAD_SOURCE_ID),
+                    Some(&plugin_id),
+                    Some(&version),
+                    Some(revision),
+                    detail([
+                        ("permissions_digest", permissions_digest),
+                        ("source_kind", "local_upload".to_owned()),
+                        ("permission_change_confirmed", permission_change.to_string()),
+                        (
+                            "permission_change_from",
+                            permission_change_from.unwrap_or_default(),
+                        ),
+                    ])?,
+                    now,
+                )?;
+                book.validate()?;
+                Ok((book, Vec::new()))
+            })?;
+        self.load_book()?
+            .and_then(|book| book.installs.get(&return_id).cloned())
+            .ok_or_else(|| Refusal::Corrupt.into())
+    }
+
+    /// Re-evaluate installed active packages against the CURRENT gateway
+    /// sandbox policy, artifact store and approval binding. Read-only.
+    pub(crate) fn compatibility_items(
+        &self,
+        runner_flags_for: impl Fn(&str) -> (bool, bool),
+    ) -> anyhow::Result<Vec<PluginCompatibilityItem>> {
+        let Some(book) = self.load_book()? else {
+            return Ok(Vec::new());
+        };
+        let mut items = Vec::new();
+        for install in book.installs.values() {
+            if install.state == PluginState::Uninstalled {
+                continue;
+            }
+            let (runner_attached, runtime_authorized) = runner_flags_for(&install.plugin_id);
+            let active = install
+                .active_version
+                .as_ref()
+                .and_then(|v| install.versions.get(v))
+                .or_else(|| install.versions.values().find(|v| v.installed));
+            let mut issues: Vec<String> = Vec::new();
+            if let Some(record) = active {
+                if check_approval(record).is_err() {
+                    issues.push("approval_stale".to_owned());
+                }
+                match permission_digest(&record.permissions) {
+                    Ok(digest) if digest == record.permissions_digest => {}
+                    _ => issues.push("permissions_digest_mismatch".to_owned()),
+                }
+                let kind = record.category.package_kind();
+                match self.artifacts.as_ref().and_then(|store| {
+                    let archive = store.read_archive(&record.archive_sha256, kind).ok()?;
+                    let module = store.read_module(&record.module_sha256, kind).ok()?;
+                    Some((archive, module))
+                }) {
+                    Some((archive, module)) => {
+                        if let Some(code) = runtime_policy_rejection(&archive, kind, &module) {
+                            issues.push(code.to_owned());
+                        }
+                    }
+                    None => issues.push("artifact_missing".to_owned()),
+                }
+            } else {
+                issues.push("no_installed_version".to_owned());
+            }
+            let package_compatible = issues.is_empty();
+            let runtime_ready =
+                install.state == PluginState::Enabled && runner_attached && runtime_authorized;
+            items.push(PluginCompatibilityItem {
+                plugin_id: install.plugin_id.clone(),
+                state: install.state,
+                active_version: active.map(|v| v.version.clone()),
+                package_compatible,
+                runtime_ready,
+                runner_attached,
+                runtime_authorized,
+                issues,
+            });
+        }
+        items.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id));
+        Ok(items)
     }
 
     /// Evaluate real `updatable` state for every install record without

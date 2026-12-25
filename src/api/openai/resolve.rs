@@ -2709,6 +2709,8 @@ pub(crate) fn build_channel_bridge_at_with_key(
     key: &str,
 ) -> Option<Arc<dyn Bridge>> {
     let client = &state.http_client;
+    let quirks =
+        crate::config::apply_cline_overrides_to_quirks(&ch.name, base_url, ch.quirks.clone());
     match ch.channel_type {
         crate::channel::ChannelType::OpenaiCompatible => Some(Arc::new(
             crate::bridge::openai::OpenaiCompatibleBridge::with_client(
@@ -2716,7 +2718,7 @@ pub(crate) fn build_channel_bridge_at_with_key(
                 key,
                 client.as_ref().clone(),
             )
-            .with_quirks(ch.quirks.clone())
+            .with_quirks(quirks.clone())
             .with_request_only(ch.request_only_failures()),
         )),
         crate::channel::ChannelType::Anthropic => {
@@ -2724,22 +2726,17 @@ pub(crate) fn build_channel_bridge_at_with_key(
                 base_url,
                 key,
                 client,
-                ch.quirks.clone(),
+                quirks.clone(),
             ))
         }
-        crate::channel::ChannelType::Gemini => {
-            Some(crate::bridge::gemini::make_bridge_with_quirks(
-                base_url,
-                key,
-                client,
-                ch.quirks.clone(),
-            ))
-        }
+        crate::channel::ChannelType::Gemini => Some(
+            crate::bridge::gemini::make_bridge_with_quirks(base_url, key, client, quirks.clone()),
+        ),
         crate::channel::ChannelType::Zai => Some(crate::bridge::zai::make_bridge_with_quirks(
             base_url,
             key,
             client,
-            ch.quirks.clone(),
+            quirks.clone(),
         )),
         // Vertex：服务账号 JSON 存在 api_key；项目/区域在 quirks。
         // 解析失败返回 None（渠道不进入候选，管理面保存时已做同样校验）。
@@ -2750,7 +2747,7 @@ pub(crate) fn build_channel_bridge_at_with_key(
                 &ch.quirks.vertex_location,
                 key,
                 client,
-                ch.quirks.clone(),
+                quirks.clone(),
             )
             .ok()
         }

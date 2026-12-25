@@ -23,14 +23,14 @@ pub use self::channel::{
 };
 pub use self::io::{expand_path, redact_url_credentials, storage_dirs};
 pub use self::runtime::{
-    assistant_tools_enabled, auto_continue_enabled, auto_continue_max_rounds, billing_flat_quota,
-    body_timeout_secs, debug_traffic_enabled, default_model, extra_sensitive_headers,
-    hub_fallback_enabled, is_extra_sensitive_header, is_retry_status, log_body_enabled,
-    max_retries, models_dev_enabled, report_tz_offset, report_tz_offset_valid,
-    route_replay_enabled, sanitize_fingerprints_enabled, security_captcha_enabled,
-    security_captcha_provider, security_fail_threshold, security_lockout_enabled,
-    security_rate_limit_per_minute, security_turnstile_site_key, set_assistant_tools,
-    set_auto_continue_settings, set_billing_flat_quota, set_body_timeout_secs,
+    apply_cline_overrides_to_quirks, assistant_tools_enabled, auto_continue_enabled,
+    auto_continue_max_rounds, billing_flat_quota, body_timeout_secs, debug_traffic_enabled,
+    default_model, extra_sensitive_headers, hub_fallback_enabled, is_cline_channel,
+    is_extra_sensitive_header, is_retry_status, log_body_enabled, max_retries, models_dev_enabled,
+    report_tz_offset, report_tz_offset_valid, route_replay_enabled, sanitize_fingerprints_enabled,
+    security_captcha_enabled, security_captcha_provider, security_fail_threshold,
+    security_lockout_enabled, security_rate_limit_per_minute, security_turnstile_site_key,
+    set_assistant_tools, set_auto_continue_settings, set_billing_flat_quota, set_body_timeout_secs,
     set_cline_header_overrides, set_debug_traffic, set_default_model, set_extra_sensitive_headers,
     set_hub_fallback_enabled, set_log_body, set_max_retries, set_models_dev_enabled,
     set_queue_settings, set_report_tz_offset, set_retry_on_status_codes, set_route_replay,
