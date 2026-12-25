@@ -143,7 +143,7 @@ test('account menu: browse without writes, refresh expiry and confirm deletion o
   await more.click();
   const rowMenu = page.getByRole('menu',{name:'更多操作'});
   await expect(rowMenu).toBeVisible();
-  const remove = rowMenu.getByRole('menuitem',{name:'删除账号'});
+  const remove = rowMenu.getByRole('menuitem',{name:'删除'});
   await remove.scrollIntoViewIfNeeded();
   const exposed = await remove.evaluate(el => {
     const r = el.getBoundingClientRect();
@@ -183,7 +183,7 @@ test('account menu: browse without writes, refresh expiry and confirm deletion o
   const scopedMore = accounts.locator('[data-account-id="' + accountId + '"]').getByRole('button', { name: '更多操作' });
   const openDelete = async () => {
     await scopedMore.click();
-    await page.getByRole('menuitem', { name: '删除账号' }).click();
+    await page.getByRole('menuitem', { name: '删除' }).click();
     const dlg = page.getByRole('dialog').filter({ hasText: '删除后账号记录与凭据一并销毁' });
     await expect(dlg).toContainText(accountId);
     await expect(dlg).toContainText('receipt-account-0');

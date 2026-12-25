@@ -880,8 +880,8 @@
 .routing-config-head h2, .routing-config-head .routing-config-eyebrow { overflow-wrap: break-word; }
 
 /* 对齐修复：路由编辑器（ProfileForm）占左主槽位，不再被 314px 窄轨压成竖排多行 */
-@media (min-width: 1280px) {
+@media (min-width: 1560px) {
   .rt-config-overview .routing-canvas:not(.routing-canvas--simple) {
-    grid-template-columns: minmax(520px, 1.25fr) minmax(360px, 1fr);
+    grid-template-columns: minmax(480px, 1.2fr) minmax(420px, 1fr);
   }
 }

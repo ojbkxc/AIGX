@@ -101,12 +101,13 @@ test('add-account wizard shows provider icons, friendly label, header mark and k
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
 
-  // 第 1 步卡片：图标/首字母 + label 主标题 + provider id/版本 + 账号数 meta + ›
+  // 第 1 步卡片对齐 A2A：图标/首字母 + label 主标题 + 账号数 meta + ›（provider id/版本放在 title）
   const codearts = dialog.getByRole('button', { name: /CodeArts/ });
   await expect(codearts).toBeVisible();
   await expect(codearts.locator('.pa-card-logo img')).toHaveAttribute('src', '/providers/codearts.png');
   await expect(codearts.locator('.pa-card-name')).toHaveText('CodeArts');
-  await expect(codearts.locator('.pa-card-sub')).toContainText('agent2api-wasm-codearts · 0.1.0');
+  await expect(codearts.locator('.pa-card-sub')).toHaveCount(0);
+  await expect(codearts).toHaveAttribute('title', /agent2api-wasm-codearts · 0\.1\.0/);
   await expect(codearts.locator('.pa-card-meta')).toContainText('1 个账号');
   await expect(codearts.locator('.pa-card-go')).toHaveText('›');
   const kiro = dialog.getByRole('button', { name: /agent2api-wasm-kiro/ });
