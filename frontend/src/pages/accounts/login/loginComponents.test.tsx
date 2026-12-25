@@ -38,6 +38,13 @@ describe('Wave 2 login widgets', () => {
     expect(btn.disabled).toBe(true);
   });
 
+  it('hides retry-save for an unconfirmed managed state, keeping only the warning', () => {
+    render(<LoginManagedStep managed={{ state: 'unconfirmed', can_save: true }} onSave={vi.fn()} />);
+    expect(screen.getByText('未能确认登录结果，请先检查账号列表避免重复保存')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '确认并保存凭证' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '重试保存' })).toBeNull();
+  });
+
   it('expands diagnostic details on click', () => {
     render(
       <LoginDiagnosticView

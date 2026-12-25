@@ -306,7 +306,13 @@ mod job {
         let due = l
             .schedules
             .iter()
-            .filter(|(_, q)| q.enabled && q.next_run_ms.is_some_and(|t| t <= now))
+            .filter(|(_, q)| {
+                q.enabled
+                    && q.next_run_ms.is_some_and(|t| t <= now)
+                    && rows
+                        .iter()
+                        .any(|a| a.id() == q.pin.id && a.usage_query_settings().enabled)
+            })
             .min_by_key(|(_, q)| q.next_run_ms)
             .map(|(id, _)| id.clone());
         let Some(id) = due else { return Ok(None) };
@@ -649,6 +655,7 @@ mod job {
         Ok(())
     }
     async fn work(state: &AppState, id: String, worker: String) -> anyhow::Result<()> {
+        let store = state.alert_store.clone();
         loop {
             let (jid, token) = (id.clone(), worker.clone());
             let account = tx(state, move |ledger, rows, now| {
@@ -665,9 +672,28 @@ mod job {
             };
             let response = tokio::time::timeout(
                 std::time::Duration::from_secs(20),
-                query_single_account_usage(&account),
+                query_single_account_usage(store.as_ref(), &account),
             )
             .await;
+            // 把真实读数落盘（哪怕超时也写 `timeout`），让快照/今日消耗看到
+            // 这一轮轮询结果；`checked_at_ms` 取结束时刻。
+            let round_started_ms = now_ms();
+            let receipt_value = match &response {
+                Ok(value) => value.clone(),
+                Err(_) => serde_json::json!({
+                    "account_id": account.id(),
+                    "provider": account.provider(),
+                    "supported": false,
+                    "reason": "timeout",
+                }),
+            };
+            save_usage_receipt(
+                store.as_ref(),
+                &account,
+                round_started_ms,
+                now_ms(),
+                &receipt_value,
+            );
             let (jid, token) = (id.clone(), worker.clone());
             let account_id = account.id().to_owned();
             let outcome = response.ok().map(|value| {

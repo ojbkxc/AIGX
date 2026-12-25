@@ -281,8 +281,8 @@ fn plugin_provider_account_rpm_policy_op() -> Value {
 fn plugin_provider_account_update_op() -> Value {
     let mut endpoint = op_body(
         "插件",
-        "一次原子保存上游供应账号的备注/分组与路由塑形配置（label/group/proxy/maxConcurrent/maxRpm/rpmWaitSeconds/userAgent/usageQuery/priority/limiters），仅递增一次 revision；省略字段保持不变，proxy/maxConcurrent/maxRpm/rpmWaitSeconds/userAgent/usageQuery/priority/limiters 传 null 清空，label/group 传 null 或空串清空。proxy.mode 限 direct|pool|round-robin|custom，maxConcurrent 0..=999（0=不限），limiters 最多 64 条且 kind 限 token|request|low_balance。usageQuery.credential_value 仅服务端存储，响应以 credential_configured 布尔替代，不回显明文；不触碰凭据与派发资格。enabled 仍返回 501，请用 enable/disable 端点",
-        "expected_revision: integer, label?: string | null, group?: string | null, proxy?: {mode, url?, pool_id?, subscription_url?, use_system?} | null, maxConcurrent?: integer(0..999) | null, maxRpm?: integer | null, rpmWaitSeconds?: integer | null, userAgent?: string(≤512) | null, usageQuery?: {interval_seconds?, timeout_seconds?, retry_count?, credential_mode?, credential_value?, low_balance_threshold?} | null, priority?: integer | null, limiters?: [{id, enabled, kind, threshold, window_seconds, condition?}] | null",
+        "原子更新上游账号设置并持久化生效：label/group、enabled（映射 active/disabled）、proxy（null/direct/pool/rotate/custom，接数据面 http.open 出口）、maxConcurrent、maxRpm、rpmWaitSeconds、userAgent（接 http.open 请求头）、allowRouteSkip、priority、usageQuery（含 timeoutSeconds/retries 作用于余额查询）、balanceQuery（密钥加密存储不回显）、limiterGroups/lowBalance（计算 limiterStates 并参与跳过判定）；一次 PATCH revision 只 +1，返回最新 account",
+        "expected_revision: integer, label?, group?, enabled?: bool, proxy?: object|string|null, maxConcurrent?: 0..=999, maxRpm?: 0..=100000, rpmWaitSeconds?: 0..=300, userAgent?: string, allowRouteSkip?: bool, priority?: 0..=1000, usageQuery?: {enabled,interval,retries,timeoutSeconds,scheduleMode}, balanceQuery?: object, limiterGroups?: array, lowBalance?: object（camelCase 与 snake_case 均可）",
     );
     endpoint["parameters"] = json!([path_param("id")]);
     endpoint
@@ -1672,6 +1672,15 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/provider-accounts/connections": {
             "get": op("插件", "按上游账号统计网关数据面当前在途请求数（只列 active>0 的账号；无账号归属的渠道型在途请求不计入任何账号）")
         },
+        "/api/plugins/provider-accounts/import-batch": {
+            "post": op_body("插件", "批量导入账号文件（兼容 aigx-provider-accounts/v1 导出 accounts 数组、A2A agent2api-account JSON 与 .info/token 文本），逐条独立 create+import+初始设置落库，返回逐条 ok/error 结果；runner 不可用整体返回 409", "items?: [{provider?, credential?, inputs?, label?, settings?}], files?: [{name?, content? 或 authFileB64}], accounts?: [...] 或直接 JSON 数组；可选 default_provider/provider、source_lock、method_index、source")
+        },
+        "/api/plugins/provider-accounts/metrics": {
+            "get": op("插件", "一次拉取列表动态列（不查上游）：connections 连接数、rate_limits（含网关熔断窗口）、daily_burn（无采样时 dailyBurn=null 附原因）、usage_snapshots")
+        },
+        "/api/plugins/provider-accounts/{id}/rate-limits/clear": {
+            "post": op_body("插件", "清除账号模型限流记录（model 省略/空串=全部；includeProvider=true 同时清网关冷却与熔断限流窗口），返回 cleared 数与最新 account", "model?: string|null, includeProvider?: boolean, expected_revision?: number")
+        },
         "/api/plugins/provider-accounts/groups": {
             "get": op("插件", "列出自定义分组（按 order 升序，附成员数），不补登、不查上游"),
             "post": op_body("插件", "新建自定义分组；重名返回 409、名字非法返回 400", "name: string（trim 后非空、无控制字符、≤64 字符）")
@@ -2565,6 +2574,12 @@ mod tests {
             &["get"],
         );
         add("/api/plugins/provider-accounts/connections", &["get"]);
+        add("/api/plugins/provider-accounts/import-batch", &["post"]);
+        add("/api/plugins/provider-accounts/metrics", &["get"]);
+        add(
+            "/api/plugins/provider-accounts/{id}/rate-limits/clear",
+            &["post"],
+        );
         add("/api/plugins/provider-accounts/groups", &["get", "post"]);
         add(
             "/api/plugins/provider-accounts/groups/{name}",

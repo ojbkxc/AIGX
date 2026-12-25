@@ -1490,6 +1490,7 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                 method_index,
                 content_b64,
                 file_name,
+                bundle_password,
                 inputs,
             } => {
                 let mut payload = Map::new();
@@ -1498,6 +1499,11 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                 }
                 if let Some(name) = file_name {
                     payload.insert("fileName".to_owned(), json!(name));
+                }
+                if let Some(pw) = bundle_password {
+                    if !pw.is_empty() {
+                        payload.insert("bundlePassword".to_owned(), json!(pw));
+                    }
                 }
                 payload.insert("authFileB64".to_owned(), json!(content_b64));
                 if inputs.is_object() {

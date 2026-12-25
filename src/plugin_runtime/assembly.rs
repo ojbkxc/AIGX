@@ -378,6 +378,15 @@ pub trait RuntimeAccountResolver: Send + Sync {
     ) -> Result<bool, String> {
         Err("account update is not supported".to_owned())
     }
+
+    /// Server-side per-account egress / User-Agent policy for outbound
+    /// `http.open` host calls. Never exposed to the plugin guest.
+    fn account_network_policy(&self, _context: &InvocationContext) -> Option<Value> {
+        None
+    }
+
+    /// Observe an upstream HTTP 429 from an account's `http.open` call.
+    fn note_upstream_rate_limit(&self, _context: &InvocationContext, _retry_after_secs: u64) {}
 }
 
 /// Minimal view of the server-side sealed provider account store
@@ -424,6 +433,14 @@ pub trait SealedProviderAccountBook: Send + Sync {
     ) -> Result<bool, String> {
         Err("account update is not supported".to_owned())
     }
+
+    /// Server-side per-account egress / User-Agent policy for `http.open`.
+    fn account_network_policy(&self, _tenant_id: &str, _account_id: &str) -> Option<Value> {
+        None
+    }
+
+    /// Persist an upstream rate-limit observation for an account.
+    fn note_rate_limit(&self, _tenant_id: &str, _account_id: &str, _retry_after_secs: u64) {}
 }
 
 /// Default [`RuntimeAccountResolver`] over a sealed provider account book.
@@ -503,6 +520,21 @@ impl<B: SealedProviderAccountBook + 'static> RuntimeAccountResolver for SealedAc
                 public,
             )
             .map_err(|_| "account update failed".to_owned())
+    }
+    fn account_network_policy(&self, context: &InvocationContext) -> Option<Value> {
+        if context.tenant_id.is_empty() || context.account_id.is_empty() {
+            return None;
+        }
+        self.book
+            .account_network_policy(&context.tenant_id, &context.account_id)
+    }
+
+    fn note_upstream_rate_limit(&self, context: &InvocationContext, retry_after_secs: u64) {
+        if context.tenant_id.is_empty() || context.account_id.is_empty() {
+            return;
+        }
+        self.book
+            .note_rate_limit(&context.tenant_id, &context.account_id, retry_after_secs);
     }
 }
 
@@ -877,7 +909,83 @@ impl HostBridge for AccountResolvingHostBridge {
                         }
                     }
                 }
-                self.inner.call(request).await
+                let account_context = request.context.clone();
+                let mut request = request;
+                if let Some(obj) = request.params.as_object_mut() {
+                    // Strip guest-supplied host-only keys: a plugin can never
+                    // pick its own proxy through bridge-injected fields.
+                    obj.remove("account_proxy_url");
+                    obj.remove("account_direct");
+                }
+                let network_policy = account_context
+                    .as_ref()
+                    .filter(|c| !c.account_id.is_empty() && !c.tenant_id.is_empty())
+                    .and_then(|c| self.accounts.account_network_policy(c));
+                if let Some(policy) = &network_policy {
+                    let ua = policy
+                        .get("user_agent")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if !ua.is_empty() {
+                        if let Some(obj) = request.params.as_object_mut() {
+                            let headers = obj
+                                .entry("headers".to_string())
+                                .or_insert_with(|| json!({}));
+                            if let Some(hmap) = headers.as_object_mut() {
+                                hmap.retain(|k, _| !k.eq_ignore_ascii_case("user-agent"));
+                                if hmap.len() < 128 {
+                                    hmap.insert(
+                                        "user-agent".to_owned(),
+                                        Value::String(ua.to_owned()),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if policy
+                        .get("proxy_error")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                    {
+                        return Err(HostFailure::failed(
+                            "configured account proxy is unavailable",
+                        ));
+                    }
+                    if let Some(obj) = request.params.as_object_mut() {
+                        obj.insert(
+                            "account_proxy_url".to_owned(),
+                            policy.get("proxy_url").cloned().unwrap_or(Value::Null),
+                        );
+                        obj.insert(
+                            "account_direct".to_owned(),
+                            policy.get("direct").cloned().unwrap_or(Value::Bool(false)),
+                        );
+                    }
+                }
+                let result = self.inner.call(request).await;
+                if let (Ok(value), Some(ctx)) = (&result, account_context.as_ref()) {
+                    if value.get("status").and_then(Value::as_u64) == Some(429) {
+                        let retry_after = value
+                            .get("headers")
+                            .and_then(Value::as_object)
+                            .and_then(|h| {
+                                h.iter().find_map(|(k, v)| {
+                                    k.eq_ignore_ascii_case("retry-after")
+                                        .then(|| v.as_str())
+                                        .flatten()
+                                })
+                            })
+                            .and_then(|s| s.trim().parse::<u64>().ok())
+                            .unwrap_or(60);
+                        let accounts = self.accounts.clone();
+                        let ctx_owned = ctx.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            accounts.note_upstream_rate_limit(&ctx_owned, retry_after);
+                        })
+                        .await;
+                    }
+                }
+                result
             }
             _ => self.inner.call(request).await,
         }

@@ -44,6 +44,7 @@ vi.mock('../../components/plugins/PluginDetailLink', () => ({ default: () => nul
 
 import * as api from './api';
 import PluginAccountsPage from './PluginAccountsPage';
+import { ToastProvider } from '../../components/Toast';
 import type { Account, AccountStatus } from './types';
 
 const sha = 'a'.repeat(64);
@@ -57,6 +58,14 @@ const account = (id: string, provider: string, status: AccountStatus): Account =
 });
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const renderPage = () => render(<MemoryRouter><PluginAccountsPage /></MemoryRouter>);
+const renderAt = (search: string, withToast = false) => {
+  const page = <PluginAccountsPage />;
+  return render(
+    <MemoryRouter initialEntries={[`/channels${search}`]}>
+      {withToast ? <ToastProvider>{page}</ToastProvider> : page}
+    </MemoryRouter>,
+  );
+};
 
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
@@ -81,6 +90,27 @@ describe('PluginAccountsPage', () => {
     expect(screen.getByRole('link',{name:'查看审核模型'}).getAttribute('href')).toBe('/model-manage?tab=review&account='+id(33)+'&fromProvider='+b.id);
     expect(api.linkPrivateCatalog).toHaveBeenCalledWith(expect.any(AbortSignal),b);
     expect(api.linkPrivateCatalog).toHaveBeenCalledTimes(1);
+  });
+  it('opens the settings dialog from ?catalogAccount= (pre-enroll) and ?providerAccount= deep links, and reports unknown ids', async () => {
+    const preEnroll = 'c1111111-1111-4111-8111-111111111111';
+    const a = { ...account(id(1), 'WB', 'active'), label: 'Linked', pre_enroll_account_id: preEnroll };
+    const b = { ...account(id(2), 'WB', 'active'), label: 'ByProvider' };
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [a, b] });
+
+    const catalog = renderAt(`?catalogAccount=${preEnroll}`);
+    const dialog = await screen.findByRole('dialog', {}, { timeout: 10000 });
+    expect(within(dialog).getAllByText(/Linked/).length).toBeGreaterThan(0);
+    catalog.unmount();
+
+    renderAt(`?providerAccount=${b.id}`);
+    const byProvider = await screen.findByRole('dialog', {}, { timeout: 10000 });
+    expect(within(byProvider).getAllByText(/ByProvider/).length).toBeGreaterThan(0);
+  });
+  it('toasts when a deep-link id matches no account', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
+    renderAt('?catalogAccount=cffffffff-ffff-4fff-8fff-ffffffffffff', true);
+    expect(await screen.findByText(/未找到目标账号/, {}, { timeout: 10000 })).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
   it('loads accounts, groups by provider band and filters via provider select + search', async () => {
     vi.mocked(api.listProviderAccounts).mockResolvedValue({

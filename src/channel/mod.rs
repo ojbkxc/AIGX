@@ -2086,6 +2086,80 @@ impl ChannelStore {
         self.refresh_cooldown_gauge();
     }
 
+    /// 清除某插件账号对应合成渠道 `plugin-route:*:<account_id>` 的冷却/限流/模型冷却。
+    ///
+    /// `model` 为 None（或空串）时清掉该账号全部模型级负缓存/瞬态冷却、渠道冷却
+    /// 并复位断路器；指定 model 时只清该模型的负缓存与瞬态冷却。返回清除条目数。
+    pub fn clear_plugin_account_cooldowns(&self, account_id: &str, model: Option<&str>) -> usize {
+        let suffix = format!(":{account_id}");
+        let is_acct = |ch: &str| {
+            ch.starts_with(crate::bridge::PLUGIN_ROUTE_CHANNEL_PREFIX) && ch.ends_with(&suffix)
+        };
+        let wanted = model
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(|m| m.to_ascii_lowercase());
+        let mut cleared = 0usize;
+        if wanted.is_none() {
+            let cooldown_ids: Vec<String> = self
+                .cooldowns
+                .iter()
+                .filter(|e| is_acct(e.key()))
+                .map(|e| e.key().clone())
+                .collect();
+            for id in &cooldown_ids {
+                self.cooldowns.remove(id);
+                self.cooldown_failures.remove(id);
+                self.half_open_inflight.remove(id);
+            }
+            cleared += cooldown_ids.len();
+            self.refresh_cooldown_gauge();
+            let breaker_ids: Vec<String> = self
+                .circuit_breaker
+                .snapshot_all()
+                .into_iter()
+                .filter(|s| is_acct(&s.channel_id))
+                .map(|s| s.channel_id)
+                .collect();
+            for id in &breaker_ids {
+                self.circuit_breaker.reset(id);
+            }
+        }
+        let iso_keys: Vec<String> = self
+            .model_isolations
+            .iter()
+            .filter(|e| {
+                let key = e.key();
+                let mut parts = key.split('\x1f');
+                let ch = parts.next().unwrap_or("");
+                let mdl = parts.next().unwrap_or("");
+                is_acct(ch) && wanted.as_ref().is_none_or(|w| w == mdl)
+            })
+            .map(|e| e.key().clone())
+            .collect();
+        for key in &iso_keys {
+            self.model_isolations.remove(key);
+        }
+        cleared += iso_keys.len();
+        let transient_keys: Vec<String> = self
+            .transient_model_cooldowns
+            .iter()
+            .filter(|e| {
+                let key = e.key();
+                let mut parts = key.split('\x1f');
+                let ch = parts.next().unwrap_or("");
+                let mdl = parts.next().unwrap_or("");
+                is_acct(ch) && wanted.as_ref().is_none_or(|w| w == mdl)
+            })
+            .map(|e| e.key().clone())
+            .collect();
+        for key in &transient_keys {
+            self.transient_model_cooldowns.remove(key);
+        }
+        cleared += transient_keys.len();
+        cleared
+    }
+
     /// 刷新「冷却中渠道数」指标（P1）：只读统计未过期条目，不清扫
     /// （清扫会改变 is_dispatch_allowed 对半开占位的判定，见其注释）。
     fn refresh_cooldown_gauge(&self) {
