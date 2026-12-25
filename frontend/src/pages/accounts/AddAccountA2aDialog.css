@@ -1,0 +1,1011 @@
+/* 1:1 Agent2API macOS Settings shell & WorkBuddy login styles for AddAccountDialog.
+ * Strictly scoped under .pa-a2a-settings-dialog so no other Modal is affected.
+ * Uses AIGX theme tokens for seamless light & dark mode + responsive mobile stack.
+ */
+
+.ui-modal-panel.pa-a2a-settings-dialog {
+  width: min(920px, calc(100vw - 32px));
+  height: min(660px, calc(100dvh - 64px));
+  max-height: min(660px, calc(100dvh - 48px));
+  border-radius: 14px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+}
+
+.pa-a2a-settings-dialog .ui-modal-header {
+  flex: none;
+  padding: 12px 16px 12px 18px;
+  gap: 11px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--card-bg);
+}
+
+.pa-a2a-settings-dialog .ui-modal-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.pa-a2a-settings-dialog .ui-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.pa-a2a-settings-dialog .ui-modal-body > .pa-add-form {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pa-a2a-settings-dialog .ui-modal-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  padding: 11px 18px;
+  border-top: 1px solid var(--border-color);
+  background: var(--card-bg);
+}
+
+/* ── Header Identity (2-line A2A .acct-dlg-header) ─────────────────── */
+.pa-a2a-head {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.pa-a2a-head .pa-head-mark {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 7px;
+  background: var(--hover-bg, rgba(128, 128, 128, 0.12));
+  border: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
+  font-size: 12px;
+  font-weight: 650;
+  overflow: hidden;
+}
+
+.pa-a2a-head .pa-head-mark img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+
+.pa-a2a-head-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pa-a2a-head-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pa-a2a-head-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.3;
+  color: var(--text-muted);
+}
+
+/* ── 2-Column macOS Settings Shell (.acct-dlg) ─────────────────────── */
+.acct-dlg {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+.acct-dlg-rail {
+  flex: 0 0 176px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px 10px;
+  background: var(--surface-2, var(--sidebar-bg, rgba(128, 128, 128, 0.05)));
+  border-right: 1px solid var(--border-color);
+  overflow: hidden;
+}
+
+.acct-dlg-nav-label {
+  padding: 8px 8px 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+}
+
+.acct-dlg-nav {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.acct-dlg-nav-item {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2, var(--text-1));
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.acct-dlg-nav-item:hover:not(:disabled):not([aria-selected='true']) {
+  background: var(--hover-bg, rgba(128, 128, 128, 0.1));
+}
+
+.acct-dlg-nav-item:focus-visible {
+  outline: 2px solid var(--primary-color, var(--accent-color));
+  outline-offset: -1px;
+}
+
+.acct-dlg-nav-item:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.acct-dlg-nav-item[aria-selected='true'] {
+  background: var(--primary-color, var(--accent-color));
+  color: var(--accent-contrast, #fff);
+}
+
+.acct-dlg-nav-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--text-muted);
+}
+
+.acct-dlg-nav-item[aria-selected='true'] .acct-dlg-nav-icon {
+  color: var(--accent-contrast, #fff);
+}
+
+.acct-dlg-nav-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acct-dlg-dirty-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--primary-color, var(--accent-color));
+}
+
+.acct-dlg-nav-item[aria-selected='true'] .acct-dlg-dirty-dot {
+  background: var(--accent-contrast, #fff);
+}
+
+.acct-dlg-rail-context {
+  flex: none;
+  margin-top: auto;
+  padding: 10px 8px 2px;
+  border-top: 1px solid var(--border-color);
+}
+
+.acct-dlg-rail-context strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+
+.acct-dlg-rail-context p {
+  margin: 4px 0 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+/* ── Right Main Pane ───────────────────────────────────────────────── */
+.acct-dlg-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--card-bg);
+}
+
+.acct-dlg-pane-head {
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 15px 22px 10px;
+}
+
+.acct-dlg-pane-head h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text-1);
+}
+
+.acct-dlg-pane-head p {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.acct-dlg-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.acct-dlg-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 22px 22px;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+.acct-dlg-pane {
+  display: block;
+  min-width: 0;
+}
+
+/* ── macOS SettingGroup Cards ──────────────────────────────────────── */
+.acct-dlg-group-wrap {
+  margin-top: 16px;
+}
+
+.acct-dlg-group-wrap:first-child {
+  margin-top: 4px;
+}
+
+.acct-dlg-group-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 4px 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.acct-dlg-group {
+  display: block;
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--surface-1, var(--card-bg));
+}
+
+.acct-dlg-group > * {
+  margin: 0;
+}
+
+.acct-dlg-group > * + * {
+  border-top: 1px solid var(--border-color);
+}
+
+.acct-dlg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 46px;
+  padding: 10px 14px;
+}
+
+.acct-dlg-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.acct-dlg-row-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text-1);
+}
+
+.acct-dlg-row-desc {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.acct-dlg-row .acct-dlg-num {
+  flex: none;
+  width: 78px;
+  height: 30px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.acct-dlg-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 14px;
+}
+
+.acct-dlg-block > label,
+.acct-dlg-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2, var(--text-1));
+}
+
+.acct-dlg-hint {
+  margin: 7px 4px 0;
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.acct-dlg-group-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 10px 4px 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.acct-dlg-group-note svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* ── WorkBuddy A2A Login Form (.plugin-account-form) ───────────────── */
+.plugin-account-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.plugin-account-form p {
+  margin: 0;
+}
+
+.plugin-login-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.plugin-login-method-section,
+.plugin-login-fields,
+.plugin-login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.plugin-login-method-section > span,
+.plugin-login-method-section > label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2, var(--text-1));
+}
+
+.plugin-login-methods {
+  display: flex;
+  width: 100%;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--surface-2, rgba(128, 128, 128, 0.08));
+}
+
+.plugin-login-seg-btn {
+  appearance: none;
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 32px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.plugin-login-seg-btn:hover:not(:disabled):not([aria-pressed='true']) {
+  color: var(--text-1);
+}
+
+.plugin-login-seg-btn[aria-pressed='true'] {
+  background: var(--card-bg);
+  color: var(--text-1);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+}
+
+[data-theme='dark'] .plugin-login-seg-btn[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--card-bg) 90%, #fff 10%);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.plugin-login-seg-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.plugin-login-instructions {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text-2, var(--text-muted));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.plugin-login-content {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.plugin-login-optional {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+/* ── External Link Box (1:1 PluginLoginExternalLink) ───────────────── */
+.plugin-login-external-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--surface-2, rgba(128, 128, 128, 0.05));
+}
+
+.plugin-login-link-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.plugin-login-link-head > label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2, var(--text-1));
+}
+
+.plugin-login-link-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 500;
+  background: color-mix(in srgb, var(--primary-color, var(--accent-color)) 12%, transparent);
+  color: var(--primary-color, var(--accent-color));
+}
+
+.plugin-login-link-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 6px 0 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--card-bg);
+}
+
+.plugin-login-link-group svg {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.plugin-login-link-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: var(--text-1);
+}
+
+.plugin-login-link-input::placeholder {
+  font-family: inherit;
+  color: var(--text-muted);
+}
+
+.plugin-login-link-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-color);
+  flex: none;
+}
+
+.plugin-login-link-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2, var(--text-1));
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.plugin-login-link-btn:hover:not(:disabled) {
+  background: var(--hover-bg, rgba(128, 128, 128, 0.1));
+}
+
+.plugin-login-link-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.plugin-login-link-btn.is-primary {
+  color: var(--primary-color, var(--accent-color));
+}
+
+.plugin-login-link-btn.is-copied {
+  color: var(--success-color, #16a34a);
+}
+
+.plugin-login-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-1);
+  cursor: pointer;
+  user-select: none;
+}
+
+.plugin-login-checkbox-label input {
+  margin: 0;
+  accent-color: var(--primary-color, var(--accent-color));
+}
+
+/* ── Unified Credential File Box (.cred-box) ───────────────────────── */
+.cred-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.cred-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cred-label-row > label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2, var(--text-1));
+}
+
+.cred-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--card-bg);
+  overflow: hidden;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.cred-box:focus-within {
+  border-color: var(--primary-color, var(--accent-color));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary-color, var(--accent-color)) 18%, transparent);
+}
+
+.cred-box.is-dragover {
+  border-style: dashed;
+  border-color: var(--primary-color, var(--accent-color));
+  background: color-mix(in srgb, var(--primary-color, var(--accent-color)) 6%, var(--card-bg));
+}
+
+.cred-textarea {
+  width: 100%;
+  min-height: 112px;
+  max-height: 220px;
+  padding: 11px 13px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-1);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 1.65;
+  resize: vertical;
+}
+
+.cred-textarea.is-concealed {
+  -webkit-text-security: disc;
+}
+
+.cred-textarea.is-concealed::placeholder {
+  -webkit-text-security: none;
+}
+
+.cred-files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.cred-file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--surface-2, rgba(128, 128, 128, 0.04));
+}
+
+.cred-file-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cred-file-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cred-file-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.cred-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 38px;
+  padding: 6px 10px 6px 12px;
+  border-top: 1px solid var(--border-color);
+  background: var(--surface-2, rgba(128, 128, 128, 0.05));
+}
+
+.cred-bar-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.cred-bar-status.is-ok {
+  color: var(--success-color, #16a34a);
+}
+
+.cred-bar-status.is-warn {
+  color: var(--warning-color, #d97706);
+}
+
+.cred-status-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.cred-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.cred-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: color-mix(in srgb, var(--card-bg) 88%, var(--primary-color, var(--accent-color)));
+  color: var(--primary-color, var(--accent-color));
+  font-size: 12.5px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.wb-file-help-link {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--primary-color, var(--accent-color));
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: none;
+  align-self: flex-start;
+}
+
+.wb-file-help-link:hover {
+  text-decoration: underline;
+}
+
+.wb-file-help-box {
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--surface-2, rgba(128, 128, 128, 0.05));
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+/* ── Alerts & Security Note ────────────────────────────────────────── */
+.wb-alert-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 13px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--warning-color, #d97706) 40%, transparent);
+  background: color-mix(in srgb, var(--warning-color, #d97706) 9%, transparent);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-1);
+}
+
+.wb-alert-warn svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--warning-color, #d97706);
+}
+
+.wb-alert-warn strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.plugin-login-security {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.plugin-login-security svg {
+  flex: none;
+  opacity: 0.8;
+}
+
+/* ── Collapsed Advanced Binding Options ────────────────────────────── */
+.acct-dlg-advanced {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--surface-2, rgba(128, 128, 128, 0.04));
+  overflow: hidden;
+}
+
+.acct-dlg-advanced > summary {
+  cursor: pointer;
+  padding: 9px 13px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.acct-dlg-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 13px 13px;
+  border-top: 1px solid var(--border-color);
+}
+
+/* ── Fixed Bottom Footer (.acct-add-foot) ──────────────────────────── */
+.acct-add-foot-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.acct-add-foot-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.acct-add-foot-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.acct-add-foot-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Responsive Mobile Stack (<= 720px) ────────────────────────────── */
+@media (max-width: 720px) {
+  .ui-modal-panel.pa-a2a-settings-dialog {
+    width: calc(100vw - 16px);
+    height: min(90dvh, 720px);
+    max-height: 90dvh;
+  }
+
+  .acct-dlg {
+    flex-direction: column;
+  }
+
+  .acct-dlg-rail {
+    flex: none;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-color);
+    padding: 8px 10px;
+  }
+
+  .acct-dlg-nav-label,
+  .acct-dlg-rail-context {
+    display: none;
+  }
+
+  .acct-dlg-nav {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    gap: 4px;
+  }
+
+  .acct-dlg-nav-item {
+    flex: none;
+    width: auto;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  .acct-dlg-pane-head {
+    padding: 12px 14px 8px;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .acct-dlg-scroll {
+    padding: 4px 14px 16px;
+  }
+
+  .acct-dlg-row {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .acct-add-foot-wrap {
+    flex-wrap: wrap;
+  }
+
+  .acct-add-foot-note {
+    display: none;
+  }
+
+  .plugin-login-seg-btn {
+    flex: 1 1 calc(33% - 4px);
+    font-size: 12px;
+    padding: 6px 8px;
+  }
+
+  .cred-bar {
+    flex-wrap: wrap;
+  }
+}

@@ -29,6 +29,7 @@ import { declaredMethodList, type DeclaredMethod } from './addAccountDeclaredFie
 import BuiltinProviderForm from './addwizard/BuiltinProviderForm';
 import CustomProviderPanel from './addwizard/CustomProviderPanel';
 import CcSwitchImportPanel from './addwizard/CcSwitchImportPanel';
+import WorkBuddyA2aAddForm, { isWorkbuddyProvider, type WorkBuddySubmitInput } from './addwizard/WorkBuddyA2aAddForm';
 import { builtinConfigOf } from './addwizard/builtinFormConfigs';
 import { CUSTOM_API_TEMPLATES } from './addwizard/customTemplates';
 import { executeBuiltinSubmission } from './addwizard/builtinSubmit';
@@ -38,6 +39,7 @@ import {
 } from './addwizard/preCreateSettings';
 import './accounts.css';
 import './AddAccountPicker.css';
+import './AddAccountA2aDialog.css';
 import './addwizard/addwizard.css';
 
 type Segment = 'all' | 'agent' | 'web' | 'api' | 'custom';
@@ -115,6 +117,9 @@ export default function AddAccountDialog({
   const [liveMethods, setLiveMethods] = useState<LoginMethodInfo[] | null>(null);
   const [liveMethodsLegacy, setLiveMethodsLegacy] = useState(false);
   const [liveMethodsLoading, setLiveMethodsLoading] = useState(false);
+  const [wbFooterHost, setWbFooterHost] = useState<HTMLDivElement | null>(null);
+  const [wbAuthUrl, setWbAuthUrl] = useState('');
+  const [wbBrowserOpened, setWbBrowserOpened] = useState<boolean | undefined>(undefined);
 
   const normalizedLocale = (() => {
     const raw = (i18n?.language || 'zh-CN').trim().toLowerCase().replace(/_/g, '-');
@@ -152,6 +157,8 @@ export default function AddAccountDialog({
     setLiveMethods(null);
     setLiveMethodsLegacy(false);
     setLiveMethodsLoading(false);
+    setWbAuthUrl('');
+    setWbBrowserOpened(undefined);
     accountApi.listCreateProviders(controller.signal).then(
       value => { if (!controller.signal.aborted) setOptions({ kind: 'ready', value }); },
       () => { if (!controller.signal.aborted) setOptions({ kind: 'error' }); },
@@ -399,17 +406,185 @@ export default function AddAccountDialog({
     if (onContinueLogin) onContinueLogin(updated, outcome.session);
   };
 
+  const isWorkbuddy = isWorkbuddyProvider(picked?.provider);
+  const authIsWorkbuddy = isWorkbuddyProvider(configAccount?.provider);
+
+  const handleWorkBuddySubmit = async (input: WorkBuddySubmitInput): Promise<void> => {
+    if (!picked || !lock || submitted.current || configSaving || authorization) return;
+    submitted.current = true;
+    setPending(true);
+    setError('');
+    const controller = new AbortController();
+    createRequest.current = controller;
+    try {
+      const effectiveLabel = (label.trim() || preCreateDraft.label.trim());
+      const effectiveGroup = (group.trim() || preCreateDraft.group.trim());
+
+      // 多文件 / 多账号 JSON 批量导入直接走 batch-import 接口
+      if (input.kind === 'file') {
+        const isMulti = input.uploads.length > 1
+          || input.uploads.some(u => u.accountCount > 1)
+          || (() => {
+            if (input.uploads.length > 0 || !input.rawText) return false;
+            try {
+              const p = JSON.parse(input.rawText) as unknown;
+              return Array.isArray(p) || (Boolean(p) && typeof p === 'object' && Array.isArray((p as Record<string, unknown>).accounts));
+            } catch {
+              return false;
+            }
+          })();
+        if (isMulti) {
+          const batchFn = optionalApi('batchImportCredentialBundle');
+          if (!batchFn) {
+            setError(t('当前部署未启用批量导入接口。'));
+            submitted.current = false;
+            return;
+          }
+          let totalAdded = 0;
+          const items = input.uploads.length > 0
+            ? input.uploads.map(u => ({ content: u.content ?? u.base64 ?? '', pw: input.bundlePassword }))
+            : [{ content: input.rawText, pw: input.bundlePassword }];
+          for (const item of items) {
+            const res = await batchFn(controller.signal, {
+              provider: picked.provider,
+              content: item.content,
+              ...(item.pw ? { bundlePassword: item.pw } : {}),
+              ...(effectiveLabel ? { labelPrefix: effectiveLabel } : {}),
+              ...(effectiveGroup ? { group: effectiveGroup } : {}),
+            });
+            totalAdded += res.added + res.updated;
+          }
+          if (controller.signal.aborted) return;
+          onCreated(t('批量导入完成：成功 {{n}} 个账号。', { n: totalAdded }));
+          onClose();
+          return;
+        }
+      }
+
+      const receiptRaw = await createProviderAccount(controller.signal, {
+        provider: picked.provider,
+        lock,
+        preEnrollment,
+        tenant,
+        ...(effectiveLabel && { label: effectiveLabel }),
+        ...(effectiveGroup && { group: effectiveGroup }),
+      });
+      if (controller.signal.aborted) return;
+      const receipt = await applyPreCreateConfig(controller.signal, receiptRaw);
+      if (controller.signal.aborted) return;
+
+      if (input.kind === 'web') {
+        const startLoginFn = optionalApi('startLogin');
+        if (startLoginFn) {
+          const startOptions: { methodIndex?: number; inputs?: Record<string, string>; mode?: string; locale?: string } = {
+            locale: normalizedLocale,
+          };
+          if (input.method) startOptions.methodIndex = input.method.method_index;
+          if (Object.keys(input.inputs).length > 0) startOptions.inputs = input.inputs;
+          if (input.noAutoOpen) startOptions.mode = 'manual';
+          const started = await startLoginFn(controller.signal, receipt, startOptions);
+          if (controller.signal.aborted) return;
+          if (started.outcome === 'authorized') {
+            onCreated(t('授权登录已完成，服务端凭据已保存。'));
+            onClose();
+            return;
+          }
+          const url = started.session?.challenge.auth_url ?? '';
+          if (url && /^https?:\/\//i.test(url)) {
+            setWbAuthUrl(url);
+            if (!input.noAutoOpen) {
+              const win = window.open(url, '_blank', 'noopener,noreferrer');
+              setWbBrowserOpened(Boolean(win));
+            } else {
+              setWbBrowserOpened(false);
+            }
+          }
+          onCreated(t('账号已创建，请在下方继续完成授权登录。'));
+          if (onContinueLogin) {
+            setCreated(receipt);
+            onContinueLogin(receipt, started.session);
+            return;
+          }
+        }
+        onCreated(t('账号已创建，尚未完成授权登录。'));
+        if (onContinueLogin) {
+          setCreated(receipt);
+          onContinueLogin(receipt);
+          return;
+        }
+        onClose();
+        return;
+      }
+
+      const importFn = optionalApi('importCredential');
+      if (!importFn) {
+        setError(t('当前部署未启用凭据导入接口。'));
+        submitted.current = false;
+        return;
+      }
+      if (input.kind === 'file') {
+        const single = input.uploads[0];
+        if (single?.isZsb && single.base64) {
+          await importFn(controller.signal, receipt, {
+            source: 'file_base64',
+            ...(input.method ? { methodIndex: input.method.method_index } : {}),
+            authFileB64: single.base64,
+            authFileName: single.fileName,
+            ...(input.bundlePassword ? { bundlePassword: input.bundlePassword } : {}),
+            ...(Object.keys(input.inputs).length ? { inputs: input.inputs } : {}),
+          });
+        } else {
+          await importFn(controller.signal, receipt, {
+            source: 'file',
+            ...(input.method ? { methodIndex: input.method.method_index } : {}),
+            authFileContent: single?.content ?? input.rawText,
+            authFileName: single?.fileName ?? 'workbuddy-desktop.info',
+            ...(Object.keys(input.inputs).length ? { inputs: input.inputs } : {}),
+          });
+        }
+        if (controller.signal.aborted) return;
+        onCreated(t('凭据已导入并保存到服务端。'));
+        onClose();
+        return;
+      }
+
+      await importFn(controller.signal, receipt, {
+        source: 'desktop',
+        ...(input.method ? { methodIndex: input.method.method_index } : {}),
+        ...(Object.keys(input.inputs).length ? { inputs: input.inputs } : {}),
+      });
+      if (controller.signal.aborted) return;
+      onCreated(t('凭据已导入并保存到服务端。'));
+      onClose();
+    } catch {
+      if (controller.signal.aborted) return;
+      submitted.current = false;
+      setError(
+        input.kind === 'web'
+          ? t('无法发起网页登录，请核对插件与原包来源后重试。')
+          : t('导入失败，请核对凭证内容与插件状态后重试。'),
+      );
+    } finally {
+      if (!controller.signal.aborted) setPending(false);
+    }
+  };
+
   const pickedName = picked ? (picked.label?.trim() || picked.provider) : '';
+  const activeHeaderProvider = authorization && configAccount ? configAccount.provider : picked?.provider;
+  const activeHeaderName = pickedName || activeHeaderProvider || '';
   const title = showCcSwitch ? (
     <span className="pa-head-title"><span>{t('从 cc-switch 导入')}</span></span>
   ) : customApi ? (
     <span className="pa-head-title">
       <span>{t('添加 {{name}} 账号', { name: customApi.label })}</span>
     </span>
-  ) : picked ? (
-    <span className="pa-head-title">
-      <ProviderIcon provider={picked.provider} label={pickedName} className="pa-head-mark" />
-      <span>{t('添加 {{name}} 账号', { name: pickedName })}</span>
+  ) : activeHeaderProvider ? (
+    <span className="pa-a2a-head">
+      <ProviderIcon provider={activeHeaderProvider} label={activeHeaderName} className="pa-head-mark" />
+      <span className="pa-a2a-head-copy">
+        <span className="pa-a2a-head-title">{t('添加 {{name}} 账号', { name: activeHeaderName })}</span>
+        <span className="pa-a2a-head-sub">{activeHeaderName} · {t('新建账号配置')}</span>
+      </span>
     </span>
   ) : t('添加账号');
 
@@ -547,18 +722,32 @@ export default function AddAccountDialog({
       onClose={onClose}
       title={title}
       size={picked || customApi || showCcSwitch ? 'lg' : 'xl'}
+      className={picked || authorization ? 'pa-a2a-settings-dialog' : undefined}
       disabledClose={pending || configSaving || authorization?.busy}
       footer={
-        authorization ? undefined : picked ? (
-          <>
-            <Button variant="ghost" disabled={pending || configSaving} onClick={backToPick}>{t('更换提供商')}</Button>
-            <Button variant="ghost" onClick={onClose} disabled={pending || configSaving}>{t('取消')}</Button>
-            {!builtinMode && (
-              <Button onClick={() => void submit()} loading={pending} disabled={!lock || configSaving}>
-                {t('创建账号')}
-              </Button>
-            )}
-          </>
+        authorization ? (
+          authIsWorkbuddy ? (
+            <div className="acct-add-foot-wrap">
+              <div className="acct-add-foot-left" />
+              <div className="acct-add-foot-right">
+                <Button variant="ghost" size="sm" onClick={onClose} disabled={authorization.busy || configSaving}>{t('关闭')}</Button>
+              </div>
+            </div>
+          ) : undefined
+        ) : picked ? (
+          isWorkbuddy ? (
+            <div ref={setWbFooterHost} className="acct-add-foot-wrap" />
+          ) : (
+            <>
+              <Button variant="ghost" disabled={pending || configSaving} onClick={backToPick}>{t('更换提供商')}</Button>
+              <Button variant="ghost" onClick={onClose} disabled={pending || configSaving}>{t('取消')}</Button>
+              {!builtinMode && (
+                <Button onClick={() => void submit()} loading={pending} disabled={!lock || configSaving}>
+                  {t('创建账号')}
+                </Button>
+              )}
+            </>
+          )
         ) : customApi || showCcSwitch ? (
           <>
             <Button variant="ghost" onClick={backToPick} disabled={pending}>{t('更换提供商')}</Button>
@@ -571,7 +760,12 @@ export default function AddAccountDialog({
     >
       {authorization && (
         <div className="pa-add-form" key={authorization.accountId}>
-          <AddAccountConfigPanes account={configAccount} disabled={authorization.busy || configSaving} onSaving={setConfigSaving}
+          <AddAccountConfigPanes
+            account={configAccount}
+            disabled={authorization.busy || configSaving}
+            onSaving={setConfigSaving}
+            providerLabel={activeHeaderName || undefined}
+            useA2aPaneLabels={authIsWorkbuddy}
             models={currentAccount?.pre_enroll_account_id ? <BuiltinAccountModelsPane account={currentAccount} disabled={authorization.busy || configSaving} onSaving={setConfigSaving}/> : configAccount?.pre_enroll_account_id ? <Link to={'/model-manage?tab=review&'+new URLSearchParams({
               account: configAccount.pre_enroll_account_id, fromProvider: configAccount.id,
             })}>{t('查看审核模型')}</Link> : currentAccount && onLinkCatalog ? <>
@@ -724,6 +918,8 @@ export default function AddAccountDialog({
             account={null}
             disabled={pending}
             onSaving={setConfigSaving}
+            providerLabel={pickedName}
+            useA2aPaneLabels={isWorkbuddy}
             preCreateDraft={preCreateDraft}
             onChangePreCreateDraft={next => {
               setPreCreateDraft(next);
@@ -752,6 +948,37 @@ export default function AddAccountDialog({
               )}
             </>}
           >
+            {isWorkbuddy ? (
+              <WorkBuddyA2aAddForm
+                provider={picked.provider}
+                providerLabel={pickedName}
+                locks={locks}
+                lockIndex={lockIndex}
+                onChangeLockIndex={next => { setLockIndex(next); setPreEnrollId(''); }}
+                tenant={tenant}
+                onChangeTenant={setTenant}
+                label={label}
+                onChangeLabel={next => {
+                  setLabel(next);
+                  setPreCreateDraft(cur => ({ ...cur, label: next }));
+                }}
+                group={group}
+                onChangeGroup={next => {
+                  setGroup(next);
+                  setPreCreateDraft(cur => ({ ...cur, group: next }));
+                }}
+                liveMethods={liveMethods}
+                liveMethodsLoading={liveMethodsLoading}
+                pending={pending || configSaving}
+                error={error}
+                authUrl={wbAuthUrl}
+                browserOpened={wbBrowserOpened}
+                footerHost={wbFooterHost}
+                onBack={backToPick}
+                onSubmit={handleWorkBuddySubmit}
+              />
+            ) : (
+            <>
             <p>{t('账号绑定到已安装插件，凭据只保存在服务端。创建后仍需在本页完成授权登录。')}</p>
             {locks.length > 1 && (
               <Select
@@ -868,6 +1095,8 @@ export default function AddAccountDialog({
               </>
             ) : (
               <DeclaredLoginFields state={declaredStateRow} />
+            )}
+            </>
             )}
           </AddAccountConfigPanes>
         </div>

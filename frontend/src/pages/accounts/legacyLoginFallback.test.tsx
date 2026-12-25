@@ -136,7 +136,7 @@ describe('AddAccountDialog discovery unwrapping & legacy fallback', () => {
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByRole('button', { name: /WorkBuddy 国内版/ }));
-    const directBtn = await screen.findByRole('button', { name: '直接发起网页登录' });
+    const directBtn = await screen.findByRole('button', { name: '打开网页登录' });
     fireEvent.click(directBtn);
     await waitFor(() => expect(api.startLogin).toHaveBeenCalledTimes(1));
     expect(vi.mocked(api.startLogin).mock.calls[0][2]).toEqual({ locale: 'zh-CN' });

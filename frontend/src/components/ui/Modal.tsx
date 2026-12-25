@@ -37,6 +37,8 @@ export interface ModalProps {
   disabledClose?: boolean;
   /** 无标题时给 dialog 的可访问名称 */
   ariaLabel?: string;
+  /** 面板容器附加类名（如 A2A 双栏设置弹窗外壳） */
+  className?: string;
 }
 
 /** 弹窗内可聚焦元素选择器（含 select/textarea：表单弹窗的主要控件类型） */
@@ -70,6 +72,7 @@ export default function Modal({
   closeOnOverlayClick = true,
   disabledClose = false,
   ariaLabel,
+  className,
 }: ModalProps): JSX.Element | null {
   const { t } = useTranslation();
   const titleId = useId();
@@ -143,7 +146,7 @@ export default function Modal({
     >
       <div
         ref={panelRef}
-        className={`ui-modal-panel ui-modal-panel--${size}`}
+        className={`ui-modal-panel ui-modal-panel--${size}${className ? ` ${className}` : ''}`}
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
