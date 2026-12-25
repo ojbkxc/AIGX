@@ -22,3 +22,11 @@ it('enforces UTF-8 and aggregate caps, preserving exactly the entered data', () 
   expect(methodInputs(m,{one:'x'.repeat(8192),two:'x'.repeat(8192),three:'x'})).toBeNull();
   expect(methodInputs(m,{one:'x\0',two:'ok'})).toBeNull();
 });
+it('supports when.op === neq conditions for dynamic prompt visibility', () => {
+  const mode = p('mode', { options: [{ value: 'api', label: 'API' }, { value: 'oauth', label: 'OAuth' }], default: 'api' });
+  const token = p('token', { when: { key: 'mode', op: 'neq', value: 'oauth' } });
+  const m = method(mode, token);
+  expect(methodInputs(m, { mode: 'api', token: 'abc' })).toEqual({ mode: 'api', token: 'abc' });
+  expect(methodInputs(m, { mode: 'oauth', token: 'abc' })).toEqual({ mode: 'oauth' });
+});
+

@@ -232,6 +232,174 @@ export async function discoverLoginMethods(signal: AbortSignal, accountId: strin
   return Array.isArray(data.methods) ? data.methods : [];
 }
 
+export type ProviderLoginDiscoveryResult = {
+  provider: string;
+  hasInstalledPlugin: boolean;
+  methods: unknown[];
+  unavailableReason?: string;
+};
+
+export async function discoverProviderLoginMethods(
+  signal: AbortSignal,
+  provider: string,
+  locale?: string,
+): Promise<ProviderLoginDiscoveryResult> {
+  const params = new URLSearchParams({ provider });
+  if (locale) params.set('locale', locale);
+  const data = await call(signal, `${ACCOUNT_PATH}/login-methods?${params.toString()}`);
+  return {
+    provider: typeof data.provider === 'string' ? data.provider : provider,
+    hasInstalledPlugin: data.has_installed_plugin === true,
+    methods: Array.isArray(data.methods) ? data.methods : [],
+    unavailableReason: typeof data.unavailable_reason === 'string' ? data.unavailable_reason : undefined,
+  };
+}
+
+export async function refreshLoginPrompts(
+  signal: AbortSignal,
+  provider: string,
+  methodIndex: number,
+  inputs: Record<string, string>,
+  locale?: string,
+): Promise<unknown[]> {
+  const data = await call(signal, `${ACCOUNT_PATH}/login-prompts`, {
+    provider,
+    methodIndex,
+    inputs,
+    ...(locale ? { locale } : {}),
+  });
+  return Array.isArray(data.prompts) ? data.prompts : [];
+}
+
+export type BatchImportResult = {
+  batch: true;
+  total: number;
+  added: number;
+  updated: number;
+  skipped: number;
+  other_provider_skipped: number;
+  failed: number;
+  errors: { index: number; name?: string; error: string }[];
+  accounts: Account[];
+};
+
+export async function batchImportCredentialBundle(
+  signal: AbortSignal,
+  payload: {
+    provider: string;
+    content: string;
+    bundlePassword?: string;
+    labelPrefix?: string;
+    group?: string;
+  },
+): Promise<BatchImportResult> {
+  const data = await call(signal, `${ACCOUNT_PATH}/batch-import`, payload);
+  return {
+    batch: true,
+    total: typeof data.total === 'number' ? data.total : 0,
+    added: typeof data.added === 'number' ? data.added : 0,
+    updated: typeof data.updated === 'number' ? data.updated : 0,
+    skipped: typeof data.skipped === 'number' ? data.skipped : 0,
+    other_provider_skipped: typeof data.other_provider_skipped === 'number' ? data.other_provider_skipped : 0,
+    failed: typeof data.failed === 'number' ? data.failed : 0,
+    errors: Array.isArray(data.errors) ? data.errors as BatchImportResult['errors'] : [],
+    accounts: Array.isArray(data.accounts) ? data.accounts.filter(isAccount) : [],
+  };
+}
+
+export type ZcodeScanAccount = {
+  id: string;
+  provider: string;
+  name: string;
+  email: string;
+  sourceFile: string;
+  encrypted: boolean;
+  decryptable: boolean;
+  importable: boolean;
+  reason?: string;
+};
+
+export type ZcodeScanReport = {
+  found: boolean;
+  provider: string;
+  directory?: string;
+  total: number;
+  importableCount: number;
+  accounts: ZcodeScanAccount[];
+  reason?: string;
+};
+
+export async function scanZcodeSwitch(signal: AbortSignal, provider: 'zcode' | 'zcode-intl'): Promise<ZcodeScanReport> {
+  const res = await fetch(`/api/import/zcode-switch?${new URLSearchParams({ provider })}`, {
+    headers: authHeaders(),
+    signal,
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  if (res.status === 401) handleUnauthorized();
+  if (!res.ok) throw new Error('zcode-switch scan failed');
+  const envelope = object(await res.json());
+  const data = object(envelope?.data);
+  if (!data) throw new Error('Invalid zcode-switch scan response');
+  return data as unknown as ZcodeScanReport;
+}
+
+export async function importZcodeSwitch(
+  signal: AbortSignal,
+  payload: { provider: 'zcode' | 'zcode-intl'; ids: string[]; labelPrefix?: string; group?: string },
+): Promise<BatchImportResult> {
+  const res = await fetch('/api/import/zcode-switch', {
+    method: 'POST',
+    headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  if (res.status === 401) handleUnauthorized();
+  if (!res.ok) throw new Error('zcode-switch import failed');
+  const envelope = object(await res.json());
+  const data = object(envelope?.data);
+  if (!data) throw new Error('Invalid zcode-switch import response');
+  return data as unknown as BatchImportResult;
+}
+
+export type CcSwitchProviderItem = {
+  id: string;
+  appType: string;
+  name: string;
+  notes: string;
+  baseUrl: string;
+  apiKey: string;
+  protocol: string;
+  models: string[];
+  modelMappings: { alias: string; target: string }[];
+  importable: boolean;
+  reason: string;
+};
+
+export type CcSwitchScanReport = {
+  available: boolean;
+  reason: string;
+  total: number;
+  providers: CcSwitchProviderItem[];
+};
+
+export async function scanCcSwitch(signal: AbortSignal): Promise<CcSwitchScanReport> {
+  const res = await fetch('/api/import/cc-switch', {
+    headers: authHeaders(),
+    signal,
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  if (res.status === 401) handleUnauthorized();
+  if (!res.ok) throw new Error('cc-switch scan failed');
+  const envelope = object(await res.json());
+  const data = object(envelope?.data);
+  if (!data) throw new Error('Invalid cc-switch scan response');
+  return data as unknown as CcSwitchScanReport;
+}
+
 export async function startLogin(
   signal: AbortSignal,
   account: Pick<Account, 'id' | 'revision'>,
@@ -258,11 +426,25 @@ export async function startLogin(
 export async function importCredential(
   signal: AbortSignal,
   account: Pick<Account, 'id' | 'revision'>,
-  source: { source: 'desktop' | 'manual'; methodIndex?: number; inputs?: Record<string, string> },
+  source: {
+    source: 'desktop' | 'manual' | 'file' | 'file_base64' | 'guest';
+    methodIndex?: number;
+    inputs?: Record<string, string>;
+    authFileContent?: string;
+    authFileB64?: string;
+    authFileName?: string;
+    bundlePassword?: string;
+    guest?: boolean;
+  },
 ): Promise<Account> {
   const payload: Record<string, unknown> = { expected_revision: account.revision, source: source.source };
-  if (source.source === 'manual' && source.methodIndex !== undefined) payload.method_index = source.methodIndex;
-  if (source.source === 'manual' && source.inputs && Object.keys(source.inputs).length > 0) payload.inputs = source.inputs;
+  if (source.methodIndex !== undefined) payload.method_index = source.methodIndex;
+  if (source.inputs && Object.keys(source.inputs).length > 0) payload.inputs = source.inputs;
+  if (source.authFileContent !== undefined) payload.auth_file_content = source.authFileContent;
+  if (source.authFileB64 !== undefined) payload.auth_file_b64 = source.authFileB64;
+  if (source.authFileName !== undefined) payload.auth_file_name = source.authFileName;
+  if (source.bundlePassword !== undefined) payload.bundle_password = source.bundlePassword;
+  if (source.guest) payload.guest = true;
   const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(account.id)}/import`, payload);
   if (data.outcome !== 'authorized' || !isAccount(data.account) || data.account.id !== account.id) {
     throw new Error('Invalid import receipt');
@@ -824,7 +1006,7 @@ export async function linkPrivateCatalog(
   return result;
 }
 
-type StepAction = 'submit' | 'poll' | 'callback' | 'sms_send' | 'sms_verify';
+export type StepAction = 'submit' | 'poll' | 'callback' | 'sms_send' | 'sms_verify' | 'sms_change_phone';
 
 export async function stepSession(
   signal: AbortSignal,
@@ -833,10 +1015,12 @@ export async function stepSession(
   action: StepAction,
   values: Record<string, string>,
   callbackUrl?: string,
+  captcha?: Record<string, unknown>,
 ): Promise<{ outcome: 'challenge' | 'authorized'; session?: Session; account?: Account }> {
-  const body = action === 'callback'
+  const body: Record<string, unknown> = action === 'callback'
     ? { expected_revision: account.revision, action, callback_url: callbackUrl }
     : { expected_revision: account.revision, action, form_values: values };
+  if (captcha) body.captcha = captcha;
   const data = await call(
     signal,
     `${ACCOUNT_PATH}/${encodeURIComponent(account.id)}/sessions/${encodeURIComponent(session.id)}/step`,

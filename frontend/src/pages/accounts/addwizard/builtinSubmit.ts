@@ -12,7 +12,7 @@
  * - `POST /:id/login`（`startLogin`）：`method_index` + `inputs` + 可选 `mode`，返回 `challenge` 或 `authorized`。
  */
 
-import type { Account, LoginMethodInfo, PreEnrollment, Session } from '../types';
+import type { Account, LoginDiagnostic, LoginMethodInfo, PreEnrollment, Session } from '../types';
 import type { PluginSourceMatch } from '../../../api/pluginPreview';
 import { MAX_NAME_LENGTH, type BuiltinAddMethod, type BuiltinField } from './builtinFormConfigs';
 
@@ -43,6 +43,11 @@ export type BuiltinSubmitPayload = {
   /** 文件导入方式解析出的原始字段（如有）。 */
   fileFields?: Record<string, string>;
   fileName?: string;
+  authFileContent?: string;
+  authFileB64?: string;
+  bundlePassword?: string;
+  binary?: boolean;
+  edition?: 'cn' | 'intl';
   name: string;
   userAgent: string;
   proxy: WizardProxyDraft;
@@ -62,10 +67,15 @@ export type CustomProviderDraft = {
   /** 模型名列表。 */
   models: string;
   channelType: 'openai_compatible' | 'anthropic' | 'gemini' | 'zai';
+  protocol?: string;
   noAuth: boolean;
   userAgent: string;
   proxy: WizardProxyDraft;
   templateKey?: string;
+  headers?: Record<string, string>;
+  extraBody?: Record<string, unknown>;
+  extraBodyMode?: 'default' | 'override';
+  imagesEditStyle?: 'multipart' | 'json';
 };
 
 /** 校验错误码 → 中文 i18n 键（参数在渲染处组装，避免拼接字符串进 t() 无法被词典命中）。 */
@@ -199,7 +209,16 @@ export type BuiltinSubmitDeps = {
   discoverMethods: (accountId: string, locale?: string) => Promise<unknown[]>;
   importCredential: (
     account: Account,
-    source: { source: 'manual'; methodIndex: number; inputs: Record<string, string> } | { source: 'desktop' },
+    source: {
+      source: 'manual' | 'desktop' | 'file' | 'file_base64' | 'guest';
+      methodIndex?: number;
+      inputs?: Record<string, string>;
+      authFileContent?: string;
+      authFileB64?: string;
+      authFileName?: string;
+      bundlePassword?: string;
+      guest?: boolean;
+    },
   ) => Promise<Account>;
   startLogin: (
     account: Account,
@@ -216,6 +235,7 @@ export type BuiltinSubmitOutcome = {
   session?: Session;
   /** 需要如实告知用户的附加说明（例如 UA/代理未持久化、字段名不匹配已转手动授权等）。 */
   notes: string[];
+  diagnostic?: LoginDiagnostic;
 };
 
 export function isBuiltinMethodMatchedMethod(
@@ -276,27 +296,79 @@ export async function executeBuiltinSubmission(
     }
   }
 
-  const rawFields = payload.methodId === 'file' && payload.fileFields
-    ? payload.fileFields
+  // 保留文件回填后的用户编辑值（手动修改优先于原始解析值）
+  const rawFields: Record<string, string> = payload.methodId === 'file' && payload.fileFields
+    ? { ...payload.fileFields, ...payload.fields }
     : payload.fields;
+
+  // 访客模式：优先走端到端 guest import，失败后回退到插件声明的登录方式
+  if (target.loginKind === 'guest') {
+    try {
+      const imported = await deps.importCredential(current, {
+        source: 'guest',
+        guest: true,
+        ...(payload.edition ? { inputs: { edition: payload.edition } } : {}),
+      });
+      return { account: imported, status: 'imported', notes };
+    } catch (err) {
+      notes.push('访客凭证直接换发未完成，将尝试按插件声明发起登录。');
+      const status = (err as { status?: number })?.status;
+      if (status === 404 || status === 405) {
+        // continue to discoverMethods fallback
+      }
+    }
+  }
 
   // desktop 导入：不需要 prompts，直接调 importCredential({ source: 'desktop' })
   if (target.loginKind === 'desktop') {
     try {
       const imported = await deps.importCredential(current, { source: 'desktop' });
       return { account: imported, status: 'imported', notes };
-    } catch {
+    } catch (err) {
       notes.push('插件桌面端凭据导入未完成，请在授权面板中继续。');
-      return { account: current, status: 'created_needs_login', notes };
+      return {
+        account: current,
+        status: 'created_needs_login',
+        notes,
+        diagnostic: { stage: 'desktop_import', summary: err instanceof Error ? err.message : undefined },
+      };
+    }
+  }
+
+  // 二进制凭证文件（如 KukuAI SQLite Cookies）或加密包（.zsb）：直传服务端文件导入端点
+  if (target.loginKind === 'file-import' && (payload.authFileB64 || (payload.authFileContent && payload.bundlePassword))) {
+    try {
+      const imported = await deps.importCredential(current, {
+        source: payload.authFileB64 ? 'file_base64' : 'file',
+        ...(payload.authFileB64 ? { authFileB64: payload.authFileB64 } : {}),
+        ...(payload.authFileContent ? { authFileContent: payload.authFileContent } : {}),
+        ...(payload.fileName ? { authFileName: payload.fileName } : {}),
+        ...(payload.bundlePassword ? { bundlePassword: payload.bundlePassword } : {}),
+        inputs: rawFields,
+      });
+      return { account: imported, status: 'imported', notes };
+    } catch (err) {
+      notes.push('凭证文件导入失败，请核对文件格式、口令或插件状态。');
+      return {
+        account: current,
+        status: 'created_needs_login',
+        notes,
+        diagnostic: { stage: 'file_import', summary: err instanceof Error ? err.message : undefined },
+      };
     }
   }
 
   let rawMethods: unknown[];
   try {
     rawMethods = await deps.discoverMethods(current.id, deps.locale);
-  } catch {
+  } catch (err) {
     notes.push('账号已创建，但暂时无法读取该插件声明的登录方式，请在下方授权面板重试。');
-    return { account: current, status: 'created_needs_login', notes };
+    return {
+      account: current,
+      status: 'created_needs_login',
+      notes,
+      diagnostic: { stage: 'discover_methods', summary: err instanceof Error ? err.message : undefined },
+    };
   }
   const methods = rawMethods.filter(deps.isLoginMethod).filter(m => !m.unavailable_reason);
   const matched = methods
@@ -330,9 +402,14 @@ export async function executeBuiltinSubmission(
         source: 'manual', methodIndex: chosen.method_index, inputs,
       });
       return { account: imported, status: 'imported', notes };
-    } catch {
+    } catch (err) {
       notes.push('凭据导入被插件拒绝，请在下方授权面板核对插件声明的字段后重试。');
-      return { account: current, status: 'created_needs_login', notes };
+      return {
+        account: current,
+        status: 'created_needs_login',
+        notes,
+        diagnostic: { stage: 'manual_import', summary: err instanceof Error ? err.message : undefined },
+      };
     }
   }
 
@@ -340,6 +417,7 @@ export async function executeBuiltinSubmission(
   const inputs: Record<string, string> = {};
   for (const [k, v] of Object.entries(rawFields)) if (v !== '') inputs[k] = v;
   if (name) inputs.name = name;
+  if (payload.edition) inputs.edition = payload.edition;
   try {
     const result = await deps.startLogin(current, {
       methodIndex: chosen.method_index,
@@ -351,8 +429,13 @@ export async function executeBuiltinSubmission(
       return { account: result.account ?? current, status: 'authorized', notes };
     }
     return { account: result.account ?? current, status: 'challenge', session: result.session, notes };
-  } catch {
+  } catch (err) {
     notes.push('已创建账号并发起登录，但启动未完成，请在下方授权面板重试登录。');
-    return { account: current, status: 'created_needs_login', notes };
+    return {
+      account: current,
+      status: 'created_needs_login',
+      notes,
+      diagnostic: { stage: 'start_login', summary: err instanceof Error ? err.message : undefined },
+    };
   }
 }

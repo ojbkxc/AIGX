@@ -165,18 +165,28 @@ function buildMethods(config: RawProviderSpec): BuiltinAddMethod[] {
     });
   }
   // LobsterAI 等 fields 为空的 provider：A2A 不提供手填段（后端会拒绝粘贴凭证）。
-  if (config.fields.length > 0) {
+  // QwenWork 等仅含备注名 name 的配置去掉 name 后同样不应生成空的「填写凭证」页签。
+  const cleanedFields = manualFields(config.fields);
+  if (cleanedFields.length > 0) {
     methods.push({
       id: 'manual', label: '填写凭证', loginKind: 'manual-import',
       button: config.addButton || '添加账号',
-      hint: config.manualNote || config.manualTitle, fields: manualFields(config.fields),
+      hint: config.manualNote || config.manualTitle, fields: cleanedFields,
     });
   }
   if (config.fileImport) {
     methods.push({
       id: 'file', label: '导入凭证文件', loginKind: 'file-import',
-      button: '导入凭证文件', hint: config.fileImport.note, fields: manualFields(config.fields),
+      button: '导入凭证文件', hint: config.fileImport.note, fields: cleanedFields,
       accept: config.fileImport.accept, binary: config.fileImport.binary === true,
+    });
+  }
+  if (config.desktop !== false) {
+    methods.push({
+      id: 'desktop', label: '导入桌面端登录态', loginKind: 'desktop',
+      button: '导入桌面端登录态',
+      hint: '直接读取并导入本机已登录桌面客户端的凭证（需插件支持桌面端导入）。',
+      fields: [],
     });
   }
   return methods;
@@ -249,6 +259,7 @@ const AUTOCLAW_INTL = makeConfig({
 function qoderConfig(provider: string, label: string, site: string): BuiltinProviderConfig {
   return makeConfig({
     provider, label, family: 'agent',
+    desktop: false,
     manualTitle: '使用个人访问令牌（PAT）',
     manualNote: `在 ${site} 的账号设置 → Integrations 生成 PAT（别填 Google / GitHub 的令牌）。当前版本：${label}，两个地区的账号与凭证不通用。`,
     webLogin: {
@@ -265,6 +276,7 @@ function qoderConfig(provider: string, label: string, site: string): BuiltinProv
 function qwenworkConfig(provider: string, label: string, site: string, loginable: boolean): BuiltinProviderConfig {
   return makeConfig({
     provider, label, family: 'agent',
+    desktop: false,
     webLogin: {
       button: loginable ? '打开千问办公网页登录' : '暂时无法登录', modes: EMBEDDED_EXTERNAL,
       note: loginable
@@ -313,6 +325,7 @@ function accioConfig(provider: string, label: string, site: string, siteNote: st
 function zcodeConfig(provider: string, label: string, site: string): BuiltinProviderConfig {
   return makeConfig({
     provider, label, family: 'agent',
+    desktop: false,
     manualTitle: '填写凭证',
     manualNote: `本家有两个互不替代的凭证，至少填一个：编码套餐 API Key 用于转发推理（${site}）与查询窗口限额；jwt（Coding Plan JWT）用于领取套餐与查询余额。`,
     webLogin: {
@@ -332,6 +345,7 @@ function zcodeConfig(provider: string, label: string, site: string): BuiltinProv
 
 const CODEARTS = makeConfig({
   provider: 'codearts', label: 'CodeArts', family: 'agent',
+  desktop: false,
   manualTitle: '粘贴登录凭据',
   manualNote: '整份粘贴官方插件落盘的凭据 JSON（形如 {"codearts_provider_credential":{…}}，铺平的也行）。必填：access_key_id、secret_access_key、security_token；要能自动续期必须连 refresh_token 与 oauth_context 一起粘。',
   webLogin: {
@@ -349,6 +363,7 @@ const CODEARTS = makeConfig({
 
 const TRAE = makeConfig({
   provider: 'trae', label: 'Trae', family: 'agent',
+  desktop: false,
   manualTitle: '填写凭证',
   manualNote: 'accessToken 是 Trae 的 Cloud-IDE-JWT（三段点分），refreshToken 用于到期自动续期（一次一换，换发后旧的作废）。手工粘贴建议连同 machineId / deviceId 一起填。',
   webLogin: {
@@ -367,6 +382,7 @@ const TRAE = makeConfig({
 
 const LOOMY = makeConfig({
   provider: 'loomy', label: 'Loomy', family: 'agent',
+  desktop: false,
   manualNote: '粘贴的是登录 session（同时是模型网关的 token）。Loomy 没有续期接口，session 有效期约 14 天。',
   smsLogin: { note: '用 Loomy 账号绑定的手机号登录：点「获取验证码」后填入即可。' },
   fileImport: JSON_FILE,
@@ -395,6 +411,7 @@ const KUKU = makeConfig({
 
 const COMMANDCODE = makeConfig({
   provider: 'commandcode', label: 'Command Code', family: 'agent',
+  desktop: false,
   manualTitle: '粘贴 API Key',
   manualNote: '粘贴 Command Code 的 API Key（user_ 开头）。整行 / 带引号 / 带 Bearer 前缀粘贴均可。',
   fileImport: JSON_FILE,
@@ -406,6 +423,7 @@ const COMMANDCODE = makeConfig({
 
 const ANTIGRAVITY = makeConfig({
   provider: 'antigravity', label: 'Antigravity', family: 'agent',
+  desktop: false,
   manualTitle: '粘贴 Google refresh token',
   manualNote: '粘贴 Antigravity 的 Google refresh token（以 1// 开头；直接粘贴含 refresh_token= 的整行也行）。',
   webLogin: { button: '打开 Antigravity 网页登录', modes: EMBEDDED_EXTERNAL, note: '在打开的登录页里登录 Google 账号（Antigravity 的授权页），授权完成后自动加入账号列表。' },
@@ -419,6 +437,7 @@ const ANTIGRAVITY = makeConfig({
 
 const OFFICEACE = makeConfig({
   provider: 'officeace', label: 'OfficeAce 果办', family: 'agent',
+  desktop: false,
   manualTitle: '粘贴网关凭据',
   manualNote: '从 OfficeAce 桌面端 models.json 或别的机器取 baseUrl 与 modelAppKey / modelAppSecret 贴进来。',
   webLogin: { button: '打开授权页', modes: EMBEDDED_EXTERNAL, note: '打开华为云授权页登录：登录完成后网关会自动轮询云端取回授权码并加入账号列表。' },
@@ -461,6 +480,7 @@ const CHATGLM = makeConfig({
 function modelscopeConfig(provider: string, label: string, site: string): BuiltinProviderConfig {
   return makeConfig({
     provider, label, family: 'agent',
+    desktop: false,
     manualTitle: '粘贴 API 令牌',
     manualNote: `粘贴 ModelScope 的 API 令牌（ms- 开头，在 ${site} 的「访问令牌」页获取）。国内站与国际站账号与令牌不通用。`,
     fileImport: JSON_FILE,
@@ -473,6 +493,7 @@ function modelscopeConfig(provider: string, label: string, site: string): Builti
 
 const ATOMCODE = makeConfig({
   provider: 'atomcode', label: 'AtomCode', family: 'agent',
+  desktop: false,
   manualTitle: '粘贴令牌对',
   manualNote: '粘贴 AtomCode 的 accessToken 与 refreshToken。续期令牌建议填写——没有它账号无法自动续期。',
   webLogin: { button: '打开授权页', note: '打开 AtomGit 授权页登录：登录完成后网关会自动轮询取回令牌并加入账号列表。' },
@@ -487,12 +508,14 @@ const ATOMCODE = makeConfig({
 
 const LOBSTERAI = makeConfig({
   provider: 'lobsterai', label: 'LobsterAI', family: 'agent',
+  desktop: false,
   webLogin: { button: '打开 LobsterAI 登录页', modes: EMBEDDED_EXTERNAL, note: '打开 LobsterAI（有道龙虾）的官方登录页并登录（回调在网关端口上，浏览器需与网关同机）。' },
   fields: [],
 });
 
 const DOUBAOWORK = makeConfig({
   provider: 'doubaowork', label: '豆包工作', family: 'web',
+  desktop: false,
   manualTitle: '粘贴 Cookie',
   manualNote: '粘贴 www.doubao.com 的完整 Cookie（必须含 sessionid），也支持 Cookie JSON 数组或对象。',
   webLogin: { button: '打开网页登录', note: '在豆包官方页面完成登录后，请使用「填写凭证」粘贴完整 Cookie（浏览器面板无法直接读取其它站点 Cookie）。' },
@@ -505,6 +528,7 @@ const DOUBAOWORK = makeConfig({
 
 const DEEPSEEK_WEB = makeConfig({
   provider: 'deepseek-web', label: 'DeepSeek 网页', family: 'web',
+  desktop: false,
   manualTitle: '粘贴网页访问令牌',
   manualNote: '在 chat.deepseek.com 登录后，从 Local Storage 复制 userToken 的 value。Cookie 可选。这里不接受收费 API Key。',
   fileImport: JSON_FILE,
@@ -518,6 +542,7 @@ const DEEPSEEK_WEB = makeConfig({
 function tabbitConfig(provider: string, label: string, site: string, sms: boolean): BuiltinProviderConfig {
   return makeConfig({
     provider, label, family: 'web',
+    desktop: false,
     manualTitle: '粘贴网页登录凭证',
     manualNote: `在 ${site} 登录后复制 token 与 user_id，或直接粘贴 Cookie。Cookie 与登录 JWT 至少填一项。`,
     ...(sms ? { smsLogin: { note: '用绑定的手机号登录：点「获取验证码」，收到短信后填入即可。' } } : {}),
@@ -536,6 +561,7 @@ function tabbitConfig(provider: string, label: string, site: string, sms: boolea
 function monkeycodeConfig(provider: string, label: string, site: string): BuiltinProviderConfig {
   return makeConfig({
     provider, label, family: 'agent',
+    desktop: false,
     manualTitle: '粘贴 session cookie',
     manualNote: `粘贴 ${site} 的 monkeycode_ai_session cookie 值（整段 Cookie 也可以）。无续期接口，约 30 天过期。`,
     webLogin: { button: '打开网页登录', note: '自动读取登录态仅限桌面端；浏览器面板请登录官网后粘贴 session。' },

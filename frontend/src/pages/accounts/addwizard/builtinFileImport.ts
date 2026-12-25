@@ -275,3 +275,88 @@ function parseRecordObject(providerId: string, record: Record<string, unknown>):
     },
   };
 }
+
+/** 从 WorkBuddy `.info` 文件名或内容识别国内版 / 国际版。 */
+export function detectWorkbuddyEdition(fileName: string, text?: string): 'cn' | 'intl' | null {
+  const lower = fileName.trim().toLowerCase();
+  if (lower.includes('workbuddy-desktop-ai')) return 'intl';
+  if (lower.includes('workbuddy-desktop.info') || lower.includes('workbuddy-cn')) return 'cn';
+  if (text) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (isRecord(parsed)) {
+        const raw = String(parsed.edition ?? parsed.region ?? parsed.provider ?? '').toLowerCase();
+        if (raw.includes('intl') || raw.includes('ai')) return 'intl';
+        if (raw.includes('cn') || raw === 'workbuddy') return 'cn';
+      }
+    } catch {
+      /* ignore non-JSON */
+    }
+  }
+  return null;
+}
+
+/** 检测文本是否为 zcode-switch `.zsb` 口令加密包。 */
+export function isZsbSealedBundleText(text: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!isRecord(parsed)) return false;
+    if (parsed.format === 'zsw-accounts-bundle') return true;
+    const cipher = parsed.cipher;
+    return isRecord(parsed.kdf) && isRecord(cipher) && cipher.algo === 'aes-256-gcm';
+  } catch {
+    return false;
+  }
+}
+
+export type BatchParseResult = {
+  items: ParsedCredentialFile[];
+  otherProviderSkipped: number;
+  sealedBundle: boolean;
+  errors: string[];
+};
+
+/** 解析单账号或多账号 JSON 导出包（解除 1 条限制，供批量导入使用）。 */
+export function parseCredentialBatchText(providerId: string, text: string): BatchParseResult {
+  if (isZsbSealedBundleText(text)) {
+    return { items: [], otherProviderSkipped: 0, sealedBundle: true, errors: [] };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    const single = parseCredentialFileText(providerId, text);
+    return single.ok
+      ? { items: [single.value], otherProviderSkipped: 0, sealedBundle: false, errors: [] }
+      : { items: [], otherProviderSkipped: 0, sealedBundle: false, errors: [single.error] };
+  }
+  const expected = builtinConfigOf(providerId)?.provider ?? providerId.trim();
+  const candidates: unknown[] = Array.isArray(parsed)
+    ? parsed
+    : (isRecord(parsed) && Array.isArray(parsed.accounts))
+      ? parsed.accounts
+      : [parsed];
+  const items: ParsedCredentialFile[] = [];
+  const errors: string[] = [];
+  let otherProviderSkipped = 0;
+
+  for (const entry of candidates) {
+    if (!isRecord(entry)) {
+      errors.push('跳过无法识别的非对象条目');
+      continue;
+    }
+    const fp = typeof entry.provider === 'string' ? entry.provider.trim() : '';
+    if (fp) {
+      const fileNorm = builtinConfigOf(fp)?.provider ?? fp;
+      if (fileNorm !== expected) {
+        otherProviderSkipped += 1;
+        continue;
+      }
+    }
+    const res = parseRecordObject(providerId, entry);
+    if (res.ok) items.push(res.value);
+    else errors.push(res.error);
+  }
+  return { items, otherProviderSkipped, sealedBundle: false, errors };
+}
+

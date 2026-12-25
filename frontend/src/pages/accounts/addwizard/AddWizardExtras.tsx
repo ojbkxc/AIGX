@@ -129,7 +129,7 @@ export default function AddWizardExtras({
           <small className="pa-wiz-hint">
             {note
               ? t(note)
-              : t('说明：当前 AIGX 插件账号运行器不持久化自定义 User-Agent 与账号级代理（后端返回不支持），填写后会在提交结果中如实提示。')}
+              : t('说明：自定义 User-Agent 与账号级代理将随账号配置一并持久化保存（后端支持 PATCH /:id）。')}
           </small>
         </div>
 

@@ -24,19 +24,32 @@ import ProviderIcon from './ProviderIcon';
 import { NATIVE_CHANNEL_TEMPLATE, NATIVE_CHANNEL_LIST, PRESET_PROVIDERS } from '../../lib/channelTemplateEntry';
 import * as accountApi from './api';
 import { createProviderAccount } from './api';
-import { isLoginMethod, type Account, type LoginMethodInfo, type PreEnrollment, type ProviderOption } from './types';
-import type { DeclaredMethod } from './addAccountDeclaredFields';
+import { isLoginMethod, type Account, type LoginMethodInfo, type PreEnrollment, type ProviderOption, type Session } from './types';
+import { declaredMethodList, type DeclaredMethod } from './addAccountDeclaredFields';
 import BuiltinProviderForm from './addwizard/BuiltinProviderForm';
 import CustomProviderPanel from './addwizard/CustomProviderPanel';
+import CcSwitchImportPanel from './addwizard/CcSwitchImportPanel';
 import { builtinConfigOf } from './addwizard/builtinFormConfigs';
 import { CUSTOM_API_TEMPLATES } from './addwizard/customTemplates';
 import { executeBuiltinSubmission } from './addwizard/builtinSubmit';
 import type { BuiltinSubmitOutcome, BuiltinSubmitPayload } from './addwizard/builtinSubmit';
+import {
+  defaultPreCreateDraft, draftToConfigPatch, hasPendingConfigPatch, type PreCreateSettingsDraft,
+} from './addwizard/preCreateSettings';
 import './accounts.css';
 import './AddAccountPicker.css';
 import './addwizard/addwizard.css';
 
 type Segment = 'all' | 'agent' | 'web' | 'api' | 'custom';
+
+function optionalApi<K extends keyof typeof accountApi>(key: K): (typeof accountApi)[K] | undefined {
+  try {
+    const fn = accountApi[key];
+    return typeof fn === 'function' ? fn : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const subscriptionIds = new Set(['claude-subscription', 'chatgpt-subscription', 'codex-subscription']);
 function pickerFamily(item: ProviderOption): 'api' | 'web' | 'agent' {
@@ -48,7 +61,7 @@ type CustomApiSelection = {
   mode: 'template' | 'new' | 'existing';
   label: string;
   templateKey?: string;
-  /** 已建渠道 id（mode === 'existing' 时记录展示用）。 */
+  /** 已建渠道 id（mode === 'existing' 时用于追加 Key）。 */
   channelId?: string;
 };
 
@@ -57,13 +70,13 @@ export type AddAccountDialogProps = {
   accounts: Account[];
   onClose: () => void;
   onCreated: (notice: string) => void;
-  onContinueLogin?: (account: Account) => void;
+  onContinueLogin?: (account: Account, initialSession?: Session) => void;
   onLinkCatalog?: (account: Account) => void;
   authorization?: { accountId: string; panel: React.ReactNode; busy: boolean; notice: string };
   /** 上一次登录时读到的该提供商登录声明（按 provider 匹配），用于第二步只读预览。 */
   declaredLogin?: { provider: string; sourceLock: Account['source_lock']; methods: DeclaredMethod[] } | null;
   /** 已存在的自定义 API 渠道（用于「已建 API」分段卡片与重复 endpoint 检测）；不传时不展示假计数。 */
-  existingProviders?: Array<{ name: string; baseUrl?: string }>;
+  existingProviders?: Array<{ id?: string; name: string; baseUrl?: string }>;
   /** 外部接管内置表单提交（不传则内置调 createProviderAccount + importCredential/startLogin）。 */
   onBuiltinSubmit?: (payload: BuiltinSubmitPayload) => void | Promise<void>;
   /** 外部接管自定义 API 创建（不传则 CustomProviderPanel 默认 POST /api/channels）。 */
@@ -97,6 +110,10 @@ export default function AddAccountDialog({
 
   const [builtinMode, setBuiltinMode] = useState(false);
   const [customApi, setCustomApi] = useState<CustomApiSelection | null>(null);
+  const [showCcSwitch, setShowCcSwitch] = useState(false);
+  const [preCreateDraft, setPreCreateDraft] = useState<PreCreateSettingsDraft>(defaultPreCreateDraft);
+  const [liveMethods, setLiveMethods] = useState<LoginMethodInfo[] | null>(null);
+  const [liveMethodsLoading, setLiveMethodsLoading] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -118,6 +135,10 @@ export default function AddAccountDialog({
     setError('');
     setBuiltinMode(false);
     setCustomApi(null);
+    setShowCcSwitch(false);
+    setPreCreateDraft(defaultPreCreateDraft());
+    setLiveMethods(null);
+    setLiveMethodsLoading(false);
     accountApi.listCreateProviders(controller.signal).then(
       value => { if (!controller.signal.aborted) setOptions({ kind: 'ready', value }); },
       () => { if (!controller.signal.aborted) setOptions({ kind: 'error' }); },
@@ -127,8 +148,6 @@ export default function AddAccountDialog({
       createRequest.current?.abort();
     };
   }, [open]);
-
-
 
   const providers = useMemo(() => (options.kind === 'ready' ? options.value : []), [options]);
   const counts = useMemo(() => {
@@ -160,12 +179,44 @@ export default function AddAccountDialog({
   const picked = providerId !== null ? providers.find(item => item.provider === providerId) : undefined;
   const pickedBuiltin = useMemo(() => builtinConfigOf(picked?.provider), [picked]);
 
+  // 进入第 2 步后直接向后端预查该插件声明的登录方式（无需先建空账号）
+  useEffect(() => {
+    if (!open || !picked || authorization) {
+      setLiveMethods(null);
+      setLiveMethodsLoading(false);
+      return;
+    }
+    const discoverFn = optionalApi('discoverProviderLoginMethods');
+    if (!discoverFn) {
+      setLiveMethods(null);
+      setLiveMethodsLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setLiveMethodsLoading(true);
+    void discoverFn(controller.signal, picked.provider, i18n?.language || 'zh-CN')
+      .then(list => {
+        if (controller.signal.aborted) return;
+        const valid = Array.isArray(list) ? list.filter(isLoginMethod) : [];
+        setLiveMethods(valid);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setLiveMethods(null);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLiveMethodsLoading(false);
+      });
+    return () => controller.abort();
+  }, [open, picked, authorization, i18n?.language]);
 
   const locks = picked?.sourceLocks ?? [];
   const lock = lockIndex !== '' ? locks[Number(lockIndex)] : undefined;
   const declaredStateRow = picked && lock && declaredLogin && declaredLogin.provider === picked.provider &&
     sameEvidence(declaredLogin.sourceLock, lock)
-    ? { kind: 'ready' as const, methods: declaredLogin.methods } : { kind: 'unknown' as const };
+    ? { kind: 'ready' as const, methods: declaredLogin.methods }
+    : liveMethods && liveMethods.length > 0
+      ? { kind: 'ready' as const, methods: declaredMethodList(liveMethods) }
+      : { kind: 'unknown' as const };
   const activeReceipt = authorization && created?.id === authorization.accountId ? created : null;
   const currentAccount = activeReceipt && accounts.find(a => a.id === activeReceipt.id &&
     a.provider === activeReceipt.provider && a.tenant_id === activeReceipt.tenant_id &&
@@ -185,27 +236,49 @@ export default function AddAccountDialog({
     setPreEnrollId('');
     setError('');
     setCustomApi(null);
+    setShowCcSwitch(false);
     setBuiltinMode(false);
   };
 
   useEffect(() => {
-    if (open && providerId === null && customApi === null && focusProvider.current !== null) {
+    if (open && providerId === null && customApi === null && !showCcSwitch && focusProvider.current !== null) {
       cardNodes.current.get(focusProvider.current)?.focus();
       focusProvider.current = null;
     }
-  }, [open, providerId, customApi]);
+  }, [open, providerId, customApi, showCcSwitch]);
 
   const backToPick = () => {
     focusProvider.current = providerId;
     setProviderId(null);
     setCustomApi(null);
+    setShowCcSwitch(false);
     setBuiltinMode(false);
     setLockIndex('');
     setPreEnrollId('');
     setError('');
   };
 
-  const submit = async () => {
+  const applyPreCreateConfig = async (signal: AbortSignal, receipt: Account): Promise<Account> => {
+    const mergedDraft: PreCreateSettingsDraft = {
+      ...preCreateDraft,
+      label: preCreateDraft.label.trim() || label.trim(),
+      group: preCreateDraft.group.trim() || group.trim(),
+    };
+    // label/group 已在 create 时传递；仅当存在其他配置项时再调 updateAccountConfig
+    const patch = draftToConfigPatch({ ...mergedDraft, label: '', group: '' });
+    if (Object.keys(patch).length === 0 && !hasPendingConfigPatch({ ...mergedDraft, label: '', group: '' })) {
+      return receipt;
+    }
+    const updateConfigFn = optionalApi('updateAccountConfig');
+    if (!updateConfigFn) return receipt;
+    try {
+      return await updateConfigFn(signal, receipt, patch);
+    } catch {
+      return receipt;
+    }
+  };
+
+  const submit = async (directMethod?: LoginMethodInfo) => {
     if (!picked || !lock || submitted.current || configSaving || authorization) return;
     submitted.current = true;
     setPending(true);
@@ -213,11 +286,39 @@ export default function AddAccountDialog({
     const controller = new AbortController();
     try {
       createRequest.current = controller;
-      const receipt = await createProviderAccount(controller.signal, {
+      const effectiveLabel = (label.trim() || preCreateDraft.label.trim());
+      const effectiveGroup = (group.trim() || preCreateDraft.group.trim());
+      const receiptRaw = await createProviderAccount(controller.signal, {
         provider: picked.provider, lock, preEnrollment, tenant,
-        ...(label.trim() && { label: label.trim() }), ...(group.trim() && { group: group.trim() }),
+        ...(effectiveLabel && { label: effectiveLabel }),
+        ...(effectiveGroup && { group: effectiveGroup }),
       });
       if (controller.signal.aborted) return;
+      const receipt = await applyPreCreateConfig(controller.signal, receiptRaw);
+      if (controller.signal.aborted) return;
+      const startLoginFn = optionalApi('startLogin');
+      if (directMethod && startLoginFn && directMethod.kind !== 'api') {
+        try {
+          const started = await startLoginFn(controller.signal, receipt, {
+            methodIndex: directMethod.method_index,
+            locale: i18n?.language || 'zh-CN',
+          });
+          if (controller.signal.aborted) return;
+          if (started.outcome === 'authorized') {
+            onCreated(t('授权登录已完成，服务端凭据已保存。'));
+            onClose();
+            return;
+          }
+          onCreated(t('账号已创建，请在下方继续完成授权登录。'));
+          if (onContinueLogin) {
+            setCreated(receipt);
+            onContinueLogin(receipt, started.session);
+            return;
+          }
+        } catch {
+          // 落回到通用授权步骤，让用户重试
+        }
+      }
       onCreated(t('账号已创建，尚未完成授权登录。'));
       if (onContinueLogin && receipt.provider === picked.provider && receipt.tenant_id === (tenant.trim() || 'default') && sameEvidence(receipt.source_lock, lock)) {
         setCreated(receipt);
@@ -242,33 +343,43 @@ export default function AddAccountDialog({
     }
     const configMethod = pickedBuiltin?.methods.find(m => m.id === payload.methodId)
       ?? { id: payload.methodId, label: '', loginKind: 'manual-import' as const };
+    const effectiveName = payload.name.trim() || label.trim() || preCreateDraft.label.trim();
+    const updateConfigFn = optionalApi('updateAccountConfig');
     const outcome: BuiltinSubmitOutcome = await executeBuiltinSubmission({
       createAccount: input => createProviderAccount(new AbortController().signal, input),
-      updateLabel: (acct, label) => accountApi.updateAccountLabel(new AbortController().signal, acct, label),
+      updateLabel: (acct, nextLabel) => accountApi.updateAccountLabel(new AbortController().signal, acct, nextLabel),
+      updateConfig: updateConfigFn
+        ? (acct, patch) => updateConfigFn(new AbortController().signal, acct, patch)
+        : undefined,
       discoverMethods: (id, locale) => accountApi.discoverLoginMethods(new AbortController().signal, id, locale),
       importCredential: (acct, source) => accountApi.importCredential(new AbortController().signal, acct, source),
       startLogin: (acct, options) => accountApi.startLogin(new AbortController().signal, acct, options),
       isLoginMethod: (value): value is LoginMethodInfo => isLoginMethod(value),
       locale: i18n?.language || 'zh-CN',
-    }, { ...payload, provider: picked.provider }, configMethod);
+    }, { ...payload, name: effectiveName, provider: picked.provider }, configMethod);
 
     const extra = outcome.notes.join(' ');
     if (outcome.status === 'imported') {
+      await applyPreCreateConfig(new AbortController().signal, outcome.account);
       onCreated(extra ? `${t('凭据已导入并保存到服务端。')} ${extra}` : t('凭据已导入并保存到服务端。'));
       onClose();
       return;
     }
     if (outcome.status === 'authorized') {
+      await applyPreCreateConfig(new AbortController().signal, outcome.account);
       onCreated(t('授权登录已完成，服务端凭据已保存。'));
       onClose();
       return;
     }
+    const updated = await applyPreCreateConfig(new AbortController().signal, outcome.account);
     onCreated(extra || t('账号已创建，尚未完成授权登录。'));
-    if (onContinueLogin) onContinueLogin(outcome.account);
+    if (onContinueLogin) onContinueLogin(updated, outcome.session);
   };
 
   const pickedName = picked ? (picked.label?.trim() || picked.provider) : '';
-  const title = customApi ? (
+  const title = showCcSwitch ? (
+    <span className="pa-head-title"><span>{t('从 cc-switch 导入')}</span></span>
+  ) : customApi ? (
     <span className="pa-head-title">
       <span>{t('添加 {{name}} 账号', { name: customApi.label })}</span>
     </span>
@@ -290,7 +401,7 @@ export default function AddAccountDialog({
       {(['all', 'agent', 'web', 'api', 'custom'] as const).map(key => (
         <button key={key} type="button" className="pa-segment"
           aria-pressed={segment === key}
-          onClick={() => { setSegment(key); setCustomApi(null); setProviderQuery(''); }}>
+          onClick={() => { setSegment(key); setCustomApi(null); setShowCcSwitch(false); setProviderQuery(''); }}>
           {key === 'all' ? t('全部')
             : key === 'agent' ? 'Agent'
               : key === 'web' ? 'Web'
@@ -323,8 +434,32 @@ export default function AddAccountDialog({
       !kw || [tpl.name, tpl.key, tpl.baseUrl].some(v => v.toLowerCase().includes(kw)));
     const existing = (existingProviders ?? []).filter(item =>
       !kw || item.name.toLowerCase().includes(kw) || (item.baseUrl ?? '').toLowerCase().includes(kw));
+    const subscriptionPlugins = segment === 'api' ? visibleProviders : [];
     return (
       <div className="pa-wiz-api-cards">
+        {subscriptionPlugins.length > 0 && (
+          <div>
+            <h4>{t('订阅插件账号')}</h4>
+            <ul className="pa-cards" aria-label={t('订阅插件账号')}>
+              {subscriptionPlugins.map(item => {
+                const ready = item.sourceLocks.length > 0;
+                const name = item.label?.trim() || item.provider;
+                return (
+                  <li key={item.provider}>
+                    <button type="button" className="pa-card" disabled={!ready} onClick={() => pickProvider(item)}>
+                      <ProviderIcon provider={item.provider} label={name} className="pa-card-logo" />
+                      <span className="pa-card-info">
+                        <strong className="pa-card-name">{name}</strong>
+                        <small className="pa-card-sub">{item.provider}</small>
+                      </span>
+                      <span className="pa-card-go" aria-hidden="true">›</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
         {segment === 'custom' && (
           <div>
             <h4>{t('已建 API')}</h4>
@@ -333,9 +468,9 @@ export default function AddAccountDialog({
             ) : (
               <ul className="pa-wiz-api-card-list" aria-label={t('已建 API')}>
                 {existing.map(item => (
-                  <li key={`${item.name}-${item.baseUrl}`}>
+                  <li key={`${item.id ?? item.name}-${item.baseUrl}`}>
                     <button type="button" className="pa-card" onClick={() => setCustomApi({
-                      mode: 'existing', label: item.name, templateKey: undefined,
+                      mode: 'existing', label: item.name, templateKey: undefined, channelId: item.id,
                     })}>
                       <span className="pa-card-info">
                         <strong className="pa-card-name">{item.name}</strong>
@@ -367,9 +502,12 @@ export default function AddAccountDialog({
                   ))}
                 </ul>
               )}
-            <div style={{ marginTop: 10 }}>
+            <div className="pa-login-actions" style={{ marginTop: 10 }}>
               <Button size="sm" variant="outline" onClick={() => setCustomApi({ mode: 'new', label: t('自定义提供商') })}>
                 + {t('新建自定义提供商')}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setShowCcSwitch(true)}>
+                {t('从 cc-switch 导入')}
               </Button>
             </div>
           </div>
@@ -378,14 +516,14 @@ export default function AddAccountDialog({
     );
   })();
 
-  const showPickerStep = !authorization && picked === undefined && customApi === null;
+  const showPickerStep = !authorization && picked === undefined && customApi === null && !showCcSwitch;
 
   return (
     <Modal
       open={open}
       onClose={onClose}
       title={title}
-      size={picked || customApi ? 'lg' : 'xl'}
+      size={picked || customApi || showCcSwitch ? 'lg' : 'xl'}
       disabledClose={pending || configSaving || authorization?.busy}
       footer={
         authorization ? undefined : picked ? (
@@ -398,7 +536,7 @@ export default function AddAccountDialog({
               </Button>
             )}
           </>
-        ) : customApi ? (
+        ) : customApi || showCcSwitch ? (
           <>
             <Button variant="ghost" onClick={backToPick} disabled={pending}>{t('更换提供商')}</Button>
             <Button variant="ghost" onClick={onClose} disabled={pending}>{t('取消')}</Button>
@@ -457,6 +595,9 @@ export default function AddAccountDialog({
             <div className="pa-picker-toolbar">
               {segmentButtons}
               {searchBox}
+              <Button size="sm" variant="outline" onClick={() => setShowCcSwitch(true)}>
+                {t('从 cc-switch 导入')}
+              </Button>
             </div>
 
             {(segment === 'api' || segment === 'custom')
@@ -524,47 +665,70 @@ export default function AddAccountDialog({
         <div className="pa-picker-toolbar">{segmentButtons}{searchBox}</div>
       )}
 
+      {!authorization && showCcSwitch && (
+        <div className="pa-add-form">
+          <CcSwitchImportPanel
+            onImported={count => {
+              if (count > 0) onCreated(t('已从 cc-switch 导入 {{n}} 个供应商。', { n: count }));
+            }}
+            onClose={backToPick}
+          />
+        </div>
+      )}
+
       {!authorization && options.kind === 'ready' && customApi !== null && (
         <div className="pa-add-form">
           <CustomProviderPanel
             existingProviders={existingProviders}
             initialTemplateKey={customApi.templateKey}
+            mode={customApi.mode === 'existing' ? 'existing' : 'create'}
+            existingChannelId={customApi.channelId}
+            existingChannelName={customApi.mode === 'existing' ? customApi.label : undefined}
             onCreateCustom={onCreateCustom}
             onCreated={() => {
-              onCreated(t('自定义供应商已创建，可在「已建 API」列表中查看。'));
+              onCreated(customApi.mode === 'existing'
+                ? t('已向现有供应商追加新 API Key。')
+                : t('自定义供应商已创建，可在「已建 API」列表中查看。'));
               onClose();
             }}
           />
-          {customApi.mode === 'existing' && (
-            <p className="pa-wiz-hint">{t('同一家提供商可以添加多把 Key；如需为该地址再加一条渠道，请填写后提交。')}</p>
-          )}
         </div>
       )}
 
       {!authorization && options.kind === 'ready' && picked !== undefined && (
         <div className="pa-add-form">
-          <AddAccountConfigPanes account={null} disabled={pending} onSaving={setConfigSaving} models={<>
-          {lock && eligible.length > 0 && (
-            <Select
-              label={t('模型目录预登记（可选）')}
-              value={preEnrollId}
-              disabled={pending || configSaving}
-              onChange={event => setPreEnrollId(event.target.value)}
-            >
-              <option value="">{t('暂不关联模型目录')}</option>
-              {eligible.map(pre => (
-                <option key={pre.id} value={pre.id}>{pre.id} · {sourceLabel(pre.source_lock)}</option>
-              ))}
-            </Select>
-          )}
-          {lock && eligible.length === 0 && (
-            <p role="status">
-              {t('该插件没有未关联且与选定原包完全匹配的预登记，可先创建账号再关联。')}{' '}
-              <Link to="/model-manage?tab=review">{t('前往模型审核')}</Link>
-            </p>
-          )}
-
-          </>}>
+          <AddAccountConfigPanes
+            account={null}
+            disabled={pending}
+            onSaving={setConfigSaving}
+            preCreateDraft={preCreateDraft}
+            onChangePreCreateDraft={next => {
+              setPreCreateDraft(next);
+              if (next.label !== label) setLabel(next.label);
+              if (next.group !== group) setGroup(next.group);
+            }}
+            models={<>
+              {lock && eligible.length > 0 && (
+                <Select
+                  label={t('模型目录预登记（可选）')}
+                  value={preEnrollId}
+                  disabled={pending || configSaving}
+                  onChange={event => setPreEnrollId(event.target.value)}
+                >
+                  <option value="">{t('暂不关联模型目录')}</option>
+                  {eligible.map(pre => (
+                    <option key={pre.id} value={pre.id}>{pre.id} · {sourceLabel(pre.source_lock)}</option>
+                  ))}
+                </Select>
+              )}
+              {lock && eligible.length === 0 && (
+                <p role="status">
+                  {t('该插件没有未关联且与选定原包完全匹配的预登记，可先创建账号再关联。')}{' '}
+                  <Link to="/model-manage?tab=review">{t('前往模型审核')}</Link>
+                </p>
+              )}
+            </>}
+          >
             <p>{t('账号绑定到已安装插件，凭据只保存在服务端。创建后仍需在本页完成授权登录。')}</p>
             {locks.length > 1 && (
               <Select
@@ -598,9 +762,47 @@ export default function AddAccountDialog({
               />
             </label>
             <label className="pa-add-tenant"><span>{t('备注名（可选，仅用于展示，不参与路由或凭据）')}</span>
-              <input className="pa-input" maxLength={64} value={label} disabled={pending} onChange={e => setLabel(e.target.value)} /></label>
+              <input
+                className="pa-input"
+                maxLength={64}
+                value={label}
+                disabled={pending}
+                onChange={e => {
+                  setLabel(e.target.value);
+                  setPreCreateDraft(cur => ({ ...cur, label: e.target.value }));
+                }}
+              />
+            </label>
             <label className="pa-add-tenant"><span>{t('自定义分组（可选，仅用于账号页筛选与展示）')}</span>
-              <input className="pa-input" maxLength={64} value={group} disabled={pending} onChange={e => setGroup(e.target.value)} /></label>
+              <input
+                className="pa-input"
+                maxLength={64}
+                value={group}
+                disabled={pending}
+                onChange={e => {
+                  setGroup(e.target.value);
+                  setPreCreateDraft(cur => ({ ...cur, group: e.target.value }));
+                }}
+              />
+            </label>
+
+            {liveMethodsLoading && <p role="status" className="pa-wiz-hint">{t('正在读取该插件支持的登录方式…')}</p>}
+            {!builtinMode && liveMethods && liveMethods.length > 0 && lock && (
+              <div className="pa-wiz-method-bar" role="group" aria-label={t('一键发起登录')}>
+                {liveMethods.filter(m => !m.unavailable_reason && m.kind !== 'api').map(m => (
+                  <Button
+                    key={m.method_index}
+                    size="sm"
+                    variant="outline"
+                    disabled={pending || configSaving}
+                    onClick={() => void submit(m)}
+                  >
+                    {t(m.label)}
+                  </Button>
+                ))}
+              </div>
+            )}
+
             {pickedBuiltin ? (
               <>
                 <div>
@@ -617,6 +819,8 @@ export default function AddAccountDialog({
                     lock={lock}
                     preEnrollment={preEnrollment}
                     tenant={tenant}
+                    externalLabel={label}
+                    externalGroup={group}
                     onSubmit={handleBuiltinPayload}
                     onContinueLogin={account => {
                       onCreated(t('账号已创建，尚未完成授权登录。'));

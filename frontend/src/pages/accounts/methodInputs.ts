@@ -19,8 +19,13 @@ export function visiblePrompts(method: LoginMethodInfo, values: LoginPromptValue
     if (!condition) return true;
     const control = declared.get(condition.key);
     visiting.add(prompt.key);
-    const active = condition.op === 'eq' && !!control && visible(control, visiting)
-      && promptValue(control, values) === condition.value;
+    const active = !!control && visible(control, visiting) && (
+      condition.op === 'eq'
+        ? promptValue(control, values) === condition.value
+        : condition.op === 'neq'
+          ? promptValue(control, values) !== condition.value
+          : false
+    );
     visiting.delete(prompt.key);
     memo.set(prompt.key, active);
     return active;

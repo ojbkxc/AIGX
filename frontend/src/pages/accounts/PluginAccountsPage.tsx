@@ -1,4 +1,5 @@
 import { updateAccountConfig } from './api';
+import { authHeaders, handleUnauthorized } from '../../api/auth-session';
 import {
    AccountGroupFacet, inAccountGroup } from './AccountGroupFacet';
 import { restoreHiddenQueueSlots, useAccountPluginAvailability } from './AccountPluginAvailability';
@@ -17,9 +18,9 @@ import {
   runAccountAction, startLogin, stepSession, updateAccountMeta, type ProviderUsageItem,
   refreshProviderAccount, refreshExpiringAccounts, exportAccountFiles,
   probeRevealCredentials, revealCredentials, getUsageSnapshot, type RevealedCredential,
-  listAccountConnections, listAccountGroups, type AccountGroup, type UsageSnapshot,
+  listAccountConnections, listAccountGroups, refreshLoginPrompts, type AccountGroup, type StepAction, type UsageSnapshot,
 } from './api';
-import { isLoginMethod, readAccountList, type Account, type BatchActionKind } from './types';
+import { isLoginMethod, readAccountList, type Account, type BatchActionKind, type LoginMethodPrompt, type Session } from './types';
 import {
   customGroups, displayName, formatDateTime, groupByProvider, hiddenSelectionIds, matchesAccount, moveToAccountAnchor, moveWithinProviderGroup,
   rowsByProvider, selectionSummary, statusCounts,
@@ -39,7 +40,7 @@ import BatchActionsDialog from './BatchActionsDialog';
 import GroupSettingsDialog from './GroupSettingsDialog';
 import RevealCredentialsDialog from './RevealCredentialsDialog';
 import { declaredMethodList, type DeclaredMethod } from './addAccountDeclaredFields';
-import LoginPanel, { type LoginPanelState } from './LoginPanel';
+import LoginPanel, { type LoginFilePayload, type LoginPanelState } from './LoginPanel';
 import { matchedUsage, usageReason, usageSummary } from './safeUsageReadings';
 import './accounts.css';
 
@@ -125,6 +126,7 @@ export default function PluginAccountsPage() {
   const [lastBatch, setLastBatch] = useState<BatchOutcomeSummary | null>(null);
   const [notice, setNotice] = useState('');
   const [addOpen, setAddOpen] = useState(false);
+  const [existingProviders, setExistingProviders] = useState<Array<{ id?: string; name: string; baseUrl?: string }>>([]);
   const [batchScope, setBatchScope] = useState<{ provider?: string; allowed: Set<string>; picked: Set<string> } | null>(null);
   const [declaredLogin, setDeclaredLogin] = useState<{ provider: string; sourceLock: Account['source_lock']; methods: DeclaredMethod[] } | null>(null);
   const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
@@ -141,6 +143,45 @@ export default function PluginAccountsPage() {
   const working = useRef(false);
   const discoveryRequest = useRef<AbortController | null>(null);
   const reloadToken = useRef(0);
+
+  useEffect(() => {
+    if (!addOpen) return;
+    const ac = new AbortController();
+    void fetch('/api/channels', {
+      method: 'GET',
+      headers: authHeaders(),
+      signal: ac.signal,
+      credentials: 'same-origin',
+      cache: 'no-store',
+    }).then(async res => {
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!res.ok || ac.signal.aborted) return;
+      const raw: unknown = await res.json();
+      const env = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+      let list: unknown = env;
+      if (Array.isArray(env.data)) list = env.data;
+      else if (env.data && typeof env.data === 'object' && Array.isArray((env.data as Record<string, unknown>).channels)) {
+        list = (env.data as Record<string, unknown>).channels;
+      } else if (Array.isArray(env.channels)) list = env.channels;
+      if (!Array.isArray(list) || ac.signal.aborted) return;
+      const items: Array<{ id?: string; name: string; baseUrl?: string }> = [];
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const row = item as Record<string, unknown>;
+        const id = typeof row.id === 'string' ? row.id : (typeof row.id === 'number' ? String(row.id) : undefined);
+        const name = typeof row.name === 'string' ? row.name : '';
+        const baseUrl = typeof row.base_url === 'string' ? row.base_url : (typeof row.baseUrl === 'string' ? row.baseUrl : undefined);
+        if (name || baseUrl) items.push({ id, name, baseUrl });
+      }
+      setExistingProviders(items);
+    }).catch(() => {
+      /* silently ignore when channels endpoint is unavailable in tests or offline */
+    });
+    return () => ac.abort();
+  }, [addOpen]);
 
   const load = useCallback(async (signal: AbortSignal) => {
     const token = ++reloadToken.current;
@@ -676,11 +717,35 @@ export default function PluginAccountsPage() {
     });
   };
 
-  const runStep = (accountId: string, action: 'submit' | 'poll' | 'callback' | 'sms_send' | 'sms_verify', values: Record<string, string>, callbackUrl?: string) => {
+  const importFileMethod = (accountId: string, methodIndex: number, file: LoginFilePayload, inputs: Record<string, string>) => {
+    const account = accounts.find(item => item.id === accountId);
+    if (!account) return;
+    void mutate(async signal => {
+      await importCredential(signal, account, {
+        source: file.base64 ? 'file_base64' : 'file',
+        methodIndex,
+        inputs,
+        authFileContent: file.content,
+        authFileB64: file.base64,
+        authFileName: file.fileName,
+        bundlePassword: file.bundlePassword,
+      });
+      closeLogin();
+      return t('凭据已导入并保存到服务端。');
+    });
+  };
+
+  const runStep = (
+    accountId: string,
+    action: StepAction,
+    values: Record<string, string>,
+    callbackUrl?: string,
+    captcha?: Record<string, unknown>,
+  ) => {
     const account = accounts.find(item => item.id === accountId);
     if (!account?.login_session) return;
     void mutate(async signal => {
-      const result = await stepSession(signal, account, account.login_session!, action, values, callbackUrl);
+      const result = await stepSession(signal, account, account.login_session!, action, values, callbackUrl, captcha);
       if (!signal.aborted && action === 'sms_send' && result.session?.challenge.sms?.sent) {
         // A routine reread of the same public snapshot is not a new SMS.
         const sessionId = result.session.id;
@@ -696,7 +761,8 @@ export default function PluginAccountsPage() {
       }
       return action === 'sms_send' ? t('验证码已发送，请查收短信。')
         : action === 'sms_verify' ? t('已提交验证码，请按页面提示继续操作。')
-          : t('已提交，请按新的纯文本提示继续操作。');
+          : action === 'sms_change_phone' ? t('已重置手机号，请重新输入并发送验证码。')
+            : t('已提交，请按新的纯文本提示继续操作。');
     });
   };
 
@@ -725,8 +791,20 @@ export default function PluginAccountsPage() {
         session={session}
         smsReceipt={session ? smsReceipts[session.id] : 0}
         disabled={pending}
-        onStart={(id, method, inputs) => startMethod(id, loginMethodIndex(method), inputs, method.browser_mode === 'external' ? 'external' : undefined)}
+        autoPoll={true}
+        onStart={(id, method, inputs, options) => startMethod(
+          id,
+          loginMethodIndex(method),
+          inputs,
+          options?.mode ?? (method.browser_mode === 'external' ? 'external' : undefined),
+        )}
         onImport={(id, method, inputs) => importMethod(id, loginMethodIndex(method), inputs, method.kind === 'desktop')}
+        onImportFile={(id, method, file, inputs) => importFileMethod(id, loginMethodIndex(method), file, inputs)}
+        onRefreshPrompts={async (methodIndex, inputs) => {
+          const ac = new AbortController();
+          const list = await refreshLoginPrompts(ac.signal, account.provider, methodIndex, inputs);
+          return list as LoginMethodPrompt[];
+        }}
         onStep={runStep}
         onCancel={cancelLogin}
         onRetryDiscovery={() => openLogin(account)}
@@ -1203,6 +1281,7 @@ export default function PluginAccountsPage() {
       <AddAccountDialog
         open={addOpen}
         accounts={accounts}
+        existingProviders={existingProviders}
         onClose={() => {
           if (addLoginId !== null) closeLogin();
           setAddOpen(false);
@@ -1210,17 +1289,22 @@ export default function PluginAccountsPage() {
         }}
         onCreated={setNotice}
         onLinkCatalog={pending ? undefined : confirmCatalogLink}
-        onContinueLogin={account => {
-          // The create receipt is authoritative. Discovery is a read only; no sign-in,
-          // credential import or new account is started by choosing a provider.
+        onContinueLogin={(account: Account, initialSession?: Session) => {
+          // The create receipt is authoritative. If the wizard already opened a challenge session,
+          // jump straight into ChallengeBox without resetting back to MethodPicker.
+          const enriched: Account = initialSession ? { ...account, login_session: initialSession } : account;
           reloadToken.current += 1;
           setState(current => ({
             kind: 'ready',
-            accounts: [...(current.kind === 'ready' ? current.accounts : []).filter(row => row.id !== account.id), account],
+            accounts: [...(current.kind === 'ready' ? current.accounts : []).filter(row => row.id !== enriched.id), enriched],
             unsupported: current.kind === 'ready' ? current.unsupported : new Set<string>(),
           }));
-          setAddLoginId(account.id);
-          openLogin(account);
+          setAddLoginId(enriched.id);
+          if (enriched.login_session) {
+            setLogin({ kind: 'idle' });
+          } else {
+            openLogin(enriched);
+          }
         }}
         declaredLogin={declaredLogin}
         authorization={addLoginId === null ? undefined : (() => {

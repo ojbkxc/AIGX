@@ -502,3 +502,41 @@
 .pa-reveal-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .pa-reveal-row .pa-input { flex: 1 1 220px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .pa-more-danger { color: var(--danger-color, #b91c1c); }
+
+/* Wave 2 登录增强组件（复用主题变量，兼容浅/深色与移动端） */
+.pa-searchable-select, .pa-secret-textarea { display: grid; gap: 6px; }
+.pa-secret-textarea-input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+.pa-masked-text { -webkit-text-security: disc; }
+.pa-secret-textarea-actions, .pa-external-link-row, .pa-radio-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pa-external-link { display: grid; gap: 8px; }
+.pa-external-link-row .pa-input { flex: 1 1 220px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.pa-user-code-box {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  padding: 10px 12px; border: 1px solid var(--border-color, rgb(0 0 0 / 12%));
+  border-radius: var(--r-md); background: var(--surface-2);
+}
+.pa-user-code-label { font-size: 12px; color: var(--text-muted); }
+.pa-user-code-value { font-size: 18px; font-weight: 700; letter-spacing: 0.14em; color: var(--text-main); }
+.pa-checkbox-row { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; }
+.pa-oauth-options { display: grid; gap: 6px; }
+.pa-qr-box {
+  display: grid; justify-items: center; gap: 8px;
+  padding: 12px; border: 1px solid var(--border-color, rgb(0 0 0 / 12%));
+  border-radius: var(--r-md); background: var(--card-bg);
+}
+.pa-qr-img { width: 220px; height: 220px; border-radius: 6px; background: #fff; }
+.pa-managed-step, .pa-captcha-box, .pa-file-dropzone, .pa-diagnostic-box {
+  display: grid; gap: 8px; padding: 10px 12px;
+  border: 1px solid var(--border-color, rgb(0 0 0 / 12%));
+  border-radius: var(--r-md); background: var(--surface-2);
+}
+.pa-managed-status { margin: 0; font-size: 13px; color: var(--text-main); }
+.pa-captcha-header, .pa-diagnostic-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.pa-captcha-ok { font-size: 12.5px; font-weight: 600; color: var(--success-color, #15803d); }
+.pa-captcha-frame { width: 100%; min-height: 280px; border: 0; border-radius: var(--r-md); background: var(--card-bg); }
+.pa-file-dropzone { border-style: dashed; text-align: center; justify-items: center; }
+.pa-diagnostic-box { border-color: var(--danger-color, #b91c1c); }
+.pa-diagnostic-details { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; font-size: 12px; }
+.pa-diagnostic-details dt { color: var(--text-muted); }
+.pa-diagnostic-details dd { margin: 0; word-break: break-word; }
+

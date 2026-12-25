@@ -12,11 +12,41 @@ import type { AccountLimiterRule, AccountProxyConfig, AccountUsageQueryConfig } 
 export type AccountStatus = 'pending_login' | 'active' | 'disabled' | 'revoked';
 export type SessionKind = 'login' | 'renewal';
 export type SessionPhase = 'pending' | 'completed' | 'cancelled' | 'revoked' | 'expired' | 'failed';
-export type ChallengeKind = 'awaiting_authorization' | 'form' | 'awaiting_callback' | 'sms';
+export type ChallengeKind = 'awaiting_authorization' | 'form' | 'awaiting_callback' | 'sms' | 'qr' | 'managed';
 
 export type LoginFieldOption = { value: string; label: string };
 export type LoginField = {
   name: string; label: string; secret: boolean; required: boolean; options?: LoginFieldOption[];
+};
+export type LoginFileSpec = {
+  field: string;
+  accept: string;
+  max_bytes: number;
+  binary: boolean;
+};
+export type LoginQrChallenge = {
+  text?: string;
+  image_data_url?: string;
+  svg?: string;
+  url?: string;
+  hint?: string;
+};
+export type LoginCaptchaChallenge = {
+  type: 'geetest' | 'alicom4' | 'aliyun' | 'external';
+  config: Record<string, unknown>;
+};
+export type LoginManagedStep = {
+  state: 'preparing' | 'ready' | 'processing' | 'saving' | 'saved' | 'unconfirmed';
+  remaining_ms?: number;
+  message?: string;
+  can_save?: boolean;
+};
+export type LoginDiagnostic = {
+  stage?: string;
+  status?: number;
+  code?: string;
+  summary?: string;
+  detail?: string;
 };
 export type SmsCountryCode = { value: string; label: string };
 export type SmsConfig = {
@@ -29,6 +59,7 @@ export type SmsConfig = {
   code_max_length: number;
   resend_after_seconds: number;
   expires_after_seconds: number;
+  challenge?: LoginCaptchaChallenge;
 };
 export type SmsChallenge = {
   config: SmsConfig;
@@ -39,6 +70,7 @@ export type SmsChallenge = {
   retry_after_seconds: number;
   expires_in_seconds: number;
   message: string;
+  challenge?: LoginCaptchaChallenge;
 };
 export type LoginChallenge = {
   kind: ChallengeKind;
@@ -46,12 +78,21 @@ export type LoginChallenge = {
   fields?: LoginField[];
   poll_after_ms?: number;
   sms?: SmsChallenge;
+  auth_url?: string;
+  user_code?: string;
+  callback_input?: 'url' | 'code';
+  qr?: LoginQrChallenge;
+  captcha?: LoginCaptchaChallenge;
+  managed?: LoginManagedStep;
+  retryable?: boolean;
+  hint?: string;
+  next_url?: string;
 };
 export type LoginMethodKind = 'oauth' | 'api' | 'sms' | 'desktop';
 /** 挑战表单 / 登录方式提示的键值输入（纯文本，永不写入浏览器存储）。 */
 export type LoginPromptValues = Record<string, string>;
 export type LoginMethodPrompt = {
-  when?: { key: string; op: 'eq'; value: string };
+  when?: { key: string; op: 'eq' | 'neq'; value: string };
   key: string;
   label: string;
   placeholder: string;
@@ -67,6 +108,11 @@ export type LoginMethodInfo = {
   instructions?: string;
   unavailable_reason?: string;
   prompts?: LoginMethodPrompt[];
+  dynamic_prompts?: boolean;
+  file?: LoginFileSpec;
+  local_only?: boolean;
+  embedded_only?: boolean;
+  desktop_only?: boolean;
   manual_callback?: boolean;
   callback_input?: 'url' | 'code';
   browser_mode?: string;
@@ -165,7 +211,43 @@ export const PRE_ENROLLMENTS_PATH = '/api/plugins/accounts/pre-enrollments';
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const SLUG = /^[A-Za-z0-9_-]{1,128}$/;
 export const PROVIDER_ID = /^[A-Za-z0-9._:-]{1,128}$/;
-export const SUPPORTED_CHALLENGE_KINDS: ChallengeKind[] = ['awaiting_authorization', 'form', 'awaiting_callback', 'sms'];
+export const SUPPORTED_CHALLENGE_KINDS: ChallengeKind[] = ['awaiting_authorization', 'form', 'awaiting_callback', 'sms', 'qr', 'managed'];
+
+export function isCaptchaChallenge(value: unknown): value is LoginCaptchaChallenge {
+  const row = object(value);
+  if (!row || !['geetest', 'alicom4', 'aliyun', 'external'].includes(String(row.type))) return false;
+  if (row.config !== undefined && !object(row.config)) return false;
+  return true;
+}
+
+export function isQrChallenge(value: unknown): value is LoginQrChallenge {
+  const row = object(value);
+  if (!row) return false;
+  const hasAny = typeof row.text === 'string' || typeof row.image_data_url === 'string' ||
+    typeof row.svg === 'string' || typeof row.url === 'string';
+  if (!hasAny) return false;
+  if (row.image_data_url !== undefined && (typeof row.image_data_url !== 'string' ||
+      !/^data:image\/(png|jpeg|webp);base64,/.test(row.image_data_url))) return false;
+  if (row.svg !== undefined && (typeof row.svg !== 'string' || !row.svg.startsWith('<svg'))) return false;
+  if (row.url !== undefined && (typeof row.url !== 'string' || !row.url.startsWith('https://'))) return false;
+  return true;
+}
+
+export function isManagedStep(value: unknown): value is LoginManagedStep {
+  const row = object(value);
+  if (!row || !['preparing', 'ready', 'processing', 'saving', 'saved', 'unconfirmed'].includes(String(row.state))) return false;
+  if (row.remaining_ms !== undefined && !integer(row.remaining_ms)) return false;
+  if (row.message !== undefined && !plainText(row.message, 512)) return false;
+  if (row.can_save !== undefined && typeof row.can_save !== 'boolean') return false;
+  return true;
+}
+
+export function isLoginFileSpec(value: unknown): value is LoginFileSpec {
+  const row = object(value);
+  if (!row || typeof row.field !== 'string' || !row.field || typeof row.accept !== 'string' || !row.accept.trim()) return false;
+  if (!integer(row.max_bytes, 1, 16 * 1024 * 1024) || typeof row.binary !== 'boolean') return false;
+  return true;
+}
 
 export function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -228,6 +310,7 @@ export function isSmsConfig(value: unknown): value is SmsConfig {
       row.phone_max_length < row.phone_min_length) return false;
   if (!integer(row.code_min_length, 1, 16) || !integer(row.code_max_length, 1, 16) ||
       row.code_max_length < row.code_min_length) return false;
+  if (row.challenge !== undefined && !isCaptchaChallenge(row.challenge)) return false;
   return integer(row.resend_after_seconds, 1, 3600) && integer(row.expires_after_seconds, 30, 900);
 }
 
@@ -238,7 +321,8 @@ export function isSmsChallenge(value: unknown): value is SmsChallenge {
     plainText(row.country_code, 6) && /^\d*$/.test(row.country_code) &&
     typeof row.sent === 'boolean' && typeof row.expired === 'boolean' &&
     integer(row.retry_after_seconds, 0, 3600) && integer(row.expires_in_seconds, 0, 900) &&
-    plainText(row.message, 2048);
+    plainText(row.message, 2048) &&
+    (row.challenge === undefined || isCaptchaChallenge(row.challenge));
 }
 
 export function isChallenge(value: unknown): value is LoginChallenge {
@@ -247,9 +331,18 @@ export function isChallenge(value: unknown): value is LoginChallenge {
       !boundedText(row.instructions, 1024)) return false;
   const fields = row.fields === undefined ? [] : row.fields;
   if (!Array.isArray(fields) || fields.length > 16) return false;
-  if (row.kind === 'form' && fields.length === 0) return false;
+  if (row.captcha !== undefined && !isCaptchaChallenge(row.captcha)) return false;
+  if (row.qr !== undefined && !isQrChallenge(row.qr)) return false;
+  if (row.managed !== undefined && !isManagedStep(row.managed)) return false;
+  if (row.kind === 'form' && fields.length === 0 && !row.captcha) return false;
   if (row.kind !== 'form' && fields.length !== 0) return false;
   if (row.poll_after_ms !== undefined && !integer(row.poll_after_ms, 0, 60000)) return false;
+  if (row.callback_input !== undefined && !['url', 'code'].includes(String(row.callback_input))) return false;
+  if (row.auth_url !== undefined && (typeof row.auth_url !== 'string' || row.auth_url.length > 2048)) return false;
+  if (row.next_url !== undefined && (typeof row.next_url !== 'string' || row.next_url.length > 2048)) return false;
+  if (row.user_code !== undefined && !boundedText(row.user_code, 128)) return false;
+  if (row.retryable !== undefined && typeof row.retryable !== 'boolean') return false;
+  if (row.hint !== undefined && !plainText(row.hint, 1024)) return false;
   if (row.kind === 'sms') {
     if (!isSmsChallenge(row.sms)) return false;
   } else if (row.sms !== undefined) return false;
@@ -275,6 +368,11 @@ export function isLoginMethod(value: unknown): value is LoginMethodInfo {
   if (row.instructions !== undefined && !plainText(row.instructions, 1024)) return false;
   if (row.unavailable_reason !== undefined && !boundedText(row.unavailable_reason, 1024)) return false;
   if (row.manual_callback !== undefined && typeof row.manual_callback !== 'boolean') return false;
+  if (row.dynamic_prompts !== undefined && typeof row.dynamic_prompts !== 'boolean') return false;
+  if (row.local_only !== undefined && typeof row.local_only !== 'boolean') return false;
+  if (row.embedded_only !== undefined && typeof row.embedded_only !== 'boolean') return false;
+  if (row.desktop_only !== undefined && typeof row.desktop_only !== 'boolean') return false;
+  if (row.file !== undefined && !isLoginFileSpec(row.file)) return false;
   if (row.callback_input !== undefined && !['url', 'code'].includes(String(row.callback_input))) return false;
   if (row.browser_mode !== undefined && !['choice', 'external', 'plugin', 'none'].includes(String(row.browser_mode))) return false;
   if (row.sms !== undefined && !isSmsConfig(row.sms)) return false;
@@ -296,7 +394,7 @@ export function isLoginMethod(value: unknown): value is LoginMethodInfo {
     if (entry.when !== undefined) {
       const when = object(entry.when);
       if (!when || Object.keys(when).length !== 3 || typeof when.key !== 'string' ||
-          when.op !== 'eq' || typeof when.value !== 'string' || !selectors.get(when.key)?.has(when.value)) return false;
+          !['eq', 'neq'].includes(String(when.op)) || typeof when.value !== 'string' || !selectors.get(when.key)?.has(when.value)) return false;
     } else if (!entry.secret && options.length) {
       selectors.set(entry.key, new Set(options.map(option => option.value)));
     }
