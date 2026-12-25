@@ -156,7 +156,7 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
   await page.getByRole('button', { name: '续期', exact: true }).click();
   await expect(page.getByText('账号授权已续期，服务端凭据版本已更新。')).toBeVisible();
   expect(writes).toEqual([
-    { path: `${root}/${accountId}/login`, body: { expected_revision: 1, method_index: 0, locale: 'zh' } },
+    { path: `${root}/${accountId}/login`, body: { expected_revision: 1, method_index: 0, locale: 'zh-CN' } },
     {
       path: `${root}/${accountId}/sessions/${sessionId}/step`,
       body: { expected_revision: 1, action: 'submit', form_values: { otp: '123456' } },
@@ -252,7 +252,7 @@ test('cancels a login session and reports the unavailable runner blocker honestl
   await expect(page.locator(`.pa-row[data-account-id="${accountId}"]`).getByText('待登录')).toBeVisible();
   expect(writes).toEqual([
     { path: `${root}/${accountId}/sessions/${sessionId}/cancel`, body: { expected_revision: 1 } },
-    { path: `${root}/${accountId}/login`, body: { expected_revision: 1, method_index: 0, locale: 'zh' } },
+    { path: `${root}/${accountId}/login`, body: { expected_revision: 1, method_index: 0, locale: 'zh-CN' } },
   ]);
   expect(calls).toEqual([
     `POST ${root}/${accountId}/sessions/${sessionId}/cancel`,
