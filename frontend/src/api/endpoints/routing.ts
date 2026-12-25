@@ -551,6 +551,25 @@ export const endpoints = {
   cleanupLogs: (): Promise<ApiResponse<{ removed?: number; requests?: number; audits?: number }>> =>
     request<ApiResponse<{ removed?: number; requests?: number; audits?: number }>>('POST', `${API_BASE}/logs/cleanup`, {}),
 
+  // 运行日志（环形缓冲；A2A 运行日志页对应物）
+  /** 运行日志快照（since_id 未读水位 + level/category 过滤 + limit 截断） */
+  listRuntimeLogs: (params: { since_id?: number; level?: string; category?: string; limit?: number } = {}, signal?: AbortSignal): Promise<ApiResponse<{
+    entries: Array<{
+      id: number;
+      ts: number;
+      level: string;
+      category: string;
+      message: string;
+      data?: Record<string, unknown> | null;
+    }>;
+    maxEntries: number;
+    latestId: number;
+  }>> =>
+    request('GET', `${API_BASE}/logs/runtime?${buildQuery(params)}`, null, { signal }),
+  /** 清空运行日志环形缓冲（只清内存运行日志） */
+  clearRuntimeLogs: (): Promise<ApiResponse<{ removed?: number }>> =>
+    request<ApiResponse<{ removed?: number }>>('POST', `${API_BASE}/logs/runtime/clear`),
+
   // 兑换码
   batchRedemptions: (data: Record<string, unknown>): Promise<ApiResponse<{ count?: number; data?: RedemptionItem[] }>> =>
     request<ApiResponse<{ count?: number; data?: RedemptionItem[] }>>('POST', `${API_BASE}/redemptions/batch`, data),

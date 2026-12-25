@@ -35,11 +35,12 @@ import PageAutoRefreshControl from '../components/PageAutoRefreshControl';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { RequestLogDetail, AuditLogDetail } from '../components/LogDetailDialogs';
+import { RuntimeLogsPanel } from '../components/RuntimeLogsPanel';
 import { Badge, Button, Card, Loading, EmptyState, Tooltip, Modal } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import './Logs.css';
 
-export type LogTab = 'requests' | 'audits';
+export type LogTab = 'requests' | 'audits' | 'runtime';
 type LogView = 'table' | 'timeline';
 
 export interface RequestLogItem extends LoggedChannelEvidence {
@@ -643,7 +644,7 @@ export default function Logs(): JSX.Element {
     next.delete('request');
     setParams(next, { replace: true });
   };
-  const [tab, setTab] = useState<LogTab>(() => (admin && params.get('tab') === 'audits' ? 'audits' : 'requests'));
+  const [tab, setTab] = useState<LogTab>(() => (admin && params.get('tab') === 'audits' ? 'audits' : admin && params.get('tab') === 'runtime' ? 'runtime' : 'requests'));
   const [view, setView] = useState<LogView>(() => (tab === 'requests' && params.get('view') === 'timeline' ? 'timeline' : 'table'));
   const [filtersOpen, setFiltersOpen] = useState(() => !window.matchMedia?.('(max-width: 767px)').matches);
   const [logs, setLogs] = useState<LogItem[]>([]);
@@ -737,7 +738,9 @@ export default function Logs(): JSX.Element {
     const current = params.toString();
     if (current !== lastUrlRef.current) {
       lastUrlRef.current = current;
-      const nextTab: LogTab = admin && params.get('tab') === 'audits' ? 'audits' : 'requests';
+      const nextTab: LogTab = admin && params.get('tab') === 'audits'
+        ? 'audits'
+        : admin && params.get('tab') === 'runtime' ? 'runtime' : 'requests';
       const nextView: LogView = nextTab === 'requests' && params.get('view') === 'timeline' ? 'timeline' : 'table';
       const p = Number(params.get('page'));
       const nextPage = Number.isSafeInteger(p) && p > 1 ? p : 1;
@@ -748,7 +751,7 @@ export default function Logs(): JSX.Element {
       setFilters(next);
       setAppliedFilters(next);
       setSelected(new Set());
-      if (nextTab === tab && nextPage === page) void load(false, next);
+      if (nextTab !== 'runtime' && nextTab === tab && nextPage === page) void load(false, next);
       return;
     }
     // Construct from an allowlist, not the current URL or any draft/free-text fields.
@@ -834,7 +837,9 @@ export default function Logs(): JSX.Element {
   });
 
   // 仅 tab / 分页变化时自动加载；筛选条件由「查询」按钮显式触发，避免每键一请求
+  // （运行日志 Tab 由 RuntimeLogsPanel 自取数，这里跳过请求日志加载）。
   useEffect(() => {
+    if (tab === 'runtime') return;
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, page, size]);
@@ -934,7 +939,7 @@ export default function Logs(): JSX.Element {
   // 轮询本页（requests tab → 请求日志刷新，audits tab → 系统事件刷新）。
   // 页面不可见时跳过，配置改动最多滞后一个周期生效。
   const autoRefreshTaskId = tab === 'requests' ? 'requestsAutoRefresh' : 'logsAutoRefresh';
-  const refreshControl = useAutoRefresh(autoRefreshTaskId, () => load(true), admin);
+  const refreshControl = useAutoRefresh(autoRefreshTaskId, () => load(true), admin && tab !== 'runtime');
 
   const handleBatchDelete = () => {
     // 仅处理当前可见的勾选行，不依赖收敛选择状态的 effect 已先运行。
@@ -1239,6 +1244,26 @@ export default function Logs(): JSX.Element {
     );
   };
 
+  // 运行日志视图：独立面板（自取数/自轮询）。早退放在所有 hook（含
+  // timelineBuckets useMemo）之后，不打乱 hook 调用顺序。
+  if (tab === 'runtime' && admin) {
+    return (
+      <div>
+        <PageHeader title={t('日志与审计')} subtitle={t('运行日志、请求日志与管理员操作审计')} />
+        <Card bodyClassName="">
+          <div className="lg-toolbar">
+            <div className="lg-toolbar-primary">
+              <Button variant="outline" onClick={() => { setTab('requests'); setPage(1); setView('table'); }}>{t('请求日志')}</Button>
+              <Button variant="outline" onClick={() => { setTab('audits'); setPage(1); setView('table'); }}>{t('审计日志')}</Button>
+              <Button variant="primary">{t('运行日志')}</Button>
+            </div>
+          </div>
+        </Card>
+        <RuntimeLogsPanel />
+      </div>
+    );
+  }
+
   return (
     <div>
       <PageHeader
@@ -1257,6 +1282,11 @@ export default function Logs(): JSX.Element {
             {admin && (
               <Button variant={tab === 'audits' ? 'primary' : 'outline'} onClick={() => { setTab('audits'); setPage(1); setView('table'); }}>
                 {t('审计日志')}
+              </Button>
+            )}
+            {admin && (
+              <Button variant={tab === 'runtime' ? 'primary' : 'outline'} onClick={() => { setTab('runtime'); setPage(1); setView('table'); }}>
+                {t('运行日志')}
               </Button>
             )}
             {tab === 'requests' && (

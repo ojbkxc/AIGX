@@ -1180,6 +1180,9 @@ fn paths_logs() -> Value {
         "/api/logs/runtime/export": {
             "get": op("日志", "导出运行日志 JSONL（Content-Disposition 附件）")
         },
+        "/api/logs/runtime/clear": {
+            "post": op("日志", "清空运行日志环形缓冲（写操作；只清内存运行日志，不触碰请求/审计日志）")
+        },
         "/api/logs/agg/rebuild": {
             "post": op("日志", "手动重建日聚合（逃生门：聚合数字可疑时重算历史，写操作）")
         },
@@ -3072,6 +3075,7 @@ mod tests {
         add("/api/logs/retention", &["get", "put"]);
         add("/api/logs/runtime", &["get"]);
         add("/api/logs/runtime/export", &["get"]);
+        add("/api/logs/runtime/clear", &["post"]);
         add("/api/logs/inflight", &["get"]);
         add("/api/logs/inflight/{id}/terminate", &["post"]);
         add("/api/logs/requests/clear-preview", &["get"]);
