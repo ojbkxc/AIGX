@@ -11363,5 +11363,6 @@
   "刷新前有效期": "Expires before refresh",
   "刷新后有效期": "Expires after refresh",
   "未找到草稿记录": "Draft not found",
-  "凭证未过期或临期": "Credential has not expired or is not expiring"
+  "凭证未过期或临期": "Credential has not expired or is not expiring",
+  "查看 / 修改该供应商的模型与分组定价倍率": "View / edit this provider's model and group pricing ratios"
 }
