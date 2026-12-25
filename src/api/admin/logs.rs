@@ -1220,7 +1220,8 @@ pub async fn handle_agg_tz_migrate(
 /// GET /api/logs/runtime — 读取运行日志环形缓冲快照。
 ///
 /// 对照 Agent2API「运行日志页」后端。`since_id` 查询参数用于未读水位筛选
-/// （只返回 id > since_id 的新日志）。
+/// （只返回 id > since_id 的新日志）；`level` / `category` 做不区分大小写的
+/// 子串过滤，`limit` 截断返回条数（缺省不截断）。
 pub async fn handle_get_runtime_logs(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1229,7 +1230,28 @@ pub async fn handle_get_runtime_logs(
     let _config = verify_admin(&state, &headers).await?;
     Ok(Json(serde_json::json!({
         "success": true,
-        "data": crate::runtime_log::snapshot(params.since_id),
+        "data": crate::runtime_log::snapshot(
+            params.since_id,
+            params.level.as_deref(),
+            params.category.as_deref(),
+            params.limit,
+        ),
+    })))
+}
+
+/// POST /api/logs/runtime/clear — 清空运行日志环形缓冲。
+///
+/// 只清内存运行日志，不触碰落库的请求日志/审计日志（与 A2A 运行日志页
+/// 「清空」同语义）。返回清空前的条数。
+pub async fn handle_clear_runtime_logs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _config = verify_admin(&state, &headers).await?;
+    let removed = crate::runtime_log::clear();
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "data": { "removed": removed },
     })))
 }
 
@@ -1253,6 +1275,15 @@ pub async fn handle_export_runtime_logs(
 pub struct RuntimeLogsQuery {
     /// 未读水位：只返回 id 大于此值的日志（前端轮询用）。
     pub since_id: Option<u64>,
+    /// 按级别过滤（不区分大小写子串，如 error / warn）。
+    #[serde(default)]
+    pub level: Option<String>,
+    /// 按类别过滤（不区分大小写子串，如 aigx::api::admin）。
+    #[serde(default)]
+    pub category: Option<String>,
+    /// 返回条数上限（夹在 1..=MAX_ENTRIES；缺省不截断）。
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 /// GET /api/routing/replay/{request_id} —— 路由回放只读投影（Phase1-B）。

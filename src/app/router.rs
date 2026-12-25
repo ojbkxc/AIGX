@@ -576,6 +576,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/logs/runtime/export",
             get(api::admin::handle_export_runtime_logs),
         )
+        .route(
+            "/api/logs/runtime/clear",
+            post(api::admin::handle_clear_runtime_logs),
+        )
         // 日聚合手动重建（逃生门：聚合数字可疑时管理员一键重算历史）
         .route(
             "/api/logs/agg/rebuild",
