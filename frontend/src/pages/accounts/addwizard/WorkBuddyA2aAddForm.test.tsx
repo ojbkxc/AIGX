@@ -209,6 +209,8 @@ describe('WorkBuddy CN 1:1 A2A AddAccountDialog', () => {
     fireEvent.click(submit);
     expect(api.createProviderAccount).toHaveBeenCalledTimes(1);
     expect(api.importCredential).toHaveBeenCalledTimes(1);
+  });
+
   it('maps the "不自动打开" preference to backend mode=external (never the rejected manual mode)', async () => {
     vi.mocked(api.listCreateProviders).mockResolvedValue([wbProvider]);
     vi.mocked(api.discoverProviderLoginMethods).mockResolvedValue({
