@@ -45,6 +45,16 @@ pub struct NotifyConfig {
     /// 总开关
     #[serde(default)]
     pub enabled: bool,
+    // 事件开关（对照 Agent2API notifications.EventSwitches：登录成功/登录失败/自动签到失败）
+    /// 登录成功通知（真实接线：`api/admin/auth.rs` 登录成功路径触发）
+    #[serde(default)]
+    pub login_success: bool,
+    /// 登录失败/锁定告警通知（真实接线：`api/admin/auth.rs` 认证失败累计处触发）
+    #[serde(default)]
+    pub login_failure: bool,
+    /// 自动签到失败通知（开关真实落库；触发点归属签到/定时域，本域不越界接线）
+    #[serde(default)]
+    pub checkin_failure: bool,
     // Telegram
     #[serde(default)]
     pub telegram_bot_token: String,
@@ -134,6 +144,10 @@ pub enum NotifyEvent {
     QuotaLow { user_email: String, remaining: i64 },
     /// 渠道故障
     ChannelFailure { channel_name: String, error: String },
+    /// 登录成功（对照 Agent2API notify_login_success；email 为脱敏展示，不泄露密码）
+    LoginSuccess { email: String },
+    /// 登录失败 / 锁定告警（对照 Agent2API notify_login_failure；email/ip 脱敏展示）
+    LoginFailure { email: String, ip: String },
     /// 提现请求
     #[allow(dead_code)]
     WithdrawRequest { user_email: String, amount: f64 },
@@ -384,6 +398,14 @@ impl NotifyService {
             return;
         }
 
+        // 事件级开关（对照 Agent2API EventSwitches）：总开关开不代表每个事件都发，
+        // 逐事件过滤，未开启的事件静默跳过（不伪造触发）。
+        match event {
+            NotifyEvent::LoginSuccess { .. } if !cfg.login_success => return,
+            NotifyEvent::LoginFailure { .. } if !cfg.login_failure => return,
+            _ => {}
+        }
+
         let (tg_text, email_to, email_subject, email_body) = render_event(event);
 
         // Bark 用纯文本（Telegram 文本是 HTML，Bark 不解析标签）
@@ -442,6 +464,22 @@ impl NotifyService {
 
 // ── 事件渲染 ─────────────────────────────────────────────────────────
 
+/// IP 末段脱敏：`1.2.3.4` → `1.2.3.x`，保留网段便于定位、隐藏主机位。
+/// 非 IPv4 形态（含 IPv6 / 空 / 异常）原样返回，不猜。
+fn mask_ip_tail(ip: &str) -> String {
+    let t = ip.trim();
+    let parts: Vec<&str> = t.split('.').collect();
+    if parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+    {
+        format!("{}.{}.{}.x", parts[0], parts[1], parts[2])
+    } else {
+        t.to_string()
+    }
+}
+
 /// 将事件渲染为 (Telegram 文本, 收件邮箱, 邮件主题, 邮件正文)
 fn render_event(event: &NotifyEvent) -> (Option<String>, Option<String>, String, String) {
     match event {
@@ -485,6 +523,26 @@ fn render_event(event: &NotifyEvent) -> (Option<String>, Option<String>, String,
                 channel_name, error
             );
             (Some(tg), None, String::new(), String::new())
+        }
+        NotifyEvent::LoginSuccess { email } => {
+            let tg = format!("<b>✅ 登录成功</b>\n\n账号: {}", email);
+            let subject = "AIGX 登录成功".to_string();
+            let body = format!(
+                "管理员账号 {} 已成功登录管理面板。\n\n如非本人操作，请及时检查账号安全。",
+                email
+            );
+            (Some(tg), Some(email.clone()), subject, body)
+        }
+        NotifyEvent::LoginFailure { email, ip } => {
+            // IP 末段脱敏：保留网段便于定位，隐藏主机位，避免完整凭据式信息外发。
+            let masked_ip = mask_ip_tail(&ip);
+            let tg = format!("<b>⚠️ 登录失败</b>\n\n账号: {}\n来源: {}", email, masked_ip);
+            let subject = "AIGX 登录失败告警".to_string();
+            let body = format!(
+                "账号 {} 登录失败（来源：{}）。连续失败达阈值将触发锁定，请留意异常登录尝试。",
+                email, masked_ip
+            );
+            (Some(tg), Some(email.clone()), subject, body)
         }
         NotifyEvent::WithdrawRequest { user_email, amount } => {
             let tg = format!(

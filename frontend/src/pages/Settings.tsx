@@ -26,6 +26,7 @@ import {
 import { MAINTENANCE_SECTION, resolveSettingsLocation, type SettingsTab } from '../lib/settings-navigation';
 import { scopedSettingsPatch, type NumberRule } from '../lib/settings-form-scope';
 import './Settings.css';
+import BalanceQuerySchedulePanel from '../components/BalanceQuerySchedulePanel';
 
 const Maintenance = lazy(() => import('./Maintenance'));
 const Security = lazy(() => import('./Security'));
@@ -973,6 +974,10 @@ export default function Settings() {
           {/* 网关 = 监听/CORS + 网络层 + 请求侧伪装与兼容开关（原 ops 子标签合流） */}
           <div id="settings-sec-gateway">
             <GatewayPanel />
+          </div>
+          <div id="settings-sec-usage-schedule" style={{ marginTop: 16 }}>
+            {/* 余额自动查询全局调度（对照 Agent2API 设置内 usage-schedule 面板） */}
+            <BalanceQuerySchedulePanel />
           </div>
           <div id="settings-sec-network" style={{ marginTop: 16 }}>
             <NetworkLayer />

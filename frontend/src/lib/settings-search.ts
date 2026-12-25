@@ -57,6 +57,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
 
   // 网关
   { id: 'settings-sec-gateway', tab: 'gateway', titleKey: '网关' },
+  { id: 'settings-sec-usage-schedule', tab: 'gateway', titleKey: '余额查询调度', descKey: '全局控制各账号余额自动查询的节奏：活跃补查、空闲降频、禁用策略与同出口错峰。' },
   { id: 'settings-sec-network', tab: 'gateway', titleKey: '网络层' },
   { id: 'settings-sec-sanitize', tab: 'gateway', titleKey: '指纹脱敏' },
   { id: 'settings-sec-clientid', tab: 'gateway', titleKey: '客户端识别' },

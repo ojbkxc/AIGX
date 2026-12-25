@@ -326,6 +326,14 @@ pub async fn handle_login(
         state
             .session_registry
             .register(&u.email, &session.session_id);
+        // 登录成功通知（对照 Agent2API notify_login_success）：仅在完整签发会话后触发，
+        // 2FA 待验证的中间态不发（尚未真正登录成功）。异步触发，不阻塞登录响应；
+        // 事件级开关由 NotifyService::notify 内按 login_success 过滤，未开启则静默跳过。
+        state
+            .notify_service
+            .notify_spawn(crate::notify::NotifyEvent::LoginSuccess {
+                email: u.email.clone(),
+            });
         return Ok(Json(serde_json::json!({
             "success": true,
             "data": {
@@ -360,6 +368,15 @@ pub async fn handle_login(
         )
         .with_ip(ip_field(&client_ip)),
     );
+    // 登录失败/锁定告警通知（对照 Agent2API notify_login_failure）：认证失败即异步触发，
+    // 事件级开关由 NotifyService::notify 按 login_failure 过滤。email 为尝试值，
+    // IP 在渲染时末段脱敏，不泄露完整凭据式信息。
+    state
+        .notify_service
+        .notify_spawn(crate::notify::NotifyEvent::LoginFailure {
+            email: body.email.clone(),
+            ip: client_ip.clone(),
+        });
     if lockout_enabled && next_fail >= fail_threshold {
         tracing::warn!(
             "Login failed {next_fail} times from {}; lockout threshold reached",

@@ -7,6 +7,12 @@ import './Notify.css';
 
 interface NotifyConfig {
   enabled?: boolean;
+  // 事件开关（对照 Agent2API notifications.EventSwitches）
+  events?: {
+    loginSuccess?: boolean;
+    loginFailure?: boolean;
+    checkinFailure?: boolean;
+  };
   telegram_ready?: boolean;
   telegram_bot_token?: string;
   telegram_chat_id?: string;
@@ -160,6 +166,11 @@ export default function Notify() {
     setNotify({ ...notify, [field]: value });
   };
 
+  // 事件级开关（对照 Agent2API EventSwitches）：逐项保存，与总开关独立。
+  const handleEventChange = (field: 'loginSuccess' | 'loginFailure' | 'checkinFailure', value: boolean) => {
+    setNotify({ ...notify, events: { ...(notify.events ?? {}), [field]: value } });
+  };
+
   // payload 与后端 UpdateNotifyConfigRequest 对齐
   const handleSave = async () => {
     setSaving(true);
@@ -167,6 +178,10 @@ export default function Notify() {
     try {
       const payload: Record<string, unknown> = {
         enabled: notify.enabled ?? false,
+        // 事件开关（对照 Agent2API EventSwitches；后端字段为 snake_case）
+        login_success: notify.events?.loginSuccess ?? false,
+        login_failure: notify.events?.loginFailure ?? false,
+        checkin_failure: notify.events?.checkinFailure ?? false,
         telegram_chat_id: notify.telegram_chat_id ?? '',
         smtp_host: notify.smtp_host ?? '',
         smtp_port: notify.smtp_port ? Number(notify.smtp_port) : 0,
@@ -355,6 +370,48 @@ export default function Notify() {
                 <span className="toggle-label">{t('启用通知')}</span>
               </label>
               <span className="form-hint">{t('总开关，关闭后不发送任何通知')}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* 通知事件（对照 Agent2API 通知事件开关） */}
+        <div className="card">
+          <div className="card-header">
+            <h2>{t('通知事件')}</h2>
+          </div>
+          <div className="card-body">
+            <div className="notify-toggle-row">
+              <label className="notify-toggle">
+                <input
+                  type="checkbox"
+                  checked={notify.events?.loginSuccess ?? false}
+                  onChange={(e) => handleEventChange('loginSuccess', e.target.checked)}
+                />
+                <span className="toggle-label">{t('登录成功通知')}</span>
+              </label>
+              <span className="form-hint">{t('管理员登录成功时通过已配置的通道发送通知')}</span>
+            </div>
+            <div className="notify-toggle-row">
+              <label className="notify-toggle">
+                <input
+                  type="checkbox"
+                  checked={notify.events?.loginFailure ?? false}
+                  onChange={(e) => handleEventChange('loginFailure', e.target.checked)}
+                />
+                <span className="toggle-label">{t('登录失败与锁定告警')}</span>
+              </label>
+              <span className="form-hint">{t('认证失败与触发锁定时发送告警（来源 IP 末段脱敏）')}</span>
+            </div>
+            <div className="notify-toggle-row">
+              <label className="notify-toggle">
+                <input
+                  type="checkbox"
+                  checked={notify.events?.checkinFailure ?? false}
+                  onChange={(e) => handleEventChange('checkinFailure', e.target.checked)}
+                />
+                <span className="toggle-label">{t('自动签到失败通知')}</span>
+              </label>
+              <span className="form-hint">{t('自动签到失败时发送通知（触发点在签到域，开关保存后生效）')}</span>
             </div>
           </div>
         </div>
