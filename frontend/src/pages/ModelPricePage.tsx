@@ -135,15 +135,15 @@ import type {
 import { Badge, Button, EmptyState, Modal, SkeletonTable, Switch } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { supportsChatTrial } from './chat-model-trial';
-import AccountQuoteDialog from '../components/AccountQuoteDialog';
+const AccountQuoteDialog = lazy(() => import('../components/AccountQuoteDialog'));
 import { TablePaginationFooter, type PageSize } from '../components/ui/TableShell';
 import PricingValueBatch, { indexRawModelRatios } from '../components/PricingValueBatch';
 import PricingListingBatch, { isCompleteListingRecord } from '../components/PricingListingBatch';
-import SalesPricingRelationships from '../components/SalesPricingRelationships';
+const SalesPricingRelationships = lazy(() => import('../components/SalesPricingRelationships'));
 import ModelSquareCard from '../components/pricing/ModelSquareCard';
 // 模型详情抽屉只在用户点开某一行时才需要，按需加载。
 const ModelSquareDrawer = lazy(() => import('../components/pricing/ModelSquareDrawer'));
-import ModelSquareOrderDialog from '../components/pricing/ModelSquareOrderDialog';
+const ModelSquareOrderDialog = lazy(() => import('../components/pricing/ModelSquareOrderDialog'));
 import { useToast } from '../components/Toast';
 import { formatPriceNumber } from '../lib/pricingUnits';
 import { isAdmin } from '../lib/utils';
@@ -1941,7 +1941,9 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
         </span>
       )}
       {admin && showAll && (
-        <SalesPricingRelationships model={salesByName.get(pricingNameKey(row.model_name))} />
+        <Suspense fallback={null}>
+          <SalesPricingRelationships model={salesByName.get(pricingNameKey(row.model_name))} />
+        </Suspense>
       )}
     </div>
   );
@@ -3250,13 +3252,18 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
       </div>
 
       {canQuoteComparison && quoteComparison === comparisonKey && (
-        <AccountQuoteDialog key={JSON.stringify([comparisonKey, groupName, billingMode])} models={comparisonNames}
-          group={groupName || undefined} onClose={() => setQuoteComparison(null)} />
+        <Suspense fallback={null}>
+          <AccountQuoteDialog key={JSON.stringify([comparisonKey, groupName, billingMode])} models={comparisonNames}
+            group={groupName || undefined} onClose={() => setQuoteComparison(null)} />
+        </Suspense>
       )}
 
-      {quoteModel != null && !showAll && baseRows.some((row) => row.model_name === quoteModel && isCustomerVisible(row) && !row.price_conflict) &&
-        <AccountQuoteDialog key={JSON.stringify([quoteModel, groupName, billingMode])} model={quoteModel}
-          group={groupName || undefined} onClose={() => setQuoteModel(null)} />}
+      {quoteModel != null && !showAll && baseRows.some((row) => row.model_name === quoteModel && isCustomerVisible(row) && !row.price_conflict) && (
+        <Suspense fallback={null}>
+          <AccountQuoteDialog key={JSON.stringify([quoteModel, groupName, billingMode])} model={quoteModel}
+            group={groupName || undefined} onClose={() => setQuoteModel(null)} />
+        </Suspense>
+      )}
 
       {/* P0：「设为免费」二次确认（不可撤销，且会清空缓存价与按次价） */}
       <Modal
@@ -3401,14 +3408,16 @@ export default function ModelPricePage({ embedded = false, modelPreset = '' }: M
 
       {/* 管理员：模型价格排序设置（旧后端不支持时弹窗内显式标不可用） */}
       {admin && (
-        <ModelSquareOrderDialog
-          open={squareModalOpen}
-          onClose={() => setSquareModalOpen(false)}
-          availableModels={squareOrderModels}
-          onSaved={async () => {
-            await queryClient.invalidateQueries({ queryKey: ['pricing', 'public'] });
-          }}
-        />
+        <Suspense fallback={null}>
+          <ModelSquareOrderDialog
+            open={squareModalOpen}
+            onClose={() => setSquareModalOpen(false)}
+            availableModels={squareOrderModels}
+            onSaved={async () => {
+              await queryClient.invalidateQueries({ queryKey: ['pricing', 'public'] });
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

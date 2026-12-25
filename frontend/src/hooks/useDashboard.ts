@@ -29,12 +29,12 @@ type PanelOpts = { staleSec?: number; pollMs?: number; enabled?: boolean; scope?
 function usePanel<T>(
   name: string,
   win: ReportWindow,
-  fetcher: () => Promise<unknown>,
+  fetcher: (signal?: AbortSignal) => Promise<unknown>,
   opts: PanelOpts = {},
 ): UseQueryResult<T | null, Error> {
   return useQuery<T | null>({
     queryKey: ['dashboard', name, windowKey(win), opts.scope ?? 'all'],
-    queryFn: async () => unwrap<T>(await fetcher()),
+    queryFn: async ({ signal }) => unwrap<T>(await fetcher(signal)),
     placeholderData: keepPreviousData,
     staleTime: (opts.staleSec ?? 60) * 1000,
     retry: (count, err) => {
@@ -211,61 +211,61 @@ export interface TodayTokens {
 // 各 hook 都接受透传 opts（enabled=false 用于个人视图禁用 admin 专属端点）。
 
 export const useOverview = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<OverviewData>('overview', win, () => storageReportsApi.getReportOverview(win), { staleSec: 100, ...opts });
+  usePanel<OverviewData>('overview', win, (signal) => storageReportsApi.getReportOverview(win, signal), { staleSec: 100, ...opts });
 
 export const useHeatmap = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<HeatmapCell[]>('heatmap', win, () => storageReportsApi.getReportHeatmap(win), { staleSec: 100, ...opts });
+  usePanel<HeatmapCell[]>('heatmap', win, (signal) => storageReportsApi.getReportHeatmap(win, signal), { staleSec: 100, ...opts });
 
 export const useTopSources = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<TopSource[]>('top_sources', win, () => storageReportsApi.getReportTopSources(win), { staleSec: 100, ...opts });
+  usePanel<TopSource[]>('top_sources', win, (signal) => storageReportsApi.getReportTopSources(win, signal), { staleSec: 100, ...opts });
 
 /** Top 客户端榜（管理员全站 / 普通用户个人；识别只读请求头，见 /api/client-id） */
 export const useTopClients = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<TopClient[]>('top_clients', win, () => storageReportsApi.getReportTopClients(win), { staleSec: 100, ...opts });
+  usePanel<TopClient[]>('top_clients', win, (signal) => storageReportsApi.getReportTopClients(win, signal), { staleSec: 100, ...opts });
 
 export const useTokenTrend = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<TokenTrendPoint[]>('token_trend', win, () => storageReportsApi.getReportTokenTrend(win), { staleSec: 100, ...opts });
+  usePanel<TokenTrendPoint[]>('token_trend', win, (signal) => storageReportsApi.getReportTokenTrend(win, signal), { staleSec: 100, ...opts });
 
 export const useDailyTrend = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<DailyTrendRow[]>('daily_trend', win, () => storageReportsApi.getReportDailyTrend(win), { staleSec: 100, ...opts });
+  usePanel<DailyTrendRow[]>('daily_trend', win, (signal) => storageReportsApi.getReportDailyTrend(win, signal), { staleSec: 100, ...opts });
 
 export const useCacheRates = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<CacheRateWindowData[]>('cache_rates', win, () => storageReportsApi.getReportCacheRates(win), { staleSec: 45, ...opts });
+  usePanel<CacheRateWindowData[]>('cache_rates', win, (signal) => storageReportsApi.getReportCacheRates(win, signal), { staleSec: 45, ...opts });
 
 export const useCacheTrend24h = (opts: PanelOpts = {}) =>
-  usePanel<CacheTrendHour[]>('cache_trend_24h', {}, () => storageReportsApi.getReportCacheTrend24h(), { staleSec: 45, ...opts });
+  usePanel<CacheTrendHour[]>('cache_trend_24h', {}, (signal) => storageReportsApi.getReportCacheTrend24h(signal), { staleSec: 45, ...opts });
 
 export const useCacheSavings = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<CacheSavingsData>('cache_savings', win, () => storageReportsApi.getCacheSavings(win), { staleSec: 45, ...opts });
+  usePanel<CacheSavingsData>('cache_savings', win, (signal) => storageReportsApi.getCacheSavings(win, signal), { staleSec: 45, ...opts });
 
 export const useReportModels = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<ReportModelRow[]>('report_models', win, () => storageReportsApi.getReportModels(win), { staleSec: 100, ...opts });
+  usePanel<ReportModelRow[]>('report_models', win, (signal) => storageReportsApi.getReportModels(win, signal), { staleSec: 100, ...opts });
 
 export const useUserRanking = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<UserRankRow[]>('user_ranking', win, () => storageReportsApi.getUserRanking(win), { staleSec: 100, ...opts });
+  usePanel<UserRankRow[]>('user_ranking', win, (signal) => storageReportsApi.getUserRanking(win, signal), { staleSec: 100, ...opts });
 
 export const useChannelHealth = (win: ReportWindow, opts: PanelOpts = {}) =>
-  usePanel<ChannelHealthRow[]>('channel_health', win, () => storageReportsApi.getChannelHealth(win), { staleSec: 45, ...opts });
+  usePanel<ChannelHealthRow[]>('channel_health', win, (signal) => storageReportsApi.getChannelHealth(win, signal), { staleSec: 45, ...opts });
 
 /** 状态栏负责实时轮询，仪表盘共享同一份缓存。 */
 export const useRealtime = (opts: PanelOpts = {}) =>
-  usePanel<RealtimeData>('realtime', {}, () => storageReportsApi.getRealtime(), { staleSec: 25, ...opts });
+  usePanel<RealtimeData>('realtime', {}, (signal) => storageReportsApi.getRealtime(signal), { staleSec: 25, ...opts });
 
 /** 今日 / 总量 / 配额（非窗口驱动，进页刷新即可） */
 export const useTodayTokens = (opts: PanelOpts = {}) =>
-  usePanel<TodayTokens>('today_tokens', {}, () => storageReportsApi.getTodayTokens(), { staleSec: 45, ...opts });
+  usePanel<TodayTokens>('today_tokens', {}, (signal) => storageReportsApi.getTodayTokens(signal), { staleSec: 45, ...opts });
 
 /** /usage/summary 瘦身：轮询传 lightweight=true，后端跳过 CF GraphQL 逐账号
  * 查询（前端只用本地 token 字段）；需要上游额度时手动刷新走 POST /usage/summary。 */
 export const useUsageSummary = (opts: PanelOpts = {}) =>
-  usePanel<UsageSummary>('usage_summary', {}, () => storageReportsApi.getUsageSummary(true), { staleSec: 60, ...opts });
+  usePanel<UsageSummary>('usage_summary', {}, (signal) => storageReportsApi.getUsageSummary(true, signal), { staleSec: 60, ...opts });
 
 export const useLimits = (opts: PanelOpts = {}) =>
-  usePanel<{ monthly_used?: number; monthly_limit?: number | null }>('limits', {}, () => storageReportsApi.getLimits(), { staleSec: 60, ...opts });
+  usePanel<{ monthly_used?: number; monthly_limit?: number | null }>('limits', {}, (signal) => storageReportsApi.getLimits(signal), { staleSec: 60, ...opts });
 
 /** 个人配额（/users/me 全员可用）：used_quota 已用 / quota 总额（null=不限） */
 export const usePersonalMe = (opts: PanelOpts = {}) =>
-  usePanel<Pick<User, 'id' | 'used_quota' | 'quota' | 'aff_code' | 'aff_count'>>('me', {}, async () => {
-    const response = await usersModelsApi.getMe();
+  usePanel<Pick<User, 'id' | 'used_quota' | 'quota' | 'aff_code' | 'aff_count'>>('me', {}, async (signal) => {
+    const response = await usersModelsApi.getMe(signal);
     return response?.success ? response : { data: null };
   }, { staleSec: 60, ...opts });

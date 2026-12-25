@@ -417,7 +417,7 @@ export default function ModelTestDialog({ target, onClose }: Props): JSX.Element
 
         {/* 结果层（嵌在参数层内的覆盖层，对照 Agent2API 双层弹窗） */}
         {slots && (
-          <div className="mt-results-overlay" onClick={closeResults}>
+          <div className="mt-results-overlay" role="dialog" aria-modal="true" aria-label={t('测试结果')} onClick={closeResults}>
             <div className="mt-results" onClick={(e) => e.stopPropagation()}>
               <div className="mt-results-head">
                 <h4>{t('测试结果')}</h4>

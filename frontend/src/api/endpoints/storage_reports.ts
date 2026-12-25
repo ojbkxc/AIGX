@@ -74,49 +74,49 @@ export const endpoints = {
     request<ApiResponse<{ url: string }>>('POST', `${API_BASE}/auth/${provider}/bind/start`, {}),
   oauthUnbind: (provider: string): Promise<ApiResponse<{ provider: string }>> =>
     request<ApiResponse<{ provider: string }>>('POST', `${API_BASE}/auth/oauth/unbind`, { provider }),
-  getUsageSummary: (lightweight = false): Promise<ApiResponse<UsageSummaryItem>> =>
-    request<ApiResponse<UsageSummaryItem>>('GET', `${API_BASE}/usage/summary${lightweight ? '?lightweight=true' : ''}`),
-  getTodayTokens: (): Promise<ApiResponse<Record<string, unknown>>> =>
-    request<ApiResponse<Record<string, unknown>>>('GET', `${API_BASE}/tokens/today`),
-  getLimits: (): Promise<ApiResponse<Record<string, unknown>>> =>
-    request<ApiResponse<Record<string, unknown>>>('GET', `${API_BASE}/limits`),
-  getTrend: (): Promise<ApiResponse<TrendItem[]>> =>
-    request<ApiResponse<TrendItem[]>>('GET', `${API_BASE}/usage/trend`),
-  getConsumptionTrend: (q: ReportWindow = {}): Promise<ApiResponse<TrendItem[]>> =>
-    request<ApiResponse<TrendItem[]>>('GET', `${API_BASE}/dashboard/consumption_trend?${reportWindowQs(q)}`),
-  getModelDistribution: (q: ReportWindow = {}): Promise<ApiResponse<DashboardItem[]>> =>
-    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/model_distribution?${reportWindowQs(q)}`),
-  getUserRanking: (q: ReportWindow = {}): Promise<ApiResponse<DashboardItem[]>> =>
-    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/user_ranking?${reportWindowQs(q)}`),
-  getChannelHealth: (q: ReportWindow = {}): Promise<ApiResponse<DashboardItem[]>> =>
-    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/channel_health?${reportWindowQs(q)}`),
+  getUsageSummary: (lightweight = false, signal?: AbortSignal): Promise<ApiResponse<UsageSummaryItem>> =>
+    request<ApiResponse<UsageSummaryItem>>('GET', `${API_BASE}/usage/summary${lightweight ? '?lightweight=true' : ''}`, null, { signal }),
+  getTodayTokens: (signal?: AbortSignal): Promise<ApiResponse<Record<string, unknown>>> =>
+    request<ApiResponse<Record<string, unknown>>>('GET', `${API_BASE}/tokens/today`, null, { signal }),
+  getLimits: (signal?: AbortSignal): Promise<ApiResponse<Record<string, unknown>>> =>
+    request<ApiResponse<Record<string, unknown>>>('GET', `${API_BASE}/limits`, null, { signal }),
+  getTrend: (signal?: AbortSignal): Promise<ApiResponse<TrendItem[]>> =>
+    request<ApiResponse<TrendItem[]>>('GET', `${API_BASE}/usage/trend`, null, { signal }),
+  getConsumptionTrend: (q: ReportWindow = {}, signal?: AbortSignal): Promise<ApiResponse<TrendItem[]>> =>
+    request<ApiResponse<TrendItem[]>>('GET', `${API_BASE}/dashboard/consumption_trend?${reportWindowQs(q)}`, null, { signal }),
+  getModelDistribution: (q: ReportWindow = {}, signal?: AbortSignal): Promise<ApiResponse<DashboardItem[]>> =>
+    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/model_distribution?${reportWindowQs(q)}`, null, { signal }),
+  getUserRanking: (q: ReportWindow = {}, signal?: AbortSignal): Promise<ApiResponse<DashboardItem[]>> =>
+    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/user_ranking?${reportWindowQs(q)}`, null, { signal }),
+  getChannelHealth: (q: ReportWindow = {}, signal?: AbortSignal): Promise<ApiResponse<DashboardItem[]>> =>
+    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/channel_health?${reportWindowQs(q)}`, null, { signal }),
   getRealtime: (signal?: AbortSignal): Promise<ApiResponse<DashboardItem>> =>
     request<ApiResponse<DashboardItem>>('GET', `${API_BASE}/dashboard/realtime`, null, { signal }),
-  getCacheSavings: (q: ReportWindow = {}): Promise<ApiResponse<DashboardItem>> =>
-    request<ApiResponse<DashboardItem>>('GET', `${API_BASE}/dashboard/cache_savings?${reportWindowQs(q)}`),
+  getCacheSavings: (q: ReportWindow = {}, signal?: AbortSignal): Promise<ApiResponse<DashboardItem>> =>
+    request<ApiResponse<DashboardItem>>('GET', `${API_BASE}/dashboard/cache_savings?${reportWindowQs(q)}`, null, { signal }),
   // 报表扩展（Agent2API report 视角；普通用户后端按 user_id 自动收敛数据集）。
   // 窗口参数：days = 含今天的 N 个自然日；start/end（YYYY-MM-DD，含端点）
   // 合法时优先生效——与后端 resolve_window 同一契约（阶段 2 铺路）。
-  getReportHeatmap: (q: { days?: number; start?: string; end?: string } = {}): Promise<ApiResponse<DashboardItem[]>> =>
-    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/heatmap?${reportWindowQs({ days: 365, ...q })}`),
-  getReportTopSources: (q: ReportWindow = {}): Promise<ApiResponse<DashboardItem[]>> =>
-    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/top_sources?${reportWindowQs(q)}`),
+  getReportHeatmap: (q: { days?: number; start?: string; end?: string } = {}, signal?: AbortSignal): Promise<ApiResponse<DashboardItem[]>> =>
+    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/heatmap?${reportWindowQs({ days: 365, ...q })}`, null, { signal }),
+  getReportTopSources: (q: ReportWindow = {}, signal?: AbortSignal): Promise<ApiResponse<DashboardItem[]>> =>
+    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/top_sources?${reportWindowQs(q)}`, null, { signal }),
   // 客户端维度 Top 榜（识别模块输出；普通用户后端按 user_id 自动收敛）
-  getReportTopClients: (q: ReportWindow = {}): Promise<ApiResponse<DashboardItem[]>> =>
-    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/top_clients?${reportWindowQs(q)}`),
-  getReportTokenTrend: (q: ReportWindow = {}): Promise<ApiResponse<DashboardItem[]>> =>
-    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/token_trend?${reportWindowQs(q)}`),
-  getReportOverview: (q: ReportWindow = {}): Promise<ApiResponse<DashboardItem>> =>
-    request<ApiResponse<DashboardItem>>('GET', `${API_BASE}/dashboard/report/overview?${reportWindowQs(q)}`),
-  getReportModels: (q: ReportWindow = {}): Promise<ApiResponse<DashboardItem[]>> =>
-    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/models?${reportWindowQs(q)}`),
-  getReportCacheRates: (q: ReportWindow = {}): Promise<ApiResponse<DashboardItem[]>> =>
-    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/cache_rates?${reportWindowQs(q)}`),
-  getReportDailyTrend: (q: ReportWindow = {}): Promise<ApiResponse<DashboardItem[]>> =>
-    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/daily_trend?${reportWindowQs(q)}`),
+  getReportTopClients: (q: ReportWindow = {}, signal?: AbortSignal): Promise<ApiResponse<DashboardItem[]>> =>
+    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/top_clients?${reportWindowQs(q)}`, null, { signal }),
+  getReportTokenTrend: (q: ReportWindow = {}, signal?: AbortSignal): Promise<ApiResponse<DashboardItem[]>> =>
+    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/token_trend?${reportWindowQs(q)}`, null, { signal }),
+  getReportOverview: (q: ReportWindow = {}, signal?: AbortSignal): Promise<ApiResponse<DashboardItem>> =>
+    request<ApiResponse<DashboardItem>>('GET', `${API_BASE}/dashboard/report/overview?${reportWindowQs(q)}`, null, { signal }),
+  getReportModels: (q: ReportWindow = {}, signal?: AbortSignal): Promise<ApiResponse<DashboardItem[]>> =>
+    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/models?${reportWindowQs(q)}`, null, { signal }),
+  getReportCacheRates: (q: ReportWindow = {}, signal?: AbortSignal): Promise<ApiResponse<DashboardItem[]>> =>
+    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/cache_rates?${reportWindowQs(q)}`, null, { signal }),
+  getReportDailyTrend: (q: ReportWindow = {}, signal?: AbortSignal): Promise<ApiResponse<DashboardItem[]>> =>
+    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/daily_trend?${reportWindowQs(q)}`, null, { signal }),
   // 近 24 个本地整点缓存命中双轴序列（A2A cacheTrend24h；窗口固定不受 days 影响）
-  getReportCacheTrend24h: (): Promise<ApiResponse<DashboardItem[]>> =>
-    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/cache_trend_24h`),
+  getReportCacheTrend24h: (signal?: AbortSignal): Promise<ApiResponse<DashboardItem[]>> =>
+    request<ApiResponse<DashboardItem[]>>('GET', `${API_BASE}/dashboard/report/cache_trend_24h`, null, { signal }),
   // 日聚合手动重建（逃生门：聚合数字可疑时管理员一键重算历史）
   rebuildDailyAgg: (): Promise<ApiResponse<{ scanned: number; days_written: number; user_rows_written: number; skipped_shrink: number }>> =>
     request<ApiResponse<{ scanned: number; days_written: number; user_rows_written: number; skipped_shrink: number }>>('POST', `${API_BASE}/logs/agg/rebuild`, {}),

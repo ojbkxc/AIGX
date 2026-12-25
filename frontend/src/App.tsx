@@ -15,9 +15,6 @@ import { getString } from './lib/storage';
 import { STORAGE_KEYS } from './lib/storage-keys';
 import { resolveSettingsLocation } from './lib/settings-navigation';
 import { useMobileColumns } from './hooks/useMobileColumns';
-// 引导向导只在首次登录时按需加载，不进入受保护壳层的首屏 chunk。
-const OnboardingWizard = lazyPage(() => import('./components/OnboardingWizard'));
-
 import { PLUGIN_PAGES } from './lib/plugin-routes';
 import { PluginWorkspaceLayout } from './components/PluginWorkspaceTabs';
 const { AUTH } = STORAGE_KEYS;
@@ -29,20 +26,18 @@ const QUOTA_CONVERSION_ROUTES = new Set(['/', '/dashboard', '/keys', '/logs', '/
 // 旧 chunk 被替换（哈希文件名变了），用户停在旧页面点菜单 → 请求旧 chunk
 // 404 → React.lazy 抛出 → 整页白屏。重试一次通常能命中新 chunk；仍失败
 // 则交给页面级 ErrorBoundary 显示可读提示（Sidebar 还在，能切到别的页）。
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type AnyComponent = React.ComponentType<any>;
-
-function lazyPage(loader: () => Promise<{ default: AnyComponent }>) {
-  return lazy(() =>
+const lazyPage: typeof lazy = (loader) =>
+  lazy(() =>
     loader().catch(
       () =>
-        new Promise<{ default: AnyComponent }>((resolve) =>
+        new Promise((resolve) =>
           setTimeout(() => resolve(loader()), 300),
         ),
     ),
   );
-}
 
+// 引导向导只在首次登录时按需加载，不进入受保护壳层的首屏 chunk。
+const OnboardingWizard = lazyPage(() => import('./components/OnboardingWizard'));
 const Dashboard = lazyPage(() => import('./pages/Dashboard'));
 const Login = lazyPage(() => import('./pages/Login'));
 const Register = lazyPage(() => import('./pages/Register'));

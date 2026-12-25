@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, type KeyboardEvent, lazy, Suspense } from 'react';
+import { useState, useEffect, useRef, useCallback, type KeyboardEvent, lazy, Suspense } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Send, Square, Trash2, Image, Video, AudioLines, Loader2, Bot,
@@ -143,6 +143,8 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
   const { t, i18n } = useTranslation();
 
   const [messages, setMessages] = useState<DebugMessage[]>(initialMessages);
+  const messagesRef = useRef<DebugMessage[]>(messages);
+  messagesRef.current = messages;
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -346,11 +348,7 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
   // 时间戳/耗时是**按下标**存的，删掉一条后其后所有下标都左移一位：只 delete(idx)
   // 会让剩下的消息整体错位一格（后一条显示前一条的耗时，最后一条丢标记）。
   // 重排判据收敛在 debug-message-meta.removeMetaAt。
-  const deleteMessage = (idx: number): void => {
-    setMessages((prev) => prev.filter((_, i) => i !== idx));
-    messageTimestamps.current = removeMetaAt(messageTimestamps.current, idx);
-    messageDurations.current = removeMetaAt(messageDurations.current, idx);
-  };
+  // 删除逻辑已收敛至下方 handleBubbleDelete（同样走 removeMetaAt 重排下标）
 
   /** FE-22：消息稳定 key —— 新消息创建时赋 id，删除前面的消息后 ChatBubble
    *  的内部展开态/来源面板不会因 key 复用而错位。 */
@@ -493,10 +491,6 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
   /** 编辑用户消息：进入编辑态 */
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
   const [editDraft, setEditDraft] = useState('');
-  const beginEdit = (idx: number): void => {
-    setEditingIdx(idx);
-    setEditDraft(messages[idx]?.content || '');
-  };
   const commitEdit = (): void => {
     if (editingIdx == null) return;
     const text = editDraft.trim();
@@ -887,6 +881,34 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
     </div>
   );
 
+  const speakMessageRef = useRef(speakMessage);
+  speakMessageRef.current = speakMessage;
+  const regenerateRef = useRef(regenerate);
+  regenerateRef.current = regenerate;
+  const commitEditRef = useRef(commitEdit);
+  commitEditRef.current = commitEdit;
+  const onForkMessageRef = useRef(onForkMessage);
+  onForkMessageRef.current = onForkMessage;
+  const handleBubbleCopy = useCallback((idx: number) => {
+    const m = messagesRef.current[idx];
+    if (!m) return;
+    copyMessage(m.reasoning ? `${m.reasoning}\n\n${m.content}` : m.content, idx);
+  }, []);
+  const handleBubbleBeginEdit = useCallback((idx: number) => {
+    setEditingIdx(idx);
+    setEditDraft(messagesRef.current[idx]?.content || '');
+  }, []);
+  const handleBubbleCancelEdit = useCallback(() => setEditingIdx(null), []);
+  const handleBubbleCommitEdit = useCallback(() => commitEditRef.current(), []);
+  const handleBubbleSpeak = useCallback((idx: number) => { void speakMessageRef.current(idx); }, []);
+  const handleBubbleRegenerate = useCallback(() => { void regenerateRef.current(); }, []);
+  const handleBubbleDelete = useCallback((idx: number) => {
+    setMessages((prev) => prev.filter((_, i) => i !== idx));
+    messageTimestamps.current = removeMetaAt(messageTimestamps.current, idx);
+    messageDurations.current = removeMetaAt(messageDurations.current, idx);
+  }, []);
+  const handleBubbleFork = useCallback((idx: number) => { onForkMessageRef.current?.(idx); }, []);
+
   return (
     <div className={`chat-debugger ${compact ? 'chat-debugger-compact' : ''} ${playground ? 'chat-debugger-playground' : ''}`}>
       {!hideToolbar && !playground && (
@@ -1164,14 +1186,14 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
               timestamp={messageTimestamps.current.get(i)}
               responseDuration={messageDurations.current.get(i)}
               onEditDraftChange={setEditDraft}
-              onBeginEdit={() => beginEdit(i)}
-              onCommitEdit={commitEdit}
-              onCancelEdit={() => setEditingIdx(null)}
-              onCopy={() => copyMessage(m.reasoning ? `${m.reasoning}\n\n${m.content}` : m.content, i)}
-              onSpeak={() => void speakMessage(i)}
-              onRegenerate={() => void regenerate()}
-              onDelete={() => deleteMessage(i)}
-              onFork={onForkMessage ? () => onForkMessage(i) : undefined}
+              onBeginEdit={handleBubbleBeginEdit}
+              onCommitEdit={handleBubbleCommitEdit}
+              onCancelEdit={handleBubbleCancelEdit}
+              onCopy={handleBubbleCopy}
+              onSpeak={handleBubbleSpeak}
+              onRegenerate={handleBubbleRegenerate}
+              onDelete={handleBubbleDelete}
+              onFork={onForkMessage ? handleBubbleFork : undefined}
             />
         ))}
         </Suspense>
@@ -1374,7 +1396,7 @@ export default function ChatDebugger(props: ChatDebuggerProps): JSX.Element {
 
           {/* playground 清空确认弹窗 */}
           {clearConfirmOpen && (
-            <div className="pg-confirm-overlay" onClick={() => setClearConfirmOpen(false)}>
+            <div className="pg-confirm-overlay" role="dialog" aria-modal="true" aria-label={t('清空对话记录？')} onClick={() => setClearConfirmOpen(false)}>
               <div className="pg-confirm" onClick={(e) => e.stopPropagation()}>
                 <div className="pg-confirm-title">{t('清空对话记录？')}</div>
                 <div className="pg-confirm-desc">{t('浏览器中保存的当前对话将被移除，且无法撤销。')}</div>

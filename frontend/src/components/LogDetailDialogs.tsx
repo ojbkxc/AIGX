@@ -1,7 +1,7 @@
 import { copyText } from '../lib/clipboard';
 import { recordedLogQuota } from '../lib/log-charge-display';
 import { REQUEST_FLAG_NOTE, hasPurgeObservation, purgeObservationLabel } from '../lib/request-log-status';
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import type { RequestLogItem, AuditLogItem } from '../pages/Logs';
@@ -10,8 +10,9 @@ import { parseRequestId } from '../lib/request-id';
 import { loggedChannelAttribution } from '../lib/request-log-channel';
 import { Drawer, Tabs } from './ui';
 import PagedText from './ui/PagedText';
-import { RouteReplayView } from './RouteReplay';
 import { fmtCost, fmtTokenExact, formatDateTime } from '../lib/format';
+
+const RouteReplayView = lazy(() => import('./RouteReplay').then((m) => ({ default: m.RouteReplayView })));
 
 /** 详情弹窗的视图分档：概览 / 对话 / 路由 / 原始报文 */
 type DetailTab = 'overview' | 'conversation' | 'route' | 'raw';
@@ -295,7 +296,9 @@ export function RequestLogDetail({ log, admin, onClose }: {
               （GET /api/routing/replay/{request_id}，be-fix #12-B）。挂载在 Tab
               激活分支内 = 打开详情不拉数据，切到本 Tab 才单次拉取（无轮询）；
               端点 404 / 无快照时组件内部空态降级，上方基础字段始终可见。 */}
-          <RouteReplayView requestId={requestId ?? log.id} />
+          <Suspense fallback={null}>
+            <RouteReplayView requestId={requestId ?? log.id} />
+          </Suspense>
         </div>
       )}
 

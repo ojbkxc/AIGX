@@ -143,6 +143,7 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
 
           <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
             <button
+              type="button"
               onClick={this.handleRetry}
               style={{
                 flex: '0 1 auto',
@@ -160,6 +161,7 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
               {t('重试')}
             </button>
             <button
+              type="button"
               onClick={this.handleHome}
               style={{
                 flex: '0 1 auto',

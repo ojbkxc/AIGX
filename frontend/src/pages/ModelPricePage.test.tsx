@@ -2565,7 +2565,7 @@ describe('ModelPricePage — 列宽与长名布局（回归）', () => {
 describe('ModelPricePage — 当前账户的费用试算', () => {
   async function openQuote(model = 'gpt-4o-mini') {
     fireEvent.click(await screen.findByRole('button', { name: '试算 ' + model }));
-    return screen.getByRole('dialog', { name: '费用试算' });
+    return screen.findByRole('dialog', { name: '费用试算' });
   }
   const scenario = { model: 'gpt-4o-mini', input_tokens: 10000, output_tokens: 2000, group: 'default' };
   const quote = { currency: 'CNY', amount_cny: 0.041, quota: 41, billing_mode: 'token', basis: 'token' };
@@ -2744,7 +2744,7 @@ it('quotes the same explicit scenario for selected models, renders partial resul
   fireEvent.click(screen.getByRole('checkbox', { name: '对比 glm-4-plus' }));
   fireEvent.click(screen.getByRole('button', { name: /对比已选/ }));
   fireEvent.click(screen.getByRole('button', { name: '对比试算' }));
-  const dialog = within(screen.getByRole('dialog', { name: '对比试算' }));
+  const dialog = within(await screen.findByRole('dialog', { name: '对比试算' }));
   const quoteCalls = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/pricing/estimate'));
   expect(quoteCalls()).toHaveLength(0);
   const quoteResponse = (model: string) => jsonResponse({ success: true, data: {

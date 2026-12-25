@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Bot, User, Copy, Check, Pencil, Volume2, Square, RefreshCw, Trash2, Code, MoreVertical, GitFork,
@@ -20,21 +20,21 @@ interface ChatBubbleProps {
   timestamp?: number;
   responseDuration?: number;
   onEditDraftChange: (value: string) => void;
-  onBeginEdit: () => void;
+  onBeginEdit: (index: number) => void;
   onCommitEdit: () => void;
   onCancelEdit: () => void;
-  onCopy: () => void;
-  onSpeak: () => void;
+  onCopy: (index: number) => void;
+  onSpeak: (index: number) => void;
   onRegenerate: () => void;
-  onDelete?: () => void;
+  onDelete?: (index: number) => void;
   /** 从这条消息分叉新会话（对照上游 assistant-message-operations onFork；
    *  仅 assistant 消息提供，截取含本条——上游 assistant_sessions.rs:101-109） */
-  onFork?: () => void;
+  onFork?: (index: number) => void;
 }
 
-export default function ChatBubble({
+const ChatBubble = memo(function ChatBubble({
   message,
-  index: _index,
+  index,
   isLast,
   isBusy,
   isEditing,
@@ -190,7 +190,7 @@ export default function ChatBubble({
                 type="button"
                 className="chat-debugger-action-btn"
                 title={t('复制消息')}
-                onClick={onCopy}
+                onClick={() => onCopy(index)}
               >
                 {isCopied ? <Check size={13} /> : <Copy size={13} />}
               </button>
@@ -210,7 +210,7 @@ export default function ChatBubble({
                   type="button"
                   className="chat-debugger-action-btn"
                   title={t('编辑并重发')}
-                  onClick={onBeginEdit}
+                  onClick={() => onBeginEdit(index)}
                   disabled={isBusy}
                 >
                   <Pencil size={13} />
@@ -223,7 +223,7 @@ export default function ChatBubble({
                   type="button"
                   className="chat-debugger-action-btn chat-debugger-action-danger"
                   title={t('删除消息')}
-                  onClick={onDelete}
+                  onClick={() => onDelete(index)}
                   disabled={isBusy}
                 >
                   <Trash2 size={13} />
@@ -236,7 +236,7 @@ export default function ChatBubble({
                     type="button"
                     className={`chat-debugger-action-btn ${isTtsTarget ? 'active' : ''}`}
                     title={isTtsPlaying && isTtsTarget ? t('停止朗读') : t('朗读（TTS）')}
-                    onClick={onSpeak}
+                    onClick={() => onSpeak(index)}
                   >
                     {isTtsPlaying && isTtsTarget ? <Square size={13} /> : <Volume2 size={13} />}
                   </button>
@@ -257,7 +257,7 @@ export default function ChatBubble({
                       type="button"
                       className="chat-debugger-action-btn"
                       title={t('从此消息分叉新会话')}
-                      onClick={onFork}
+                      onClick={() => onFork(index)}
                       disabled={isBusy}
                     >
                       <GitFork size={13} />
@@ -278,19 +278,19 @@ export default function ChatBubble({
                 </button>
                 {showMobileMenu && (
                   <div className="chat-debugger-more-menu">
-                    <button type="button" onClick={() => { onCopy(); setShowMobileMenu(false); }}>
+                    <button type="button" onClick={() => { onCopy(index); setShowMobileMenu(false); }}>
                       <Copy size={13} /> {t('复制')}
                     </button>
                     <button type="button" onClick={() => { setShowSource((v) => !v); setShowMobileMenu(false); }}>
                       <Code size={13} /> {showSource ? t('渲染视图') : t('源码视图')}
                     </button>
                     {message.role === 'assistant' && onFork && (
-                      <button type="button" onClick={() => { onFork(); setShowMobileMenu(false); }}>
+                      <button type="button" onClick={() => { onFork(index); setShowMobileMenu(false); }}>
                         <GitFork size={13} /> {t('分叉新会话')}
                       </button>
                     )}
                     {onDelete && (
-                      <button type="button" className="danger" onClick={() => { onDelete(); setShowMobileMenu(false); }}>
+                      <button type="button" className="danger" onClick={() => { onDelete(index); setShowMobileMenu(false); }}>
                         <Trash2 size={13} /> {t('删除')}
                       </button>
                     )}
@@ -303,4 +303,6 @@ export default function ChatBubble({
       </div>
     </div>
   );
-}
+});
+
+export default ChatBubble;

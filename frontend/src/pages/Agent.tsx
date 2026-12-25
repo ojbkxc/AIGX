@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Activity, Bot, Send, Square, ShieldAlert, Terminal, Eye, Brain,
@@ -63,6 +63,40 @@ interface ChatMsg {
   content: string;
   toolItems?: ToolAgentItem[];
 }
+
+const AgentMessageRow = memo(function AgentMessageRow({
+  msg,
+  streaming,
+  toolLabels,
+  toolRisks,
+}: {
+  msg: ChatMsg;
+  streaming: boolean;
+  toolLabels: ReadonlyMap<string, string>;
+  toolRisks: ReadonlyMap<string, string>;
+}): JSX.Element {
+  return (
+    <div className={`agent-msg agent-msg-${msg.role}`}>
+      <span className="agent-msg-icon">
+        {msg.role === 'user' ? <Terminal size={14} /> : <Bot size={14} />}
+      </span>
+      <div className="agent-msg-body">
+        {msg.toolItems && msg.toolItems.length > 0 && (
+          <ToolCallCard
+            calls={toToolCallStates(msg.toolItems)}
+            state={streaming ? 'streaming' : 'done'}
+            phases={phaseOverrides(msg.toolItems)}
+            labels={toolLabels}
+            risks={toolRisks}
+          />
+        )}
+        {msg.role === 'assistant' && msg.content
+          ? <MessageViewer content={msg.content} />
+          : <div className="agent-msg-content">{msg.content}</div>}
+      </div>
+    </div>
+  );
+});
 
 /** 会话列表项（后端 AgentSession） */
 interface SessionItem {
@@ -136,6 +170,21 @@ export default function Agent(): JSX.Element {
   const sessionIdRef = useRef<string | null>(null);
   useEffect(() => { sessionIdRef.current = sessionId; }, [sessionId]);
   const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const restoreSeqRef = useRef(0);
+  const pendingDeltaRef = useRef<{ msgId: string; text: string } | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      pendingDeltaRef.current = null;
+    };
+  }, []);
   /** 本轮是否碰过破甲工具（流式期间写入 ref，收尾时转成 state 触发「去破甲控制台」入口） */
   const purgeTouchedRef = useRef(false);
   const msgIdRef = useRef(0);
@@ -263,12 +312,13 @@ export default function Agent(): JSX.Element {
     setSessionsLoading(true);
     try {
       const res = await api.listAgentSessions();
+      if (!mountedRef.current) return;
       const list = (res as unknown as { data?: SessionItem[] }).data ?? [];
       setSessions(Array.isArray(list) ? list : []);
     } catch {
       /* 列表失败静默：抽屉里显示空态 */
     } finally {
-      setSessionsLoading(false);
+      if (mountedRef.current) setSessionsLoading(false);
     }
   }, []);
 
@@ -324,10 +374,12 @@ export default function Agent(): JSX.Element {
   /** 恢复历史会话：拉详情，工具轨迹（tool_calls JSON 数组）还原成步骤条 */
   const restoreSession = useCallback(async (id: string): Promise<void> => {
     if (busy) return;
+    const seq = ++restoreSeqRef.current;
     // 切换前清掉残留审批卡：它指向旧会话的 request_id，留着会误审批旧请求
     setPending(null);
     try {
       const res = await api.getAgentSession(id);
+      if (!mountedRef.current || seq !== restoreSeqRef.current) return;
       const data = (res as unknown as {
         data?: { session?: SessionItem; messages?: Array<{ role: string; content: string; tool_calls?: unknown }> };
       }).data;
@@ -358,6 +410,7 @@ export default function Agent(): JSX.Element {
       setError('');
       setDrawerOpen(false);
     } catch (e) {
+      if (!mountedRef.current || seq !== restoreSeqRef.current) return;
       setError(e instanceof Error ? e.message : String(e));
     }
   }, [busy, t]);
@@ -473,12 +526,27 @@ export default function Agent(): JSX.Element {
 
     /** 用户中止（不是错误：卡片按「已取消」收尾，不报错也不洗成完成） */
     let aborted = false;
+    const flushPendingDelta = (): void => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      const pendingChunk = pendingDeltaRef.current;
+      pendingDeltaRef.current = null;
+      if (!pendingChunk || !mountedRef.current) return;
+      setMessages((prev) =>
+        prev.map((m) => (m.id === pendingChunk.msgId
+          ? { ...m, content: m.content + pendingChunk.text }
+          : m)),
+      );
+    };
     try {
       await api.agentChatStream(sid, text, (ev: AgentEvent) => {
         if (controller.signal.aborted) return;
         // 每个流式事件都推进停滞计时（StreamPhase 用）
         setLastEventAt(Date.now());
         if (ev.type === 'approval_request' && typeof ev.request_id === 'string') {
+          flushPendingDelta();
           setPending({ requestId: ev.request_id, name: ev.name ?? '', arguments: ev.arguments ?? '' });
           // 用户切走标签页时用桌面通知提醒审批挂起（需一次性授权）
           if (document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
@@ -494,12 +562,23 @@ export default function Agent(): JSX.Element {
         if (ev.type === 'final' || ev.type === 'tool_call' || ev.type === 'tool_result') {
           setStreamPhase('generating');
         }
+        if (ev.type === 'final' && typeof ev.content === 'string') {
+          const prevPending = pendingDeltaRef.current;
+          pendingDeltaRef.current = prevPending && prevPending.msgId === asstId
+            ? { msgId: asstId, text: prevPending.text + ev.content }
+            : { msgId: asstId, text: ev.content };
+          if (rafIdRef.current === null) {
+            rafIdRef.current = window.requestAnimationFrame(() => {
+              rafIdRef.current = null;
+              flushPendingDelta();
+            });
+          }
+          return;
+        }
+        flushPendingDelta();
         setMessages((prev) =>
           prev.map((m) => {
             if (m.id !== asstId) return m;
-            if (ev.type === 'final' && typeof ev.content === 'string') {
-              return { ...m, content: m.content + ev.content };
-            }
             if (ev.type === 'error' && typeof ev.message === 'string') {
               return { ...m, content: m.content + `\n⚠️ ${describeAgentError(ev.message)}` };
             }
@@ -537,6 +616,7 @@ export default function Agent(): JSX.Element {
         setError(describeAgentError(e instanceof Error ? e.message : String(e)));
       }
     } finally {
+      flushPendingDelta();
       // 收尾：还在跑/等审批的调用按「这一轮结束了」定性；用户中止则标已取消。
       // 不做「看起来成功就算成功」的猜测 —— 没有结果就是没有结果（卡片会标
       // 「结果未回灌」），这是 A2A 的口径，也是「失败被画成成功」的解药。
@@ -564,22 +644,6 @@ export default function Agent(): JSX.Element {
     if (followOutput.current) bottomRef.current?.scrollIntoView?.({ block: 'end' });
   }, [messages, pending]);
   useEffect(() => () => abortRef.current?.abort(), []);
-
-  /** 工具轨迹卡片（决策回放：调用 → 审批 → 结果，一次调用一张卡）。
-   *
-   *  与 /chat 共用 `ToolCallCard`：逐条三态、失败着色、非法 JSON 标签、凭证遮蔽、
-   *  长输出折叠全都在那一张卡里。`labels`/`risks` 来自 `/api/agent/config` 的
-   *  `tools[]`（后端 registry 是中文名与风险位的唯一来源），`phases` 来自配对层
-   *  —— `ok:false` 的结果文本不一定长得像错误，只有后端那个布尔位说得准。 */
-  const renderToolCard = (items: ToolAgentItem[], streaming: boolean): JSX.Element => (
-    <ToolCallCard
-      calls={toToolCallStates(items)}
-      state={streaming ? 'streaming' : 'done'}
-      phases={phaseOverrides(items)}
-      labels={toolLabels}
-      risks={toolRisks}
-    />
-  );
 
   const hasMessages = messages.length > 0;
   const sessionTitle = sessions.find((item) => item.id === sessionId)?.title?.trim()
@@ -692,18 +756,14 @@ export default function Agent(): JSX.Element {
               </div>
             </div>
           )}
-          {messages.map((m) => (
-            <div key={m.id} className={`agent-msg agent-msg-${m.role}`}>
-              <span className="agent-msg-icon">
-                {m.role === 'user' ? <Terminal size={14} /> : <Bot size={14} />}
-              </span>
-              <div className="agent-msg-body">
-                {m.toolItems && m.toolItems.length > 0 && renderToolCard(m.toolItems, busy && m.id === messages[messages.length - 1]?.id)}
-                {m.role === 'assistant' && m.content
-                  ? <MessageViewer content={m.content} />
-                  : <div className="agent-msg-content">{m.content}</div>}
-              </div>
-            </div>
+          {messages.map((m, idx) => (
+            <AgentMessageRow
+              key={m.id}
+              msg={m}
+              streaming={busy && idx === messages.length - 1}
+              toolLabels={toolLabels}
+              toolRisks={toolRisks}
+            />
           ))}
           {busy && (
             <div className="agent-msg agent-msg-assistant">

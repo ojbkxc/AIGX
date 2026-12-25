@@ -237,8 +237,8 @@ export const endpoints = {
     request<ApiResponse<UserQuotaAdjustmentReceipt>>('POST', `${API_BASE}/users/${encodeURIComponent(String(id))}/quota-adjustments`, adjustment),
   deleteUser: (id: string | number): Promise<ApiResponse<MessageResult>> =>
     request<ApiResponse<MessageResult>>('DELETE', `${API_BASE}/users/${id}`),
-  getMe: (): Promise<ApiResponse<User>> =>
-    request<ApiResponse<User>>('GET', `${API_BASE}/users/me`),
+  getMe: (signal?: AbortSignal): Promise<ApiResponse<User>> =>
+    request<ApiResponse<User>>('GET', `${API_BASE}/users/me`, null, { signal }),
   /** 用户自助更新资料（对齐 new-api PUT /api/user/self）：username/改密（需原密码） */
   updateSelf: (data: { username?: string; original_password?: string; password?: string }): Promise<ApiResponse<User>> =>
     request<ApiResponse<User>>('PUT', `${API_BASE}/users/self`, data),

@@ -51,7 +51,8 @@ import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 import { Badge, Button, Loading, Switch } from '../components/ui';
-import RouteReplayPanel, { RouteReplayView } from '../components/RouteReplay';
+const RouteReplayPanel = lazy(() => import('../components/RouteReplay'));
+const RouteReplayView = lazy(() => import('../components/RouteReplay').then((m) => ({ default: m.RouteReplayView })));
 import { uniqueRoutingAlias } from '../lib/routingAlias';
 import RoutingChanges from '../components/routing/RoutingChanges';
 import { profileChanges, sameRoutingProfiles } from '../components/routing/profileChanges';
@@ -1394,28 +1395,30 @@ export default function Routing(): JSX.Element {
         ) : null}
       </aside>
       <section className="rt-replay-main">
-        {replayId ? (
-          <RouteReplayView
-            key={`${replayId}:${replayRefresh}`}
-            requestId={replayId}
-            onReset={() => writeRoutingLocation('choose')}
-            onCopyLink={() => void copyReplayLink(replayId)}
-            onOpenAliasConfig={alias => {
-              const selected = uniqueRoutingAlias(modelNames, alias, name => name);
-              choosePanel('global');
-              setLayerSel(selected ? `m:${selected}` : 'global');
-              setMode('config');
-              if (!selected) addToast(t('未找到此别名的独立配置，已打开全局默认规则。'), 'warning');
-            }}
-          />
-        ) : (
-          <RouteReplayPanel
-            input={replayDraft}
-            onInput={setReplayDraft}
-            canSubmit={validReplayId(replayDraft.trim())}
-            onSubmit={() => selectReplay(replayDraft.trim())}
-          />
-        )}
+        <Suspense fallback={<Loading />}>
+          {replayId ? (
+            <RouteReplayView
+              key={`${replayId}:${replayRefresh}`}
+              requestId={replayId}
+              onReset={() => writeRoutingLocation('choose')}
+              onCopyLink={() => void copyReplayLink(replayId)}
+              onOpenAliasConfig={alias => {
+                const selected = uniqueRoutingAlias(modelNames, alias, name => name);
+                choosePanel('global');
+                setLayerSel(selected ? `m:${selected}` : 'global');
+                setMode('config');
+                if (!selected) addToast(t('未找到此别名的独立配置，已打开全局默认规则。'), 'warning');
+              }}
+            />
+          ) : (
+            <RouteReplayPanel
+              input={replayDraft}
+              onInput={setReplayDraft}
+              canSubmit={validReplayId(replayDraft.trim())}
+              onSubmit={() => selectReplay(replayDraft.trim())}
+            />
+          )}
+        </Suspense>
       </section>
     </div>
   );
