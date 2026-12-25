@@ -42,7 +42,7 @@ if command -v node >/dev/null 2>&1; then
   NODE_VER="$(node --version 2>/dev/null || true)"
   case "$NODE_VER" in
     v22.*) ok "node $NODE_VER" ;;
-    *)     bad "node ${NODE_VER:-?}（需要 v22；先换上 Node 22，例如 export PATH=/d/tmp/node22/node-v22.23.5-win-x64:\$PATH）" ;;
+    *)     bad "node ${NODE_VER:-?}（需要 v22；请切换到 Node 22 后重试，如 nvm use 22）" ;;
   esac
 else
   bad "node 不在 PATH"
@@ -107,16 +107,15 @@ echo
 
 # ── 4. 前端 build（--fast 跳过）──
 if (( FAST == 0 )); then
-  note "frontend vite build（产物自动暂存）"
+  note "frontend vite build（仅构建校验，请显式暂存 static/）"
   if [[ -d frontend/node_modules ]]; then
     if (cd frontend && npm run build >/tmp/_preflight_vite.log 2>&1); then
       ok "vite build"
-      # 产物必须随源码一起提交，否则 CI 的「static 漂移」闸红
-      # （2026-12-13 云端发布就因此连续红：只推源码不带 static）。
+      # 产物必须随源码一起提交，否则 CI 的「static 漂移」闸红；
+      # 不再隐式 git add -A，以免并行会话下误暂存他人改动。
       CHANGED="$(git status --porcelain -- static | wc -l | tr -d ' ')"
       if [[ "$CHANGED" != "0" ]]; then
-        git add -A -- static
-        ok "static 已重建并加入暂存区（$CHANGED 个文件）"
+        ok "static 有 $CHANGED 个变更文件；请运行 npm run sync:static 并显式 git add -- static 与源码同提交"
       else
         ok "static 无变化"
       fi

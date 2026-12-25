@@ -19,7 +19,7 @@
   - React 18.2 + TypeScript 5.3（源码全部 .tsx/.ts，无 JS 文件）
   - Vite 5（构建）+ esbuild（压缩）
   - Tailwind CSS 3.4 + 项目自有组件层（不是 shadcn/ui）
-  - TanStack Query 5（数据层）+ react-router-dom 6（路由）
+  - TanStack Query 5（数据层）+ react-router-dom 7（路由）
   - vitest + @testing-library（单测）、Playwright（E2E）
 
 后端：
@@ -35,7 +35,7 @@
   - React 19 / TypeScript 6 / Tailwind CSS 4
   - shadcn/ui、TanStack Router
 ```
-TanStack Query 已在用；路由是 react-router-dom 6，不是 TanStack Router。
+TanStack Query 已在用；路由是 react-router-dom 7，不是 TanStack Router。
 
 ## 项目结构
 
@@ -53,16 +53,17 @@ AIGX/
 │   ├── agent/              # AI 运维 Agent
 │   └── ...                 # 其余见 main.rs 模块声明
 ├── frontend/               # React 18 + TypeScript + Vite 前端
-│   ├── src/               # 页面 / 组件 / hooks / i18n
+│   ├── src/                # 页面 / 组件 / hooks / i18n
+│   ├── e2e/                # Playwright E2E（跑在 static/ 构建产物 + API 桩）
 │   └── package.json
 ├── static/                 # 前端构建产物（由 frontend build 生成，提交入库）
-├── tests/e2e/             # Playwright 端到端测试
-├── tools/                 # 可入库工具脚本（如 newapi_sync.py）
+├── tests/e2e/              # 后端/真实浏览器 E2E（真后端 + loopback mock 上游）
+├── tools/                  # 可入库工具脚本（如 newapi_sync.py）
 ├── README.md
 ├── Cargo.toml              # Rust workspace 配置
-├── AGENTS.md              # 开发规范（权威）
-├── PRIVACY.md             # 隐私政策
-└── CLAUDE.md              # 本文件
+├── AGENTS.md               # 开发规范（权威）
+├── PRIVACY.md              # 隐私政策
+└── CLAUDE.md               # 本文件
 ```
 
 ## 开发规范
@@ -95,12 +96,13 @@ TypeScript 早已迁移完成（全部 `.tsx/.ts`，`tsc --noEmit` 在 CI 里跑
 已在用。剩余项（React 19 / shadcn/ui）仍是**未执行**状态，不代表当前方向。
 
 ### CI/CD
-所有构建与测试都在 GitHub Actions 中运行（`.github/workflows/ci.yml`）：
-- 6 组 `cargo check` 特性组合（default / no-default / sea-orm+mysql / sea-orm+postgres / all features / release+sqlite-kv+postgres）
-- `lint`（`cargo fmt --check` + `clippy -D warnings`）、`cargo test`、`cargo audit`
-- `build frontend`（eslint + tsc + vitest + i18n 双检 + 构建 + static 漂移校验）
-- `e2e (playwright)` 与 `e2e (browser, real backend + mock upstream)`
-- `route inventory gate`、`alerts-lint`
+所有构建与测试都在 GitHub Actions 中运行：
+- **`.github/workflows/ci.yml`**（12 个 check-run）：
+  - 6 组 `cargo check` 特性组合（default / no-default / sea-orm+mysql / sea-orm+postgres / all features / release+sqlite-kv+postgres）
+  - `lint`（`cargo fmt --check` + `clippy -D warnings`）、`cargo test`、`cargo audit`
+  - `build frontend`（eslint + tsc + vitest + i18n 双检 + 构建 + static 漂移校验）
+  - `e2e (playwright)`、`route inventory gate`
+- **独立 workflow**：`e2e-browser.yml`（真后端 + mock 上游浏览器 E2E）与 `alerts-lint.yml`。
 
 本地不编译 Rust 是**环境限制 + 项目约定**（见下方 FAQ），改动靠 CI 验证。
 
@@ -117,7 +119,6 @@ TypeScript 早已迁移完成（全部 `.tsx/.ts`，`tsc --noEmit` 在 CI 里跑
 - [架构设计文档](./docs/archive/ARCHITECTURE-HORIZON-2100.md)
 - [后端架构文档](./docs/archive/API-ARCHITECTURE-2100.md)
 - [前端进化路线](./docs/archive/FRONTEND-EVOLUTION-V3.md)
-- [aisix项目规范](../rustapi/aisix/CLAUDE.md)（本机路径，不入库）
 
 ## 常见问题
 

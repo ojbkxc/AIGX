@@ -8,8 +8,8 @@
 
 | 项 | 影响 | 处理 | 状态 |
 |---|---|---|---|
-| `react-router-dom` 6.30.2–6.30.5 开放重定向→XSS（GHSA-wrjc-x8rr-h8h6 系列） | 中 | 升到 6.30.6（同 semver 小版本） | ✅ 已升 6.30.6（2026-11-27，`npm audit --omit=dev --audit-level=high` 已通过） |
-| `react-router` < 7.18.0：`<Link>`/`useNavigate` 反斜杠开放重定向 + `deserializeErrors()` SSR 水合注入 | 中 | 需升到 7.18+（**破坏性大版本**）。AIGX 是纯 CSR（无 SSR、不调 `deserializeErrors`），现实不可达 | 🚫 暂不升级，升 v7 单独立项 |
+| `react-router-dom` 6.30.2–6.30.5 开放重定向→XSS（GHSA-wrjc-x8rr-h8h6 系列） | 中 | 已由 6.30.6 随 v7 升级至 `^7.18.7` | ✅ 已升 7.18.7（2026-12 复核 `frontend/package.json`） |
+| `react-router` < 7.18.0：`<Link>`/`useNavigate` 反斜杠开放重定向 + `deserializeErrors()` SSR 水合注入 | 中 | 已随 `react-router-dom ^7.18.7` 覆盖（且 AIGX 为纯 CSR） | ✅ 已覆盖（2026-12 复核） |
 | `i18next` < 26.3.4：`deepExtend` 递归进内建对象（DoS） | 中 | 需升到 27.x（**破坏性大版本**）。资源包是仓库内 JSON，非用户可控输入 | 🚫 暂不升级 |
 
 CI 已加闸：`npm audit --omit=dev --audit-level=high`（只拦 high/critical，moderate 不阻断但有本表兜底）。

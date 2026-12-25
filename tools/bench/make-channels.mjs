@@ -6,7 +6,9 @@ const N = Number(process.env.CHANNELS || 31);
 const j = async (m, p, b, t) => { const r = await fetch(BASE + p, { method: m, headers: { 'content-type': 'application/json', ...(t ? { authorization: 'Bearer ' + t } : {}) }, body: b ? JSON.stringify(b) : undefined }); const x = await r.text(); if (!r.ok) throw new Error(m + ' ' + p + ' ' + r.status + ' ' + x.slice(0, 150)); return JSON.parse(x); };
 const solve = async () => { const c = await j('GET', '/api/auth/captcha'); for (let n = 0; n < 2e6; n++) { if (crypto.createHash('sha256').update(c.salt + n).digest('hex') === c.challenge) return Buffer.from(JSON.stringify({ algorithm: 'SHA-256', challenge: c.challenge, salt: c.salt, signature: c.signature, number: n })).toString('base64'); } throw new Error('altcha fail'); };
 (async () => {
-  const l = await j('POST', '/api/auth/login', { email: 'admin@gmail.com', password: process.env.PASSWORD || 'Bench#20261108', captcha: await solve() });
+  const password = process.env.PASSWORD;
+  if (!password) throw new Error('missing PASSWORD env var');
+  const l = await j('POST', '/api/auth/login', { email: 'admin@gmail.com', password, captcha: await solve() });
   const t = l?.data?.token ?? l?.token;
   if (process.env.FRESH === '1') {
     const list = await j('GET', '/api/channels', null, t);

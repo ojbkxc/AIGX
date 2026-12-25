@@ -4,13 +4,13 @@
 
 **用 Rust 写的自托管 AI 网关：把多个上游模型统一成一个 OpenAI 兼容端点**
 
-[![Rust](https://img.shields.io/badge/Rust-1.75%2B-orange)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/Rust-1.80%2B-orange)](https://www.rust-lang.org)
 [![React](https://img.shields.io/badge/React-18-61DAFB)](https://react.dev)
 [![License](https://img.shields.io/badge/License-Source_Available-blue)](#许可证)
 [![Version](https://img.shields.io/github/release/ojbkxc/AIGX.svg)](https://github.com/ojbkxc/AIGX/releases/latest)
 [![CI](https://github.com/ojbkxc/AIGX/actions/workflows/ci.yml/badge.svg)](https://github.com/ojbkxc/AIGX/actions/workflows/ci.yml)
 
-[English](#english) · [中文](#中文)
+[English](#english) · [中文](#一句话定位)
 
 </div>
 
@@ -251,7 +251,7 @@ claude mcp add --transport http aigx http://your-gateway.example.com:8080/api/mc
 
 管理后台内置的 Agent 工作台走的是**自举**路线：Agent 用 AIGX 自己的渠道推理，去运维 AIGX 自己。
 
-- **45 个工具**，按风险分三层：只读 18 / 低危 13（自动执行 + 审计）/ 高危 14（挂起人工审批）
+- **84 个工具**（覆盖 193 条管理路由），按风险分层：只读 / 低危（自动执行 + 审计）/ 高危（挂起人工审批）
 - 写操作可人工回滚，全程审计留痕 + 决策回放
 - 配合 `/api/openapi.json`（OpenAPI 3.1 自描述文档，路由变更自动同步）与三个只读诊断端点（`/api/diagnostics/{summary,channels,breakers}`）形成闭环：**自发现 → 看状态 → 动手改 → 有审计**
 
@@ -295,7 +295,6 @@ restart_after_apply = true
 │   ├── ratelimit/     #   RPM/TPM 多维度限流
 │   ├── notify/        #   告警规则 + Telegram/SMTP/Slack/Webhook
 │   └── storage/       #   FileStore / SQLite KV
-├── aigx-net/          # 独立网络层 crate
 ├── frontend/          # React + Vite 管理后台
 ├── monitoring/        # 监控配置
 ├── docs/              # 详细文档
