@@ -48,6 +48,14 @@ pub struct ApiKey {
     /// `provider` kind。空列表与 `None` 同义（不限，见 normalize_model_list）。
     #[serde(default)]
     pub allowed_providers: Option<Vec<String>>,
+    /// 账号白名单（None=不限；对齐 A2A v3.7.4 `allowedAccounts`）。
+    /// 精确匹配（与 A2A `normalize_exact` 同口径），不转小写。
+    #[serde(default)]
+    pub allowed_accounts: Option<Vec<String>>,
+    /// 路由组白名单（None=不限；对齐 A2A v3.7.4 `allowedRoutingGroups`）。
+    /// 精确匹配。
+    #[serde(default)]
+    pub allowed_routing_groups: Option<Vec<String>>,
     /// 过期时间（unix timestamp，None=永不过期）
     #[serde(default)]
     pub expires_at: Option<i64>,
@@ -80,6 +88,16 @@ pub struct ApiKey {
     /// 状态：active / disabled（与 is_active 并存，向后兼容）
     #[serde(default = "default_active_status")]
     pub status: String,
+    /// 各维度名单模式（对齐 A2A v3.7.4 `ListMode`）：`allow`=白名单 / `deny`=黑名单。
+    /// 缺省/空 = `allow`（与 A2A `normalizeListMode` 同口径）。
+    #[serde(default)]
+    pub provider_list_mode: String,
+    #[serde(default)]
+    pub account_list_mode: String,
+    #[serde(default)]
+    pub routing_group_list_mode: String,
+    #[serde(default)]
+    pub model_list_mode: String,
     #[serde(default)]
     pub updated_at: i64,
 }
@@ -315,10 +333,16 @@ impl ApiKeyStore {
             group: "default".to_string(),
             allowed_models: None,
             allowed_providers: None,
+            allowed_accounts: None,
+            allowed_routing_groups: None,
             expires_at: None,
             quota_limit: None,
             ip_limit: None,
             max_concurrent: None,
+            provider_list_mode: String::new(),
+            account_list_mode: String::new(),
+            routing_group_list_mode: String::new(),
+            model_list_mode: String::new(),
             custom_key: None,
         })
     }
@@ -362,6 +386,8 @@ impl ApiKeyStore {
             group: opts.group,
             allowed_models: normalize_model_list(opts.allowed_models),
             allowed_providers: normalize_model_list(opts.allowed_providers),
+            allowed_accounts: normalize_model_list(opts.allowed_accounts),
+            allowed_routing_groups: normalize_model_list(opts.allowed_routing_groups),
             expires_at: opts.expires_at,
             quota_limit: opts.quota_limit,
             used_quota: 0,
@@ -372,6 +398,10 @@ impl ApiKeyStore {
             ip_limit: normalize_model_list(opts.ip_limit),
             max_concurrent: opts.max_concurrent.filter(|v| *v > 0),
             status: "active".to_string(),
+            provider_list_mode: normalize_list_mode(&opts.provider_list_mode),
+            account_list_mode: normalize_list_mode(&opts.account_list_mode),
+            routing_group_list_mode: normalize_list_mode(&opts.routing_group_list_mode),
+            model_list_mode: normalize_list_mode(&opts.model_list_mode),
             updated_at: now,
         };
 
@@ -404,6 +434,13 @@ impl ApiKeyStore {
         mutator(&mut api_key);
         api_key.allowed_models = normalize_model_list(api_key.allowed_models.take());
         api_key.allowed_providers = normalize_model_list(api_key.allowed_providers.take());
+        api_key.allowed_accounts = normalize_model_list(api_key.allowed_accounts.take());
+        api_key.allowed_routing_groups =
+            normalize_model_list(api_key.allowed_routing_groups.take());
+        api_key.provider_list_mode = normalize_list_mode(&api_key.provider_list_mode);
+        api_key.account_list_mode = normalize_list_mode(&api_key.account_list_mode);
+        api_key.routing_group_list_mode = normalize_list_mode(&api_key.routing_group_list_mode);
+        api_key.model_list_mode = normalize_list_mode(&api_key.model_list_mode);
         // ip_limit 同口径归一化：`Some(vec![])` 会被 allows_ip 判为「拒绝所有 IP」
         // （空迭代器 any() 恒 false），必须与 None 统一为「不限」。
         api_key.ip_limit = normalize_model_list(api_key.ip_limit.take());
@@ -423,6 +460,70 @@ impl ApiKeyStore {
             hm.remove(&old_hash);
         }
         hm.insert(new_hash, id.to_string());
+        Ok(api_key)
+    }
+
+    /// 克隆一把 Key（对齐 A2A v3.7.4 `api_keys::clone_entry`）：继承全部配置
+    /// （分组、四维名单与名单模式、过期、额度、IP、最大并发、用量限额），
+    /// 生成新 id 与新随机密钥值；**不继承**已用额度、预留与用量台账（新 Key
+    /// 从零起算）。克隆出的新 Key 默认启用。
+    pub fn clone_key(&self, id: &str) -> Result<ApiKey, anyhow::Error> {
+        let source = self
+            .keys
+            .read()
+            .get(id)
+            .map(|key| (**key).clone())
+            .ok_or_else(|| anyhow::anyhow!("api key not found"))?;
+        let new_id = uuid::Uuid::new_v4().to_string();
+        let now = chrono::Utc::now().timestamp();
+        let api_key = ApiKey {
+            id: new_id.clone(),
+            key: format!("sk-{}", uuid::Uuid::new_v4().to_string().replace('-', "")),
+            name: format!("{}（副本）", source.name),
+            is_active: true,
+            created_at: now,
+            last_used_at: None,
+            user_id: source.user_id.clone(),
+            group: source.group.clone(),
+            allowed_models: source.allowed_models.clone(),
+            allowed_providers: source.allowed_providers.clone(),
+            allowed_accounts: source.allowed_accounts.clone(),
+            allowed_routing_groups: source.allowed_routing_groups.clone(),
+            expires_at: source.expires_at,
+            quota_limit: source.quota_limit,
+            used_quota: 0,
+            reservations: Vec::new(),
+            next_reservation_token: 0,
+            overdraft_quota: 0,
+            version: 0,
+            ip_limit: source.ip_limit.clone(),
+            max_concurrent: source.max_concurrent,
+            status: "active".to_string(),
+            provider_list_mode: source.provider_list_mode.clone(),
+            account_list_mode: source.account_list_mode.clone(),
+            routing_group_list_mode: source.routing_group_list_mode.clone(),
+            model_list_mode: source.model_list_mode.clone(),
+            updated_at: now,
+        };
+        let hash = hash_api_key(api_key.key.strip_prefix("sk-").unwrap_or(&api_key.key));
+        self.store
+            .put(&format!("apikey_{new_id}"), &self.for_storage(&api_key))?;
+        self.keys
+            .write()
+            .insert(new_id.clone(), Arc::new(api_key.clone()));
+        self.key_hash_map.write().insert(hash, new_id.clone());
+        // 用量限额是旁路 KV：克隆必须带过来（否则新 Key 的限额配置丢失，
+        // 与「继承全部配置」的口径不符）。失败仅告警，不回滚（Key 本身已建成）。
+        if let Some(limit) = crate::key_usage::load_limit(&source.id) {
+            if let Err(message) = crate::key_usage::save_limit(&new_id, Some(&limit)) {
+                tracing::warn!("克隆 API Key「{}」用量限额失败：{message}", source.name);
+            }
+        }
+        tracing::info!(
+            "[Keys] 克隆 API Key「{}」→ 新 Key「{}」",
+            source.name,
+            new_id
+        );
         Ok(api_key)
     }
 
@@ -788,11 +889,20 @@ pub struct CreateApiKeyOptions {
     pub allowed_models: Option<Vec<String>>,
     /// Provider 白名单（None/空 = 不限）
     pub allowed_providers: Option<Vec<String>>,
+    /// 账号白名单（None/空 = 不限；对齐 A2A v3.7.4 allowedAccounts）
+    pub allowed_accounts: Option<Vec<String>>,
+    /// 路由组白名单（None/空 = 不限；对齐 A2A v3.7.4 allowedRoutingGroups）
+    pub allowed_routing_groups: Option<Vec<String>>,
     pub expires_at: Option<i64>,
     pub quota_limit: Option<i64>,
     pub ip_limit: Option<Vec<String>>,
     /// 最大并发请求数（None/0 = 不限）。
     pub max_concurrent: Option<u32>,
+    /// 各维度名单模式（对齐 A2A v3.7.4 ListMode）：`allow`/`deny`，空 = allow。
+    pub provider_list_mode: String,
+    pub account_list_mode: String,
+    pub routing_group_list_mode: String,
+    pub model_list_mode: String,
     /// 自定义密钥值（cf-ai-gw 同款语义）：非空则用该值，空则随机生成 sk-xxx。
     /// 带不带 `sk-` 前缀均可（validate 兼容两种形态）。
     pub custom_key: Option<String>,
@@ -804,6 +914,16 @@ pub(crate) fn normalize_model_list(list: Option<Vec<String>>) -> Option<Vec<Stri
     match list {
         Some(v) if v.is_empty() => None,
         other => other,
+    }
+}
+
+/// 名单模式归一化（对齐 A2A `normalizeListMode`）：非 `deny`（忽略大小写）一律
+/// 归 `allow`，保证存量数据与历史客户端的缺省值一致。
+pub(crate) fn normalize_list_mode(mode: &str) -> String {
+    if mode.trim().eq_ignore_ascii_case("deny") {
+        "deny".to_string()
+    } else {
+        "allow".to_string()
     }
 }
 
@@ -1191,10 +1311,16 @@ mod session_registry_tests {
             group: "default".to_string(),
             allowed_models: None,
             allowed_providers: None,
+            allowed_accounts: None,
+            allowed_routing_groups: None,
             expires_at: None,
             quota_limit: None,
             ip_limit: None,
             max_concurrent: None,
+            provider_list_mode: String::new(),
+            account_list_mode: String::new(),
+            routing_group_list_mode: String::new(),
+            model_list_mode: String::new(),
             custom_key: Some("enc1:evil".to_string()),
         };
         assert!(s.generate_with_options(opts).is_err());
@@ -1269,10 +1395,16 @@ mod session_registry_tests {
             group: "default".to_string(),
             allowed_models: None,
             allowed_providers: None,
+            allowed_accounts: None,
+            allowed_routing_groups: None,
             expires_at: None,
             quota_limit: Some(100),
             ip_limit: None,
             max_concurrent: None,
+            provider_list_mode: String::new(),
+            account_list_mode: String::new(),
+            routing_group_list_mode: String::new(),
+            model_list_mode: String::new(),
             custom_key: None,
         };
         let k = s.generate_with_options(opts).unwrap();
@@ -1458,10 +1590,16 @@ mod session_registry_tests {
             group: "default".to_string(),
             allowed_models: Some(vec![]),
             allowed_providers: None,
+            allowed_accounts: None,
+            allowed_routing_groups: None,
             expires_at: None,
             quota_limit: None,
             ip_limit: None,
             max_concurrent: None,
+            provider_list_mode: String::new(),
+            account_list_mode: String::new(),
+            routing_group_list_mode: String::new(),
+            model_list_mode: String::new(),
             custom_key: None,
         };
         let k = s.generate_with_options(opts).unwrap();
@@ -1491,10 +1629,16 @@ mod session_registry_tests {
             group: "default".to_string(),
             allowed_models: None,
             allowed_providers: None,
+            allowed_accounts: None,
+            allowed_routing_groups: None,
             expires_at: None,
             quota_limit: None,
             ip_limit: Some(vec![]),
             max_concurrent: None,
+            provider_list_mode: String::new(),
+            account_list_mode: String::new(),
+            routing_group_list_mode: String::new(),
+            model_list_mode: String::new(),
             custom_key: None,
         };
         let k = s.generate_with_options(opts).unwrap();
@@ -1548,10 +1692,16 @@ mod session_registry_tests {
             group: "default".to_string(),
             allowed_models: None,
             allowed_providers: Some(vec![]),
+            allowed_accounts: None,
+            allowed_routing_groups: None,
             expires_at: None,
             quota_limit: None,
             ip_limit: None,
             max_concurrent: None,
+            provider_list_mode: String::new(),
+            account_list_mode: String::new(),
+            routing_group_list_mode: String::new(),
+            model_list_mode: String::new(),
             custom_key: None,
         };
         let k = s.generate_with_options(opts).unwrap();
@@ -1588,10 +1738,16 @@ mod session_registry_tests {
             group: "default".to_string(),
             allowed_models: None,
             allowed_providers: None,
+            allowed_accounts: None,
+            allowed_routing_groups: None,
             expires_at: None,
             quota_limit: None,
             ip_limit: None,
             max_concurrent: None,
+            provider_list_mode: String::new(),
+            account_list_mode: String::new(),
+            routing_group_list_mode: String::new(),
+            model_list_mode: String::new(),
             custom_key: Some("my-secret-token".to_string()),
         };
         let k = s.generate_with_options(opts).unwrap();
@@ -1611,10 +1767,16 @@ mod session_registry_tests {
             group: "default".to_string(),
             allowed_models: None,
             allowed_providers: None,
+            allowed_accounts: None,
+            allowed_routing_groups: None,
             expires_at: None,
             quota_limit: None,
             ip_limit: None,
             max_concurrent: None,
+            provider_list_mode: String::new(),
+            account_list_mode: String::new(),
+            routing_group_list_mode: String::new(),
+            model_list_mode: String::new(),
             custom_key: Some(k.key.clone()),
         };
         assert!(s.generate_with_options(opts).is_err());
@@ -1630,10 +1792,16 @@ mod session_registry_tests {
             group: "default".to_string(),
             allowed_models: None,
             allowed_providers: None,
+            allowed_accounts: None,
+            allowed_routing_groups: None,
             expires_at: None,
             quota_limit: None,
             ip_limit: None,
             max_concurrent: None,
+            provider_list_mode: String::new(),
+            account_list_mode: String::new(),
+            routing_group_list_mode: String::new(),
+            model_list_mode: String::new(),
             custom_key: Some("   ".to_string()),
         };
         let k = s.generate_with_options(opts).unwrap();
@@ -1711,5 +1879,60 @@ mod session_registry_tests {
         let live = s.generate("live").unwrap();
         assert_eq!(s.enabled_count(), 1);
         assert!(s.would_drop_last_enabled(&live.id));
+    }
+
+    #[test]
+    fn clone_key_inherits_config_with_new_secret_and_resets_usage() {
+        let s = key_store();
+        let opts = CreateApiKeyOptions {
+            name: "源令牌".to_string(),
+            user_id: None,
+            group: "vip".to_string(),
+            allowed_models: Some(vec!["gpt-4o".to_string()]),
+            allowed_providers: Some(vec!["openai_compatible".to_string()]),
+            allowed_accounts: Some(vec!["acc-1".to_string()]),
+            allowed_routing_groups: Some(vec!["rg-1".to_string()]),
+            expires_at: Some(chrono::Utc::now().timestamp() + 3600),
+            quota_limit: Some(5000),
+            ip_limit: Some(vec!["127.0.0.1".to_string()]),
+            max_concurrent: Some(4),
+            provider_list_mode: "allow".to_string(),
+            account_list_mode: "deny".to_string(),
+            routing_group_list_mode: "deny".to_string(),
+            model_list_mode: "allow".to_string(),
+            custom_key: None,
+        };
+        let original = s.generate_with_options(opts.clone()).unwrap();
+        // 原 Key 设置部分已用额度，验证克隆不带过来
+        s.update(&original.id, |k| {
+            k.used_quota = 200;
+        })
+        .unwrap();
+
+        let cloned = s.clone_key(&original.id).expect("clone_key");
+        assert_ne!(cloned.id, original.id);
+        assert_ne!(cloned.key, original.key);
+        assert!(cloned.key.starts_with("sk-"));
+        assert!(cloned.name.contains("副本"));
+        assert_eq!(cloned.group, "vip");
+        assert_eq!(cloned.quota_limit, Some(5000));
+        assert_eq!(cloned.max_concurrent, Some(4));
+        assert_eq!(cloned.allowed_accounts, original.allowed_accounts);
+        assert_eq!(
+            cloned.allowed_routing_groups,
+            original.allowed_routing_groups
+        );
+        assert_eq!(cloned.account_list_mode, "deny");
+        assert_eq!(cloned.routing_group_list_mode, "deny");
+        assert_eq!(cloned.provider_list_mode, "allow");
+        assert_eq!(cloned.model_list_mode, "allow");
+        assert_eq!(cloned.used_quota, 0);
+        assert!(cloned.reservations.is_empty());
+        assert!(cloned.is_enabled());
+        // 新密钥可鉴权，且对应克隆出的 id
+        let validated = s.validate(&cloned.key).expect("validate cloned secret");
+        assert_eq!(validated.id, cloned.id);
+
+        assert!(s.clone_key("nonexistent-id").is_err());
     }
 }

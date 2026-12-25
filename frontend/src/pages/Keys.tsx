@@ -38,6 +38,7 @@ import UsageLimitEditor, {
 } from '../components/UsageLimitEditor';
 import type { TokenUsageLimit, TokenUsageSnapshot } from '../types';
 import KeysDocsPanel from '../components/KeysDocsPanel';
+import KeyBatchEditModal from '../components/KeysBatchEditModal';
 import { Button, Card, Input, EmptyState, Select, SkeletonTable, MultiSelect, TabPageShell, Modal, Loading } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { copyText } from '../lib/clipboard';
@@ -67,6 +68,9 @@ const KEYS_COL_DEFS: TableColumnDef[] = [
   // 用量限额（v3.6.1）：显示当前窗口已用 / 上限，超限标红。缺它时「这把 Key
   // 还能不能调」在列表里看不见，只能点开编辑逐个看。
   { key: 'usage', label: '用量限额', width: 170 },
+  // 并发上限与当前在途（对齐 A2A ConcurrencyCell）：Key 的 max_concurrent
+  // 数据面已生效（429），列表可见才不用逐个开编辑查。
+  { key: 'concurrency', label: '并发上限', align: 'center', width: 120 },
   { key: 'group', label: '分组', width: 100 },
   // 提供商白名单（07 D 章 allowed_providers）：与「模型」列同构的可见性，
   // 缺它时「这把 Key 能被路由到哪些上游」在列表里看不见，只能逐个点开编辑。
@@ -88,6 +92,17 @@ interface TokenItem {
   allowed_models?: string[] | string;
   /** Provider 白名单（None/空 = 不限；07 D 章 allowed_providers） */
   allowed_providers?: string[] | string | null;
+  /** 账号白名单（None/空 = 不限；A2A v3.7.4 allowedAccounts） */
+  allowed_accounts?: string[] | string | null;
+  /** 路由组白名单（None/空 = 不限；A2A v3.7.4 allowedRoutingGroups） */
+  allowed_routing_groups?: string[] | string | null;
+  /** 各维度名单模式（allow/deny，A2A v3.7.4 ListMode） */
+  provider_list_mode?: string;
+  account_list_mode?: string;
+  routing_group_list_mode?: string;
+  model_list_mode?: string;
+  /** 当前在途并发请求数（后端 with_usage_batch 下发） */
+  in_flight?: number;
   ip_limit?: string[];
   quota_limit?: number | null;
   used_quota?: number;
@@ -153,17 +168,70 @@ interface GroupItem {
   name?: string;
 }
 
+/** 账号候选（后端 /api/tokens 顶层 accounts：渠道快照里带 account_id 的账号渠道） */
+type AccountCandidate = { id: string; name: string; provider: string; enabled: boolean };
+/** 路由组候选（后端 /api/tokens 顶层 routingGroups：当前路由策略快照） */
+type RoutingGroupCandidate = { id: string; name: string; model: string };
+
+/** 候选 → 下拉标签（用 "名称 (id)" 形态，反查回 id 时按最后一个括号取值） */
+function candidateLabel(item: { name: string; id: string }): string {
+  return `${item.name} (${item.id})`;
+}
+
+/** 下拉标签 → id（括号内最后一个字段即 id） */
+function candidateLabelToId(label: string): string {
+  const open = label.lastIndexOf('(');
+  const close = label.lastIndexOf(')');
+  return open >= 0 && close > open ? label.slice(open + 1, close).trim() : label.trim();
+}
+
+/** 名单模式切换（对齐 A2A ListModeSwitch）：白名单/黑名单二选一 */
+function ListModeToggle({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+}): JSX.Element {
+  return (
+    <div className="keys-list-mode" role="group" aria-label={value === 'deny' ? '黑名单' : '白名单'}>
+      {(['allow', 'deny'] as const).map((mode) => (
+        <button
+          key={mode}
+          type="button"
+          className={`keys-mode-btn${value === mode ? (mode === 'deny' ? ' is-active is-deny' : ' is-active') : ''}`}
+          aria-pressed={value === mode}
+          onClick={() => onChange(mode)}
+        >
+          {mode === 'deny' ? '黑名单' : '白名单'}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 interface KeyFormState {
   name: string;
   group: string;
   allowed_models: string;
   /** 提供商白名单（多选，值 = provider 键；空 = 不限） */
   allowed_providers: string[];
+  /** 账号白名单（多选，值 = account id；空 = 不限） */
+  allowed_accounts: string[];
+  /** 路由组白名单（多选，值 = routing group id；空 = 不限） */
+  allowed_routing_groups: string[];
+  /** 各维度名单模式（allow=白名单 / deny=黑名单，A2A v3.7.4 ListMode） */
+  provider_list_mode: string;
+  account_list_mode: string;
+  routing_group_list_mode: string;
+  model_list_mode: string;
   /** 过期时间：表单内为 datetime-local 字符串（空串=永不过期），提交时转 Unix 秒 */
   expires_at: string;
   quota_limit: string;
   ip_limit: string;
   status: string;
+  /** 并发上限（>0 = 受限；空串/0 = 不限） */
+  max_concurrent: string;
   /** 自定义密钥值（cf-ai-gw 同款语义）：创建时可选，留空随机生成 sk-xxx */
   custom_key: string;
   /** 用量限额编辑态（v3.6.1）：创建时随表单提交；编辑时按「是否改动」决定提交 */
@@ -186,10 +254,17 @@ const EMPTY_FORM: KeyFormState = {
   group: 'default',
   allowed_models: '',
   allowed_providers: [],
+  allowed_accounts: [],
+  allowed_routing_groups: [],
+  provider_list_mode: 'allow',
+  account_list_mode: 'allow',
+  routing_group_list_mode: 'allow',
+  model_list_mode: 'allow',
   expires_at: '',
   quota_limit: '',
   ip_limit: '',
   status: 'active',
+  max_concurrent: '',
   custom_key: '',
   usage: { ...EMPTY_USAGE_LIMIT_FORM },
 };
@@ -218,6 +293,57 @@ function stringListOf(value: string[] | string | null | undefined): string[] {
     return value.split(',').map((s) => s.trim()).filter(Boolean);
   }
   return [];
+}
+
+/** 名单模式归一化（对齐 A2A normalizeListMode）：非 deny（忽略大小写）一律 allow */
+function normalizeListMode(value?: string): string {
+  return value?.trim().toLowerCase() === 'deny' ? 'deny' : 'allow';
+}
+
+/** 列表「名称与范围」的一行范围文案（对齐 A2A keys scopeText 口径） */
+function scopeLineOf(
+  tk: TokenItem,
+  accountCandidates: Array<{ id: string; name: string }>,
+  groupCandidates: Array<{ id: string; name: string; model: string }>,
+  t: (key: string, opts?: Record<string, string | number>) => string,
+): string {
+  const providers = stringListOf(tk.allowed_providers);
+  const accounts = stringListOf(tk.allowed_accounts);
+  const groups = stringListOf(tk.allowed_routing_groups);
+  const models = stringListOf(tk.allowed_models);
+  if (!providers.length && !accounts.length && !groups.length && !models.length) {
+    return t('不限制访问范围');
+  }
+  const parts: string[] = [];
+  if (groups.length) {
+    const names = groups.map((g) => {
+      const hit = groupCandidates.find((x) => x.id === g);
+      return hit ? `${hit.name} (${hit.model})` : g;
+    });
+    parts.push(normalizeListMode(tk.routing_group_list_mode) === 'deny'
+      ? t('排除 {{n}} 个路由组', { n: names.length })
+      : t('{{n}} 个路由组', { n: names.length }));
+  }
+  if (providers.length) {
+    parts.push(normalizeListMode(tk.provider_list_mode) === 'deny'
+      ? t('排除 {{names}}', { names: providers.join('、') })
+      : providers.join('、'));
+  }
+  if (accounts.length) {
+    const names = accounts.map((a) => {
+      const hit = accountCandidates.find((x) => x.id === a);
+      return hit ? `${hit.name} (${a})` : a;
+    });
+    parts.push(normalizeListMode(tk.account_list_mode) === 'deny'
+      ? t('排除 {{n}} 个账号', { n: names.length })
+      : t('{{n}} 个账号', { n: names.length }));
+  }
+  if (models.length) {
+    parts.push(normalizeListMode(tk.model_list_mode) === 'deny'
+      ? t('排除 {{n}} 个模型', { n: models.length })
+      : t('{{n}} 个模型', { n: models.length }));
+  }
+  return parts.join(' · ');
 }
 
 /** 模型名 → 稳定颜色（与渠道页 autoColor 同思路：字符串 hash → HSL 色相） */
@@ -324,6 +450,10 @@ export function KeysPanel({
   const [modelOptions, setModelOptions] = useState<string[]>([]);
   /** 提供商白名单候选（令牌列表响应附带的 providers 候选表，后端 provider_candidates 聚合） */
   const [providerOptions, setProviderOptions] = useState<string[]>([]);
+  /** 账号白名单候选（令牌列表响应附带的 accounts 候选表：渠道快照中带 account_id 的账号渠道） */
+  const [accountOptions, setAccountOptions] = useState<AccountCandidate[]>([]);
+  /** 路由组候选（令牌列表响应附带的 routingGroups 候选表：当前路由策略快照） */
+  const [groupOptions, setGroupOptions] = useState<RoutingGroupCandidate[]>([]);
   /** provider → 该家可用模型（modelsByProvider；「可用模型」候选跟着勾选的提供商走） */
   const [modelsByProvider, setModelsByProvider] = useState<Record<string, string[]>>({});
   const [loading, setLoading] = useState(true);
@@ -355,6 +485,9 @@ export function KeysPanel({
 
   // 令牌轮换后展示的新密钥（一次性显示，提示用户立即保存）
   const [rotatedKey, setRotatedKey] = useState<RotatedKeyState | null>(null);
+
+  // 批量编辑（A2A v3.7.4 KeyBatchModal：仅覆盖改动项）
+  const [batchEditOpen, setBatchEditOpen] = useState(false);
 
   // ── 批量选择 / 搜索 / 分页 / 行操作菜单（对齐渠道页） ──
   const [selected, setSelected] = useState<Set<string | number>>(new Set());
@@ -493,10 +626,34 @@ export function KeysPanel({
       // 候选表（后端 GET /api/tokens 顶层附 providers / modelsByProvider）：
       // 让「可用提供商 / 可用模型」白名单选择器不烤死清单。取不到就留空——
       // MultiSelect 仍允许自由填，与改动前行为一致。
-      const rawRes = tokenRes as unknown as { providers?: unknown; modelsByProvider?: unknown };
+      const rawRes = tokenRes as unknown as { providers?: unknown; modelsByProvider?: unknown; accounts?: unknown; routingGroups?: unknown };
       setProviderOptions(
         Array.isArray(rawRes?.providers)
           ? rawRes.providers.map((p) => String(p ?? '')).filter(Boolean).sort()
+          : [],
+      );
+      const accountsRaw = rawRes?.accounts;
+      setAccountOptions(
+        Array.isArray(accountsRaw)
+          ? accountsRaw
+              .map((a) => {
+                const item = a as unknown as { id?: string; name?: string; provider?: string; enabled?: boolean };
+                const id = String(item?.id ?? '').trim();
+                return id ? { id, name: String(item?.name ?? id), provider: String(item?.provider ?? ''), enabled: item?.enabled !== false } : null;
+              })
+              .filter((x): x is { id: string; name: string; provider: string; enabled: boolean } => x !== null)
+          : [],
+      );
+      const groupsRaw = rawRes?.routingGroups;
+      setGroupOptions(
+        Array.isArray(groupsRaw)
+          ? groupsRaw
+              .map((g) => {
+                const item = g as unknown as { id?: string; name?: string; model?: string };
+                const id = String(item?.id ?? '').trim();
+                return id ? { id, name: String(item?.name ?? id), model: String(item?.model ?? '') } : null;
+              })
+              .filter((x): x is { id: string; name: string; model: string } => x !== null)
           : [],
       );
       const byProviderRaw = rawRes?.modelsByProvider;
@@ -570,8 +727,15 @@ export function KeysPanel({
   // 仅搜索时索引名称和分组；不缓存密钥或复制明文。
   const searching = Boolean(q);
   const searchFields = useMemo(() => searching ? tokens.map((tk) => ({
-    name: (tk.name || '').toLowerCase(),
-    group: (tk.group || '').toLowerCase(),
+    hay: [
+      tk.name,
+      tk.group,
+      tk.key,
+      ...stringListOf(tk.allowed_providers),
+      ...stringListOf(tk.allowed_models),
+      ...stringListOf(tk.allowed_accounts),
+      ...stringListOf(tk.allowed_routing_groups),
+    ].filter(Boolean).join(' ').toLowerCase(),
   })) : null, [tokens, searching]);
 
   // 状态分段 + 关键词叠加过滤（AND）
@@ -585,9 +749,7 @@ export function KeysPanel({
       if (statusFilter === 'limited' && !isKeyLimited(tk)) return false;
       if (ownerQuery && tk.user_email?.trim().toLowerCase() !== ownerQuery) return false;
       if (!searchFields) return true;
-      return searchFields[index].name.includes(q)
-        || searchFields[index].group.includes(q)
-        || (tk.key || '').toLowerCase().includes(q);
+      return searchFields[index].hay.includes(q);
     });
   }, [tokens, searchFields, q, ownerQuery, statusFilter, focusedKeyId]);
 
@@ -664,12 +826,20 @@ export function KeysPanel({
         ? tk.allowed_models.join(', ')
         : (tk.allowed_models || ''),
       allowed_providers: stringListOf(tk.allowed_providers),
+      allowed_accounts: stringListOf(tk.allowed_accounts),
+      allowed_routing_groups: stringListOf(tk.allowed_routing_groups),
+      provider_list_mode: normalizeListMode(tk.provider_list_mode),
+      account_list_mode: normalizeListMode(tk.account_list_mode),
+      routing_group_list_mode: normalizeListMode(tk.routing_group_list_mode),
+      model_list_mode: normalizeListMode(tk.model_list_mode),
       expires_at: tsToLocalInput(tk.expires_at),
       quota_limit: tk.quota_limit != null ? String(tk.quota_limit) : '',
       // 编辑时预填现有 IP 白名单（None=不限展示为空），避免保存时把
       // 未展示的字段清空——后端只要 Some 就覆盖。
       ip_limit: Array.isArray(tk.ip_limit) ? tk.ip_limit.join(', ') : '',
       status: editStatusOf(tk),
+      // 并发上限：后端 0/缺省 = 不限
+      max_concurrent: typeof tk.max_concurrent === 'number' && tk.max_concurrent > 0 ? String(tk.max_concurrent) : '',
       // 编辑态无自定义密钥值（密钥值只在创建时可选）
       custom_key: '',
       // 用量限额：按现有配置回填（null = 不限制 → 空表单）
@@ -737,6 +907,47 @@ export function KeysPanel({
         || JSON.stringify(origProviders.slice().sort()) !== JSON.stringify(allowedProviders.slice().sort())
       ) {
         payload.allowed_providers = allowedProviders;
+      }
+      const allowedAccounts = form.allowed_accounts.map((s) => s.trim()).filter(Boolean);
+      const origAccounts = stringListOf(editing?.allowed_accounts);
+      if (
+        !editing
+        || JSON.stringify(origAccounts.slice().sort()) !== JSON.stringify(allowedAccounts.slice().sort())
+      ) {
+        payload.allowed_accounts = allowedAccounts;
+      }
+      const allowedGroups = form.allowed_routing_groups.map((s) => s.trim()).filter(Boolean);
+      const origGroups = stringListOf(editing?.allowed_routing_groups);
+      if (
+        !editing
+        || JSON.stringify(origGroups.slice().sort()) !== JSON.stringify(allowedGroups.slice().sort())
+      ) {
+        payload.allowed_routing_groups = allowedGroups;
+      }
+      // 各维度名单模式（A2A v3.7.4 ListMode）：缺省 allow；改动才发，
+      // 避免每次保存都覆盖后端（后端 store 端也会归一化，双保险）
+      const origProviderMode = normalizeListMode(editing?.provider_list_mode);
+      if (form.provider_list_mode !== origProviderMode) payload.provider_list_mode = form.provider_list_mode;
+      const origAccountMode = normalizeListMode(editing?.account_list_mode);
+      if (form.account_list_mode !== origAccountMode) payload.account_list_mode = form.account_list_mode;
+      const origGroupMode = normalizeListMode(editing?.routing_group_list_mode);
+      if (form.routing_group_list_mode !== origGroupMode) payload.routing_group_list_mode = form.routing_group_list_mode;
+      const origModelMode = normalizeListMode(editing?.model_list_mode);
+      if (form.model_list_mode !== origModelMode) payload.model_list_mode = form.model_list_mode;
+      // 并发上限：编辑时与原值比较（0/空 = 不限 → 原值 None 时不发）
+      const maxConcurrentNum = Number(form.max_concurrent);
+      const maxConcurrentChange = form.max_concurrent.trim() === ''
+        ? false
+        : (!Number.isFinite(maxConcurrentNum) || maxConcurrentNum < 1 || maxConcurrentNum > 10000);
+      if (!editing) {
+        payload.max_concurrent = form.max_concurrent.trim() ? maxConcurrentNum : null;
+      } else if (maxConcurrentChange) {
+        addToast(t('最大并发必须是 1-10000 的整数（0 或留空表示不限制）'), 'error');
+        return;
+      } else if (form.max_concurrent.trim() === ''
+        ? editing.max_concurrent != null
+        : maxConcurrentNum !== editing.max_concurrent) {
+        payload.max_concurrent = form.max_concurrent.trim() ? maxConcurrentNum : null;
       }
       // 可清除字段按「与原值比较」决定是否提交：原来用「非空才发」，
       // 用户把白名单/额度/过期时间清空后保存，后端因字段缺省视为「不修改」，
@@ -1015,6 +1226,23 @@ export function KeysPanel({
     });
   };
 
+  // 令牌克隆（对齐 A2A v3.7.4 cloneKey）：继承全部配置、新 id 新密钥
+  const handleClone = (tk: TokenItem) => {
+    if (rowMenuId === tk.id) setRowMenuId(null);
+    void (async () => {
+      setError('');
+      try {
+        const res = await api.cloneToken(tk.id);
+        const created = (res?.data ?? {}) as unknown as GeneratedKeyState;
+        const newName = String(created.name || '').trim();
+        addToast(newName ? t('已克隆为「{{name}}」', { name: newName }) : t('令牌已克隆'));
+        await load(viewAllRef.current);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    })();
+  };
+
   // 复制到剪贴板：统一走 lib/clipboard 的 copyText（含非安全上下文
   // execCommand 降级）；返回是否成功，供「一次性明文」的未复制确认使用。
   const copyToClipboard = async (text: string): Promise<boolean> => {
@@ -1050,6 +1278,26 @@ export function KeysPanel({
       setCopiedKeyId(tk.id);
       window.setTimeout(() => setCopiedKeyId(null), 1500);
     });
+  };
+
+  // 批量编辑：逐条 PUT（三态补丁，改动项才发），逐条统计成败
+  const applyBatchPatches = async (
+    patches: Array<{ id: string | number; patch: Record<string, unknown> }>,
+  ): Promise<{ ok: number; fail: number; firstError: string }> => {
+    let ok = 0;
+    let fail = 0;
+    let firstError = '';
+    for (const { id, patch } of patches) {
+      try {
+        await api.updateToken(id, patch);
+        ok += 1;
+      } catch (err) {
+        fail += 1;
+        if (!firstError) firstError = err instanceof Error ? err.message : String(err);
+      }
+    }
+    await load(viewAllRef.current);
+    return { ok, fail, firstError };
   };
 
   const isExpired = (tk: TokenItem): boolean => isKeyExpired(tk);
@@ -1089,7 +1337,7 @@ export function KeysPanel({
     return set.size ? [...set].sort() : modelOptions;
   }, [form.allowed_providers, modelOptions, modelsByProvider]);
 
-  // 骨架列数与 KEYS_COL_DEFS 同步（新增「提供商」列后 11 → 12），
+  // 骨架列数与 KEYS_COL_DEFS 同步（新增「提供商」列后 11 → 12，再加「并发上限」13），
   // 否则加载态的表头宽度与真实表头对不齐、出现一次跳动。
   if (loading) return <SkeletonTable columns={KEYS_COL_DEFS.length} rows={6} />;
 
@@ -1218,8 +1466,9 @@ export function KeysPanel({
             {/* 批量操作栏（对齐渠道页） */}
             {selected.size > 0 && (
               <div className="keys-bulk">
-                <span>{t('已选')} {selected.size} / {filtered.length}</span>
-                <Button variant="outline" size="sm" onClick={() => handleBulkStatus('active')}>{t('启用')}</Button>
+              <span>{t('已选')} {selected.size} / {filtered.length}</span>
+              <Button variant="outline" size="sm" onClick={() => setBatchEditOpen(true)}>{t('批量编辑')}</Button>
+              <Button variant="outline" size="sm" onClick={() => handleBulkStatus('active')}>{t('启用')}</Button>
                 <Button variant="outline" size="sm" onClick={() => handleBulkStatus('disabled')}>{t('禁用')}</Button>
                 <Button variant="danger" size="sm" onClick={handleBulkDelete}>{t('删除')}</Button>
                 <Button variant="outline" size="sm" onClick={() => setSelected(new Set())}>{t('取消选择')}</Button>
@@ -1301,6 +1550,9 @@ export function KeysPanel({
 {visibleKeySet.has('name') && (
                         <td className="col-name">
                           <div className="tk-name" title={tk.name}>{tk.name}</div>
+                          <div className="tk-name-scope" title={scopeLineOf(tk, accountOptions, groupOptions, (k, opts) => t(k, opts))}>
+                            {scopeLineOf(tk, accountOptions, groupOptions, (k, opts) => t(k, opts))}
+                          </div>
                         </td>
                         )}
 {/* 归属列在「只看自己」模式下恒为本人邮箱，是纯噪声——此处仍保持渲染
@@ -1413,6 +1665,26 @@ export function KeysPanel({
                                   <span className="tk-usage-metric"> {metricLabel}</span>
                                 </span>
                               </div>
+                            );
+                          })()}
+                        </td>
+                        )}
+{visibleKeySet.has('concurrency') && (
+                        <td className="col-concurrency" data-col={t('并发上限')}>
+                          {(() => {
+                            const max = tk.max_concurrent;
+                            const inFlight = Number(tk.in_flight ?? 0);
+                            const hasMax = typeof max === 'number' && max > 0;
+                            const warn = hasMax && inFlight >= max;
+                            return (
+                              <span
+                                className={`tk-concurrency${warn ? ' is-warn' : ''}`}
+                                title={hasMax
+                                  ? t('当前运行 {{cur}} / 上限 {{max}}', { cur: inFlight, max })
+                                  : t('当前运行 {{cur}}（不限制并发）', { cur: inFlight })}
+                              >
+                                {hasMax ? `${inFlight} / ${max}` : String(inFlight)}
+                              </span>
                             );
                           })()}
                         </td>
@@ -1562,6 +1834,10 @@ export function KeysPanel({
               <Copy size={14} />
               {t('复制密钥')}
             </button>
+            <button type="button" onClick={() => { setRowMenuId(null); handleClone(tk); }}>
+              <Copy size={14} />
+              {t('克隆密钥')}
+            </button>
             {tk.quota_limit && (
               <button type="button" onClick={() => { setRowMenuId(null); handleResetUsed(tk.id); }}>
                 <RefreshCcw size={14} />
@@ -1601,6 +1877,19 @@ export function KeysPanel({
           addToast={addToast}
         />
       )}
+
+      {batchEditOpen && selected.size > 0 ? (
+        <KeyBatchEditModal
+          targets={Array.from(selected).map((id) => {
+            const tk = tokens.find((c) => String(c.id) === String(id));
+            return { id: tk?.id ?? String(id), name: tk?.name ?? String(id) };
+          })}
+          providerOptions={providerOptions}
+          modelOptions={modelOptions}
+          onClose={() => setBatchEditOpen(false)}
+          onApply={applyBatchPatches}
+        />
+      ) : null}
 
       <Modal
         open={showModal}
@@ -1685,12 +1974,33 @@ export function KeysPanel({
                     autoFocus
                   />
                   {!editing && (
-                    <Input
-                      label={`${t('密钥值')} ${t('(可选，留空则随机生成 sk-...)')} ${t('(至少 8 个字符)')}`}
-                      placeholder="sk-..."
-                      value={form.custom_key}
-                      onChange={(e) => setForm({ ...form, custom_key: e.target.value })}
-                    />
+                    <div className="form-group">
+                      <label>
+                        {`${t('密钥值')} ${t('(可选，留空则随机生成 sk-...)')} ${t('(至少 8 个字符)')}`}
+                      </label>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <Input
+                          placeholder="sk-..."
+                          value={form.custom_key}
+                          onChange={(e) => setForm({ ...form, custom_key: e.target.value })}
+                          style={{ flex: 1 }}
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          title={t('生成随机密钥值')}
+                          onClick={() => {
+                            const bytes = new Uint8Array(16);
+                            crypto.getRandomValues(bytes);
+                            const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+                            setForm({ ...form, custom_key: `sk-${hex}` });
+                          }}
+                        >
+                          {t('生成')}
+                        </Button>
+                      </div>
+                    </div>
                   )}
                   {isAdmin() && (
                     <Select
@@ -1709,8 +2019,12 @@ export function KeysPanel({
                       同口径）。空 = 不限制。它比模型白名单更粗一层：模型名跨家重名时，
                       只有它能表达「只允许走这几家」。 */}
                   <div className="form-group">
-                    <label>
-                      {`${t('可用提供商')} ${t('(留空则允许全部)')}`}
+                    <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span>{`${t('可用提供商')} ${t('(留空则允许全部)')}`}</span>
+                      <ListModeToggle
+                        value={form.provider_list_mode}
+                        onChange={(next) => setForm({ ...form, provider_list_mode: next })}
+                      />
                     </label>
                     <MultiSelect
                       value={form.allowed_providers}
@@ -1724,8 +2038,12 @@ export function KeysPanel({
                       勾了提供商时收窄到这几家的并集；也允许自由填。
                       空 = 不限制，与 Agent2API 口径一致。 */}
                   <div className="form-group">
-                    <label>
-                      {`${t('模型白名单')} ${t('(留空则允许全部)')}`}
+                    <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span>{`${t('模型白名单')} ${t('(留空则允许全部)')}`}</span>
+                      <ListModeToggle
+                        value={form.model_list_mode}
+                        onChange={(next) => setForm({ ...form, model_list_mode: next })}
+                      />
                     </label>
                     <MultiSelect
                       value={form.allowed_models
@@ -1742,12 +2060,74 @@ export function KeysPanel({
                         : '当前账号暂无可选模型。模型权限以账号和密钥限制为准。')}
                     />
                   </div>
+                  {/* 账号白名单（A2A v3.7.4 allowedAccounts）：候选来自令牌列表响应
+                      附带的 accounts 候选表（渠道快照中带 account_id 的账号渠道），
+                      支持名单/黑名单两种模式。空 = 不限制。 */}
+                  <div className="form-group">
+                    <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span>{`${t('可用账号')} ${t('(留空则允许全部)')}`}</span>
+                      <ListModeToggle
+                        value={form.account_list_mode}
+                        onChange={(next) => setForm({ ...form, account_list_mode: next })}
+                      />
+                    </label>
+                    <MultiSelect
+                      value={form.allowed_accounts.map(candidateLabelToId).map((id) =>
+                        accountOptions.some((a) => a.id === id) ? candidateLabel({ name: accountOptions.find((a) => a.id === id)!.name, id }) : id
+                      )}
+                      onChange={(list) =>
+                        setForm({ ...form, allowed_accounts: list.map(candidateLabelToId) })
+                      }
+                      options={accountOptions.map((a) => candidateLabel(a))}
+                      placeholder={t('留空 = 不限制')}
+                      emptyHint={t(isAdmin() ? '暂无可用账号（先添加带账号的渠道）' : '当前无可选账号，可留空或按 id 填写。')}
+                    />
+                  </div>
+                  {/* 路由组白名单（A2A v3.7.4 allowedRoutingGroups）：候选来自
+                      令牌列表响应附带的 routingGroups 候选表（当前路由策略快照）。 */}
+                  <div className="form-group">
+                    <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span>{`${t('路由组')} ${t('(留空则允许全部)')}`}</span>
+                      <ListModeToggle
+                        value={form.routing_group_list_mode}
+                        onChange={(next) => setForm({ ...form, routing_group_list_mode: next })}
+                      />
+                    </label>
+                    <MultiSelect
+                      value={form.allowed_routing_groups.map(candidateLabelToId).map((id) =>
+                        groupOptions.some((g) => g.id === id) ? candidateLabel({ name: groupOptions.find((g) => g.id === id)!.name, id }) : id
+                      )}
+                      onChange={(list) =>
+                        setForm({ ...form, allowed_routing_groups: list.map(candidateLabelToId) })
+                      }
+                      options={groupOptions.map((g) => candidateLabel(g))}
+                      placeholder={t('留空 = 不限制')}
+                      emptyHint={t('暂无自定义路由组（先在路由工作台建组）')}
+                    />
+                  </div>
                   <Input
                     label={`${t('过期时间')} ${t('(留空则永不过期)')}`}
                     type="datetime-local"
                     value={form.expires_at}
                     onChange={(e) => setForm({ ...form, expires_at: e.target.value })}
                   />
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+                    {[null, 1, 7, 30].map((days) => (
+                      <Button
+                        key={String(days)}
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        title={days == null ? t('永久有效') : t('从现在起 {{n}} 天', { n: days })}
+                        onClick={() => setForm((prev) => ({
+                          ...prev,
+                          expires_at: days == null ? '' : tsToLocalInput(Math.floor(Date.now() / 1000) + days * 86400),
+                        }))}
+                      >
+                        {days == null ? t('永久') : `${days} ${t('天')}`}
+                      </Button>
+                    ))}
+                  </div>
                   <Input
                     label={`${t('额度上限')} ${t('(留空则无上限)')}`}
                     hint={t('单位：额度')}
@@ -1756,6 +2136,34 @@ export function KeysPanel({
                     value={form.quota_limit}
                     onChange={(e) => setForm({ ...form, quota_limit: e.target.value })}
                   />
+                  {/* 并发上限（A2A v3.7.4 maxConcurrent，数据面 429 已生效）：留空或 0 = 不限制 */}
+                  <div className="form-group">
+                    <label>{`${t('最大并发')} ${t('(留空或 0 表示不限制)')}`}</label>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <Input
+                        type="number"
+                        min={0}
+                        max={10000}
+                        placeholder={t('不限制')}
+                        value={form.max_concurrent}
+                        onChange={(e) => setForm({ ...form, max_concurrent: e.target.value })}
+                      />
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        {[1, 3, 5, 10].map((n) => (
+                          <Button
+                            key={n}
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            title={t('并发上限 {{n}}', { n })}
+                            onClick={() => setForm((prev) => ({ ...prev, max_concurrent: String(n) }))}
+                          >
+                            {n}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
                   {/* 用量限额（v3.6.1）：按 Token 或请求次数，每日/每周/每月/累计四档，
                       单位支持 个/万/亿。四项全空 = 不限制。 */}
                   <div className="form-group">

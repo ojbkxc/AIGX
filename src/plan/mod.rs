@@ -350,10 +350,16 @@ impl PlanStore {
             },
             allowed_models: p.allowed_models.clone(),
             allowed_providers: None,
+            allowed_accounts: None,
+            allowed_routing_groups: None,
             expires_at: p.compute_expires_at(),
             quota_limit: if p.quota > 0 { Some(p.quota) } else { None },
             ip_limit: None,
             max_concurrent: None,
+            provider_list_mode: String::new(),
+            account_list_mode: String::new(),
+            routing_group_list_mode: String::new(),
+            model_list_mode: String::new(),
             custom_key: None,
         })
     }

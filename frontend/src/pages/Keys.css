@@ -971,3 +971,50 @@
     animation: none;
   }
 }
+
+.tk-name-scope {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-muted, #8a8f98);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tk-concurrency {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--bg-tertiary, #f1f5f9);
+}
+
+.tk-concurrency.is-warn {
+  color: var(--danger-text, #dc2626);
+  background: var(--danger-soft, #fef2f2);
+}
+
+.keys-list-mode {
+  display: inline-flex;
+  gap: 2px;
+  border: 1px solid var(--border-color, #e5e7eb);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.keys-mode-btn {
+  border: 0;
+  background: transparent;
+  padding: 1px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.keys-mode-btn.is-active {
+  background: var(--primary, #2563eb);
+  color: #fff;
+}
+
+.keys-mode-btn.is-deny.is-active {
+  background: var(--danger-text, #dc2626);
+}
