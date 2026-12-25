@@ -2404,7 +2404,7 @@ pub(crate) async fn import_records_batch(
                     actor_c,
                     now_ms(),
                     true,
-                    InitialDisplay {
+                    provider_accounts::InitialDisplay {
                         label: (!name_c.trim().is_empty()).then_some(name_c),
                         group: (!group_c.is_empty()).then_some(group_c),
                     },
