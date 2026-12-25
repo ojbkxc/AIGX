@@ -1,62 +1,156 @@
-# AIGX Docker 镜像构建与推送
-# 目标仓库：docker.io/ojbkxc/aigx（2026-11-16 用户要求镜像名与项目名一致，
-# 历史名 ds2api 停用；仓库已建好并 active）
-# 凭据：GitHub Secrets（DOCKER_USERNAME / DOCKER_TOKEN），勿硬编码
-
+# Build automatically only for release tags; repair a historical release from main
+# with an explicit published tag. Never overwrite existing version tags.
 name: Docker Publish
 
 on:
-  # 只在打 tag 时发布镜像（2026-11-08 用户决定，理由同 build.yml）：
-  # 每次 push main 都跑 Docker 构建会长时间占用 runner 并发，饿死 CI。
   push:
-    tags: [ 'v*.*.*' ]
+    tags: ['v*.*.*']
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Published release tag to repair (e.g. v1.0.254)'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: docker-build-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  docker:
-    name: Build & Push Docker Image
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      sha: ${{ steps.release.outputs.sha }}
+      needs_build: ${{ steps.release.outputs.needs_build }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test publisher before any registry writes
+        run: python3 .github/workflows/test-publish-docker-index.py
+      - name: Resolve exact source
+        id: release
+        env:
+          REQUESTED: ${{ inputs.release_tag || github.ref_name }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SOURCE_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$REQUESTED" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]
+          if [[ "$EVENT" == workflow_dispatch ]]; then
+            [[ "$REF" == refs/heads/main ]]
+            gh release view "$REQUESTED" --json tagName,isDraft | jq -e --arg tag "$REQUESTED" '.tagName == $tag and (.isDraft | not)' >/dev/null
+          else
+            [[ "$REF" == "refs/tags/$REQUESTED" ]]
+          fi
+          sha=$(git rev-parse --verify "refs/tags/$REQUESTED^{commit}")
+          if [[ "$EVENT" == push ]]; then
+            [[ "$sha" == "$SOURCE_SHA" ]]
+          fi
+          [[ "$(git show "$sha:VERSION")" == "${REQUESTED#v}" ]]
+          printf 'tag=%s\nsha=%s\n' "$REQUESTED" "$sha" >> "$GITHUB_OUTPUT"
+          needs_build=$(RELEASE_TAG="$REQUESTED" RELEASE_SHA="$sha" python3 .github/workflows/publish-docker-index.py --needs-build)
+          [[ "$needs_build" == true || "$needs_build" == false ]]
+          printf 'needs_build=%s\n' "$needs_build" >> "$GITHUB_OUTPUT"
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.needs_build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - name: Verify native architecture and release version
+        env:
+          ARCH: ${{ matrix.arch }}
+          SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          case "$ARCH:$(uname -m)" in amd64:x86_64|arm64:aarch64) ;; *) exit 1;; esac
+          python3 .github/workflows/verify-version.py
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_TOKEN }}
-
-      - name: Docker metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: docker.io/ojbkxc/aigx
-          tags: |
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
-            type=ref,event=tag
-            type=sha,prefix=,format=short
-
-      - name: Build and push
+      - name: Native build and push only by digest
+        id: image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=docker.io/ojbkxc/aigx,push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.version=${{ needs.resolve.outputs.tag }}
+            org.opencontainers.image.revision=${{ needs.resolve.outputs.sha }}
+            org.opencontainers.image.source=https://github.com/ojbkxc/AIGX
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
+      - name: Record digest for this architecture
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          mkdir -p /tmp/aigx-digest
+          printf '%s\n' "$DIGEST" > /tmp/aigx-digest/digest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docker-digest-${{ matrix.arch }}
+          path: /tmp/aigx-digest/digest
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    needs: [resolve, build]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && (needs.build.result == 'success' || (needs.resolve.outputs.needs_build == 'false' && needs.build.result == 'skipped')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Serialize version/index/Latest publication by this workflow. A cancelled
+    # queued publication remains repairable via explicit dispatch from main.
+    concurrency:
+      group: aigx-docker-publish-index
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Keep the validated merge helper from the running workflow revision,
+          # not the historical source tag being repaired.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: needs.resolve.outputs.needs_build == 'true'
+        with:
+          pattern: docker-digest-*
+          path: /tmp/aigx-digests
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+      - name: Re-run publication safety tests
+        run: python3 .github/workflows/test-publish-docker-index.py
+      - name: Validate both platforms and publish index
+        env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/workflows/publish-docker-index.py /tmp/aigx-digests
