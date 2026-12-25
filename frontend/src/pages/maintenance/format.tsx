@@ -10,6 +10,7 @@ import type { MaintenanceItemView, MaintenanceRunStatus, MaintenanceRunView, Mai
 export type T = (key: string, opts?: Record<string, string | number>) => string;
 
 export function taskLabel(t: T, id: string): string {
+  if (id === 'credentialMaintenance') return t('凭证维护');
   if (id === 'modelRefresh') return t('模型目录更新');
   if (id === 'updateCheck') return t('软件检查更新');
   // 三类插件检查各自独立命名（不与任务插件 / 任务实例 / 签到计划混叫）
@@ -21,6 +22,7 @@ export function taskLabel(t: T, id: string): string {
 }
 
 export function taskDescription(t: T, id: string): string {
+  if (id === 'credentialMaintenance') return t('仅维护过期或即将过期的凭证');
   if (id === 'modelRefresh') return t('逐个提供商更新模型目录，模型基础信息单独列出结果');
   if (id === 'updateCheck') return t('定期向官网检查软件新版本；与「更新设置」同步');
   if (id === 'pluginCatalogCheck') return t('刷新原生插件目录源快照并检查已安装原生插件更新；只报告可更新，不自动升级');
@@ -136,6 +138,21 @@ export function runOutcomeTone(status: string, failures: boolean): 'success' | '
  */
 export function maintenanceMessage(t: T, message: string): string {
   const known: Record<string, string> = {
+    '凭证未过期或临期': t('凭证未过期或临期'),
+    '已续期并确认凭证更新': t('已续期并确认凭证更新'),
+    '账号已注销，跳过凭证维护': t('账号已注销，跳过凭证维护'),
+    '账号未处于活动状态，跳过凭证刷新': t('账号未处于活动状态，跳过凭证刷新'),
+    '账号无已保存凭证，跳过': t('账号无已保存凭证，跳过'),
+    '账号正在登录或续期会话中，本次跳过': t('账号正在登录或续期会话中，本次跳过'),
+    '未上报凭证有效期，跳过自动刷新': t('未上报凭证有效期，跳过自动刷新'),
+    '账号已不存在，未执行维护': t('账号已不存在，未执行维护'),
+    '账号状态已变更或正在续期中，本次跳过': t('账号状态已变更或正在续期中，本次跳过'),
+    '凭证续期前置条件不满足，请检查账号状态': t('凭证续期前置条件不满足，请检查账号状态'),
+    '插件登录运行器未就绪，无法续期凭证': t('插件登录运行器未就绪，无法续期凭证'),
+    '凭证续期已取消': t('凭证续期已取消'),
+    '凭证续期超时，请稍后重试': t('凭证续期超时，请稍后重试'),
+    '账号凭证存储不可用': t('账号凭证存储不可用'),
+    '该提供商不支持主动刷新凭证（没有续期手段）': t('该提供商不支持主动刷新凭证（没有续期手段）'),
     '任务正在执行中，请稍候': t('任务正在执行中，请稍候'),
     '刚刚已执行，请稍后重试': t('刚刚已执行，请稍后重试'),
     '该次维护尚未结束': t('该次维护尚未结束'),
@@ -168,6 +185,7 @@ export function itemMessage(t: T, item: MaintenanceItemView, taskId?: string): s
   if (item.fixed) return t('该提供商使用固定模型清单');
   if (item.message) return maintenanceMessage(t, item.message);
   if (item.status === 'refreshed') {
+    if (taskId === 'credentialMaintenance') return t('已续期并确认凭证更新');
     if (taskId === 'modelRefresh') return t('已获取最新模型目录');
     if (taskId === 'updateCheck') return t('已完成版本检查');
     if (taskId === 'pluginCatalogCheck') return t('已完成原生目录检查');
@@ -241,6 +259,12 @@ export function versionSummary(item: MaintenanceItemView, taskId: string | undef
 }
 
 export function itemChange(t: T, item: MaintenanceItemView, taskId: string | undefined): string {
+  if (taskId === 'credentialMaintenance') {
+    if (item.status !== 'refreshed') return t('未变更');
+    return item.expiresBefore && item.expiresAfter && item.expiresAfter > item.expiresBefore
+      ? t('有效期已延长')
+      : t('凭证已更新');
+  }
   if (taskId === 'modelRefresh') {
     if (item.status !== 'refreshed') return t('未变更');
     return item.count == null ? '—' : t('{{n}} 个模型', { n: item.count });
@@ -271,6 +295,7 @@ export function scopeColumnTitle(t: T, id: MaintenanceTaskId | string | undefine
 }
 
 export function changeColumnTitle(t: T, id: MaintenanceTaskId | string | undefined): string {
+  if (id === 'credentialMaintenance') return t('凭证变化');
   if (id === 'modelRefresh') return t('模型目录');
   if (id === 'accountWarmup') return t('预热结果');
   return t('检查结果');

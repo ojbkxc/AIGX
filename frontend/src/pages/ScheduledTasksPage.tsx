@@ -62,8 +62,8 @@ import ScheduledJobDeleteDialog from './scheduled/ScheduledJobDeleteDialog';
 import ScheduledJobHistoryDialog from './scheduled/ScheduledJobHistoryDialog';
 import ScheduledJobsTable from './scheduled/ScheduledJobsTable';
 import ScheduledPluginsTab from './scheduled/ScheduledPluginsTab';
-import { serializeTaskPluginFile, templateLoginCheckin } from './scheduled/scheduledScriptTemplates';
 import ScheduledScriptDialog, { type ScriptEditorState } from './scheduled/ScheduledScriptDialog';
+import { serializeTaskPluginFile, templateLoginCheckin } from './scheduled/scheduledScriptTemplates';
 import {
   availabilityReason,
   createDraftFromJob,
@@ -397,8 +397,8 @@ export function ScheduledTasksPage(): JSX.Element {
     setScriptEditor({ mode: 'import', id: null, revision: null, script: '' });
   };
 
-  // 对齐 A2A「编写脚本任务」：打开脚本编辑器并预填可编辑的登录签到种子模板（仍只是停用草稿）
-  const openWriteScript = () => {
+  // 对齐 A2A `openNewEditor`：用登录签到模板预填编辑器，仍只保存为停用草稿。
+  const openNewScriptEditor = () => {
     setScriptParsed(null);
     setScriptParseError(null);
     setScriptParsing(false);
@@ -410,25 +410,47 @@ export function ScheduledTasksPage(): JSX.Element {
     });
   };
 
-  const openEditDraft = (draft: TaskPluginDraft) => void (async () => {
-    setBusyDraftId(draft.id);
-    try {
-      const detail = await getTaskPluginDraft(draft.id);
-      setScriptParsed(null);
-      setScriptParseError(null);
-      setScriptParsing(false);
-      setScriptEditor({
-        mode: 'edit',
-        id: detail.id,
-        revision: detail.revision,
-        script: detail.rawScript ?? '',
-      });
-    } catch (cause) {
-      toast(formatError(cause), 'error');
-    } finally {
-      setBusyDraftId('');
+  const openEditDraft = useCallback((target: TaskPluginDraft): void => {
+    setBusyDraftId(target.id);
+    void (async () => {
+      try {
+        const detail = await getTaskPluginDraft(target.id);
+        setScriptParsed(null);
+        setScriptParseError(null);
+        setScriptParsing(false);
+        setScriptEditor({
+          mode: 'edit',
+          id: detail.id,
+          revision: detail.revision,
+          script: detail.rawScript ?? '',
+        });
+      } catch (cause) {
+        toast(formatError(cause), 'error');
+      } finally {
+        setBusyDraftId('');
+      }
+    })();
+  }, [formatError, toast]);
+
+  // 插件页草稿「查看详情」深链：`/scheduled-tasks?tab=plugins&draft=<id>` 直接打开草稿编辑器。
+  const draftParam = params.get('draft');
+  const handledDraftRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!loaded || !draftParam || handledDraftRef.current === draftParam) return;
+    handledDraftRef.current = draftParam;
+    const target = draftList.find((item) => item.id === draftParam);
+    if (target) {
+      setActiveTab('plugins');
+      openEditDraft(target);
+    } else {
+      toast(tRef.current('未找到草稿记录'), 'warning');
     }
-  })();
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('draft');
+      return next;
+    }, { replace: true });
+  }, [loaded, draftParam, draftList, openEditDraft, setActiveTab, setParams, toast]);
 
   const handlePickScriptFile = (file: File) => {
     void readFileText(file).then((text) => {
@@ -930,6 +952,7 @@ export function ScheduledTasksPage(): JSX.Element {
                     <Button size="sm" onClick={() => setActiveTab('plugins')}>{t('查看任务插件')}</Button>
                   )}
                   <Link className="btn btn-outline btn-sm" to="/plugins?rail=scheduled">{t('安装任务插件')}</Link>
+                  <Button size="sm" variant="outline" onClick={openNewScriptEditor}>{t('编写脚本任务')}</Button>
                 </>
               ) : (
                 <Button
@@ -978,7 +1001,7 @@ export function ScheduledTasksPage(): JSX.Element {
           }}
           onRefresh={() => void load()}
           onImportScript={openImportScript}
-          onCreateScript={openWriteScript}
+          onNewScript={openNewScriptEditor}
           onInstallPlugin={() => {
             navigate('/plugins?rail=scheduled');
           }}
