@@ -140,6 +140,9 @@ const DEFAULT_SUGGESTS: Array<{ title: string; content: string }> = [
 /** 助手配置（本机）——与 chat-state 的 AssistantConfig 同形，默认值集中在此 */
 const CFG_KEY = 'aigx_chat_assistant_cfg';
 
+/** 侧栏折叠状态持久化键（对齐 A2A assistant-page 的 SIDEBAR_COLLAPSED_STORAGE_KEY） */
+const HISTORY_COLLAPSED_KEY = 'aigx_chat_history_collapsed';
+
 function defaultConfig(): AssistantConfig {
   return {
     model: '',
@@ -196,6 +199,41 @@ function blocksForAttachments(
     if (attachment.kind === 'audio') blocks.push({ type: 'audio_url', audio_url: { url: attachment.url } });
   }
   return blocks;
+}
+
+/**
+ * 一条消息 → 上游 wire 条目（助手工具回路用，对齐 A2A `toWireMessages`）。
+ *
+ * 助手消息带 `tool_calls` 时原样带出（此前映射丢弃了它，工具回路的历史
+ * 回灌会被上游判 400）；`toolResults` 与 `toolCalls` 下标平行，逐条补成
+ * `role:"tool"` 消息排在助手消息之后 —— 那是 OpenAI 协议里工具结果唯一
+ * 正确的位置（tool_call_id 必须能配回对应调用）。
+ */
+function wireMessageEntries(message: DebugMessage): Array<{ role: string; content: unknown; [key: string]: unknown }> {
+  if (message.role === 'user') {
+    if (message.attachments?.length || message.files?.length) {
+      return [{ role: 'user', content: blocksForAttachments(message.attachments ?? [], message.content, message.files ?? []) }];
+    }
+    return [{ role: 'user', content: message.content }];
+  }
+  const entry: { role: string; content: unknown; [key: string]: unknown } = { role: 'assistant', content: message.content };
+  if (message.toolCalls?.length) {
+    entry.tool_calls = message.toolCalls.map((call) => ({
+      id: call.id ?? '',
+      type: 'function',
+      function: { name: call.name ?? '', arguments: call.arguments },
+    }));
+  }
+  const out = [entry];
+  if (message.toolResults?.length) {
+    message.toolCalls?.forEach((call, index) => {
+      const content = message.toolResults?.[index];
+      if (call.id && content !== undefined) {
+        out.push({ role: 'tool', tool_call_id: call.id, content });
+      }
+    });
+  }
+  return out;
 }
 
 /** 界面上的临时提示气泡（流式错误、缺模型等）不算真正的 assistant 回复 */
@@ -382,7 +420,24 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
 
   /* ── 界面 ── */
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [historyCollapsed, setHistoryCollapsed] = useState(false);
+  const [historyCollapsed, setHistoryCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(HISTORY_COLLAPSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleHistoryCollapsed = useCallback(() => {
+    setHistoryCollapsed((collapsed) => {
+      const next = !collapsed;
+      try {
+        localStorage.setItem(HISTORY_COLLAPSED_KEY, next ? '1' : '0');
+      } catch {
+        /* 隐私模式：内存内生效即可 */
+      }
+      return next;
+    });
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [debugOpen, setDebugOpen] = useState(false);
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
@@ -390,6 +445,16 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
   const [roster, setRoster] = useState<Array<{ id: string; name: string; avatar: string }>>([]);
   /** 删除消息的确认弹窗（A2A 删除要二次确认，且提示工具结果一并删除） */
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  /**
+   * 助手工具回路（对齐 A2A assistant-chat-loop）：后端 `/api/assistant/tools`
+   * 的目录与开关。关闭时不注入 tools、不弹确认卡，行为与改造前一致（纯聊天）。
+   */
+  const [assistantTools, setAssistantTools] = useState<Array<{ name: string; label: string; description?: string; schema?: Record<string, unknown>; risk?: string }>>([]);
+  const [assistantToolsEnabled, setAssistantToolsEnabled] = useState(false);
+  /** 待确认的工具调用（挂在那条带 tool_calls 的助手消息上；null = 无） */
+  const [pendingToolConfirm, setPendingToolConfirm] = useState<{ assistantId: string } | null>(null);
+  /** 本轮会话的工具续跑轮次（对齐 A2A MAX_ROUNDS=12；发新用户消息时清零） */
+  const toolRoundsRef = useRef(0);
   const [legacyMigrationAvailable, setLegacyMigrationAvailable] = useState(false);
   /** 反推角色卡（批 6）：busy 标记 + 结果预览（card=null 时展示原始输出） */
   const [reverseBusy, setReverseBusy] = useState(false);
@@ -489,6 +554,44 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
   }, [persistConfig]);
 
   useEffect(() => { void refreshModels(); }, [refreshModels]);
+
+  /* ── 助手工具回路目录（对齐 A2A /api/assistant/tools）──
+   * 开关关闭 / 端点不可用时保持空清单：不注入 tools、不弹确认卡，
+   * 聊天页退化为纯聊天（与改造前一致）。 */
+  useEffect(() => {
+    let cancelled = false;
+    // 兼容测试替身未注入该方法（与 loadAssistantConfigFromServer 同策略）：
+    // 方法缺失时按「工具开关关闭」处理，不抛错影响既有聊天。
+    const fn = (api as { getAssistantTools?: () => Promise<{ data?: { tools?: Array<{ name: string; label: string; description?: string; schema?: Record<string, unknown>; risk?: string }>; toolsEnabled?: boolean } }> }).getAssistantTools;
+    if (typeof fn !== 'function') return undefined;
+    void fn().then((res) => {
+      if (cancelled) return;
+      const list = res.data?.tools;
+      setAssistantTools(Array.isArray(list) ? list : []);
+      setAssistantToolsEnabled(res.data?.toolsEnabled === true);
+    }).catch(() => {
+      if (!cancelled) {
+        setAssistantTools([]);
+        setAssistantToolsEnabled(false);
+      }
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  /** 勾选的工具 → OpenAI function-calling schema（顺序 = 后端目录顺序）。 */
+  const enabledToolsPayload = useMemo(() => {
+    if (!assistantToolsEnabled) return [];
+    return assistantTools
+      .filter((tool) => config.tools?.[tool.name] === true)
+      .map((tool) => ({
+        type: 'function' as const,
+        function: {
+          name: tool.name,
+          description: tool.description ?? tool.label,
+          parameters: tool.schema ?? { type: 'object', properties: {} },
+        },
+      }));
+  }, [assistantTools, assistantToolsEnabled, config]);
 
   /* ── 滚动跟随 ──
    * 贴底/取消跟随由 `use-scroll-follow` 的 ResizeObserver + scroll 监听负责
@@ -593,6 +696,7 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
         persistSessions([fresh]);
         activeRef.current = freshId;
         setActiveId(freshId);
+        setPendingToolConfirm(null);
         acceptLoadedMessages([]);
         // S-01：首启建会话也落活动指针（与 newChat/openSession 同口径）
         try { localStorage.setItem(ACTIVE_SESSION_KEY, freshId); } catch { /* noop */ }
@@ -808,16 +912,11 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
     const originalMessages = messagesRef.current;
     const priorMessages = base ?? originalMessages;
     const submittedRevision = composerRevision.current;
-    /** 上游历史：带图/带附件的消息展开成 content blocks，纯文本仍是字符串 */
-    const wireHistory: Array<{ role: string; content: string | Array<Record<string, unknown>> }> =
-      priorMessages
-        .filter((m) => !(m.role === 'assistant' && (m.toolState === 'error' || isTransient(m.content))))
-        .map((m) => {
-          if (m.role === 'user' && (m.attachments?.length || m.files?.length)) {
-            return { role: 'user', content: blocksForAttachments(m.attachments ?? [], m.content, m.files ?? []) };
-          }
-          return { role: m.role, content: m.content };
-        });
+    /** 上游历史：带图/带附件的消息展开成 content blocks，助手消息带 tool_calls
+     *  与 tool 结果原样带出（工具回路历史回灌的协议形状，见 wireMessageEntries） */
+    const wireHistory: Array<{ role: string; content: unknown; [key: string]: unknown }> = priorMessages
+      .filter((m) => !(m.role === 'assistant' && (m.toolState === 'error' || isTransient(m.content))))
+      .flatMap(wireMessageEntries);
     const message = attachments.length || extraFiles.length
       ? blocksForAttachments(attachments, content, extraFiles)
       : content;
@@ -876,6 +975,10 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
     }
     body.history = history;
     if (systemPrompt) body.system_prompt = systemPrompt;
+    // 助手工具回路：注入勾选的工具 schema（对齐 A2A `streamChat` 的 body.tools）。
+    // 开关关闭或全部未勾选时不注入，纯聊天链路字节不变。
+    if (enabledToolsPayload.length) body.tools = enabledToolsPayload;
+    toolRoundsRef.current = 0;
     const reasoning = chatReasoningValue(declaredLevels.get(model), cfg.reasoning);
     if (reasoning) body.reasoning_effort = reasoning;
 
@@ -1105,11 +1208,209 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
         reasoningStartRef.current.delete(assistantId);
       }
     }
-  }, [addToast, canRememberModels, declaredLevels, dreamlandSessionId, modelMemoryOwner, resetAttachments, t]);
+  }, [addToast, canRememberModels, declaredLevels, dreamlandSessionId, enabledToolsPayload, modelMemoryOwner, resetAttachments, t]);
 
   const stop = useCallback(() => {
     controllerRef.current?.abort();
   }, []);
+
+  /* ── 助手工具回路（对齐 A2A assistant-chat-loop 的前端编排）─────────────
+   * 流结束且末条 assistant 带 toolCalls 时进入：confirm 模式挂确认卡等用户点，
+   * full 模式直接执行。执行结果写进 `toolResults`（并回显在工具卡 `result`），
+   * 再以 `tool_results` 作为末条消息触发下一轮续跑，最多 12 轮。
+   * 已经处理过的 assistant 消息记进 `toolHandledRef`，避免重渲染重复触发。 */
+  const toolLoopHandledRef = useRef<Set<string>>(new Set());
+  const toolExecutingRef = useRef(false);
+  const [toolExecuting, setToolExecuting] = useState(false);
+  const enabledToolsPayloadRef = useRef(enabledToolsPayload);
+  enabledToolsPayloadRef.current = enabledToolsPayload;
+
+  const patchToolMessage = useCallback((assistantId: string, patch: (m: DebugMessage) => DebugMessage): DebugMessage[] => {
+    const next = messagesRef.current.map((m) => (m.id === assistantId ? patch(m) : m));
+    messagesRef.current = next;
+    setMessages(next);
+    return next;
+  }, []);
+
+  const runToolContinuation = useCallback(async (assistantMsg: DebugMessage): Promise<void> => {
+    const model = configRef.current.model;
+    if (!model || controllerRef.current) return;
+    const list = messagesRef.current;
+    const idx = list.findIndex((m) => m.id === assistantMsg.id);
+    if (idx < 0) return;
+    const wireBase = list.slice(0, idx + 1)
+      .filter((m) => !(m.role === 'assistant' && (m.toolState === 'error' || isTransient(m.content))))
+      .flatMap(wireMessageEntries);
+    const toolResultsWire = (assistantMsg.toolCalls ?? []).map((call, i) => ({
+      role: 'tool',
+      tool_call_id: call.id ?? '',
+      content: assistantMsg.toolResults?.[i] ?? '',
+    }));
+    const body: Record<string, unknown> = {
+      channel_id: '',
+      protocol: 'openai',
+      chat_surface: 'web_chat',
+      model,
+      message: '',
+      history: wireBase,
+      tool_results: toolResultsWire,
+      stream: true,
+    };
+    const cfg = configRef.current;
+    if (cfg.systemPromptEnabled && cfg.systemPrompt.trim()) body.system_prompt = cfg.systemPrompt.trim();
+    if (enabledToolsPayloadRef.current.length) body.tools = enabledToolsPayloadRef.current;
+    const reasoning = chatReasoningValue(declaredLevels.get(model), cfg.reasoning);
+    if (reasoning) body.reasoning_effort = reasoning;
+
+    const nextAssistantId = makeId();
+    const nextList: DebugMessage[] = [
+      ...list,
+      { role: 'assistant', content: '…', toolState: 'streaming', model, id: nextAssistantId, createdAt: Date.now() },
+    ];
+    messagesRef.current = nextList;
+    setMessages(nextList);
+    setBusy(true);
+    busyRef.current = true;
+    setStreamPhase('thinking');
+    setLastEventAt(Date.now());
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    let sawError = false;
+    const patchLast = (patch: (last: DebugMessage) => DebugMessage): void => {
+      const prev = messagesRef.current;
+      const last = prev[prev.length - 1];
+      if (!last || last.role !== 'assistant' || last.id !== nextAssistantId) return;
+      const next = prev.slice();
+      next[next.length - 1] = patch(last);
+      messagesRef.current = next;
+      setMessages(next);
+    };
+    try {
+      await streamChat(
+        body,
+        (delta: { content: string; isEnd?: boolean; kind?: string; toolCall?: ToolCallDelta; usage?: ChatStreamUsage }) => {
+          setLastEventAt(Date.now());
+          if (delta.kind === 'error' && delta.isEnd) {
+            sawError = true;
+            return;
+          }
+          if (sawError) return;
+          if (delta.kind === 'reasoning' || delta.kind === 'tool_call' || delta.kind === 'usage' || delta.content) {
+            setStreamPhase('generating');
+          }
+          if (delta.kind === 'tool_call' && delta.toolCall) {
+            patchLast((last) => ({ ...last, toolCalls: mergeToolCallDelta(last.toolCalls ?? [], delta.toolCall!), toolState: 'streaming' }));
+            return;
+          }
+          if (delta.kind === 'usage' && delta.usage) {
+            patchLast((last) => ({ ...last, usage: delta.usage }));
+            return;
+          }
+          if (delta.isEnd) return;
+          patchLast((last) => ({
+            ...last,
+            content: (last.content === '…' ? '' : last.content) + (delta.kind === 'reasoning' ? '' : delta.content),
+            reasoning: delta.kind === 'reasoning' ? (last.reasoning ?? '') + delta.content : last.reasoning,
+          }));
+        },
+        controller.signal,
+      );
+      patchLast((last) => ({
+        ...last,
+        content: last.content === '…' ? '' : last.content,
+        toolState: sawError ? 'error' : 'done',
+      }));
+    } catch {
+      patchLast((last) => ({
+        ...last,
+        content: last.content === '…' ? '' : last.content,
+        toolState: controller.signal.aborted ? 'interrupted' : 'error',
+      }));
+    } finally {
+      controllerRef.current = null;
+      setBusy(false);
+      busyRef.current = false;
+    }
+  }, [declaredLevels]);
+
+  /** 执行一条 assistant 消息上的工具调用并写回结果（返回更新后的消息）。 */
+  const executeToolCalls = useCallback(async (assistantId: string): Promise<DebugMessage | null> => {
+    const current = messagesRef.current.find((m) => m.id === assistantId);
+    if (!current || !current.toolCalls?.length || toolExecutingRef.current) return null;
+    toolExecutingRef.current = true;
+    setToolExecuting(true);
+    const texts: string[] = [];
+    try {
+      for (const call of current.toolCalls) {
+        const name = call.name ?? '';
+        try {
+          const res = await api.executeAssistantTool(name, call.arguments || '{}');
+          texts.push(res.data?.text ?? '');
+        } catch (err) {
+          texts.push(`工具执行失败：${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      const updatedList = patchToolMessage(assistantId, (m) => ({
+        ...m,
+        toolResults: texts,
+        toolCalls: (m.toolCalls ?? []).map((c, i) => ({ ...c, result: texts[i] })),
+      }));
+      return updatedList.find((m) => m.id === assistantId) ?? null;
+    } finally {
+      toolExecutingRef.current = false;
+      setToolExecuting(false);
+    }
+  }, [patchToolMessage]);
+
+  /** 用户在确认卡点「确认执行 / 取消」或 full 模式自动执行后的推进。 */
+  const resolveToolConfirm = useCallback(async (run: boolean): Promise<void> => {
+    const pending = pendingToolConfirm;
+    if (!pending || busyRef.current) return;
+    setPendingToolConfirm(null);
+    const target = messagesRef.current.find((m) => m.id === pending.assistantId);
+    if (!target || !target.toolCalls?.length || target.toolResults?.length) return;
+    if (!run) {
+      patchToolMessage(pending.assistantId, (m) => ({
+        ...m,
+        toolResults: (m.toolCalls ?? []).map(() => '用户取消了这次操作，没有做任何改动。'),
+        toolCalls: (m.toolCalls ?? []).map((c) => ({ ...c, result: '用户取消了这次操作，没有做任何改动。' })),
+      }));
+      return;
+    }
+    const updated = await executeToolCalls(pending.assistantId);
+    if (!updated) return;
+    toolRoundsRef.current += 1;
+    if (toolRoundsRef.current >= 12) {
+      addToast(t('这一轮来回已达 12 次上限，我先停下等你指示'), 'warning');
+      return;
+    }
+    await runToolContinuation(updated);
+  }, [pendingToolConfirm, patchToolMessage, executeToolCalls, runToolContinuation, addToast, t]);
+
+  /** 流结束后的工具回路入口（只判一次/消息，见 toolLoopHandledRef）。 */
+  useEffect(() => {
+    if (busy || pendingToolConfirm || loading) return;
+    if (!assistantToolsEnabled || dreamlandSessionId || sessionCast?.required) return;
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== 'assistant' || last.toolState !== 'done') return;
+    if (!last.toolCalls?.length || last.toolResults?.length || !last.id) return;
+    if (toolLoopHandledRef.current.has(last.id)) return;
+    toolLoopHandledRef.current.add(last.id);
+    if (config.mode === 'full') {
+      void (async () => {
+        const updated = await executeToolCalls(last.id!);
+        if (!updated) return;
+        toolRoundsRef.current += 1;
+        if (toolRoundsRef.current >= 12) {
+          addToast(t('这一轮来回已达 12 次上限，我先停下等你指示'), 'warning');
+          return;
+        }
+        await runToolContinuation(updated);
+      })();
+      return;
+    }
+    setPendingToolConfirm({ assistantId: last.id });
+  }, [messages, busy, pendingToolConfirm, loading, assistantToolsEnabled, dreamlandSessionId, sessionCast, config.mode, executeToolCalls, runToolContinuation, addToast, t]);
 
   useEffect(() => dreamlandSessionId ? stop : undefined, [dreamlandSessionId, stop]);
 
@@ -1184,6 +1485,7 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
       }
       activeRef.current = id;
       setActiveId(id);
+      setPendingToolConfirm(null);
       if (detail.ok) {
         acceptLoadedMessages(detail.msgs);
       } else {
@@ -1284,6 +1586,7 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
     persistSessions([fresh, ...sessionsRef.current]);
     activeRef.current = freshId;
     setActiveId(freshId);
+    setPendingToolConfirm(null);
     acceptLoadedMessages([]);
     if (!keepDraft) {
       setDraft('');
@@ -1926,7 +2229,7 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
             <button
               type="button"
               className="asst-history-toggle"
-              onClick={() => setHistoryCollapsed((collapsed) => !collapsed)}
+              onClick={toggleHistoryCollapsed}
               aria-expanded={!historyCollapsed}
               title={historyCollapsed ? t('展开历史对话') : t('收起历史对话')}
               aria-label={historyCollapsed ? t('展开历史对话') : t('收起历史对话')}
@@ -2041,7 +2344,7 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
                       key={activeId}
                       messages={displayMessages}
                       model={config.model ?? ''}
-                      busy={busy}
+                      busy={busy || toolExecuting}
                       copiedIndex={copiedIndex}
                       onCopy={copyMessage}
                       onBeginEdit={beginEdit}
@@ -2049,6 +2352,9 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
                       onRegenerate={regenerate}
                       onFork={forkMessage}
                       reasoningMsOf={reasoningMsOf}
+                      pendingConfirmId={pendingToolConfirm?.assistantId ?? null}
+                      confirmExecuting={toolExecuting}
+                      onConfirmTool={resolveToolConfirm}
                     />
                     <StreamPhaseIndicator
                       active={busy}
@@ -2165,7 +2471,7 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
               reasoning={currentReasoning}
               onPickReasoning={pickReasoning}
               mode={config.mode}
-              modeDisabled
+              modeDisabled={!assistantToolsEnabled}
               onModeChange={changeMode}
               busy={busy}
               awaiting={false}

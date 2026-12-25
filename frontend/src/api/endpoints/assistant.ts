@@ -151,6 +151,12 @@ export const endpoints = {
     request<Record<string, unknown>>('POST', `${API_BASE}/assistant/images/generations`, body),
   assistantImageEdits: (body: AssistantImageRequest): Promise<Record<string, unknown>> =>
     request<Record<string, unknown>>('POST', `${API_BASE}/assistant/images/edits`, body),
+
+  /* 聊天工具回路（对齐 A2A 前端编排 + 后端执行形态） */
+  getAssistantTools: (): Promise<{ success?: boolean; data?: { tools?: Array<{ name: string; label: string; risk?: string }>; toolsEnabled?: boolean } }> =>
+    request('GET', `${API_BASE}/assistant/tools`),
+  executeAssistantTool: (name: string, toolArgs: string): Promise<{ success?: boolean; data?: { text?: string; ok?: boolean } }> =>
+    request('POST', `${API_BASE}/assistant/tools/${encodeURIComponent(name)}/execute`, { arguments: toolArgs }),
 };
 
 /** 助手图片附件的下载地址（`<img src>` 直接用；需要 Bearer 时由后端放行同源）。 */
