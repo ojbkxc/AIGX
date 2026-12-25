@@ -596,6 +596,46 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "插件中心自定义源配置、校验与目录刷新：管理员人工审批入口，不开放给 AI 运维",
         ),
         (
+            "/api/plugins/settings",
+            "插件中心全局设置与自动更新/同步开关（仅管理员配置，不开放给 AI 运维）",
+        ),
+        (
+            "/api/plugins/diagnostics",
+            "插件中心只读诊断视图（仅管理员排查，不开放给 AI 运维）",
+        ),
+        (
+            "/api/plugins/startup",
+            "插件中心启动阶段耗时与状态快照（仅管理员查看，不开放给 AI 运维）",
+        ),
+        (
+            "/api/plugins/reload",
+            "管理员触发刷新插件中心快照（不开放给 AI 运维）",
+        ),
+        (
+            "/api/plugins/providers-state",
+            "插件中心提供商运行态与可用账号投影（仅管理员查看，不开放给 AI 运维）",
+        ),
+        (
+            "/api/plugins/provider",
+            "管理员按提供商启停插件（变更执行面，须人工在环）",
+        ),
+        (
+            "/api/plugins/missing",
+            "缺失插件检测及管理员显式清理关联供应账号（仅管理员操作，不开放给 AI 运维）",
+        ),
+        (
+            "/api/plugins/{id}/export",
+            "管理员导出已安装插件 ZIP 归档（不开放给 AI 运维）",
+        ),
+        (
+            "/api/cline/headers",
+            "Cline 上游请求头覆写配置（直接修改上游请求头，须人工在环）",
+        ),
+        (
+            "/api/zcode/captcha-pool",
+            "ZCode 验证码池配置（直接影响登录验证链路，须人工在环）",
+        ),
+        (
             "/api/system-info",
             "系统信息只读读数（版本/环境/开关/计数）：工具面已有诊断三件套，暂无独立版本信息工具",
         ),

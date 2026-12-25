@@ -536,6 +536,42 @@ export async function installPluginMock(page: Page, state: PluginMockState): Pro
       }
     }
 
+    /* ── Wave 1 A2A 插件扩展只读端点桩（避免未挂载桩时产生 404 控制台报错） ── */
+    if (path === '/api/plugins/sources/meta' && method === 'GET') {
+      return ok(route, { sources: {} });
+    }
+    if (path === '/api/plugins/startup' && method === 'GET') {
+      return ok(route, { items: [] });
+    }
+    if (path === '/api/plugins/providers-state' && method === 'GET') {
+      return ok(route, { providers: {} });
+    }
+    if (path === '/api/plugins/missing' && method === 'GET') {
+      return ok(route, { items: [], totalAccounts: 0 });
+    }
+    if (path === '/api/plugins/settings' && method === 'GET') {
+      return ok(route, {
+        checkMode: 'follow',
+        autoCheck: true,
+        interval: 60,
+        channelMode: 'follow',
+        stable: true,
+        beta: false,
+        autoUpdate: false,
+        proxyMode: 'system',
+        proxyId: '',
+      });
+    }
+    if (path === '/api/plugins/diagnostics' && method === 'GET') {
+      return ok(route, {
+        pluginsDir: '',
+        target: 'wasm32-unknown-unknown',
+        protocol: '1',
+        host: { running: false, ready: false, runnerCount: 0, activeRunners: 0, lastError: null },
+        runtime: { supported: false, host: 'none', reason: 'no_bun_host' },
+      });
+    }
+
     /* ── 插件中心：源与目录 ── */
     if (path === '/api/plugins/sources/refresh' && method === 'POST') {
       // 逐源刷新：每个源修订 +1，逐源返回真实结果（无源时空表）。
