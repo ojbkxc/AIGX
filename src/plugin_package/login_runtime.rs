@@ -5058,8 +5058,7 @@ mod tests {
                     cancel: CancelSignal::new(),
                 })
                 .await
-                .err()
-                .expect("legacy plugin without auth.methods should report unsupported");
+                .expect_err("legacy plugin without auth.methods should report unsupported");
             assert_eq!(err.code, "unsupported");
         }
 
@@ -5087,8 +5086,7 @@ mod tests {
                 cancel: CancelSignal::new(),
             })
             .await
-            .err()
-            .expect("HTTP 403 must not become unsupported");
+            .expect_err("HTTP 403 must not become unsupported");
         assert_eq!(err.code, "upstream_denied");
     }
 }
