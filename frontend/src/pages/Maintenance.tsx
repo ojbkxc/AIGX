@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 import PageHeader from '../components/PageHeader';
 import PluginMaintenanceSnapshots from '../components/plugins/PluginMaintenanceSnapshots';
 import PluginPreviewPanel from '../components/PluginPreviewPanel';
@@ -15,6 +16,7 @@ import './Maintenance.css';
  */
 export default function Maintenance(): JSX.Element {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const syncSnapshots = (): void => setRefreshTrigger((n) => n + 1);
   return (
@@ -25,7 +27,11 @@ export default function Maintenance(): JSX.Element {
       />
       <section className="maintenance-section" role="region" aria-label={t('维护任务与执行记录')}>
         <h3 className="maintenance-section-title">{t('维护任务与执行记录')}</h3>
-        <MaintenancePage t={t} onMutated={syncSnapshots} />
+        <MaintenancePage
+          t={t}
+          onMutated={syncSnapshots}
+          onAccount={(accountId) => navigate(`/channels?tab=provider-accounts&account=${encodeURIComponent(accountId)}`)}
+        />
       </section>
       <details className="maintenance-advanced" open>
         <summary>{t('高级工具：插件目录快照与离线文件检查')}</summary>

@@ -327,3 +327,10 @@
 @media (min-width: 701px) {
   .mm-history-cards { display: none; }
 }
+
+.mm-usage-fields { display: flex; flex-direction: column; gap: 8px; }
+.mm-usage-row { justify-content: space-between; gap: 12px; }
+.mm-usage-num { width: 92px; text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) {
+  .mm-usage-row { flex-wrap: wrap; }
+}

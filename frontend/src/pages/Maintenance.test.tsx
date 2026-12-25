@@ -1,4 +1,5 @@
 import { cleanup, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Maintenance from './Maintenance';
 
@@ -17,7 +18,7 @@ afterEach(() => cleanup());
 
 describe('Maintenance 自动维护页', () => {
   it('按信息层级组织三个区块，保留「自动维护」标题与维护面板', () => {
-    const { container } = render(<Maintenance />);
+    const { container } = render(<MemoryRouter><Maintenance /></MemoryRouter>);
 
     expect(screen.getByRole('heading', { level: 1, name: '自动维护' })).toBeTruthy();
     expect(screen.getByText('查看模型目录、软件更新和插件目录的维护设置及执行记录。')).toBeTruthy();

@@ -16,6 +16,7 @@ export function taskLabel(t: T, id: string): string {
   if (id === 'pluginCatalogCheck') return t('原生目录检查');
   if (id === 'magpiePluginCheck') return t('喜鹊清单刷新');
   if (id === 'installedScriptCheck') return t('已安装脚本更新检查');
+  if (id === 'accountWarmup') return t('账号预热');
   return id;
 }
 
@@ -25,6 +26,7 @@ export function taskDescription(t: T, id: string): string {
   if (id === 'pluginCatalogCheck') return t('刷新原生插件目录源快照并检查已安装原生插件更新；只报告可更新，不自动升级');
   if (id === 'magpiePluginCheck') return t('刷新喜鹊（Magpie）官方聚合清单并报告条目数量；只同步清单，不安装或运行脚本插件');
   if (id === 'installedScriptCheck') return t('对照喜鹊清单检查已安装脚本插件是否有新版本；只报告可更新，不自动升级。安装清单由插件中心运行时提供');
+  if (id === 'accountWarmup') return t('按周期或满额状态发送极简对话，提前启动每周或 5 小时重置倒计时');
   return '';
 }
 
@@ -32,6 +34,7 @@ export function taskDescription(t: T, id: string): string {
 export function actionLabel(t: T, id: string): string {
   if (id === 'modelRefresh') return t('立即更新');
   if (id === 'magpiePluginCheck') return t('立即刷新');
+  if (id === 'accountWarmup') return t('立即预热');
   return t('立即检查');
 }
 
@@ -269,5 +272,6 @@ export function scopeColumnTitle(t: T, id: MaintenanceTaskId | string | undefine
 
 export function changeColumnTitle(t: T, id: MaintenanceTaskId | string | undefined): string {
   if (id === 'modelRefresh') return t('模型目录');
+  if (id === 'accountWarmup') return t('预热结果');
   return t('检查结果');
 }

@@ -35,12 +35,13 @@ interface Props {
   retentionDays: number;
   maxRecords: number;
   onRetry(runId: string, itemId?: string): void;
+  onAccount?(accountId: string): void;
 }
 
 export default function MaintenanceRecords({
   t, compact, loading, busy, runs, total, page, pages, query, search,
   onSearch, onQuery, onPage, openId, onToggle, detail, detailLoading, detailError,
-  onReloadDetail, retentionDays, maxRecords, onRetry,
+  onReloadDetail, retentionDays, maxRecords, onRetry, onAccount,
 }: Props): JSX.Element {
   const filtered = Boolean(query.taskId || query.source || query.status || query.keyword);
   const resetFilters = (): void => {
@@ -196,6 +197,7 @@ export default function MaintenanceRecords({
           onReload={onReloadDetail}
           onClose={() => onToggle(openId)}
           onRetry={onRetry}
+          onAccount={onAccount}
         />
       ) : null}
     </div>

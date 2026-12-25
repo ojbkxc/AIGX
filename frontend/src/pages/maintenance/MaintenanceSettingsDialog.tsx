@@ -28,6 +28,13 @@ interface Props {
   notify(message: string, tone?: 'success' | 'error'): void;
 }
 
+const parsedValidInterval = (raw: string, min: number, max: number): number | null => {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const num = Number(trimmed);
+  return num >= min && num <= max ? num : null;
+};
+
 export default function MaintenanceSettingsDialog({ t, tasks, onClose, onSaved, notify }: Props): JSX.Element {
   const formId = useId();
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => Object.fromEntries(tasks.map((task) => [task.id, {
@@ -48,8 +55,7 @@ export default function MaintenanceSettingsDialog({ t, tasks, onClose, onSaved, 
       const draft = drafts[task.id];
       if (task.id === 'pluginCatalogCheck' && draft.checkMode === 'follow') continue;
       if (!draft.enabled) continue;
-      const value = draft.interval.trim();
-      if (!/^\d+$/.test(value) || Number(value) < task.min || Number(value) > task.max) {
+      if (parsedValidInterval(draft.interval, task.min, task.max) === null) {
         setError(t('{{name}}间隔必须是 {{min}}–{{max}} 分钟的整数', { name: taskLabel(t, task.id), min: task.min, max: task.max }));
         return;
       }
@@ -62,20 +68,20 @@ export default function MaintenanceSettingsDialog({ t, tasks, onClose, onSaved, 
       for (const task of tasks) {
         const draft = drafts[task.id];
         const body: ScheduledTaskPatch = {};
+        const interval = parsedValidInterval(draft.interval, task.min, task.max);
         if (task.id === 'pluginCatalogCheck') {
           const modeChanged = draft.checkMode !== (task.checkMode ?? 'custom');
-          const interval = Number(draft.interval);
-          const customChanged = draft.checkMode === 'custom' && (draft.enabled !== task.enabled || interval !== task.interval);
+          const intervalChanged = draft.enabled && interval !== null && interval !== task.interval;
+          const customChanged = draft.checkMode === 'custom' && (draft.enabled !== task.enabled || intervalChanged);
           if (!modeChanged && !customChanged) continue;
           body.checkMode = draft.checkMode;
           if (draft.checkMode === 'custom') {
             if (draft.enabled !== task.enabled) body.enabled = draft.enabled;
-            if (interval !== task.interval) body.interval = interval;
+            if (intervalChanged && interval !== null) body.interval = interval;
           }
         } else {
-          const interval = Number(draft.interval);
           if (draft.enabled !== task.enabled) body.enabled = draft.enabled;
-          if (interval !== task.interval) body.interval = interval;
+          if (draft.enabled && interval !== null && interval !== task.interval) body.interval = interval;
           if (body.enabled === undefined && body.interval === undefined) continue;
         }
         try {

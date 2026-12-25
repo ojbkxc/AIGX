@@ -270,6 +270,10 @@ export interface MaintenanceItemView {
   latestVersion?: string | null;
   /** 检查结论短标签（如「已是最新」「可更新 x.y.z」「检查失败」）。 */
   changeLabel?: string | null;
+  /** 账号预热明细字段（与后端 src/maintenance/types.rs 对齐）。 */
+  warmupGroup?: string | null;
+  warmupModel?: string | null;
+  warmupPrompt?: string | null;
 }
 
 /** 一次维护执行（记录列表一行） */

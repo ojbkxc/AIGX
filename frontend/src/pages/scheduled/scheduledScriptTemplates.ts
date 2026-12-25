@@ -234,7 +234,7 @@ function compactField(field: TaskPluginField): Record<string, unknown> {
   if (field.min !== null && field.min !== undefined) out.min = field.min;
   if (field.max !== null && field.max !== undefined) out.max = field.max;
   if (field.unit) out.unit = field.unit;
-  if (field.options.length > 0) out.options = field.options;
+  if (Array.isArray(field.options) && field.options.length > 0) out.options = field.options;
   if (field.when) out.when = field.when;
   return out;
 }

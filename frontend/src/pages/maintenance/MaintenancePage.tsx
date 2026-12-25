@@ -21,6 +21,7 @@ import {
 import MaintenanceRecords from './MaintenanceRecords';
 import MaintenanceSettingsDialog from './MaintenanceSettingsDialog';
 import MaintenanceSummary from './MaintenanceSummary';
+import UsageScheduleDialog from './UsageScheduleDialog';
 import './maintenance.css';
 
 const LIMIT = 10;
@@ -33,7 +34,13 @@ function remember<T>(map: Record<string, T>, id: string, value: T): Record<strin
   return next;
 }
 
-export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: () => void }): JSX.Element {
+export default function MaintenancePage({
+  t, onMutated, onAccount,
+}: {
+  t: T;
+  onMutated?: () => void;
+  onAccount?: (accountId: string) => void;
+}): JSX.Element {
   const addToast = useToast();
   const notify = useCallback((message: string, tone: 'success' | 'error' | 'warning' = 'success') => {
     addToast(message, tone);
@@ -46,6 +53,7 @@ export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: ()
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [usageScheduleOpen, setUsageScheduleOpen] = useState(false);
   const [openId, setOpenId] = useState('');
   const [details, setDetails] = useState<Record<string, MaintenanceDetailView>>({});
   const [detailLoading, setDetailLoading] = useState('');
@@ -152,6 +160,17 @@ export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: ()
     }, 300);
     return () => clearTimeout(timer);
   }, [search]);
+
+  useEffect(() => {
+    const onFocusTask = (event: Event): void => {
+      const taskId = (event as CustomEvent<{ taskId?: string }>).detail?.taskId;
+      if (!taskId) return;
+      setQuery((prev) => ({ ...prev, taskId, offset: 0 }));
+      setOpenId('');
+    };
+    window.addEventListener('wb:maintenance-focus', onFocusTask);
+    return () => window.removeEventListener('wb:maintenance-focus', onFocusTask);
+  }, []);
 
   const fetchDetail = useCallback(async (id: string): Promise<void> => {
     if (!id || detailInFlight.current.has(id)) return;
@@ -268,6 +287,9 @@ export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: ()
             {loading ? <Loader2 size={13} className="mm-spin" /> : <RefreshCw size={13} />}
             {loading ? t('加载中…') : t('刷新记录')}
           </Button>
+          <Button variant="outline" size="sm" onClick={() => setUsageScheduleOpen(true)}>
+            {t('额度查询调度')}
+          </Button>
           <Button variant="outline" size="sm" disabled={!tasks.length} onClick={() => setSettingsOpen(true)}>
             {t('维护设置')}
           </Button>
@@ -328,6 +350,7 @@ export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: ()
               const taskId = runs.find((item) => item.id === runId)?.taskId ?? details[runId]?.taskId;
               if (taskId) void execute(taskId, runId, itemId);
             }}
+            onAccount={onAccount}
           />
         </div>
       ) : null}
@@ -338,6 +361,13 @@ export default function MaintenancePage({ t, onMutated }: { t: T; onMutated?: ()
           tasks={tasks}
           onClose={() => setSettingsOpen(false)}
           onSaved={() => { void load(true); onMutated?.(); }}
+          notify={notify}
+        />
+      ) : null}
+      {usageScheduleOpen ? (
+        <UsageScheduleDialog
+          t={t}
+          onClose={() => setUsageScheduleOpen(false)}
           notify={notify}
         />
       ) : null}

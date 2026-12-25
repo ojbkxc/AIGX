@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Modal } from '../../components/ui';
 import TaskDynamicForm from '../../components/plugins/TaskDynamicForm';
@@ -88,6 +88,18 @@ export default function ScheduledScriptDialog({
   const [previewBusy, setPreviewBusy] = useState('');
   const [newDomain, setNewDomain] = useState('');
 
+  const sessionKey = editor ? `${editor.mode}:${editor.id ?? ''}` : '';
+  useEffect(() => {
+    setTab('code');
+    setLocalPlugin(null);
+    setLocalSeeded(false);
+    setPreviewValues({});
+    setPreviewOutcome(null);
+    setPreviewLogs('');
+    setPreviewBusy('');
+    setNewDomain('');
+  }, [sessionKey]);
+
   const isEdit = editor?.mode === 'edit';
   const busy = saving || parsing;
   const script = editor?.script ?? '';
@@ -98,8 +110,12 @@ export default function ScheduledScriptDialog({
   const manifest = manifestOf(previewPlugin ?? undefined);
 
   const mutatePlugin = (updater: (prev: TaskPlugin) => TaskPlugin) => {
+    const base = localSeeded ? localPlugin : (parsed ?? localPlugin ?? previewPlugin);
+    if (!base) return;
+    const next = updater(base);
     setLocalSeeded(true);
-    setLocalPlugin(prev => updater(prev ?? (previewPlugin as TaskPlugin)));
+    setLocalPlugin(next);
+    onChangeScript(serializeTaskPluginFile(next));
   };
 
   const updateField = (index: number, patch: Partial<TaskPluginField>) => {
@@ -227,7 +243,11 @@ export default function ScheduledScriptDialog({
                     spellCheck={false}
                     value={script}
                     placeholder={t('粘贴或读取单文件任务脚本（/* @agent2api-task-plugin ... */）')}
-                    onChange={(event) => onChangeScript(event.currentTarget.value)}
+                    onChange={(event) => {
+                      setLocalSeeded(false);
+                      setLocalPlugin(null);
+                      onChangeScript(event.currentTarget.value);
+                    }}
                   />
                   <div className="scheduled-script-preview" role="status">
                     {parsing ? (
@@ -276,7 +296,12 @@ export default function ScheduledScriptDialog({
                   </label>
                   <label className="scheduled-field">
                     <span className="scheduled-label">{t('插件标识')}</span>
-                    <input type="text" value={previewPlugin.id} disabled onChange={() => undefined} />
+                    <input
+                      type="text"
+                      value={previewPlugin.id}
+                      disabled={isEdit}
+                      onChange={(event) => mutatePlugin(prev => ({ ...prev, id: event.currentTarget.value }))}
+                    />
                   </label>
                   <label className="scheduled-field">
                     <span className="scheduled-label">{t('版本号')}</span>

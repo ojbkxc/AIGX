@@ -26,10 +26,11 @@ interface DetailProps {
   onReload(): void;
   onClose(): void;
   onRetry(runId: string, itemId?: string): void;
+  onAccount?(accountId: string): void;
 }
 
 export default function MaintenanceDetailDialog({
-  t, compact = false, detail, loading, error, busy, onReload, onClose, onRetry,
+  t, compact = false, detail, loading, error, busy, onReload, onClose, onRetry, onAccount,
 }: DetailProps): JSX.Element {
   const [filter, setFilter] = useState<StatusFilterValue>('all');
   const [provider, setProvider] = useState('');
@@ -172,8 +173,12 @@ export default function MaintenanceDetailDialog({
                           <td className="mm-cell-wrap">{item.providerLabel || item.provider || '—'}</td>
                           <td className="mm-cell-wrap">
                             <div className="mm-cell-stack">
-                              <span title={item.accountId ?? item.accountName ?? undefined}>{item.providerLabel || item.provider || '—'}</span>
-                              {scopeText(item) !== emptyScope ? <span className="mm-muted">{scopeText(item)}</span> : null}
+                              <span title={item.accountId ?? item.accountName ?? undefined}>{scopeText(item)}</span>
+                              {item.warmupGroup || item.warmupModel ? (
+                                <span className="mm-muted">
+                                  {[item.warmupGroup === 'default' ? t('默认配额') : item.warmupGroup, item.warmupModel].filter(Boolean).join(' · ')}
+                                </span>
+                              ) : null}
                             </div>
                           </td>
                           <td><ItemStatus t={t} item={item} /></td>
@@ -228,6 +233,7 @@ export default function MaintenanceDetailDialog({
           busy={busy}
           onClose={() => setSelected(null)}
           onRetry={(itemId) => onRetry(detail.id, itemId)}
+          onAccount={onAccount}
         />
       ) : null}
     </Modal>
@@ -236,7 +242,7 @@ export default function MaintenanceDetailDialog({
 
 /** 单项详情弹窗（A2A `MaintenanceItemDialog`）。 */
 export function MaintenanceItemDialog({
-  t, item, detail, busy, onClose, onRetry,
+  t, item, detail, busy, onClose, onRetry, onAccount,
 }: {
   t: T;
   item: MaintenanceItemView;
@@ -244,6 +250,7 @@ export function MaintenanceItemDialog({
   busy: boolean;
   onClose(): void;
   onRetry(itemId: string): void;
+  onAccount?(accountId: string): void;
 }): JSX.Element {
   const model = detail.taskId === 'modelRefresh';
   const scopeTitle = scopeColumnTitle(t, detail.taskId);
@@ -273,6 +280,11 @@ export function MaintenanceItemDialog({
       title={`${item.providerLabel || item.provider} · ${taskLabel(t, detail.taskId)}`}
       footer={
         <>
+          {item.accountId && onAccount ? (
+            <Button variant="outline" size="sm" className="mm-push" onClick={() => { onAccount(item.accountId!); onClose(); }}>
+              {t('去账号页处理')}
+            </Button>
+          ) : null}
           <Button variant="ghost" size="sm" onClick={onClose}>{t('关闭')}</Button>
           {item.status === 'failed' ? (
             <Button size="sm" disabled={busy} onClick={() => { onRetry(item.id); onClose(); }}>
