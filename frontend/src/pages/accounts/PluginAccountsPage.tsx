@@ -395,13 +395,21 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
 
   useEffect(() => {
     const targetId = searchParams.get('account')?.trim() || null;
-    if (!targetId) {
+    const providerAccountId = searchParams.get('providerAccount')?.trim() || null;
+    const catalogAccountId = searchParams.get('catalogAccount')?.trim() || null;
+    if (!targetId && !providerAccountId && !catalogAccountId) {
       handledDeepLinkRef.current = null;
       return;
     }
-    if (state.kind !== 'ready' || handledDeepLinkRef.current === targetId) return;
-    handledDeepLinkRef.current = targetId;
-    const matched = state.accounts.find(account => account.id === targetId);
+    const linkKey = `${targetId ?? ''}|${providerAccountId ?? ''}|${catalogAccountId ?? ''}`;
+    if (state.kind !== 'ready' || handledDeepLinkRef.current === linkKey) return;
+    handledDeepLinkRef.current = linkKey;
+    const matched = targetId
+      ? state.accounts.find(account => account.id === targetId)
+      : providerAccountId
+        ? state.accounts.find(account => account.id === providerAccountId)
+        : state.accounts.find(account =>
+            account.pre_enroll_account_id === catalogAccountId || account.id === catalogAccountId);
     if (matched) {
       setProviders(prev => (prev.length === 0 ? prev : []));
       setStatus('');
@@ -409,10 +417,12 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       setQuery('');
       setSettingsFor(matched.id);
     } else {
-      toastRef.current(t('未找到目标账号：{{id}}', { id: targetId }), 'error');
+      toastRef.current(t('未找到目标账号：{{id}}', { id: targetId || providerAccountId || catalogAccountId }), 'error');
     }
     const next = new URLSearchParams(searchParams);
     next.delete('account');
+    next.delete('providerAccount');
+    next.delete('catalogAccount');
     setSearchParams(next, { replace: true });
   }, [state, searchParams, setSearchParams, t]);
 
@@ -821,12 +831,29 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     ).finally(() => { if (!signal.aborted) setPending(false); });
   };
 
-  const startMethod = (accountId: string, methodIndex: number, inputs: Record<string, string>, mode?: string) => {
+  const startMethod = (
+    accountId: string,
+    methodIndex: number,
+    inputs: Record<string, string>,
+    mode?: string,
+    extra?: { captcha?: Record<string, unknown>; autoSendSms?: boolean; label?: string },
+  ) => {
     const account = accounts.find(item => item.id === accountId);
     if (!account) return;
     void mutate(async signal => {
       const result = await startLogin(signal, account, { methodIndex, inputs, mode, locale: loginLocale });
-      if (result.outcome === 'challenge') return t('已开始授权登录，请按页面提示手动操作。');
+      if (result.outcome === 'challenge') {
+        if (extra?.autoSendSms && result.session?.challenge.kind === 'sms') {
+          const phone = inputs.phone ?? '';
+          if (phone && !result.session.challenge.sms?.sent) {
+            const smsInputs: Record<string, string> = { phone };
+            if (inputs.country_code) smsInputs.country_code = inputs.country_code;
+            await stepSession(signal, account, result.session, 'sms_send', smsInputs, undefined, extra.captcha);
+            return t('验证码已发送，请查收短信。');
+          }
+        }
+        return t('已开始授权登录，请按页面提示手动操作。');
+      }
       closeLogin();
       return t('授权登录已完成，服务端凭据已保存。');
     });
@@ -956,6 +983,10 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           loginMethodIndex(method),
           inputs,
           options?.mode ?? (method.browser_mode === 'external' ? 'external' : undefined),
+          {
+            autoSendSms: method.kind === 'sms',
+            ...(options?.captcha ? { captcha: options.captcha } : {}),
+          },
         )}
         onImport={(id, method, inputs) => importMethod(id, loginMethodIndex(method), inputs, method.kind === 'desktop')}
         onImportFile={(id, method, file, inputs) => importFileMethod(id, loginMethodIndex(method), file, inputs)}
@@ -1463,7 +1494,16 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
         accounts={accounts}
         existingProviders={existingProviders}
         onClose={() => {
-          if (addLoginId !== null) closeLogin();
+          if (addLoginId !== null) {
+            const active = accounts.find(item => item.id === addLoginId);
+            if (active?.login_session) {
+              const closing = active.login_session;
+              void cancelSession(new AbortController().signal, active, closing)
+                .catch(() => { /* best-effort cancel on close */ })
+                .finally(() => { refresh(); });
+            }
+            closeLogin();
+          }
           setAddOpen(false);
           refresh();
         }}

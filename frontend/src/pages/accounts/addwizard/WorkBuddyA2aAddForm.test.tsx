@@ -209,6 +209,36 @@ describe('WorkBuddy CN 1:1 A2A AddAccountDialog', () => {
     fireEvent.click(submit);
     expect(api.createProviderAccount).toHaveBeenCalledTimes(1);
     expect(api.importCredential).toHaveBeenCalledTimes(1);
+  it('maps the "不自动打开" preference to backend mode=external (never the rejected manual mode)', async () => {
+    vi.mocked(api.listCreateProviders).mockResolvedValue([wbProvider]);
+    vi.mocked(api.discoverProviderLoginMethods).mockResolvedValue({
+      provider: 'workbuddy',
+      hasInstalledPlugin: true,
+      methods: [],
+      unavailableReason: 'legacy_login_fallback',
+    });
+    vi.mocked(api.createProviderAccount).mockResolvedValue(createdAccount);
+    vi.mocked(api.startLogin).mockResolvedValue({
+      outcome: 'challenge',
+      account: createdAccount,
+      session: {
+        id: 's', kind: 'login', phase: 'pending', expected_revision: 1, expected_generation: 1,
+        created_at_ms: 1, expires_at_ms: 9_999_999_999_999, failure_code: null,
+        challenge: { kind: 'awaiting_authorization', instructions: 'Authorize', auth_url: 'https://wb.test/auth' },
+      },
+    });
+
+    const { onContinueLogin } = renderWorkBuddy();
+    fireEvent.click(await screen.findByRole('button', { name: /WorkBuddy 国内版/ }));
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(await within(dialog).findByRole('checkbox', { name: '不自动打开浏览器，仅生成链接' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '打开网页登录' }));
+
+    await waitFor(() => expect(api.startLogin).toHaveBeenCalledTimes(1));
+    const options = vi.mocked(api.startLogin).mock.calls[0][2] as { mode?: string };
+    expect(options.mode).toBe('external');
+    expect(options.mode).not.toBe('manual');
+    await waitFor(() => expect(onContinueLogin).toHaveBeenCalled());
   });
 
   it('imports desktop session via importCredential source=desktop', async () => {

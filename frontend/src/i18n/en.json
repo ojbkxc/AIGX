@@ -11209,5 +11209,19 @@
   "未找到目标账号：{{id}}": "Target account not found: {{id}}",
   "代理池节点": "Proxy pool node",
   "自动分配": "Auto assign",
-  "打开脚本编辑器编写单文件任务脚本，保存为停用草稿（需插件中心审批后才会运行）": "Open the script editor to write a single-file task script and save it as a disabled draft (requires Plugin Center approval to run)"
+  "打开脚本编辑器编写单文件任务脚本，保存为停用草稿（需插件中心审批后才会运行）": "Open the script editor to write a single-file task script and save it as a disabled draft (requires Plugin Center approval to run)",
+  "备注名不能超过 64 个字符": "Display name must be at most 64 characters",
+  "自定义分组不能超过 64 个字符": "Custom group must be at most 64 characters",
+  "User-Agent 不能超过 512 个字符或包含控制字符": "User-Agent must be at most 512 characters and contain no control characters",
+  "每分钟请求上限必须是 0~100000 的整数": "Max requests per minute must be an integer from 0 to 100000",
+  "RPM 等待秒数必须是 0~300 的整数": "RPM wait seconds must be an integer from 0 to 300",
+  "每分钟请求上限需为 0～100000 之间的整数。": "Max requests per minute must be an integer from 0 to 100000.",
+  "超速等待秒数需为 0～300 之间的整数。": "Rate-limit wait seconds must be an integer from 0 to 300.",
+  "未命名账号": "Unnamed account",
+  "；其余 {{n}} 项失败未展开": "; remaining {{n}} failed items not expanded",
+  "部分导入失败：新增 {{added}} 个、更新 {{updated}} 个、失败 {{failed}} 个。{{details}}": "Partial import failure: {{added}} added, {{updated}} updated, {{failed}} failed. {{details}}",
+  "（另有 {{n}} 个账号的初始设置未保存）": "(initial settings were not saved for {{n}} more accounts)",
+  "批量导入部分完成：成功 {{n}} 个，失败 {{m}} 个。": "Batch import partially completed: {{n}} succeeded, {{m}} failed.",
+  "账号已导入，但有 {{n}} 个账号的初始设置未保存，请在账号设置中核对。": "Accounts imported, but initial settings were not saved for {{n}} accounts; please check account settings.",
+  "批量导入完成：新增 {{a}} 个、更新 {{u}} 个账号。": "Batch import complete: {{a}} added, {{u}} updated."
 }

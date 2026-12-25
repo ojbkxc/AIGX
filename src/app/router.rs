@@ -795,6 +795,18 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::provider_accounts::login_method_schema),
         )
         .route(
+            "/api/plugins/provider-accounts/import-batch",
+            post(api::admin::plugin_catalog::provider_accounts::import_batch),
+        )
+        .route(
+            "/api/plugins/provider-accounts/metrics",
+            get(api::admin::plugin_catalog::provider_accounts::metrics),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/rate-limits/clear",
+            post(api::admin::plugin_catalog::provider_accounts::rate_limits_clear),
+        )
+        .route(
             "/api/plugins/provider-accounts/connections",
             get(api::admin::plugin_catalog::provider_accounts::connections),
         )

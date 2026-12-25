@@ -25,44 +25,65 @@ pub(crate) const MAX_RULES_PER_PROVIDER: usize = 12;
 /// One auto-sort rule. Only keys the local book can actually observe are
 /// accepted; `enabled` lets an operator keep a rule around while pinning the
 /// provider back to manual order.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub(crate) struct SortRule {
     pub(crate) key: RuleKey,
-    #[serde(default = "default_direction")]
     pub(crate) direction: RuleDirection,
-    #[serde(default = "default_true")]
     pub(crate) enabled: bool,
+}
+
+/// Accept both AIGX `{key, direction, enabled}` and A2A `{key, dir, on}` shapes.
+impl<'de> Deserialize<'de> for SortRule {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            key: RuleKey,
+            #[serde(default)]
+            direction: Option<RuleDirection>,
+            #[serde(default)]
+            dir: Option<RuleDirection>,
+            #[serde(default)]
+            enabled: Option<bool>,
+            #[serde(default)]
+            on: Option<bool>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        Ok(SortRule {
+            key: raw.key,
+            direction: raw.direction.or(raw.dir).unwrap_or(default_direction()),
+            enabled: raw.enabled.or(raw.on).unwrap_or(true),
+        })
+    }
 }
 
 fn default_direction() -> RuleDirection {
     RuleDirection::Desc
 }
 
-fn default_true() -> bool {
-    true
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RuleKey {
-    /// Admin manual order (the `reorder` queue) — the only key routing uses.
+    /// Admin manual order (the `reorder` queue).
     Manual,
     /// Alias of `manual`, kept for A2A parity (`priority` in their rules).
     Priority,
     /// Soonest credential expiry first (observable from `credential.expires_at_ms`).
     Expiry,
-    /// Missing the header comment would be a lie: balance is not observable
-    /// without a usage runner, so it is refused at save time.
+    /// Balance from persisted `usage.query` receipts (missing readings sort last).
     Balance,
-    /// Credit is likewise not observable; refused at save time.
+    /// Credit expiry (A2A `credit` `soon`/`late` = credential expiry).
     Credit,
+    /// Account creation time `created_at_ms`.
+    Added,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RuleDirection {
+    #[serde(alias = "soon", alias = "low", alias = "old")]
     Asc,
+    #[serde(alias = "late", alias = "high", alias = "new")]
     Desc,
 }
 
@@ -98,8 +119,8 @@ impl SortRulesBook {
     }
 }
 
-fn rule_observable(key: RuleKey) -> bool {
-    !matches!(key, RuleKey::Balance | RuleKey::Credit)
+fn rule_observable(_key: RuleKey) -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -164,7 +185,7 @@ fn rules_view(book: &SortRulesBook) -> Value {
         // tells the UI to surface "规则已保存，应用后生效" rather than "已生效".
         "applied": false,
         "apply_endpoint": "/api/plugins/provider-accounts/sorting/apply",
-        "unsupported_keys": ["balance", "credit"],
+        "unsupported_keys": [],
         "max_rules_per_provider": MAX_RULES_PER_PROVIDER,
     })
 }
@@ -248,6 +269,66 @@ pub(crate) fn ranks(
     out
 }
 
+fn cmp_f64(a: f64, b: f64) -> std::cmp::Ordering {
+    a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal)
+}
+
+fn compare_by_rule(
+    store: &FileStore,
+    rule: &SortRule,
+    left: &AccountView,
+    right: &AccountView,
+) -> std::cmp::Ordering {
+    let flip = matches!(rule.direction, RuleDirection::Desc);
+    match rule.key {
+        RuleKey::Manual | RuleKey::Priority => std::cmp::Ordering::Equal,
+        RuleKey::Expiry | RuleKey::Credit => {
+            // Missing expiry always sorts last regardless of direction.
+            match (
+                left.credential_expires_at_ms(),
+                right.credential_expires_at_ms(),
+            ) {
+                (Some(a), Some(b)) => {
+                    let ord = a.cmp(&b);
+                    if flip {
+                        ord.reverse()
+                    } else {
+                        ord
+                    }
+                }
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        }
+        RuleKey::Added => {
+            let ord = left.created_at_ms().cmp(&right.created_at_ms());
+            if flip {
+                ord.reverse()
+            } else {
+                ord
+            }
+        }
+        RuleKey::Balance => {
+            let lb = super::cached_account_balance(store, left.id(), left.generation());
+            let rb = super::cached_account_balance(store, right.id(), right.generation());
+            match (lb, rb) {
+                (Some(a), Some(b)) => {
+                    let ord = cmp_f64(a, b);
+                    if flip {
+                        ord.reverse()
+                    } else {
+                        ord
+                    }
+                }
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        }
+    }
+}
+
 /// Enforce the persisted auto-sort rules (enabled ones) and return every
 /// account id in the resulting full order — the queue a `reorder` call
 /// expects. Only `manual`/`priority` (the current order) and `expiry` are
@@ -292,16 +373,7 @@ pub(crate) fn planned_queue(
         let mut members: Vec<&AccountView> = positions.iter().map(|i| accounts[*i]).collect();
         // Apply in reverse as stable tie-breakers (the first rule dominates).
         for rule in observable.iter().rev() {
-            if matches!(rule.key, RuleKey::Expiry) {
-                members.sort_by(|left, right| {
-                    let l = left.credential_expires_at_ms().unwrap_or(u64::MAX);
-                    let r = right.credential_expires_at_ms().unwrap_or(u64::MAX);
-                    match rule.direction {
-                        RuleDirection::Asc => l.cmp(&r),
-                        RuleDirection::Desc => r.cmp(&l),
-                    }
-                });
-            }
+            members.sort_by(|left, right| compare_by_rule(store, rule, left, right));
         }
         applied.insert(
             provider.to_owned(),
@@ -575,9 +647,8 @@ mod tests {
             Ok(Refusal::Conflict)
         ));
 
-        // Balance needs a live usage runner; refuse rather than store a rule
-        // that could silently sort by a fabricated zero balance.
-        let refused = save(
+        // Balance is now persisted from real usage receipts and supported as a sort key.
+        let accepted = save(
             store.as_ref(),
             &refs,
             UpdateRulesRequest {
@@ -590,18 +661,16 @@ mod tests {
                 }]),
             },
             1_004,
-        );
-        assert!(matches!(
-            refused.unwrap_err().downcast::<Refusal>(),
-            Ok(Refusal::Input)
-        ));
+        )
+        .unwrap();
+        assert_eq!(accepted["rules"]["unsupported_keys"], json!([]));
 
         // Clearing rules bumps the revision and restores the manual view.
         let cleared = save(
             store.as_ref(),
             &refs,
             UpdateRulesRequest {
-                expected_revision: 1,
+                expected_revision: 2,
                 provider: "provider-a".into(),
                 rules: None,
             },
@@ -610,6 +679,29 @@ mod tests {
         .unwrap();
         assert_eq!(cleared["rules"]["revision"], json!(2));
         assert!(cleared["rules"]["rules"].get("provider-a").is_none());
+    }
+
+    #[test]
+    fn sort_rule_accepts_a2a_dir_and_on_aliases() {
+        let r: SortRule = serde_json::from_value(json!({
+            "key": "added", "dir": "new", "on": true
+        }))
+        .unwrap();
+        assert_eq!(r.key, RuleKey::Added);
+        assert_eq!(r.direction, RuleDirection::Desc);
+        assert!(r.enabled);
+        let r2: SortRule = serde_json::from_value(json!({
+            "key": "balance", "dir": "low", "on": false
+        }))
+        .unwrap();
+        assert_eq!(r2.direction, RuleDirection::Asc);
+        assert!(!r2.enabled);
+        let r3: SortRule = serde_json::from_value(json!({
+            "key": "credit", "dir": "soon"
+        }))
+        .unwrap();
+        assert_eq!(r3.direction, RuleDirection::Asc);
+        assert!(r3.enabled);
     }
 
     #[test]

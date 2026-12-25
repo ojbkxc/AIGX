@@ -201,8 +201,10 @@ export function buildConfigChanges(
 
   const label = draft.label.trim();
   const group = draft.group.trim();
-  if (label !== (account.label ?? '')) { patch.label = label || null; dirtyFields.push('label'); }
-  if (group !== (account.group ?? '')) { patch.group = group || null; dirtyFields.push('group'); }
+  if (label.length > 64) fail('label', '备注名不能超过 64 个字符', 'basic');
+  else if (label !== (account.label ?? '')) { patch.label = label || null; dirtyFields.push('label'); }
+  if (group.length > 64) fail('group', '自定义分组不能超过 64 个字符', 'basic');
+  else if (group !== (account.group ?? '')) { patch.group = group || null; dirtyFields.push('group'); }
   if (draft.enabled !== (account.status === 'active')) dirtyFields.push('enabled');
 
   const routeSkipSupported = allowRouteSkipSupported(account, supportsRouteSkip);
@@ -221,8 +223,8 @@ export function buildConfigChanges(
 
   const ua = draft.userAgent.trim();
   const hasControl = Array.from(ua).some(ch => { const code = ch.charCodeAt(0); return code < 32 || code === 127; });
-  if (ua.length > 1024 || hasControl) {
-    fail('userAgent', 'User-Agent 不能超过 1024 个字符或包含控制字符', 'basic');
+  if (ua.length > 512 || hasControl) {
+    fail('userAgent', 'User-Agent 不能超过 512 个字符或包含控制字符', 'basic');
   } else if (ua !== (account.userAgent ?? '').trim()) {
     patch.userAgent = ua || null;
     dirtyFields.push('userAgent');
@@ -254,16 +256,16 @@ export function buildConfigChanges(
   }
 
   const maxRpm = Number(draft.maxRpm);
-  if (!draft.maxRpm.trim() || !Number.isInteger(maxRpm) || maxRpm < 0) {
-    fail('maxRpm', '每分钟请求上限必须是大于等于 0 的整数', 'rpm');
+  if (!draft.maxRpm.trim() || !Number.isInteger(maxRpm) || maxRpm < 0 || maxRpm > 100000) {
+    fail('maxRpm', '每分钟请求上限必须是 0~100000 的整数', 'rpm');
   } else if (maxRpm !== (account.maxRpm ?? 0)) {
     patch.maxRpm = maxRpm;
     dirtyFields.push('maxRpm');
   }
 
   const rpmWait = Number(draft.rpmWaitSeconds);
-  if (!draft.rpmWaitSeconds.trim() || !Number.isInteger(rpmWait) || rpmWait < 0) {
-    fail('rpmWaitSeconds', 'RPM 等待秒数必须是大于等于 0 的整数', 'rpm');
+  if (!draft.rpmWaitSeconds.trim() || !Number.isInteger(rpmWait) || rpmWait < 0 || rpmWait > 300) {
+    fail('rpmWaitSeconds', 'RPM 等待秒数必须是 0~300 的整数', 'rpm');
   } else if (rpmWait !== (account.rpmWaitSeconds ?? 0)) {
     patch.rpmWaitSeconds = rpmWait;
     dirtyFields.push('rpmWaitSeconds');

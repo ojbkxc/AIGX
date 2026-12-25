@@ -509,9 +509,20 @@ export default function AddAccountDialog({
             submitted.current = false;
             return;
           }
+          const toUtf8Text = (content?: string, base64?: string): string => {
+            if (typeof content === 'string') return content;
+            if (!base64) return '';
+            const bin = window.atob(base64);
+            const bytes = Uint8Array.from(bin, ch => ch.charCodeAt(0));
+            return new TextDecoder('utf-8').decode(bytes);
+          };
           let totalAdded = 0;
+          let totalUpdated = 0;
+          let totalFailed = 0;
+          const errorLines: string[] = [];
+          const importedAccounts: Account[] = [];
           const items = input.uploads.length > 0
-            ? input.uploads.map(u => ({ content: u.content ?? u.base64 ?? '', pw: input.bundlePassword }))
+            ? input.uploads.map(u => ({ content: toUtf8Text(u.content, u.base64), pw: input.bundlePassword }))
             : [{ content: input.rawText, pw: input.bundlePassword }];
           for (const item of items) {
             const res = await batchFn(controller.signal, {
@@ -521,10 +532,45 @@ export default function AddAccountDialog({
               ...(effectiveLabel ? { labelPrefix: effectiveLabel } : {}),
               ...(effectiveGroup ? { group: effectiveGroup } : {}),
             });
-            totalAdded += res.added + res.updated;
+            totalAdded += res.added;
+            totalUpdated += res.updated;
+            totalFailed += res.failed;
+            for (const e of res.errors) errorLines.push(`${e.name || t('未命名账号')}：${e.error}`);
+            for (const acc of res.accounts) {
+              if (!importedAccounts.some(row => row.id === acc.id)) importedAccounts.push(acc);
+            }
           }
           if (controller.signal.aborted) return;
-          onCreated(t('批量导入完成：成功 {{n}} 个账号。', { n: totalAdded }));
+          // Apply the configured initial 5-pane settings to every imported account.
+          const settingsPatch = draftToConfigPatch(preCreateDraft);
+          delete settingsPatch.label;
+          delete settingsPatch.group;
+          let settingsWarnings = 0;
+          const updateCfgFn = optionalApi('updateAccountConfig');
+          if (Object.keys(settingsPatch).length > 0 && updateCfgFn) {
+            for (const acc of importedAccounts) {
+              try {
+                await updateCfgFn(controller.signal, acc, settingsPatch);
+              } catch {
+                settingsWarnings += 1;
+              }
+            }
+          }
+          if (controller.signal.aborted) return;
+          if (totalFailed > 0) {
+            const preview = errorLines.slice(0, 6).join('；');
+            const more = errorLines.length > 6 ? t('；其余 {{n}} 项失败未展开', { n: errorLines.length - 6 }) : '';
+            setError(t('部分导入失败：新增 {{added}} 个、更新 {{updated}} 个、失败 {{failed}} 个。{{details}}', {
+              added: totalAdded, updated: totalUpdated, failed: totalFailed, details: preview + more,
+            }) + (settingsWarnings > 0 ? t('（另有 {{n}} 个账号的初始设置未保存）', { n: settingsWarnings }) : ''));
+            onCreated(t('批量导入部分完成：成功 {{n}} 个，失败 {{m}} 个。', { n: totalAdded + totalUpdated, m: totalFailed }));
+            return;
+          }
+          if (settingsWarnings > 0) {
+            onCreated(t('账号已导入，但有 {{n}} 个账号的初始设置未保存，请在账号设置中核对。', { n: settingsWarnings }));
+            return;
+          }
+          onCreated(t('批量导入完成：新增 {{a}} 个、更新 {{u}} 个账号。', { a: totalAdded, u: totalUpdated }));
           onClose();
           return;
         }
@@ -551,7 +597,7 @@ export default function AddAccountDialog({
           };
           if (input.method) startOptions.methodIndex = input.method.method_index;
           if (Object.keys(input.inputs).length > 0) startOptions.inputs = input.inputs;
-          if (input.noAutoOpen) startOptions.mode = 'manual';
+          if (input.noAutoOpen) startOptions.mode = 'external';
           const started = await startLoginFn(controller.signal, receipt, startOptions);
           if (controller.signal.aborted) return;
           if (started.outcome === 'authorized') {
