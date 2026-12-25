@@ -65,7 +65,7 @@ export function ProvidersFilterBar({
   onManageSources?: () => void;
 }) {
   const { t } = useTranslation();
-  const tiersVisible = filter.ecosystem !== 'custom';
+  const tiersVisible = filter.ecosystem === 'a2a' || filter.ecosystem === 'magpie';
   const tierOptions = filter.ecosystem === 'a2a' ? TIER_OPTIONS_A2A : TIER_OPTIONS_ALL;
   return (
     <div className="plugins-filter-bar">
@@ -77,7 +77,8 @@ export function ProvidersFilterBar({
             onClick={() => onChange({
               ...filter,
               ecosystem: eco,
-              tier: eco === 'custom' || (eco === 'a2a' && filter.tier === 'recommended') ? 'all' : filter.tier,
+              tier: 'all',
+              officialOnly: eco === 'custom' ? false : filter.officialOnly,
             })}
           >
             {t(PLUGIN_ECOSYSTEM_LABEL[eco])}
@@ -108,12 +109,14 @@ export function ProvidersFilterBar({
       )}
 
       <div className="plugins-filter-aside">
-        <SegButton
-          pressed={filter.officialOnly}
-          onClick={() => onChange({ ...filter, officialOnly: !filter.officialOnly })}
-        >
-          {t('仅官方与推荐')}
-        </SegButton>
+        {filter.ecosystem !== 'custom' && (
+          <SegButton
+            pressed={filter.officialOnly}
+            onClick={() => onChange({ ...filter, officialOnly: !filter.officialOnly })}
+          >
+            {t('仅官方与推荐')}
+          </SegButton>
+        )}
         <label className="plugins-install-filter">
           <span className="plugins-install-filter-label">{t('安装状态')}</span>
           <select
