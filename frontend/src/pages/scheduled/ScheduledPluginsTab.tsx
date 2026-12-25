@@ -23,6 +23,8 @@ export type ScheduledPluginsTabProps = {
   /** 由页面统一发起重新拉取（工具栏刷新）。 */
   onRefresh: () => void;
   onImportScript: () => void;
+  /** 用模板新建脚本任务（A2A `编写脚本任务`）；未提供时不显示该按钮。 */
+  onNewScript?: () => void;
   onResetFilters?: () => void;
   onEditDraft: (draft: TaskPluginDraft) => void;
   onManageVersions: (draft: TaskPluginDraft) => void;
@@ -55,6 +57,7 @@ export default function ScheduledPluginsTab({
   onViewJobs,
   onRefresh,
   onImportScript,
+  onNewScript,
   onResetFilters,
   onEditDraft,
   onManageVersions,
@@ -129,6 +132,9 @@ export default function ScheduledPluginsTab({
           >
             {t('导入任务脚本')}
           </Button>
+          {onNewScript ? (
+            <Button size="sm" onClick={onNewScript}>{t('编写脚本任务')}</Button>
+          ) : null}
           <Button variant="outline" size="sm" onClick={onRefresh}>{t('刷新')}</Button>
         </div>
       </div>
