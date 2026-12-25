@@ -9,6 +9,7 @@ const lock = { id: 'fixture-provider', version: '1.0.0', target: 'wasm32-unknown
 test('account menu: browse by keyboard, filter, and dismiss add without changing any account', async ({ page, isMobile }) => {
   await loginAsAdmin(page);
   const writes: string[] = [];
+  let listFailure = 0;
   await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?(?:\?.*)?$/, async route => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
@@ -17,6 +18,7 @@ test('account menu: browse by keyboard, filter, and dismiss add without changing
       return route.fulfill({ status: 405, json: { success: false } });
     }
     if (path === root) {
+      if (listFailure) return route.fulfill({ status: listFailure, json: { success: false } });
       const accounts = [provider, 'second-provider', 'third-provider'].map((provider, index) => {
         const id = accountId.slice(0, -1) + String(6 + index);
         return {
@@ -145,5 +147,16 @@ test('account menu: browse by keyboard, filter, and dismiss add without changing
   await page.keyboard.press('Enter');
   await expect(dialog).toHaveCount(0);
   await expect(add).toBeFocused();
+  listFailure = 502;
+  await accounts.getByRole('button', { name: '刷新', exact: true }).click();
+  await expect(accounts.getByRole('alert')).toContainText('刷新失败，显示上次数据');
+  await expect(accounts.getByRole('list', { name: '账号' })).toContainText('receipt-account-0');
+  await expect(accounts.locator('[inert] [data-account-id]').first()).toBeVisible();
+  await expect(add).toHaveCount(0);
+  listFailure = 0;
+  await accounts.getByRole('button', { name: '重试' }).click();
+  await expect(accounts.getByRole('alert')).toHaveCount(0);
+  await expect(rowName).toBeVisible();
+  await expect(add).toBeEnabled();
   expect(writes).toEqual([]);
 });

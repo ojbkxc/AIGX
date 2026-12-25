@@ -253,6 +253,43 @@ describe('PluginAccountsPage', () => {
     expect(await screen.findByText('无法读取账号。')).toBeTruthy();
   });
 
+  it.each([401, 403, 503, 404])('discards previously loaded rows on a %i refresh response', async status => {
+    localStorage.setItem('token', 'authorized-fixture');
+    try {
+      vi.mocked(api.listProviderAccounts).mockResolvedValueOnce({ accounts: [
+        { ...account(id(1), 'WB', 'active'), label: 'previous-list' },
+      ] }).mockRejectedValue(Object.assign(new Error('refresh'), { status }));
+      renderPage();
+      expect(await screen.findByText('previous-list')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+      expect(await screen.findByText(status === 503 ? '当前部署未启用本地账号保管。' : '无法读取账号。')).toBeTruthy();
+      expect(screen.queryByText('previous-list')).toBeNull();
+      expect(screen.queryByText(/刷新失败，显示上次数据/)).toBeNull();
+    } finally { localStorage.removeItem('token'); }
+  });
+
+  it('never retains a stale account across a session change, including during a retry', async () => {
+    localStorage.setItem('token', 'first-admin-fixture');
+    try {
+      let rejectRetry!: (error: Error) => void;
+      vi.mocked(api.listProviderAccounts)
+        .mockResolvedValueOnce({ accounts: [{ ...account(id(1), 'WB', 'active'), label: 'first-tenant' }] })
+        .mockRejectedValueOnce(new TypeError('Network failure'))
+        .mockImplementationOnce(() => new Promise((_, reject) => { rejectRetry = reject; }))
+        .mockRejectedValue(Object.assign(new Error('service'), {status: 502}));
+      renderPage();
+      expect(await screen.findByText('first-tenant')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+      expect((await screen.findByRole('alert')).textContent).toContain('只读');
+      expect(screen.getByRole('list', { name: '账号' }).textContent).toContain('first-tenant');
+      fireEvent.click(screen.getByRole('button', { name: '重试' }));
+      localStorage.setItem('token', 'next-admin-fixture');
+      rejectRetry(new TypeError('Network failure'));
+      expect(await screen.findByText('无法读取账号。')).toBeTruthy();
+      expect(screen.queryByText(/first-tenant/)).toBeNull();
+    } finally { localStorage.removeItem('token'); }
+  });
+
   it('keeps empty saved groups searchable and separates an ungrouped account from a similarly named group', async () => {
     vi.mocked(api.listAccountGroups).mockResolvedValueOnce([{ name: '空组', order: 1, account_count: 0 }]);
     vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [

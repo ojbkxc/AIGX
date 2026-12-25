@@ -28,7 +28,7 @@
 | T8 | 自动事件推送（账号/连接数/余额状态变化） | `accounts-page.tsx:686-689`；`accounts-realtime.ts`；`accounts-data.ts:106-143` | `PluginAccountsPage.tsx:188-197` 用 10s 轮询；`listAccountConnections` 同轮读取 | 已实现 | 机制降级为轮询，不是 SSE；连接数只在刷新轮次更新 | 若要实时：SSE/WebSocket 事件流 |
 | T9 | 自动刷新开关（AIGX 额外提供） | A2A 无开关；SSE 自动 | `PluginAccountsPage.tsx:199-205,891-895`；localStorage 持久化 | 已实现 | AIGX 额外能力，不计 A2A 缺口 | 无 |
 | T10 | 加载骨架/失败重试/空态（无账号、筛选无结果、全部隐藏） | `accounts-page.tsx:578-594` | `PluginAccountsPage.tsx:1062-1095`；`AccountMobileView.tsx:77-90` | 已实现 | 无 | 无 |
-| T11 | 刷新失败保留上一次成功列表并显示错误 | `accounts-page.tsx:497-503` | `PluginAccountsPage.tsx:172-175` 将状态切为 `error`，旧列表不再展示 | 缺失 | 失败时丢失当前可见上下文，只剩「无法读取账号」 | 前端保留 last-good snapshot；无需新增后端 |
+| T11 | 刷新失败保留上一次成功列表并显示错误 | A2A 3.7.5 `accounts-page.tsx`：`showFloatingListError`、`retryListLoad` | 同一登录会话遇到临时网络/服务错误，桌面列表与手机卡片保留为只读，可重试；权限拒绝、保管不可用、切换会话及首次加载失败均不展示旧账号 | 已实现（前端） | 旧记录不参与写操作；验收见 `plugin-account-menu-journey.spec.ts` 和 `PluginAccountsPage.test.tsx` | 无 |
 | T12 | 顶部状态摘要（已加载/总数/各状态数） | `accounts-page.tsx:517-524` 的表格计数 | `AccountTable.tsx:517-524` 显示总数/已授权/待登录/已停用/已撤销 | 已实现 | 无 | 无 |
 
 ## 2. 搜索、筛选与状态分段
@@ -517,7 +517,6 @@ A2A 当前行内只有「启动（桌面）/余额/设置/⋯」及 `⋯` 菜单
 - 添加时备注名/User-Agent/代理、内嵌/系统浏览器选择（AD36，AD47-AD49）。
 - 设置保存失败定位分区、跨分区统一保存/脏点（ST4-ST5，ST39）。
 - 账号搜索匹配邮箱/昵称/UID（F4）。
-- 刷新失败保留旧列表（T11）。
 
 ### P2（长尾）
 

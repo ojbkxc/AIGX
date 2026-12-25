@@ -1,5 +1,8 @@
 import { updateAccountConfig } from './api';
-import { authHeaders, handleUnauthorized } from '../../api/auth-session';
+import { AUTH, PLUGIN_ACCOUNTS } from '../../lib/storage-keys';
+import { getString } from '../../lib/storage';
+import { accountStatusLabel } from '../../lib/pluginStatus';
+import { authHeaders, getToken, handleUnauthorized } from '../../api/auth-session';
 import {
    AccountGroupFacet, inAccountGroup } from './AccountGroupFacet';
 import { restoreHiddenQueueSlots, useAccountPluginAvailability } from './AccountPluginAvailability';
@@ -56,7 +59,7 @@ type LoadState =
   | { kind: 'loading' }
   | { kind: 'disabled' }
   | { kind: 'error' }
-  | { kind: 'ready'; accounts: Account[]; unsupported: Set<string> };
+  | { kind: 'ready'; accounts: Account[]; unsupported: Set<string>; stale?: boolean };
 
 type UsageState =
   | { kind: 'idle' }
@@ -105,6 +108,29 @@ const STATUS_FILTERS = [
 ] as const;
 
 export default function PluginAccountsPage() {
+  const access = useRef({ token: getToken(), role: getString(AUTH.ROLE) });
+  const [epoch, setEpoch] = useState(0);
+  const checkAccess = useCallback(() => {
+    const token = getToken(), role = getString(AUTH.ROLE);
+    if (access.current.token === token && access.current.role === role) return false;
+    access.current = { token, role };
+    setEpoch(value => value + 1);
+    return true;
+  }, []);
+  useEffect(() => {
+    window.addEventListener('storage', checkAccess);
+    window.addEventListener('focus', checkAccess);
+    checkAccess();
+    return () => {
+      window.removeEventListener('storage', checkAccess);
+      window.removeEventListener('focus', checkAccess);
+    };
+  }, [checkAccess]);
+  // A different principal must start with a completely new workbench (including dialogs).
+  return <PluginAccountsWorkbench key={epoch} checkAccess={checkAccess} />;
+}
+
+function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }) {
   const { t, i18n } = useTranslation();
   const toast = useToast();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
@@ -184,6 +210,7 @@ export default function PluginAccountsPage() {
   }, [addOpen]);
 
   const load = useCallback(async (signal: AbortSignal) => {
+    if (checkAccess()) return;
     const token = ++reloadToken.current;
     setState(current => (current.kind === 'ready' ? current : { kind: 'loading' }));
     // 连接数与最近一轮用量快照：与账号列表同一次 load 里并发拉取（同一 signal），
@@ -218,14 +245,29 @@ export default function PluginAccountsPage() {
       const { accounts } = await listProviderAccounts(signal);
       const parsed = readAccountList(accounts);
       if (!signal.aborted && token === reloadToken.current) {
+        if (checkAccess()) return;
         setState({ kind: 'ready', accounts: parsed.accounts, unsupported: parsed.unsupported });
       }
     } catch (error) {
       if (!signal.aborted && token === reloadToken.current) {
-        setState({ kind: failureStatus(error) === 503 ? 'disabled' : 'error' });
+        if (checkAccess()) return;
+        const status = failureStatus(error);
+        const transient = status === 408 || status === 429 || status === 500 ||
+          status === 502 || status === 504 || (status === undefined && error instanceof TypeError);
+        const retain = transient && !!getToken();
+        setState(current => retain && current.kind === 'ready' ? { ...current, stale: true } :
+          { kind: status === 503 ? 'disabled' : 'error' });
+        // Do not reopen a confirmation or credential dialog against a stale revision.
+        setConfirm(null); setReveal(null); setSettingsFor(null); setAddOpen(false);
+        setGroupSettingsOpen(false); setBatchScope(null); setDeclaredLogin(null); setAddLoginId(null);
+        setLogin({ kind: 'idle' });
+        if (!retain) {
+          setUsage({ kind: 'idle' }); setLastBatch(null); setNotice(''); setSelected(new Set());
+          setAccountGroups([]); setExistingProviders([]); setSmsReceipts({});
+        }
       }
     }
-  }, []);
+  }, [checkAccess]);
 
   useEffect(() => {
     const active = new AbortController();
@@ -233,7 +275,9 @@ export default function PluginAccountsPage() {
     void load(active.signal);
     // 余额列：load() 里读到的最近一轮快照已经回填到 usage 列（snapshotRows），
     // 不在这里再发一次同样的请求。
-    return () => { active.abort(); discoveryRequest.current?.abort(); controller.current = null; };
+    return () => {
+      active.abort(); discoveryRequest.current?.abort(); controller.current = null;
+    };
   }, [load]);
 
   // 自动刷新（A2A 有 SSE；AIGX 后端未提供事件流，按契约 10s 轮询列表；页面隐藏时不刷）。
@@ -1033,6 +1077,41 @@ export default function PluginAccountsPage() {
           ))}
         </div>
   </>;
+  const accountTable = state.kind === 'ready' && (
+    <AccountTable
+      rows={rows}
+      orderedRows={orderedRows}
+      windowScope={JSON.stringify([providers, status, groupFilter, query, mobile && mobileFacets])}
+      counts={counts}
+      pending={pending || !!state.stale}
+      locale={locale}
+      handlers={handlers}
+      loginPanelFor={account => state.stale || account.id === addLoginId ? null : loginPanelFor(account)}
+      unsupported={state.unsupported}
+      selected={selected}
+      collapsed={collapsed}
+      usageRows={tableUsageRows}
+      usageQueried={tableUsageQueried}
+      connections={connections.map}
+      connectionsError={connections.error}
+    />
+  );
+  if (state.kind === 'ready' && state.stale) {
+    let masked = true;
+    try { masked = localStorage.getItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES) === '1'; } catch { /* Keep names masked. */ }
+    return <section className="pa-page" aria-label={t('账号')}>
+      <h2>{t('账号')}</h2>
+      <p role="alert">{t('刷新失败，显示上次数据')} · {t('只读')}</p>
+      <Button size="sm" variant="outline" onClick={refresh}>{t('重试')}</Button>
+      {/* Preserve the actual desktop table/mobile cards visually, but mount no interactive
+          dialog or portal against stale data. The equivalent text list remains accessible. */}
+      <div aria-hidden="true" ref={element => { if (element) element.inert = true; }}>{accountTable}</div>
+      <ul className="sr-only" aria-label={t('账号')}>{visible.map((account, index) => (
+        <li key={account.id}>{masked ? `•••• · #${index + 1}` : displayName(account)}
+          {' · '}{account.provider}{' · '}{accountStatusLabel(account.status, t)}</li>
+      ))}</ul>
+    </section>;
+  }
   return (
     <section className="pa-page" aria-label={t('账号')}>
       <header className="pa-toolbar">
@@ -1258,23 +1337,7 @@ export default function PluginAccountsPage() {
           </div>
             )
         ) : (
-          <AccountTable
-            rows={rows}
-            orderedRows={orderedRows}
-            windowScope={JSON.stringify([providers, status, groupFilter, query, mobile && mobileFacets])}
-            counts={counts}
-            pending={pending}
-            locale={locale}
-            handlers={handlers}
-            loginPanelFor={account => account.id === addLoginId ? null : loginPanelFor(account)}
-            unsupported={state.unsupported}
-            selected={selected}
-            collapsed={collapsed}
-            usageRows={tableUsageRows}
-            usageQueried={tableUsageQueried}
-            connections={connections.map}
-            connectionsError={connections.error}
-          />
+          accountTable
         )
       )}
 
