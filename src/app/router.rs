@@ -849,6 +849,27 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::provider_accounts::batch),
         )
         .route(
+            "/api/plugins/provider-accounts/batch-import",
+            post(api::admin::plugin_catalog::provider_accounts::batch_import),
+        )
+        .route(
+            "/api/plugins/provider-accounts/login-methods",
+            get(api::admin::plugin_catalog::provider_accounts::login_methods_by_provider),
+        )
+        .route(
+            "/api/plugins/provider-accounts/login-prompts",
+            post(api::admin::plugin_catalog::provider_accounts::login_prompts),
+        )
+        .route(
+            "/api/import/zcode-switch",
+            get(api::admin::import_sources::scan_zcode_switch)
+                .post(api::admin::import_sources::import_zcode_switch),
+        )
+        .route(
+            "/api/import/cc-switch",
+            get(api::admin::import_sources::scan_cc_switch),
+        )
+        .route(
             "/api/plugins/provider-accounts/:id/catalog/link",
             post(api::admin::plugin_catalog::provider_accounts::link_private_catalog),
         )

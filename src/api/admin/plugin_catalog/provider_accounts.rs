@@ -262,6 +262,8 @@ struct StepRequest {
     form_values: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     callback_url: Option<String>,
+    #[serde(default)]
+    captcha: Option<Value>,
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -273,6 +275,7 @@ enum StepAction {
     Callback,
     SmsSend,
     SmsVerify,
+    SmsChangePhone,
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -282,6 +285,9 @@ enum ImportSourceKind {
     #[default]
     Manual,
     Desktop,
+    File,
+    FileBase64,
+    Guest,
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -295,6 +301,16 @@ struct ImportRequest {
     method_index: Option<u64>,
     #[serde(default)]
     inputs: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    auth_file_content: Option<String>,
+    #[serde(default)]
+    auth_file_b64: Option<String>,
+    #[serde(default)]
+    auth_file_name: Option<String>,
+    #[serde(default)]
+    bundle_password: Option<String>,
+    #[serde(default)]
+    guest: Option<bool>,
 }
 
 async fn authorized(
@@ -692,12 +708,9 @@ pub(crate) async fn create_options(State(state): State<AppState>, headers: Heade
     }
 }
 
-/// Per-provider wizard capability flags. `login_methods_endpoint` always
-/// points at the per-account endpoint; `dynamic_prompts` is true because a
-/// method may carry `prompts` whose entries use `when` conditions (resolved
-/// client-side from earlier answers, same as A2A). `credential_file_import`
-/// and `proxy` are not implemented by the AIGX runner, so they stay false and
-/// the UI hides those inputs rather than offering a dead control.
+/// Per-provider wizard capability flags. `login_methods_endpoint` points at
+/// the per-account endpoint and `provider_login_methods_endpoint` enables
+/// pre-account method discovery in Step 2 of the add-account wizard.
 #[cfg(feature = "sqlite-kv")]
 fn provider_option_flags(
     providers: &[CreateProviderOptionView],
@@ -709,12 +722,14 @@ fn provider_option_flags(
                 option.provider.clone(),
                 serde_json::json!({
                     "login_methods_endpoint": "/api/plugins/provider-accounts/{id}/login-methods",
+                    "provider_login_methods_endpoint": "/api/plugins/provider-accounts/login-methods",
+                    "login_prompts_endpoint": "/api/plugins/provider-accounts/login-prompts",
                     "login_methods_shape_endpoint": "/api/plugins/provider-accounts/login-method-schema",
                     "dynamic_prompts": true,
                     "sms": true,
-                    "credential_file_import": false,
-                    "proxy": false,
-                    "user_agent": false,
+                    "credential_file_import": true,
+                    "proxy": true,
+                    "user_agent": true,
                 }),
             )
         })
@@ -1791,6 +1806,7 @@ pub(crate) async fn step(
             StepAction::Callback => LoginAction::Callback,
             StepAction::SmsSend => LoginAction::SmsSend,
             StepAction::SmsVerify => LoginAction::SmsVerify,
+            StepAction::SmsChangePhone => LoginAction::SmsChangePhone,
         };
         let store = state.alert_store.clone();
         let data_dir = crate::crypto::secret::data_dir();
@@ -1810,6 +1826,7 @@ pub(crate) async fn step(
                 action,
                 form_values: input.form_values,
                 callback_url: input.callback_url,
+                captcha: input.captcha,
             };
             match accounts
                 .step_login_flow(&tenant, &id, &session_id, step_input, driver, options)
@@ -2135,6 +2152,435 @@ pub(crate) async fn login_methods(
     }
 }
 
+#[cfg(feature = "sqlite-kv")]
+async fn resolve_provider_lock(
+    state: &AppState,
+    provider: &str,
+) -> Result<
+    Option<crate::plugin_package::source_match::source_locks::Lock>,
+    (StatusCode, Json<Value>),
+> {
+    use crate::plugin_package::source_match::source_locks;
+
+    let installs =
+        super::center::call_registry(state, None, |registry| Ok(registry.list_installs()?)).await?;
+    let store = state.alert_store.clone();
+    let provider_owned = provider.to_owned();
+    let recorded_locks = tokio::task::spawn_blocking(move || source_locks::list(store.as_ref()))
+        .await
+        .map_err(|_| {
+            error_response(
+                "Could not load plugin source locks",
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        })?
+        .map_err(|error| create_options_error(&error))?;
+
+    for install in &installs {
+        if install.plugin_id != provider_owned {
+            continue;
+        }
+        if installed_provider_record(install).is_none() {
+            continue;
+        }
+        let derived = installed_plugin_locks(install);
+        let merged = merge_plugin_locks(
+            derived,
+            recorded_locks
+                .iter()
+                .filter(|lock| lock.id() == provider_owned)
+                .cloned(),
+        );
+        if let Some(lock) = merged.into_iter().next() {
+            return Ok(Some(lock));
+        }
+    }
+    Ok(None)
+}
+
+/// GET /api/plugins/provider-accounts/login-methods?provider=...&locale=...
+pub(crate) async fn login_methods_by_provider(
+    State(state): State<AppState>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let provider = params
+            .get("provider")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                error_response(
+                    "provider query parameter is required",
+                    StatusCode::BAD_REQUEST,
+                )
+            })?;
+        let locale = params.get("locale").cloned();
+        let Some(lock) = resolve_provider_lock(&state, &provider).await? else {
+            return ok_data(serde_json::json!({
+                "provider": provider,
+                "has_installed_plugin": false,
+                "methods": [],
+            }));
+        };
+        let Some(driver) = provider_accounts::login_driver() else {
+            return ok_data(serde_json::json!({
+                "provider": provider,
+                "has_installed_plugin": true,
+                "methods": [],
+                "unavailable_reason": "runner_unavailable",
+            }));
+        };
+        let options = FlowOptions {
+            now_ms: now_ms(),
+            timeout: FLOW_DRIVER_TIMEOUT,
+        };
+        match ProviderAccounts::login_methods_for_provider(&provider, lock, locale, driver, options)
+            .await
+        {
+            Ok(methods) => ok_data(serde_json::json!({
+                "provider": provider,
+                "has_installed_plugin": true,
+                "methods": methods,
+            })),
+            Err(error) => Err(flow_failure(error)),
+        }
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = params;
+        Err(unavailable())
+    }
+}
+
+/// POST /api/plugins/provider-accounts/login-prompts
+pub(crate) async fn login_prompts(State(state): State<AppState>, request: Request) -> Reply {
+    authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PromptsRequest {
+            provider: String,
+            #[serde(alias = "method_index")]
+            method_index: u64,
+            #[serde(default)]
+            inputs: std::collections::BTreeMap<String, String>,
+            #[serde(default)]
+            locale: Option<String>,
+        }
+        let input: PromptsRequest = read_json(request, 64 * 1024).await?;
+        let provider = input.provider.trim().to_owned();
+        if provider.is_empty() {
+            return Err(error_response(
+                "provider is required",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        let Some(lock) = resolve_provider_lock(&state, &provider).await? else {
+            return ok_data(serde_json::json!({ "prompts": [] }));
+        };
+        let Some(driver) = provider_accounts::login_driver() else {
+            return Err(runner_unavailable());
+        };
+        let options = FlowOptions {
+            now_ms: now_ms(),
+            timeout: FLOW_DRIVER_TIMEOUT,
+        };
+        let inputs_value = if input.inputs.is_empty() {
+            Value::Null
+        } else {
+            serde_json::json!(input.inputs)
+        };
+        match ProviderAccounts::refresh_login_prompts_for_provider(
+            &provider,
+            lock,
+            input.method_index,
+            inputs_value,
+            input.locale,
+            driver,
+            options,
+        )
+        .await
+        {
+            Ok(prompts) => ok_data(serde_json::json!({ "prompts": prompts })),
+            Err(FlowError::DriverFailed {
+                code: "unsupported",
+            }) => ok_data(serde_json::json!({ "prompts": [] })),
+            Err(error) => Err(flow_failure(error)),
+        }
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = request;
+        Err(unavailable())
+    }
+}
+
+/// 批量导入已提取的 JSON 账号记录（供 `/api/plugins/provider-accounts/batch-import`
+/// 和 `/api/import/zcode-switch` 复用）。
+#[cfg(feature = "sqlite-kv")]
+pub(crate) async fn import_records_batch(
+    state: &AppState,
+    actor: &str,
+    provider: &str,
+    records: Vec<Value>,
+    label_prefix: &str,
+    group: &str,
+    other_provider_skipped: usize,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    use crate::plugin_package::provider_accounts::CreateInput;
+
+    let Some(lock) = resolve_provider_lock(state, provider).await? else {
+        return Err(error_response(
+            "该提供商未安装可用插件，无法执行批量导入",
+            StatusCode::BAD_REQUEST,
+        ));
+    };
+    let Some(driver) = provider_accounts::login_driver() else {
+        return Err(runner_unavailable());
+    };
+    let total = records.len();
+    let mut added = 0usize;
+    let updated = 0usize;
+    let skipped = 0usize;
+    let mut failed = 0usize;
+    let mut errors: Vec<Value> = Vec::new();
+    let mut accounts_out: Vec<Value> = Vec::new();
+
+    for (index, record) in records.into_iter().enumerate() {
+        let store = state.alert_store.clone();
+        let data_dir = crate::crypto::secret::data_dir();
+        let record_name = record
+            .get("name")
+            .or_else(|| record.get("label"))
+            .or_else(|| record.get("email"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                if label_prefix.trim().is_empty() {
+                    s.to_owned()
+                } else {
+                    format!("{}-{s}", label_prefix.trim())
+                }
+            })
+            .unwrap_or_else(|| {
+                if label_prefix.trim().is_empty() {
+                    format!("{provider}-{}", index + 1)
+                } else {
+                    format!("{}-{}", label_prefix.trim(), index + 1)
+                }
+            });
+        let content = match serde_json::to_string(&record) {
+            Ok(text) => text,
+            Err(error) => {
+                failed += 1;
+                errors.push(serde_json::json!({ "index": index, "name": record_name, "error": error.to_string() }));
+                continue;
+            }
+        };
+        let created = {
+            let store_c = store.clone();
+            let data_dir_c = data_dir.clone();
+            let provider_c = provider.to_owned();
+            let lock_c = lock.clone();
+            let actor_c = actor.to_owned();
+            tokio::task::spawn_blocking(move || {
+                let accounts = ProviderAccounts::new(store_c.as_ref(), data_dir_c)?;
+                accounts.create(
+                    CreateInput {
+                        tenant_id: None,
+                        channel_id: String::new(),
+                        provider: provider_c,
+                        source_lock: lock_c,
+                        pre_enroll_account_id: None,
+                    },
+                    actor_c,
+                    now_ms(),
+                )
+            })
+            .await
+            .map_err(|_| {
+                error_response(
+                    "batch import join failed",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                )
+            })?
+        };
+        let account = match created {
+            Ok(acc) => acc,
+            Err(error) => {
+                failed += 1;
+                errors.push(serde_json::json!({ "index": index, "name": record_name, "error": error.to_string() }));
+                continue;
+            }
+        };
+        let account_id = account.id().to_owned();
+        let tenant = account.tenant_id().to_owned();
+        let revision = account.usage_revision();
+        let options = FlowOptions {
+            now_ms: now_ms(),
+            timeout: FLOW_DRIVER_TIMEOUT,
+        };
+        let import_result = async {
+            let accounts = ProviderAccounts::new(&store, data_dir.clone())
+                .map_err(|error| registry_error(&error))?;
+            accounts
+                .import_credential_flow(
+                    &tenant,
+                    &account_id,
+                    ActionInput {
+                        expected_revision: revision,
+                        actor: actor.to_owned(),
+                    },
+                    ImportSource::FileText {
+                        method_index: None,
+                        content,
+                        file_name: None,
+                        bundle_password: None,
+                        inputs: Value::Null,
+                    },
+                    driver.clone(),
+                    options,
+                )
+                .await
+                .map_err(flow_failure)
+        }
+        .await;
+        match import_result {
+            Ok(LoginFlowResult::Authorized(authed)) => {
+                let group_opt = (!group.trim().is_empty()).then(|| group.trim().to_owned());
+                let label_opt = (!record_name.trim().is_empty()).then(|| record_name.clone());
+                if label_opt.is_some() || group_opt.is_some() {
+                    if let Ok(accounts) = ProviderAccounts::new(&store, data_dir.clone()) {
+                        let _ = accounts.set_config(
+                            &tenant,
+                            &account_id,
+                            ConfigInput {
+                                expected_revision: authed.usage_revision(),
+                                actor: actor.to_owned(),
+                                label: label_opt,
+                                group: group_opt,
+                                proxy: None,
+                                max_concurrent: None,
+                                max_rpm: None,
+                                rpm_wait_seconds: None,
+                                user_agent: None,
+                                usage_query: None,
+                                priority: None,
+                                limiters: None,
+                            },
+                            now_ms(),
+                        );
+                    }
+                }
+                added += 1;
+                if let Ok(val) = serde_json::to_value(&authed) {
+                    accounts_out.push(val);
+                }
+            }
+            Ok(LoginFlowResult::Challenge(_)) => {
+                failed += 1;
+                errors.push(serde_json::json!({ "index": index, "name": record_name, "error": "需要交互式登录完成验证" }));
+            }
+            Err((_, Json(err_body))) => {
+                failed += 1;
+                let msg = err_body
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("导入失败")
+                    .to_owned();
+                errors
+                    .push(serde_json::json!({ "index": index, "name": record_name, "error": msg }));
+            }
+        }
+    }
+
+    Ok(serde_json::json!({
+        "batch": true,
+        "total": total,
+        "added": added,
+        "updated": updated,
+        "skipped": skipped,
+        "other_provider_skipped": other_provider_skipped,
+        "failed": failed,
+        "errors": errors,
+        "accounts": accounts_out,
+    }))
+}
+
+/// POST /api/plugins/provider-accounts/batch-import
+pub(crate) async fn batch_import(State(state): State<AppState>, request: Request) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct BatchImportRequest {
+            provider: String,
+            content: String,
+            #[serde(default)]
+            bundle_password: Option<String>,
+            #[serde(default)]
+            label_prefix: String,
+            #[serde(default)]
+            group: String,
+        }
+        let input: BatchImportRequest = read_json(request, 24 * 1024 * 1024).await?;
+        let provider = input.provider.trim();
+        if provider.is_empty() {
+            return Err(error_response(
+                "provider is required",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        let parsed: Value = serde_json::from_str(&input.content)
+            .map_err(|_| error_response("导出文件内容不是有效的 JSON", StatusCode::BAD_REQUEST))?;
+        let all_records = crate::plugin_package::zcode_import::extract_bundle_accounts(
+            &parsed,
+            input.bundle_password.as_deref(),
+        )
+        .map_err(|msg| error_response(&msg, StatusCode::BAD_REQUEST))?;
+        if all_records.len() > 200 {
+            return Err(error_response(
+                "单次批量导入最多 200 个账号",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        let mut records = Vec::new();
+        let mut other_provider_skipped = 0usize;
+        for record in all_records {
+            if let Some(rec_provider) = record.get("provider").and_then(Value::as_str) {
+                let rp = rec_provider.trim();
+                if !rp.is_empty() && rp != provider {
+                    other_provider_skipped += 1;
+                    continue;
+                }
+            }
+            records.push(record);
+        }
+        let summary = import_records_batch(
+            &state,
+            &actor,
+            provider,
+            records,
+            &input.label_prefix,
+            &input.group,
+            other_provider_skipped,
+        )
+        .await?;
+        ok_data(summary)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, request);
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn import_credential(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -2143,33 +2589,66 @@ pub(crate) async fn import_credential(
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        let input: ImportRequest = read_json(request, 64 * 1024).await?;
+        let input: ImportRequest = read_json(request, 24 * 1024 * 1024).await?;
         let expected_revision = input.expected_revision;
-        let source = match input.source {
-            ImportSourceKind::Manual => {
-                let method_index = input.method_index.ok_or_else(|| {
-                    error_response(
-                        "Invalid plugin provider account input",
-                        StatusCode::BAD_REQUEST,
-                    )
-                })?;
-                ImportSource::Manual {
-                    method_index,
-                    inputs: if input.inputs.is_empty() {
-                        Value::Null
-                    } else {
-                        serde_json::json!(input.inputs)
-                    },
-                }
+        let inputs_value = if input.inputs.is_empty() {
+            Value::Null
+        } else {
+            serde_json::json!(input.inputs)
+        };
+        let source = if input.guest == Some(true) {
+            ImportSource::Guest {
+                method_index: input.method_index,
+                inputs: inputs_value,
             }
-            ImportSourceKind::Desktop => {
-                if input.method_index.is_some() || !input.inputs.is_empty() {
+        } else if let Some(b64) = input.auth_file_b64.filter(|s| !s.trim().is_empty()) {
+            ImportSource::FileBase64 {
+                method_index: input.method_index,
+                content_b64: b64,
+                file_name: input.auth_file_name,
+                inputs: inputs_value,
+            }
+        } else if let Some(content) = input.auth_file_content.filter(|s| !s.trim().is_empty()) {
+            ImportSource::FileText {
+                method_index: input.method_index,
+                content,
+                file_name: input.auth_file_name,
+                bundle_password: input.bundle_password,
+                inputs: inputs_value,
+            }
+        } else {
+            match input.source {
+                ImportSourceKind::Manual => {
+                    let method_index = input.method_index.ok_or_else(|| {
+                        error_response(
+                            "Invalid plugin provider account input",
+                            StatusCode::BAD_REQUEST,
+                        )
+                    })?;
+                    ImportSource::Manual {
+                        method_index,
+                        inputs: inputs_value,
+                    }
+                }
+                ImportSourceKind::Desktop => {
+                    if input.method_index.is_some() || !input.inputs.is_empty() {
+                        return Err(error_response(
+                            "Invalid plugin provider account input",
+                            StatusCode::BAD_REQUEST,
+                        ));
+                    }
+                    ImportSource::Desktop
+                }
+                ImportSourceKind::Guest => ImportSource::Guest {
+                    method_index: input.method_index,
+                    inputs: inputs_value,
+                },
+                ImportSourceKind::File | ImportSourceKind::FileBase64 => {
                     return Err(error_response(
-                        "Invalid plugin provider account input",
+                        "File import requires auth_file_content or auth_file_b64",
                         StatusCode::BAD_REQUEST,
                     ));
                 }
-                ImportSource::Desktop
             }
         };
         let Some(driver) = provider_accounts::login_driver() else {

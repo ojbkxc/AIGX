@@ -35,9 +35,10 @@ use super::provider_accounts::{
     credential_expiry_ms, decode_login_context, encode_login_context,
     encode_login_context_with_sms, parse_callback_input, source_lock_evidence, CancelSignal,
     ChallengeKind, CredentialMaterial, DriverError, DriverStep, FlowAccount, ImportDriverRequest,
-    ImportSource, LoginAction, LoginCallbackInput, LoginChallenge, LoginDriverStart,
-    LoginDriverStep, LoginField, LoginFieldOption, LoginMethodInfo, LoginMethodKind,
-    LoginMethodPrompt, LoginMethodsRequest, LoginSmsConfig, LoginSmsCountryCode, LoginSmsState,
+    ImportSource, LoginAction, LoginCallbackInput, LoginCaptchaChallenge, LoginChallenge,
+    LoginDriverStart, LoginDriverStep, LoginField, LoginFieldOption, LoginFileSpec,
+    LoginManagedStep, LoginMethodInfo, LoginMethodKind, LoginMethodPrompt, LoginMethodsRequest,
+    LoginPromptsRequest, LoginQrChallenge, LoginSmsConfig, LoginSmsCountryCode, LoginSmsState,
     ProviderLoginDriver, RenewalDriverRequest,
 };
 use super::source_match::source_locks::Lock;
@@ -392,10 +393,147 @@ fn interaction_instructions(title: &str, message: &str, url: &str, hint: Option<
 /// Maps a parsed A2A interaction to a structured login challenge plus the
 /// sealed context carrying the flow and interaction id. Keys must satisfy the
 /// strict `LoginField` charset/length rules; anything else fails closed as a
+fn safe_challenge_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if (trimmed.starts_with("https://")
+        || trimmed.starts_with("http://127.0.0.1")
+        || trimmed.starts_with("http://localhost"))
+        && trimmed.len() <= 2048
+        && !trimmed.chars().any(char::is_control)
+    {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn parse_callback_input_opt(value: Option<&Value>) -> Option<LoginCallbackInput> {
+    match value.and_then(Value::as_str) {
+        Some("code") => Some(LoginCallbackInput::Code),
+        Some("url") => Some(LoginCallbackInput::Url),
+        _ => None,
+    }
+}
+
+/// Strictly validates a captcha challenge object using `"type"` (NOT legacy `"kind"`).
+/// Invalid/unknown shapes return `None` so callers keep the method disabled without
+/// projecting unvalidated upstream config fields.
+fn parse_captcha_challenge(value: &Value) -> Option<LoginCaptchaChallenge> {
+    let obj = value.as_object()?;
+    let kind = obj.get("type").and_then(Value::as_str)?.trim();
+    if !matches!(kind, "geetest" | "alicom4" | "aliyun" | "external") {
+        return None;
+    }
+    let config = match obj.get("config") {
+        Some(Value::Object(cfg)) => Value::Object(cfg.clone()),
+        _ => {
+            let mut copy = Map::new();
+            for (k, v) in obj {
+                if k != "type" {
+                    copy.insert(k.clone(), v.clone());
+                }
+            }
+            Value::Object(copy)
+        }
+    };
+    let parsed = LoginCaptchaChallenge {
+        kind: kind.to_owned(),
+        config,
+    };
+    parsed.valid().then_some(parsed)
+}
+
+fn render_qr_svg(text: &str) -> Option<String> {
+    if text.is_empty() || text.len() > 450 {
+        return None;
+    }
+    let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
+    let svg = code
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(220, 220)
+        .dark_color(qrcode::render::svg::Color("#111827"))
+        .light_color(qrcode::render::svg::Color("#ffffff"))
+        .build();
+    (svg.len() <= 64 * 1024 && svg.starts_with("<svg")).then_some(svg)
+}
+
+fn parse_qr_challenge(value: &Value) -> Option<LoginQrChallenge> {
+    let obj = value.as_object()?;
+    let text = obj
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 2048 && !s.contains('\0'))
+        .map(ToOwned::to_owned);
+    let image_data_url = obj
+        .get("imageDataUrl")
+        .or_else(|| obj.get("image_data_url"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|u| {
+            u.len() <= 192 * 1024
+                && (u.starts_with("data:image/png;base64,")
+                    || u.starts_with("data:image/jpeg;base64,")
+                    || u.starts_with("data:image/webp;base64,"))
+        })
+        .map(ToOwned::to_owned);
+    let svg = text.as_deref().and_then(render_qr_svg);
+    let url = obj
+        .get("url")
+        .and_then(Value::as_str)
+        .and_then(safe_challenge_url);
+    let hint = obj
+        .get("hint")
+        .and_then(Value::as_str)
+        .map(|s| sanitize_text(s, 512))
+        .filter(|s| !s.is_empty());
+    let qr = LoginQrChallenge {
+        text,
+        image_data_url,
+        svg,
+        url,
+        hint,
+    };
+    qr.valid().then_some(qr)
+}
+
+fn parse_managed_step(value: &Value) -> Option<LoginManagedStep> {
+    let obj = value.as_object()?;
+    let state = obj.get("state").and_then(Value::as_str)?.trim();
+    if !matches!(
+        state,
+        "preparing" | "ready" | "processing" | "saving" | "saved" | "unconfirmed"
+    ) {
+        return None;
+    }
+    let remaining_ms = obj
+        .get("remainingMs")
+        .or_else(|| obj.get("remaining_ms"))
+        .and_then(Value::as_u64);
+    let message = obj
+        .get("message")
+        .and_then(Value::as_str)
+        .map(|s| sanitize_text(s, 512))
+        .filter(|s| !s.is_empty());
+    let can_save = obj
+        .get("canSave")
+        .or_else(|| obj.get("can_save"))
+        .and_then(Value::as_bool)
+        .unwrap_or(state == "ready");
+    let step = LoginManagedStep {
+        state: state.to_owned(),
+        remaining_ms,
+        message,
+        can_save,
+    };
+    step.valid().then_some(step)
+}
+
 /// protocol error.
 fn interaction_challenge(
     flow: &str,
     interaction: &ProviderLoginInteraction,
+    raw_interaction: Option<&Value>,
     url: &str,
     hint: Option<&str>,
 ) -> Result<(LoginChallenge, String), DriverError> {
@@ -441,21 +579,64 @@ fn interaction_challenge(
             options,
         });
     }
-    let kind = if fields.is_empty() {
-        ChallengeKind::AwaitingAuthorization
-    } else {
+    let qr = raw_interaction
+        .and_then(|v| v.get("qr"))
+        .filter(|v| !v.is_null())
+        .and_then(parse_qr_challenge);
+    let captcha = raw_interaction
+        .and_then(|v| v.get("captcha"))
+        .filter(|v| !v.is_null())
+        .and_then(parse_captcha_challenge);
+    let managed = raw_interaction
+        .and_then(|v| v.get("managed"))
+        .filter(|v| !v.is_null())
+        .and_then(parse_managed_step);
+    let kind = if managed.is_some() && fields.is_empty() {
+        ChallengeKind::Managed
+    } else if qr.is_some() && fields.is_empty() {
+        ChallengeKind::Qr
+    } else if !fields.is_empty() || captcha.is_some() {
         ChallengeKind::Form
+    } else {
+        ChallengeKind::AwaitingAuthorization
     };
     let instructions =
         interaction_instructions(&interaction.title, &interaction.message, url, hint);
+    let auth_url = safe_challenge_url(url);
+    let safe_hint = hint
+        .map(|s| sanitize_text(s, MAX_INSTRUCTIONS_CHARS))
+        .filter(|s| !s.is_empty());
+    let poll_after_ms = if matches!(kind, ChallengeKind::Qr | ChallengeKind::Managed) {
+        Some(1500)
+    } else {
+        None
+    };
     let context = encode_login_context(flow, Some(interaction.id.as_str()));
     Ok((
         LoginChallenge {
             kind,
             instructions,
             fields,
-            poll_after_ms: None,
+            poll_after_ms,
             sms: None,
+            auth_url,
+            user_code: None,
+            callback_input: None,
+            qr,
+            captcha,
+            managed,
+            retryable: None,
+            hint: safe_hint,
+            next_url: None,
+            auth_url: None,
+            user_code: None,
+            callback_input: None,
+            qr: None,
+            captcha: None,
+            managed: None,
+            retryable: None,
+            hint: None,
+            next_url: None,
         },
         context,
     ))
@@ -467,19 +648,14 @@ fn map_poll_outcome(
     flow: &str,
     current_interaction: Option<&str>,
 ) -> Result<DriverStep, DriverError> {
-    match parse_login_poll(&outcome.result)
-        .map_err(|failure| DriverError::new(driver_code(&failure.code)))?
-    {
+    let raw = &outcome.result;
+    match parse_login_poll(raw).map_err(|failure| DriverError::new(driver_code(&failure.code)))? {
         ProviderLoginPoll::Pending { hint } => {
-            if let Some(value) = outcome
-                .result
-                .get("interaction")
-                .filter(|value| !value.is_null())
-            {
+            if let Some(value) = raw.get("interaction").filter(|value| !value.is_null()) {
                 let interaction = parse_login_interaction(value)
                     .map_err(|failure| DriverError::new(driver_code(&failure.code)))?;
                 let (challenge, context) =
-                    interaction_challenge(flow, &interaction, "", hint.as_deref())?;
+                    interaction_challenge(flow, &interaction, Some(value), "", hint.as_deref())?;
                 return Ok(DriverStep::Challenge { challenge, context });
             }
             let instructions = hint
@@ -487,13 +663,87 @@ fn map_poll_outcome(
                 .map(|text| sanitize_text(text, MAX_INSTRUCTIONS_CHARS))
                 .filter(|text| !text.is_empty())
                 .unwrap_or_else(|| "Waiting for upstream authorization.".to_owned());
+            let qr = raw
+                .get("qr")
+                .filter(|v| !v.is_null())
+                .and_then(parse_qr_challenge);
+            let captcha = raw
+                .get("captcha")
+                .filter(|v| !v.is_null())
+                .and_then(parse_captcha_challenge);
+            let managed = raw
+                .get("managed")
+                .filter(|v| !v.is_null())
+                .and_then(parse_managed_step);
+            let next_url = raw
+                .get("nextUrl")
+                .or_else(|| raw.get("next_url"))
+                .and_then(Value::as_str)
+                .and_then(safe_challenge_url);
+            let auth_url = raw
+                .get("authUrl")
+                .or_else(|| raw.get("url"))
+                .and_then(Value::as_str)
+                .and_then(safe_challenge_url);
+            let user_code = raw
+                .get("userCode")
+                .or_else(|| raw.get("user_code"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+                .map(ToOwned::to_owned);
+            let callback_input = parse_callback_input_opt(
+                raw.get("callbackInput")
+                    .or_else(|| raw.get("callback_input")),
+            );
+            let retryable = raw.get("retryable").and_then(Value::as_bool);
+            let safe_hint = hint
+                .as_deref()
+                .map(|text| sanitize_text(text, MAX_INSTRUCTIONS_CHARS))
+                .filter(|text| !text.is_empty());
+            let kind = if managed.is_some() {
+                ChallengeKind::Managed
+            } else if qr.is_some() {
+                ChallengeKind::Qr
+            } else if captcha.is_some() {
+                ChallengeKind::Form
+            } else {
+                ChallengeKind::AwaitingCallback
+            };
+            let poll_after_ms = if matches!(kind, ChallengeKind::Qr | ChallengeKind::Managed) {
+                Some(1500)
+            } else {
+                raw.get("pollIntervalMs")
+                    .or_else(|| raw.get("poll_interval_ms"))
+                    .and_then(Value::as_u64)
+                    .filter(|ms| *ms > 0)
+                    .map(|ms| ms.min(u64::from(MAX_POLL_AFTER_MS)) as u32)
+            };
             Ok(DriverStep::Challenge {
                 challenge: LoginChallenge {
-                    kind: ChallengeKind::AwaitingCallback,
+                    kind,
                     instructions,
                     fields: Vec::new(),
-                    poll_after_ms: None,
+                    poll_after_ms,
                     sms: None,
+                    auth_url,
+                    user_code,
+                    callback_input,
+                    qr,
+                    captcha,
+                    managed,
+                    retryable,
+                    hint: safe_hint,
+                    next_url,
+                    auth_url: None,
+                    user_code: None,
+                    callback_input: None,
+                    qr: None,
+                    captcha: None,
+                    managed: None,
+                    retryable: None,
+                    hint: None,
+                    next_url: None,
                 },
                 context: encode_login_context(flow, current_interaction),
             })
@@ -774,8 +1024,13 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
             super::login_loopback::forget_flow(&started.flow);
             let interaction = parse_login_interaction(value)
                 .map_err(|failure| DriverError::new(driver_code(&failure.code)))?;
-            let (challenge, context) =
-                interaction_challenge(&started.flow, &interaction, &started.url, None)?;
+            let (challenge, context) = interaction_challenge(
+                &started.flow,
+                &interaction,
+                Some(value),
+                &started.url,
+                None,
+            )?;
             return Ok(DriverStep::Challenge { challenge, context });
         }
         let instructions =
@@ -785,13 +1040,71 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
         } else {
             Some(started.poll_interval_ms.min(u64::from(MAX_POLL_AFTER_MS)) as u32)
         };
+        let raw = &outcome.result;
+        let auth_url = safe_challenge_url(&started.url);
+        let user_code = raw
+            .get("userCode")
+            .or_else(|| raw.get("user_code"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+            .map(ToOwned::to_owned);
+        let callback_input = parse_callback_input_opt(
+            raw.get("callbackInput")
+                .or_else(|| raw.get("callback_input")),
+        );
+        let qr = raw
+            .get("qr")
+            .filter(|v| !v.is_null())
+            .and_then(parse_qr_challenge);
+        let captcha = raw
+            .get("captcha")
+            .filter(|v| !v.is_null())
+            .and_then(parse_captcha_challenge);
+        let managed = raw
+            .get("managed")
+            .filter(|v| !v.is_null())
+            .and_then(parse_managed_step);
+        let next_url = raw
+            .get("nextUrl")
+            .or_else(|| raw.get("next_url"))
+            .and_then(Value::as_str)
+            .and_then(safe_challenge_url);
+        let retryable = raw.get("retryable").and_then(Value::as_bool);
+        let kind = if managed.is_some() {
+            ChallengeKind::Managed
+        } else if qr.is_some() {
+            ChallengeKind::Qr
+        } else if captcha.is_some() {
+            ChallengeKind::Form
+        } else {
+            ChallengeKind::AwaitingAuthorization
+        };
         Ok(DriverStep::Challenge {
             challenge: LoginChallenge {
-                kind: ChallengeKind::AwaitingAuthorization,
+                kind,
                 instructions,
                 fields: Vec::new(),
                 poll_after_ms,
                 sms: None,
+                auth_url,
+                user_code,
+                callback_input,
+                qr,
+                captcha,
+                managed,
+                retryable,
+                hint: None,
+                next_url,
+                auth_url: None,
+                user_code: None,
+                callback_input: None,
+                qr: None,
+                captcha: None,
+                managed: None,
+                retryable: None,
+                hint: None,
+                next_url: None,
             },
             context: encode_login_context(&started.flow, None),
         })
@@ -804,7 +1117,9 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
             action,
             form_values,
             callback_url,
+            captcha,
             cancel,
+            captcha: None,
         } = request;
         if cancel.is_cancelled() {
             return Ok(DriverStep::Cancelled);
@@ -819,7 +1134,10 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
             return Ok(DriverStep::Cancelled);
         }
         let lease = self.acquire_lease(&account)?;
-        if matches!(action, LoginAction::SmsSend | LoginAction::SmsVerify) {
+        if matches!(
+            action,
+            LoginAction::SmsSend | LoginAction::SmsVerify | LoginAction::SmsChangePhone
+        ) {
             let state = sms_state.ok_or_else(|| DriverError::new("invalid_request"))?;
             return self
                 .step_sms_login(
@@ -829,6 +1147,7 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                     &state,
                     action,
                     &form_values,
+                    captcha.as_ref(),
                     &cancel,
                 )
                 .await;
@@ -840,7 +1159,7 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                     "flow": flow.as_str(),
                     "interaction": interaction.as_deref(),
                     "inputs": form_values,
-                    "captcha": null,
+                    "captcha": captcha.unwrap_or(Value::Null),
                 }),
             ),
             LoginAction::Poll => {
@@ -867,19 +1186,36 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                 let raw = callback_url
                     .as_deref()
                     .ok_or_else(|| DriverError::new("invalid_request"))?;
-                let callback = parse_callback_input(raw, &flow)
-                    .map_err(|_| DriverError::new("invalid_request"))?;
                 super::login_loopback::forget_flow(&flow);
-                (
-                    METHOD_LOGIN_CALLBACK,
-                    json!({
-                        "flow": flow.as_str(),
-                        "code": callback.code,
-                        "url": callback.url,
-                    }),
-                )
+                match parse_callback_input(raw, &flow) {
+                    Ok(callback) => (
+                        METHOD_LOGIN_CALLBACK,
+                        json!({
+                            "flow": flow.as_str(),
+                            "code": callback.code,
+                            "url": callback.url,
+                        }),
+                    ),
+                    Err(_) => {
+                        let trimmed = raw.trim();
+                        if trimmed.is_empty()
+                            || trimmed.len() > 4096
+                            || trimmed.chars().any(char::is_control)
+                        {
+                            return Err(DriverError::new("invalid_request"));
+                        }
+                        (
+                            METHOD_LOGIN_CALLBACK,
+                            json!({
+                                "flow": flow.as_str(),
+                                "code": trimmed,
+                                "url": Value::Null,
+                            }),
+                        )
+                    }
+                }
             }
-            LoginAction::SmsSend | LoginAction::SmsVerify => {
+            LoginAction::SmsSend | LoginAction::SmsVerify | LoginAction::SmsChangePhone => {
                 return Err(DriverError::new("invalid_request"));
             }
         };
@@ -972,6 +1308,47 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
         }
     }
 
+    async fn refresh_login_prompts(
+        &self,
+        request: LoginPromptsRequest,
+    ) -> Result<Vec<LoginMethodPrompt>, DriverError> {
+        let LoginPromptsRequest {
+            account,
+            method_index,
+            inputs,
+            locale,
+            cancel,
+        } = request;
+        if cancel.is_cancelled() {
+            return Err(DriverError::new("cancelled"));
+        }
+        let lease = self.acquire_lease(&account)?;
+        let params = json!({
+            "provider": account.provider.as_str(),
+            "account": "",
+            "action": "auth.prompts",
+            "payload": {
+                "methodIndex": method_index,
+                "inputs": inputs,
+                "locale": locale.as_deref().unwrap_or("zh-CN"),
+            },
+        });
+        let Some(outcome) = self
+            .run_auth_call(&account, &lease, METHOD_ADMIN_ACTION, params, &cancel, None)
+            .await?
+        else {
+            return Err(DriverError::new("cancelled"));
+        };
+        let raw_prompts = outcome
+            .result
+            .get("prompts")
+            .cloned()
+            .unwrap_or(outcome.result);
+        let raw: Vec<RawLoginPrompt> =
+            serde_json::from_value(raw_prompts).map_err(|_| DriverError::new("protocol"))?;
+        parse_raw_prompts(raw)
+    }
+
     async fn import_account(
         &self,
         request: ImportDriverRequest,
@@ -1025,6 +1402,93 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                     return Err(DriverError::new("unsupported"));
                 }
                 json!({"kind": "desktop"})
+            }
+            ImportSource::FileText {
+                method_index,
+                content,
+                file_name,
+                bundle_password,
+                inputs,
+            } => {
+                let resolved_content = if let Ok(parsed) = serde_json::from_str::<Value>(&content) {
+                    if super::zcode_import::is_sealed_bundle(&parsed) {
+                        let opened = super::zcode_import::open_sealed_bundle(
+                            &parsed,
+                            bundle_password.as_deref().unwrap_or(""),
+                        )
+                        .map_err(|_| DriverError::new("invalid_request"))?;
+                        serde_json::to_string(&opened).map_err(|_| DriverError::new("protocol"))?
+                    } else {
+                        content
+                    }
+                } else {
+                    content
+                };
+                let mut payload = Map::new();
+                if let Some(idx) = method_index {
+                    payload.insert("methodIndex".to_owned(), json!(idx));
+                }
+                if let Some(name) = file_name {
+                    payload.insert("fileName".to_owned(), json!(name));
+                }
+                let mut merged_inputs = match inputs {
+                    Value::Object(map) => map,
+                    _ => Map::new(),
+                };
+                if let Some(idx) = method_index {
+                    if let Ok(Some(methods)) = self
+                        .fetch_login_methods(&account, &lease, None, &cancel)
+                        .await
+                    {
+                        if let Some(field) = methods
+                            .iter()
+                            .find(|m| m.method_index == idx)
+                            .and_then(|m| m.file.as_ref())
+                            .map(|f| f.field.clone())
+                        {
+                            merged_inputs
+                                .entry(field)
+                                .or_insert_with(|| Value::String(resolved_content.clone()));
+                        }
+                    }
+                }
+                payload.insert("content".to_owned(), json!(resolved_content));
+                if !merged_inputs.is_empty() {
+                    payload.insert("inputs".to_owned(), Value::Object(merged_inputs));
+                }
+                json!({"kind": "file", "payload": Value::Object(payload)})
+            }
+            ImportSource::FileBase64 {
+                method_index,
+                content_b64,
+                file_name,
+                inputs,
+            } => {
+                let mut payload = Map::new();
+                if let Some(idx) = method_index {
+                    payload.insert("methodIndex".to_owned(), json!(idx));
+                }
+                if let Some(name) = file_name {
+                    payload.insert("fileName".to_owned(), json!(name));
+                }
+                payload.insert("authFileB64".to_owned(), json!(content_b64));
+                if inputs.is_object() {
+                    payload.insert("inputs".to_owned(), inputs);
+                }
+                json!({"kind": "file", "payload": Value::Object(payload)})
+            }
+            ImportSource::Guest {
+                method_index,
+                inputs,
+            } => {
+                let mut payload = Map::new();
+                if let Some(idx) = method_index {
+                    payload.insert("methodIndex".to_owned(), json!(idx));
+                }
+                if inputs.is_object() {
+                    payload.insert("inputs".to_owned(), inputs);
+                }
+                json!({"kind": "guest", "payload": Value::Object(payload)})
             }
         };
         let params = json!({
@@ -1099,10 +1563,29 @@ impl RuntimeLoginDriver {
         state: &LoginSmsState,
         action: LoginAction,
         values: &BTreeMap<String, String>,
+        captcha: Option<&Value>,
         cancel: &CancelSignal,
     ) -> Result<DriverStep, DriverError> {
         let now = now_ms();
         match action {
+            LoginAction::SmsChangePhone => {
+                let mut next = state.clone();
+                next.phone.clear();
+                next.ticket.clear();
+                next.sent = false;
+                next.retry_at_ms = 0;
+                next.expires_at_ms = 0;
+                next.verify_attempts = 0;
+                next.message.clear();
+                next.challenge = state.config.challenge.clone();
+                next.step = sms_step();
+                let context = encode_login_context_with_sms(flow, None, &next)
+                    .map_err(|_| DriverError::new("protocol"))?;
+                Ok(DriverStep::Challenge {
+                    challenge: sms_challenge(&next, now),
+                    context,
+                })
+            }
             LoginAction::SmsSend => {
                 let phone = values.get("phone").map(|v| v.trim()).unwrap_or("");
                 let country = if state.config.country_codes.is_empty() {
@@ -1121,7 +1604,7 @@ impl RuntimeLoginDriver {
                     "phone": phone,
                     "countryCode": country,
                     "ticket": state.ticket_value(),
-                    "captcha": null,
+                    "captcha": captcha.cloned().unwrap_or(Value::Null),
                 });
                 let params = json!({
                     "provider": account.provider.as_str(),
@@ -1159,8 +1642,28 @@ impl RuntimeLoginDriver {
                         }
                         (ticket, retry_after_seconds, expires_after_seconds)
                     }
-                    SmsSendResult::Captcha { .. } => {
-                        return Err(DriverError::new("unsupported"));
+                    SmsSendResult::Captcha { ticket, challenge } => {
+                        let parsed_challenge = parse_captcha_challenge(&challenge)
+                            .ok_or_else(|| DriverError::new("unsupported"))?;
+                        let mut next = state.clone();
+                        next.phone = phone.to_owned();
+                        next.country_code = country.to_owned();
+                        if ticket.is_object() {
+                            let ticket_text = serde_json::to_string(&ticket)
+                                .map_err(|_| DriverError::new("protocol"))?;
+                            if ticket_text.len() > MAX_SMS_TICKET_BYTES {
+                                return Err(DriverError::new("protocol"));
+                            }
+                            next.ticket = ticket_text;
+                        }
+                        next.challenge = Some(parsed_challenge);
+                        next.step = sms_step();
+                        let context = encode_login_context_with_sms(flow, None, &next)
+                            .map_err(|_| DriverError::new("protocol"))?;
+                        return Ok(DriverStep::Challenge {
+                            challenge: sms_challenge(&next, now),
+                            context,
+                        });
                     }
                 };
                 let ticket_text =
@@ -1181,6 +1684,7 @@ impl RuntimeLoginDriver {
                 );
                 next.verify_attempts = 0;
                 next.message.clear();
+                next.challenge = None;
                 next.step = sms_step();
                 let context = encode_login_context_with_sms(flow, None, &next)
                     .map_err(|_| DriverError::new("protocol"))?;
@@ -1215,7 +1719,7 @@ impl RuntimeLoginDriver {
                     "countryCode": state.country_code,
                     "ticket": state.ticket_value(),
                     "code": code,
-                    "captcha": null,
+                    "captcha": captcha.cloned().unwrap_or(Value::Null),
                 });
                 let params = json!({
                     "provider": account.provider.as_str(),
@@ -1238,7 +1742,29 @@ impl RuntimeLoginDriver {
                     return Ok(DriverStep::Cancelled);
                 };
                 if outcome.result.get("status").and_then(Value::as_str) == Some("captcha") {
-                    return Err(DriverError::new("unsupported"));
+                    let raw_challenge = outcome
+                        .result
+                        .get("challenge")
+                        .ok_or_else(|| DriverError::new("unsupported"))?;
+                    let parsed_challenge = parse_captcha_challenge(raw_challenge)
+                        .ok_or_else(|| DriverError::new("unsupported"))?;
+                    let mut next = state.clone();
+                    if let Some(ticket) = outcome.result.get("ticket").filter(|t| t.is_object()) {
+                        let ticket_text = serde_json::to_string(ticket)
+                            .map_err(|_| DriverError::new("protocol"))?;
+                        if ticket_text.len() > MAX_SMS_TICKET_BYTES {
+                            return Err(DriverError::new("protocol"));
+                        }
+                        next.ticket = ticket_text;
+                    }
+                    next.challenge = Some(parsed_challenge);
+                    next.step = sms_step();
+                    let context = encode_login_context_with_sms(flow, None, &next)
+                        .map_err(|_| DriverError::new("protocol"))?;
+                    return Ok(DriverStep::Challenge {
+                        challenge: sms_challenge(&next, now),
+                        context,
+                    });
                 }
                 let (credential, expires_at_ms) =
                     normalized_login_material(account, &outcome.result)?;
@@ -1272,12 +1798,23 @@ enum SmsSendResult {
 }
 
 fn sms_challenge(state: &LoginSmsState, now: u64) -> LoginChallenge {
+    let public = state.public_challenge(now);
+    let captcha = public.challenge.clone();
     LoginChallenge {
         kind: ChallengeKind::Sms,
         instructions: sms_instructions(&state.config),
         fields: Vec::new(),
         poll_after_ms: None,
-        sms: Some(state.public_challenge(now)),
+        sms: Some(public),
+        auth_url: None,
+        user_code: None,
+        callback_input: None,
+        qr: None,
+        captcha,
+        managed: None,
+        retryable: None,
+        hint: None,
+        next_url: None,
     }
 }
 
@@ -1294,6 +1831,7 @@ fn start_sms_login(
     }
     let flow = format!("sms_{}", Uuid::new_v4().simple());
     let now = now_ms();
+    let initial_challenge = config.challenge.clone();
     let state = LoginSmsState {
         method_index,
         country_code: config
@@ -1310,6 +1848,7 @@ fn start_sms_login(
         verify_attempts: 0,
         message: String::new(),
         step: sms_step(),
+        challenge: initial_challenge,
     };
     let context = encode_login_context_with_sms(&flow, None, &state)
         .map_err(|_| DriverError::new("protocol"))?;
@@ -1339,7 +1878,11 @@ struct RawLoginMethod {
     #[serde(default)]
     prompts: Vec<RawLoginPrompt>,
     #[serde(default)]
+    dynamic_prompts: bool,
+    #[serde(default)]
     local_only: bool,
+    #[serde(default)]
+    desktop_only: bool,
     #[serde(default)]
     manual_callback: bool,
     #[serde(default)]
@@ -1412,6 +1955,112 @@ struct RawLoginCountryCode {
     label: String,
 }
 
+fn parse_raw_prompts(
+    raw_prompts: Vec<RawLoginPrompt>,
+) -> Result<Vec<LoginMethodPrompt>, DriverError> {
+    if raw_prompts.len() > MAX_LOGIN_PROMPTS {
+        return Err(DriverError::new("protocol"));
+    }
+    let mut prompts = Vec::with_capacity(raw_prompts.len());
+    for prompt in raw_prompts {
+        let label = sanitize_text(&prompt.label, 128);
+        if label.is_empty() {
+            return Err(DriverError::new("protocol"));
+        }
+        let placeholder = sanitize_text(&prompt.placeholder, 128);
+        let options = match prompt.kind.as_str() {
+            "" | "text" => Vec::new(),
+            "select" => {
+                if prompt.options.is_empty() || prompt.options.len() > 64 {
+                    return Err(DriverError::new("protocol"));
+                }
+                let mut seen = HashSet::new();
+                let mut options = Vec::with_capacity(prompt.options.len());
+                for option in prompt.options {
+                    let option_label = sanitize_text(&option.label, 128);
+                    if option.value.is_empty()
+                        || option.value.len() > 1024
+                        || option.value.chars().any(char::is_control)
+                        || option_label.is_empty()
+                        || !seen.insert(option.value.clone())
+                    {
+                        return Err(DriverError::new("protocol"));
+                    }
+                    options.push(LoginFieldOption {
+                        value: option.value,
+                        label: option_label,
+                    });
+                }
+                options
+            }
+            _ => return Err(DriverError::new("protocol")),
+        };
+        let default = prompt.default_value.filter(|_| !prompt.secret);
+        if let Some(value) = &default {
+            if value.len() > 8192
+                || value.contains('\0')
+                || (!options.is_empty() && !options.iter().any(|option| &option.value == value))
+            {
+                return Err(DriverError::new("protocol"));
+            }
+        }
+        prompts.push(LoginMethodPrompt {
+            when: prompt.when,
+            key: prompt.key,
+            label,
+            placeholder,
+            secret: prompt.secret,
+            optional: prompt.optional,
+            default_value: default,
+            options,
+        });
+    }
+    Ok(prompts)
+}
+
+fn parse_login_file_spec(
+    file: &Value,
+    kind: LoginMethodKind,
+    raw_prompts: &[RawLoginPrompt],
+) -> Option<LoginFileSpec> {
+    if kind != LoginMethodKind::Api {
+        return None;
+    }
+    let object = file.as_object()?;
+    if object.len() != 4 {
+        return None;
+    }
+    let binary = object.get("binary")?.as_bool()?;
+    let max_bytes = object.get("maxBytes")?.as_u64()?;
+    if !(8192..=16 * 1024 * 1024).contains(&max_bytes) {
+        return None;
+    }
+    let accept = object.get("accept")?.as_str()?.trim();
+    if accept.is_empty() {
+        return None;
+    }
+    let field = object.get("field")?.as_str()?.trim();
+    if !binary {
+        let matches_prompt = raw_prompts.iter().any(|prompt| {
+            prompt.key == field
+                && prompt.kind == "text"
+                && prompt.secret
+                && prompt.when.is_none()
+                && prompt.options.is_empty()
+        });
+        if !matches_prompt {
+            return None;
+        }
+    }
+    let spec = LoginFileSpec {
+        field: field.to_owned(),
+        accept: accept.to_owned(),
+        max_bytes,
+        binary,
+    };
+    spec.valid().then_some(spec)
+}
+
 fn parse_login_methods(value: &Value) -> Result<Vec<LoginMethodInfo>, DriverError> {
     let normalized = if value.is_array() {
         json!({"methods": value})
@@ -1451,101 +2100,23 @@ fn parse_login_methods(value: &Value) -> Result<Vec<LoginMethodInfo>, DriverErro
             Some("code") => LoginCallbackInput::Code,
             Some(_) => return Err(DriverError::new("protocol")),
         };
-        if raw_method.prompts.len() > MAX_LOGIN_PROMPTS {
-            return Err(DriverError::new("protocol"));
-        }
-        // Do not synthesize an input from a file descriptor. A paste path only
-        // exists when the provider itself declares the matching secret text input.
-        let paste_field = raw_method
+        let file_spec = raw_method
             .file
             .as_ref()
-            .and_then(|file| {
-                let object = file.as_object()?;
-                if object.len() != 4
-                    || object.get("binary")?.as_bool()?
-                    || object.get("maxBytes")?.as_u64()? < 8192
-                    || object.get("accept")?.as_str()?.is_empty()
-                    || kind != LoginMethodKind::Api
-                {
-                    return None;
-                }
-                let field = object.get("field")?.as_str()?;
-                raw_method
-                    .prompts
-                    .iter()
-                    .find(|prompt| {
-                        prompt.key == field
-                            && prompt.kind == "text"
-                            && prompt.secret
-                            && prompt.when.is_none()
-                            && prompt.options.is_empty()
-                    })
-                    .map(|_| ())
-            })
-            .is_some();
-        let mut prompts = Vec::with_capacity(raw_method.prompts.len());
-        for prompt in raw_method.prompts {
-            let label = sanitize_text(&prompt.label, 128);
-            if label.is_empty() {
-                return Err(DriverError::new("protocol"));
-            }
-            let placeholder = sanitize_text(&prompt.placeholder, 128);
-            let options = match prompt.kind.as_str() {
-                "" | "text" => Vec::new(),
-                "select" => {
-                    if prompt.options.is_empty() || prompt.options.len() > 64 {
-                        return Err(DriverError::new("protocol"));
-                    }
-                    let mut seen = HashSet::new();
-                    let mut options = Vec::with_capacity(prompt.options.len());
-                    for option in prompt.options {
-                        let option_label = sanitize_text(&option.label, 128);
-                        if option.value.is_empty()
-                            || option.value.len() > 1024
-                            || option.value.chars().any(char::is_control)
-                            || option_label.is_empty()
-                            || !seen.insert(option.value.clone())
-                        {
-                            return Err(DriverError::new("protocol"));
-                        }
-                        options.push(LoginFieldOption {
-                            value: option.value,
-                            label: option_label,
-                        });
-                    }
-                    options
-                }
-                _ => return Err(DriverError::new("protocol")),
-            };
-            let default = prompt.default_value.filter(|_| !prompt.secret);
-            if let Some(value) = &default {
-                if value.len() > 8192
-                    || value.contains('\0')
-                    || (!options.is_empty() && !options.iter().any(|option| &option.value == value))
-                {
-                    return Err(DriverError::new("protocol"));
-                }
-            }
-            prompts.push(LoginMethodPrompt {
-                when: prompt.when,
-                key: prompt.key,
-                label,
-                placeholder,
-                secret: prompt.secret,
-                optional: prompt.optional,
-                default_value: default,
-                options,
-            });
-        }
-        let needs_sms_challenge = raw_method
-            .sms
-            .as_ref()
-            .is_some_and(|sms| sms.challenge.is_some());
-        let sms = match raw_method.sms {
+            .and_then(|file| parse_login_file_spec(file, kind, &raw_method.prompts));
+        let prompts = parse_raw_prompts(raw_method.prompts)?;
+        let (sms, unsupported_sms_challenge) = match raw_method.sms {
             Some(raw_sms) => {
                 if raw_sms.country_codes.len() > MAX_SMS_COUNTRY_CODES {
                     return Err(DriverError::new("protocol"));
                 }
+                let (challenge, unsupported) = match raw_sms.challenge.as_ref() {
+                    None => (None, false),
+                    Some(raw_ch) => match parse_captcha_challenge(raw_ch) {
+                        Some(parsed) => (Some(parsed), false),
+                        None => (None, true),
+                    },
+                };
                 let country_codes = raw_sms
                     .country_codes
                     .into_iter()
@@ -1554,19 +2125,23 @@ fn parse_login_methods(value: &Value) -> Result<Vec<LoginMethodInfo>, DriverErro
                         label: sanitize_text(&code.label, 128),
                     })
                     .collect();
-                Some(LoginSmsConfig {
-                    phone_label: sanitize_text(&raw_sms.phone_label, 256),
-                    phone_placeholder: sanitize_text(&raw_sms.phone_placeholder, 256),
-                    country_codes,
-                    phone_min_length: raw_sms.phone_min_length,
-                    phone_max_length: raw_sms.phone_max_length,
-                    code_min_length: raw_sms.code_min_length,
-                    code_max_length: raw_sms.code_max_length,
-                    resend_after_seconds: raw_sms.resend_after_seconds,
-                    expires_after_seconds: raw_sms.expires_after_seconds,
-                })
+                (
+                    Some(LoginSmsConfig {
+                        phone_label: sanitize_text(&raw_sms.phone_label, 256),
+                        phone_placeholder: sanitize_text(&raw_sms.phone_placeholder, 256),
+                        country_codes,
+                        phone_min_length: raw_sms.phone_min_length,
+                        phone_max_length: raw_sms.phone_max_length,
+                        code_min_length: raw_sms.code_min_length,
+                        code_max_length: raw_sms.code_max_length,
+                        resend_after_seconds: raw_sms.resend_after_seconds,
+                        expires_after_seconds: raw_sms.expires_after_seconds,
+                        challenge,
+                    }),
+                    unsupported,
+                )
             }
-            None => None,
+            None => (None, false),
         };
         let label = sanitize_text(&raw_method.label, 256);
         if label.is_empty() {
@@ -1586,9 +2161,10 @@ fn parse_login_methods(value: &Value) -> Result<Vec<LoginMethodInfo>, DriverErro
             }
             None => None,
         };
-        // Keep sibling methods discoverable. Never project a challenge URL/config
-        // or substitute an external browser for a required embedded host.
-        if needs_sms_challenge {
+        // Keep sibling methods discoverable. Reject unknown/legacy challenge
+        // shapes (e.g. `kind` instead of validated `type`) without projecting
+        // their unvalidated payload.
+        if unsupported_sms_challenge {
             unavailable_reason.get_or_insert_with(|| {
                 "Required SMS human verification is not supported by this host.".to_owned()
             });
@@ -1599,12 +2175,14 @@ fn parse_login_methods(value: &Value) -> Result<Vec<LoginMethodInfo>, DriverErro
             });
         }
         if raw_method.file.is_some() && unavailable_reason.is_none() {
-            if paste_field {
-                // Replace any upstream instruction suggesting a file chooser.
-                instructions = Some(
-                    "Paste credential text only (up to 8192 bytes); file upload is not supported."
-                        .to_owned(),
-                );
+            if let Some(ref spec) = file_spec {
+                if !spec.binary {
+                    // Keep the text-paste instruction alongside the file upload spec.
+                    instructions = Some(
+                        "Paste credential text only (up to 8192 bytes); or upload a credential file."
+                            .to_owned(),
+                    );
+                }
             } else {
                 unavailable_reason = Some("File import is not supported by this panel.".to_owned());
             }
@@ -1616,6 +2194,11 @@ fn parse_login_methods(value: &Value) -> Result<Vec<LoginMethodInfo>, DriverErro
             instructions,
             unavailable_reason,
             prompts,
+            dynamic_prompts: raw_method.dynamic_prompts,
+            file: file_spec,
+            local_only: raw_method.local_only,
+            embedded_only: raw_method.embedded_only,
+            desktop_only: raw_method.desktop_only,
             manual_callback: raw_method.manual_callback,
             callback_input,
             browser_mode,
@@ -2017,6 +2600,7 @@ mod tests {
                     action: LoginAction::Poll,
                     form_values: BTreeMap::new(),
                     callback_url: None,
+                    captcha: None,
                 },
                 driver.clone(),
                 FlowOptions {
@@ -2051,6 +2635,7 @@ mod tests {
                     action: LoginAction::Poll,
                     form_values: BTreeMap::new(),
                     callback_url: None,
+                    captcha: None,
                 },
                 driver,
                 FlowOptions {
@@ -2149,6 +2734,15 @@ mod tests {
                         }],
                         poll_after_ms: None,
                         sms: None,
+                        auth_url: None,
+                        user_code: None,
+                        callback_input: None,
+                        qr: None,
+                        captcha: None,
+                        managed: None,
+                        retryable: None,
+                        hint: None,
+                        next_url: None,
                     },
                     context: "flow-form-1".to_owned(),
                     ttl_ms: 60_000,
@@ -2187,6 +2781,7 @@ mod tests {
                     action: LoginAction::Submit,
                     form_values: BTreeMap::from([("otp".to_owned(), "654321".to_owned())]),
                     callback_url: None,
+                    captcha: None,
                 },
                 driver,
                 FlowOptions {
@@ -2289,6 +2884,15 @@ mod tests {
                         }],
                         poll_after_ms: None,
                         sms: None,
+                        auth_url: None,
+                        user_code: None,
+                        callback_input: None,
+                        qr: None,
+                        captcha: None,
+                        managed: None,
+                        retryable: None,
+                        hint: None,
+                        next_url: None,
                     },
                     context: "flow-renew-1".to_owned(),
                     ttl_ms: 60_000,
@@ -2330,6 +2934,7 @@ mod tests {
                     action: LoginAction::Submit,
                     form_values: BTreeMap::from([("otp".to_owned(), "111111".to_owned())]),
                     callback_url: None,
+                    captcha: None,
                 },
                 driver.clone(),
                 FlowOptions {
@@ -2420,6 +3025,7 @@ mod tests {
                 form_values: BTreeMap::new(),
                 cancel,
                 callback_url: None,
+                captcha: None,
             }),
         )
         .await
@@ -2502,6 +3108,7 @@ mod tests {
                 form_values: BTreeMap::new(),
                 cancel: CancelSignal::new(),
                 callback_url: None,
+                captcha: None,
             })
             .await
             .err()
@@ -2579,6 +3186,7 @@ mod tests {
                 form_values: BTreeMap::new(),
                 cancel: CancelSignal::new(),
                 callback_url: None,
+                captcha: None,
             })
             .await
             .err()
@@ -2748,6 +3356,7 @@ mod tests {
                 form_values: BTreeMap::from([("otp".to_owned(), form_marker.to_owned())]),
                 cancel: CancelSignal::new(),
                 callback_url: None,
+                captcha: None,
             })
             .await
             .err()
@@ -2768,6 +3377,7 @@ mod tests {
                 form_values: BTreeMap::new(),
                 cancel: CancelSignal::new(),
                 callback_url: None,
+                captcha: None,
             })
             .await
             .unwrap();
@@ -2796,6 +3406,7 @@ mod tests {
                 form_values: BTreeMap::new(),
                 cancel: CancelSignal::new(),
                 callback_url: None,
+                captcha: None,
             })
             .await
             .err()
@@ -2947,6 +3558,7 @@ mod tests {
                 ]),
                 callback_url: None,
                 cancel: CancelSignal::new(),
+                captcha: None,
             })
             .await
             .unwrap();
@@ -2981,6 +3593,7 @@ mod tests {
                 form_values: BTreeMap::from([("pin".to_owned(), "999999".to_owned())]),
                 callback_url: None,
                 cancel: CancelSignal::new(),
+                captcha: None,
             })
             .await
             .unwrap();
@@ -3001,6 +3614,7 @@ mod tests {
                 form_values: BTreeMap::new(),
                 callback_url: None,
                 cancel: CancelSignal::new(),
+                captcha: None,
             })
             .await
             .unwrap();
@@ -3142,6 +3756,15 @@ mod tests {
                         fields: Vec::new(),
                         poll_after_ms: None,
                         sms: None,
+                        auth_url: None,
+                        user_code: None,
+                        callback_input: None,
+                        qr: None,
+                        captcha: None,
+                        managed: None,
+                        retryable: None,
+                        hint: None,
+                        next_url: None,
                     },
                     context: "flow-cb-1".to_owned(),
                     ttl_ms: 60_000,
@@ -3180,6 +3803,7 @@ mod tests {
                     action: LoginAction::Callback,
                     form_values: BTreeMap::new(),
                     callback_url: Some(url.to_owned()),
+                    captcha: None,
                 },
                 driver.clone(),
                 FlowOptions {
@@ -3253,6 +3877,15 @@ mod tests {
                         fields: Vec::new(),
                         poll_after_ms: None,
                         sms: None,
+                        auth_url: None,
+                        user_code: None,
+                        callback_input: None,
+                        qr: None,
+                        captcha: None,
+                        managed: None,
+                        retryable: None,
+                        hint: None,
+                        next_url: None,
                     },
                     context: "flow-cb-2".to_owned(),
                     ttl_ms: 60_000,
@@ -3294,6 +3927,7 @@ mod tests {
                         action: LoginAction::Callback,
                         form_values: BTreeMap::new(),
                         callback_url: callback,
+                        captcha: None,
                     },
                     driver.clone(),
                     FlowOptions {
@@ -3318,6 +3952,7 @@ mod tests {
                     action: LoginAction::Callback,
                     form_values: BTreeMap::from([("otp".to_owned(), "1".to_owned())]),
                     callback_url: Some("https://app.example/cb?code=x&state=flow-cb-2".to_owned()),
+                    captcha: None,
                 },
                 driver.clone(),
                 FlowOptions {
@@ -3367,6 +4002,15 @@ mod tests {
                         }],
                         poll_after_ms: None,
                         sms: None,
+                        auth_url: None,
+                        user_code: None,
+                        callback_input: None,
+                        qr: None,
+                        captcha: None,
+                        managed: None,
+                        retryable: None,
+                        hint: None,
+                        next_url: None,
                     },
                     context: "flow-form-cb".to_owned(),
                     ttl_ms: 60_000,
@@ -3391,6 +4035,7 @@ mod tests {
                     callback_url: Some(
                         "https://app.example/cb?code=x&state=flow-form-cb".to_owned(),
                     ),
+                    captcha: None,
                 },
                 driver,
                 FlowOptions {
@@ -3443,6 +4088,7 @@ mod tests {
                 form_values: BTreeMap::new(),
                 callback_url: Some("plain-code-marker".to_owned()),
                 cancel: CancelSignal::new(),
+                captcha: None,
             })
             .await
             .unwrap();
@@ -3458,6 +4104,7 @@ mod tests {
                 form_values: BTreeMap::new(),
                 callback_url: Some(loopback_url.to_owned()),
                 cancel: CancelSignal::new(),
+                captcha: None,
             })
             .await
             .unwrap();
@@ -3480,6 +4127,7 @@ mod tests {
                 form_values: BTreeMap::new(),
                 callback_url: Some("plain-code-marker".to_owned()),
                 cancel: CancelSignal::new(),
+                captcha: None,
             })
             .await
             .unwrap();
@@ -3504,6 +4152,7 @@ mod tests {
                         .to_owned(),
                 ),
                 cancel: CancelSignal::new(),
+                captcha: None,
             })
             .await
             .err()
@@ -3691,8 +4340,12 @@ mod tests {
         let valid = project(entry.clone());
         assert!(valid.unavailable_reason.is_none());
         assert!(valid.instructions.unwrap().contains("8192 bytes"));
+        let mut binary_entry = entry.clone();
+        binary_entry["file"]["binary"] = json!(true);
+        let binary_valid = project(binary_entry);
+        assert!(binary_valid.unavailable_reason.is_none());
+        assert!(binary_valid.file.as_ref().is_some_and(|spec| spec.binary));
         for (key, value) in [
-            ("binary", json!(true)),
             ("field", json!("absent")),
             ("unknown", json!(true)),
             ("maxBytes", json!(100)),
@@ -3936,6 +4589,7 @@ mod tests {
                         ("country_code".to_owned(), "86".to_owned()),
                     ]),
                     callback_url: None,
+                    captcha: None,
                 },
                 driver.clone(),
                 FlowOptions {
@@ -3977,6 +4631,7 @@ mod tests {
                     action: LoginAction::SmsVerify,
                     form_values: BTreeMap::from([("code".to_owned(), "123456".to_owned())]),
                     callback_url: None,
+                    captcha: None,
                 },
                 driver,
                 FlowOptions {
@@ -4285,6 +4940,7 @@ mod tests {
                 form_values: BTreeMap::new(),
                 callback_url: None,
                 cancel: CancelSignal::new(),
+                captcha: None,
             })
             .await
             .unwrap();

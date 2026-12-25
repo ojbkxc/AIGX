@@ -1757,6 +1757,22 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/provider-accounts/{id}/sessions/{session_id}/cancel": {
             "post": plugin_provider_account_session_op()
         },
+        "/api/plugins/provider-accounts/login-methods": {
+            "get": op("插件", "按提供商预查询插件声明的全部登录方式（无需先建空账号）")
+        },
+        "/api/plugins/provider-accounts/login-prompts": {
+            "post": op_body("插件", "按用户输入动态刷新插件声明的登录提示字段", "{provider, methodIndex, inputs?, locale?}")
+        },
+        "/api/plugins/provider-accounts/batch-import": {
+            "post": op_body("插件", "批量导入多账号 JSON 或 .zsb 加密导出包", "{provider, content, bundlePassword?, labelPrefix?, group?}")
+        },
+        "/api/import/zcode-switch": {
+            "get": op("插件", "扫描本机 zcode-switch 目录中的可导入账号（脱敏，不返密钥）"),
+            "post": op_body("插件", "按勾选 ID 批量导入 zcode-switch 账号", "{provider, ids, labelPrefix?, group?}")
+        },
+        "/api/import/cc-switch": {
+            "get": op("渠道", "只读扫描本机 cc-switch SQLite 数据库中的 Claude/Codex 供应商配置")
+        },
         "/api/plugins/provider-accounts/{id}/sessions/{session_id}/step": {
             "post": plugin_provider_account_step_op()
         },
@@ -2536,6 +2552,11 @@ mod tests {
         );
         add("/api/plugins/provider-accounts/{id}/move", &["post"]);
         add("/api/plugins/provider-accounts/batch", &["post"]);
+        add("/api/plugins/provider-accounts/batch-import", &["post"]);
+        add("/api/plugins/provider-accounts/login-methods", &["get"]);
+        add("/api/plugins/provider-accounts/login-prompts", &["post"]);
+        add("/api/import/zcode-switch", &["get", "post"]);
+        add("/api/import/cc-switch", &["get"]);
         add("/api/plugins/provider-accounts/{id}/login", &["post"]);
         add(
             "/api/plugins/provider-accounts/{id}/catalog/link",

@@ -33,6 +33,9 @@ pub struct FetchModelsRequest {
     /// 前端 ModelManage「获取模型」按钮消费 removed_mappings）。
     #[serde(default = "default_cleanup")]
     pub cleanup: bool,
+    /// 可选内联上游特判（新建自定义 API 提供商、尚未落库时也可带上 headers / url_suffix / protocol）。
+    #[serde(default)]
+    pub quirks: Option<crate::channel::ChannelQuirks>,
 }
 
 fn default_cleanup() -> bool {
@@ -405,6 +408,49 @@ pub async fn handle_patch_channel(
             apply_api_keys(&mut ch, Some(&prev), &inputs);
             ch.api_key = String::new();
         }
+    } else if let Some(v) = body.get("append_api_key") {
+        let Ok(append) = serde_json::from_value::<super::ChannelKeyInput>(v.clone()) else {
+            return Err(error_response(
+                "invalid append_api_key",
+                StatusCode::BAD_REQUEST,
+            ));
+        };
+        let plain = append.key.as_deref().map(str::trim).unwrap_or("");
+        if plain.is_empty() {
+            return Err(error_response(
+                "append_api_key.key is required",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        let mut inputs: Vec<super::ChannelKeyInput> = Vec::new();
+        if prev.api_keys.is_empty() && !prev.api_key.is_empty() {
+            inputs.push(super::ChannelKeyInput {
+                id: Some("__legacy__".to_string()),
+                key: None,
+                enabled: None,
+                note: None,
+                delete: false,
+            });
+        } else {
+            for existing in &prev.api_keys {
+                inputs.push(super::ChannelKeyInput {
+                    id: Some(existing.id.clone()),
+                    key: None,
+                    enabled: None,
+                    note: None,
+                    delete: false,
+                });
+            }
+        }
+        inputs.push(super::ChannelKeyInput {
+            id: None,
+            key: Some(plain.to_string()),
+            enabled: append.enabled.or(Some(true)),
+            note: append.note,
+            delete: false,
+        });
+        apply_api_keys(&mut ch, Some(&prev), &inputs);
+        ch.api_key = String::new();
     }
     if let Some(priority) = body.get("priority").and_then(|v| v.as_i64()) {
         ch.priority = priority;
@@ -712,10 +758,30 @@ pub async fn handle_fetch_channel_models(
         }
     }
 
-    let quirks = stored_channel
-        .as_ref()
-        .map(|ch| ch.quirks.clone())
-        .unwrap_or_default();
+    let quirks = if let Some(override_quirks) = &body.quirks {
+        match &stored_channel {
+            Some(ch) => {
+                let mut merged = override_quirks.clone();
+                for (name, value) in merged.headers.iter_mut() {
+                    if value == "****" {
+                        if let Some(original) = ch.quirks.headers.get(name) {
+                            *value = original.clone();
+                        }
+                    }
+                }
+                if merged.image_generation_sizes.is_none() {
+                    merged.image_generation_sizes = ch.quirks.image_generation_sizes.clone();
+                }
+                merged
+            }
+            None => override_quirks.clone(),
+        }
+    } else {
+        stored_channel
+            .as_ref()
+            .map(|ch| ch.quirks.clone())
+            .unwrap_or_default()
+    };
     let (url, models) = if body.api_key.is_empty()
         && stored_channel
             .as_ref()

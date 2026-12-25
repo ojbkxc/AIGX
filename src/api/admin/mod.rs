@@ -17,6 +17,7 @@ pub mod diagnostics;
 pub mod guardrail;
 pub mod image_compat_api; // 图片压缩与视觉兼容设置面（对照 Agent2API /api/image-compat/settings）
 pub mod image_compress; // 会话图片压缩设置（GET/PUT /api/image-compress）
+pub mod import_sources; // zcode-switch / cc-switch 第三方工具扫描与导入
 pub mod legal;
 pub mod logs;
 pub mod maintenance; // 维护任务管理面（对齐 A2A api/maintenance.rs；T7 填充）

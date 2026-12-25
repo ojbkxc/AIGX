@@ -346,6 +346,126 @@ pub(crate) enum ChallengeKind {
     Form,
     AwaitingCallback,
     Sms,
+    Qr,
+    Managed,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginFileSpec {
+    pub(crate) field: String,
+    pub(crate) accept: String,
+    pub(crate) max_bytes: u64,
+    #[serde(default)]
+    pub(crate) binary: bool,
+}
+
+impl LoginFileSpec {
+    pub(crate) fn valid(&self) -> bool {
+        valid_prompt_key(&self.field)
+            && !self.accept.trim().is_empty()
+            && self.accept.chars().count() <= 256
+            && !self.accept.chars().any(char::is_control)
+            && (1..=16 * 1024 * 1024).contains(&self.max_bytes)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginQrChallenge {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) image_data_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) svg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) hint: Option<String>,
+}
+
+impl LoginQrChallenge {
+    pub(crate) fn valid(&self) -> bool {
+        let has_any = self.text.is_some()
+            || self.image_data_url.is_some()
+            || self.svg.is_some()
+            || self.url.is_some();
+        let text_ok = self
+            .text
+            .as_deref()
+            .is_none_or(|t| !t.is_empty() && t.len() <= 2048 && !t.contains('\0'));
+        let img_ok = self.image_data_url.as_deref().is_none_or(|u| {
+            u.len() <= 192 * 1024
+                && (u.starts_with("data:image/png;base64,")
+                    || u.starts_with("data:image/jpeg;base64,")
+                    || u.starts_with("data:image/webp;base64,"))
+        });
+        let svg_ok = self
+            .svg
+            .as_deref()
+            .is_none_or(|s| s.len() <= 64 * 1024 && s.starts_with("<svg"));
+        let url_ok = self.url.as_deref().is_none_or(|u| {
+            u.starts_with("https://") && u.len() <= 2048 && !u.chars().any(char::is_control)
+        });
+        let hint_ok = self
+            .hint
+            .as_deref()
+            .is_none_or(|h| h.chars().count() <= 512 && !h.chars().any(char::is_control));
+        has_any && text_ok && img_ok && svg_ok && url_ok && hint_ok
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginCaptchaChallenge {
+    #[serde(rename = "type")]
+    pub(crate) kind: String,
+    #[serde(default)]
+    pub(crate) config: Value,
+}
+
+impl LoginCaptchaChallenge {
+    pub(crate) fn valid(&self) -> bool {
+        if !matches!(
+            self.kind.as_str(),
+            "geetest" | "alicom4" | "aliyun" | "external"
+        ) {
+            return false;
+        }
+        if self.kind == "external" {
+            let url = self.config.get("url").and_then(Value::as_str).unwrap_or("");
+            if !url.starts_with("https://") || url.len() > 2048 || url.chars().any(char::is_control)
+            {
+                return false;
+            }
+        }
+        serde_json::to_string(&self.config).is_ok_and(|s| s.len() <= 8192)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginManagedStep {
+    pub(crate) state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) remaining_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) message: Option<String>,
+    #[serde(default)]
+    pub(crate) can_save: bool,
+}
+
+impl LoginManagedStep {
+    pub(crate) fn valid(&self) -> bool {
+        matches!(
+            self.state.as_str(),
+            "preparing" | "ready" | "processing" | "saving" | "saved" | "unconfirmed"
+        ) && self
+            .message
+            .as_deref()
+            .is_none_or(|m| m.chars().count() <= 512 && !m.contains('\0'))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -390,6 +510,8 @@ pub(crate) struct LoginSmsConfig {
     pub(crate) code_max_length: u32,
     pub(crate) resend_after_seconds: u64,
     pub(crate) expires_after_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) challenge: Option<LoginCaptchaChallenge>,
 }
 
 fn valid_digits(value: &str, max: usize) -> bool {
@@ -426,6 +548,10 @@ impl LoginSmsConfig {
             && (self.code_min_length..=16).contains(&self.code_max_length)
             && (1..=3600).contains(&self.resend_after_seconds)
             && (30..=900).contains(&self.expires_after_seconds)
+            && self
+                .challenge
+                .as_ref()
+                .is_none_or(LoginCaptchaChallenge::valid)
     }
 
     pub(crate) fn valid_phone(&self, phone: &str, country_code: &str) -> bool {
@@ -464,6 +590,8 @@ pub(crate) struct LoginSmsChallenge {
     pub(crate) retry_after_seconds: u64,
     pub(crate) expires_in_seconds: u64,
     pub(crate) message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) challenge: Option<LoginCaptchaChallenge>,
 }
 
 impl LoginSmsChallenge {
@@ -481,6 +609,10 @@ impl LoginSmsChallenge {
                 .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
             && !self.message.contains('\0')
             && (!self.sent || self.config.valid_phone(&self.phone, &self.country_code))
+            && self
+                .challenge
+                .as_ref()
+                .is_none_or(LoginCaptchaChallenge::valid)
     }
 }
 
@@ -497,6 +629,32 @@ pub(crate) struct LoginChallenge {
     pub(crate) poll_after_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) sms: Option<LoginSmsChallenge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) auth_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) user_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) callback_input: Option<LoginCallbackInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) qr: Option<LoginQrChallenge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) captcha: Option<LoginCaptchaChallenge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) managed: Option<LoginManagedStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) retryable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) next_url: Option<String>,
+}
+
+fn valid_https_url(url: &str) -> bool {
+    (url.starts_with("https://")
+        || url.starts_with("http://127.0.0.1")
+        || url.starts_with("http://localhost"))
+        && url.len() <= 2048
+        && !url.chars().any(char::is_control)
 }
 
 impl LoginChallenge {
@@ -538,15 +696,35 @@ impl LoginChallenge {
             (_, None) => true,
             _ => false,
         };
+        let extra_ok = self.auth_url.as_deref().is_none_or(valid_https_url)
+            && self.next_url.as_deref().is_none_or(valid_https_url)
+            && self.user_code.as_deref().is_none_or(|c| {
+                !c.is_empty() && c.len() <= 128 && !c.chars().any(char::is_control)
+            })
+            && self
+                .hint
+                .as_deref()
+                .is_none_or(|h| h.chars().count() <= 1024 && !h.contains('\0'))
+            && self.qr.as_ref().is_none_or(LoginQrChallenge::valid)
+            && self
+                .captcha
+                .as_ref()
+                .is_none_or(LoginCaptchaChallenge::valid)
+            && self.managed.as_ref().is_none_or(LoginManagedStep::valid);
         let kind_ok = match self.kind {
-            ChallengeKind::Form => !self.fields.is_empty() && self.poll_after_ms.is_none(),
-            ChallengeKind::AwaitingAuthorization | ChallengeKind::AwaitingCallback => {
+            ChallengeKind::Form => {
+                (!self.fields.is_empty() || self.captcha.is_some()) && self.poll_after_ms.is_none()
+            }
+            ChallengeKind::AwaitingAuthorization
+            | ChallengeKind::AwaitingCallback
+            | ChallengeKind::Qr
+            | ChallengeKind::Managed => {
                 self.fields.is_empty()
                     && self.poll_after_ms.is_none_or(|ms| ms <= MAX_POLL_AFTER_MS)
             }
             ChallengeKind::Sms => self.fields.is_empty() && self.poll_after_ms.is_none(),
         };
-        instructions_ok && fields_ok && unique_names && sms_ok && kind_ok
+        instructions_ok && fields_ok && unique_names && sms_ok && extra_ok && kind_ok
     }
 }
 
@@ -3479,6 +3657,16 @@ pub(crate) struct LoginMethodInfo {
     pub(crate) unavailable_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) prompts: Vec<LoginMethodPrompt>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) dynamic_prompts: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) file: Option<LoginFileSpec>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) local_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) embedded_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) desktop_only: bool,
     #[serde(default)]
     pub(crate) manual_callback: bool,
     #[serde(default)]
@@ -3507,12 +3695,13 @@ impl LoginMethodInfo {
                         .chars()
                         .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
             })
+            && self.file.as_ref().is_none_or(LoginFileSpec::valid)
             && self.prompts.len() <= MAX_LOGIN_PROMPTS
             && {
                 let mut keys = HashSet::new();
                 self.prompts.iter().enumerate().all(|(i, prompt)| {
                     prompt.when.as_ref().is_none_or(|condition| {
-                        condition.op == "eq"
+                        matches!(condition.op.as_str(), "eq" | "neq")
                             && self.prompts[..i].iter().any(|parent| {
                                 parent.key == condition.key
                                     && parent.when.is_none()
@@ -3581,10 +3770,39 @@ pub(crate) struct LoginMethodsRequest {
     pub(crate) cancel: CancelSignal,
 }
 
+/// Request passed to the runner adapter to refresh dynamic login prompts.
+pub(crate) struct LoginPromptsRequest {
+    pub(crate) account: FlowAccount,
+    pub(crate) method_index: u64,
+    pub(crate) inputs: Value,
+    pub(crate) locale: Option<String>,
+    pub(crate) cancel: CancelSignal,
+}
+
 /// Server-side import source for `account.normalize`.
 pub(crate) enum ImportSource {
-    Manual { method_index: u64, inputs: Value },
+    Manual {
+        method_index: u64,
+        inputs: Value,
+    },
     Desktop,
+    FileText {
+        method_index: Option<u64>,
+        content: String,
+        file_name: Option<String>,
+        bundle_password: Option<String>,
+        inputs: Value,
+    },
+    FileBase64 {
+        method_index: Option<u64>,
+        content_b64: String,
+        file_name: Option<String>,
+        inputs: Value,
+    },
+    Guest {
+        method_index: Option<u64>,
+        inputs: Value,
+    },
 }
 
 pub(crate) struct ImportDriverRequest {
@@ -3607,6 +3825,7 @@ pub(crate) enum LoginAction {
     Callback,
     SmsSend,
     SmsVerify,
+    SmsChangePhone,
 }
 
 #[allow(dead_code)] // Fields are consumed by the runner adapter integration.
@@ -3620,6 +3839,8 @@ pub(crate) struct LoginDriverStep {
     /// Callback URL or authorization code input for [`LoginAction::Callback`];
     /// server-only and never persisted or logged.
     pub(crate) callback_url: Option<String>,
+    /// Optional captcha verification payload forwarded to the plugin runtime.
+    pub(crate) captcha: Option<Value>,
     pub(crate) cancel: CancelSignal,
 }
 
@@ -3636,12 +3857,22 @@ pub(crate) struct RenewalDriverRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DriverError {
     pub(crate) code: String,
+    pub(crate) diagnostic: Option<Value>,
 }
 
 impl DriverError {
     #[allow(dead_code)] // Constructed by the runner adapter / tests.
     pub(crate) fn new(code: impl Into<String>) -> Self {
-        Self { code: code.into() }
+        Self {
+            code: code.into(),
+            diagnostic: None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn with_diagnostic(mut self, diagnostic: Value) -> Self {
+        self.diagnostic = Some(diagnostic);
+        self
     }
 }
 
@@ -3683,6 +3914,12 @@ pub(crate) trait ProviderLoginDriver: Send + Sync {
         &self,
         _request: LoginMethodsRequest,
     ) -> Result<Vec<LoginMethodInfo>, DriverError> {
+        Err(DriverError::new("unsupported"))
+    }
+    async fn refresh_login_prompts(
+        &self,
+        _request: LoginPromptsRequest,
+    ) -> Result<Vec<LoginMethodPrompt>, DriverError> {
         Err(DriverError::new("unsupported"))
     }
     async fn import_account(
@@ -3868,6 +4105,7 @@ pub(crate) struct StepInput {
     pub(crate) action: LoginAction,
     pub(crate) form_values: BTreeMap<String, String>,
     pub(crate) callback_url: Option<String>,
+    pub(crate) captcha: Option<Value>,
 }
 
 /// Result of a CAS-protected credential update.
@@ -4049,6 +4287,8 @@ pub(crate) struct LoginSmsState {
     pub(crate) verify_attempts: u8,
     pub(crate) message: String,
     pub(crate) step: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) challenge: Option<LoginCaptchaChallenge>,
 }
 
 impl LoginSmsState {
@@ -4070,6 +4310,10 @@ impl LoginSmsState {
             && (!self.sent
                 || (self.expires_at_ms > 0
                     && self.config.valid_phone(&self.phone, &self.country_code)))
+            && self
+                .challenge
+                .as_ref()
+                .is_none_or(LoginCaptchaChallenge::valid)
     }
 
     pub(crate) fn ticket_value(&self) -> Value {
@@ -4082,6 +4326,13 @@ impl LoginSmsState {
 
     pub(crate) fn public_challenge(&self, now_ms: u64) -> LoginSmsChallenge {
         let expired = self.sent && now_ms >= self.expires_at_ms;
+        let challenge = self.challenge.clone().or_else(|| {
+            if !self.sent {
+                self.config.challenge.clone()
+            } else {
+                None
+            }
+        });
         LoginSmsChallenge {
             config: self.config.clone(),
             phone: self.phone.clone(),
@@ -4099,6 +4350,7 @@ impl LoginSmsState {
                 0
             },
             message: self.message.clone(),
+            challenge,
         }
     }
 }
@@ -4348,6 +4600,7 @@ fn validate_step(
     challenge: &LoginChallenge,
     values: &BTreeMap<String, String>,
     callback_url: Option<&str>,
+    captcha: Option<&Value>,
     flow: &str,
 ) -> anyhow::Result<()> {
     let mut total = 0usize;
@@ -4356,6 +4609,12 @@ fn validate_step(
         LoginAction::Poll => {
             anyhow::ensure!(
                 values.is_empty() && !callback_present && challenge.kind != ChallengeKind::Sms,
+                Refusal::Input
+            );
+        }
+        LoginAction::SmsChangePhone => {
+            anyhow::ensure!(
+                !callback_present && values.is_empty() && challenge.kind == ChallengeKind::Sms,
                 Refusal::Input
             );
         }
@@ -4402,7 +4661,17 @@ fn validate_step(
         }
         LoginAction::Submit => {
             anyhow::ensure!(!callback_present, Refusal::Input);
-            anyhow::ensure!(challenge.kind == ChallengeKind::Form, Refusal::Input);
+            anyhow::ensure!(
+                matches!(challenge.kind, ChallengeKind::Form | ChallengeKind::Managed),
+                Refusal::Input
+            );
+            if challenge.kind == ChallengeKind::Form && challenge.fields.is_empty() {
+                anyhow::ensure!(
+                    challenge.captcha.is_some() && captcha.is_some(),
+                    Refusal::Input
+                );
+                return Ok(());
+            }
             anyhow::ensure!(values.len() <= MAX_FIELDS, Refusal::Input);
             for (name, value) in values {
                 let field = challenge
@@ -4431,10 +4700,23 @@ fn validate_step(
         LoginAction::Callback => {
             anyhow::ensure!(values.is_empty(), Refusal::Input);
             anyhow::ensure!(
-                challenge.kind == ChallengeKind::AwaitingCallback,
+                challenge.kind == ChallengeKind::AwaitingCallback
+                    || (challenge.kind == ChallengeKind::AwaitingAuthorization
+                        && challenge.callback_input.is_some()),
                 Refusal::Input
             );
-            parse_callback_input(callback_url.ok_or(Refusal::Input)?, flow)?;
+            let raw = callback_url.ok_or(Refusal::Input)?;
+            if challenge.callback_input == Some(LoginCallbackInput::Code) {
+                let trimmed = raw.trim();
+                anyhow::ensure!(
+                    !trimmed.is_empty()
+                        && trimmed.len() <= MAX_CALLBACK_URL_BYTES
+                        && !trimmed.chars().any(char::is_control),
+                    Refusal::Input
+                );
+            } else {
+                parse_callback_input(raw, flow)?;
+            }
         }
     }
     Ok(())
@@ -4636,6 +4918,124 @@ impl ProviderAccounts<'_> {
         Ok(result)
     }
 
+    /// Discovers declared login methods for an installed provider before an
+    /// account record is created. Uses an ephemeral empty `account_id` so no
+    /// placeholder row is written to the registry.
+    pub(crate) async fn login_methods_for_provider(
+        provider: &str,
+        source_lock: Lock,
+        locale: Option<String>,
+        driver: Arc<dyn ProviderLoginDriver>,
+        options: FlowOptions,
+    ) -> Result<Vec<LoginMethodInfo>, FlowError> {
+        if provider.trim().is_empty() || provider.len() > 128 {
+            return Err(FlowError::Refusal(Refusal::Input));
+        }
+        if locale.as_deref().is_some_and(|locale| {
+            !matches!(
+                locale,
+                "zh-CN" | "zh-Hans" | "en" | "ja" | "ko" | "pt-BR" | "zh-Hant"
+            )
+        }) {
+            return Err(FlowError::Refusal(Refusal::Input));
+        }
+        let flow_account = FlowAccount {
+            tenant_id: "default".to_owned(),
+            account_id: String::new(),
+            channel_id: String::new(),
+            provider: provider.to_owned(),
+            source_lock,
+            expected_revision: 0,
+            expected_generation: 0,
+        };
+        let cancel = CancelSignal::new();
+        let result = match tokio::time::timeout(
+            options.timeout,
+            driver.login_methods(LoginMethodsRequest {
+                account: flow_account,
+                locale,
+                cancel,
+            }),
+        )
+        .await
+        {
+            Ok(Ok(methods)) => methods,
+            Ok(Err(error)) => {
+                return Err(FlowError::DriverFailed {
+                    code: safe_driver_code(&error.code),
+                })
+            }
+            Err(_) => return Err(FlowError::TimedOut),
+        };
+        if result.len() > MAX_LOGIN_METHODS {
+            return Err(FlowError::DriverFailed { code: "protocol" });
+        }
+        let mut indices = HashSet::new();
+        for method in &result {
+            if !method.valid() || !indices.insert(method.method_index) {
+                return Err(FlowError::DriverFailed { code: "protocol" });
+            }
+        }
+        Ok(result)
+    }
+
+    /// Refreshes dynamic login prompts for a provider method based on partial
+    /// user inputs without creating an account record.
+    pub(crate) async fn refresh_login_prompts_for_provider(
+        provider: &str,
+        source_lock: Lock,
+        method_index: u64,
+        inputs: Value,
+        locale: Option<String>,
+        driver: Arc<dyn ProviderLoginDriver>,
+        options: FlowOptions,
+    ) -> Result<Vec<LoginMethodPrompt>, FlowError> {
+        if provider.trim().is_empty() || provider.len() > 128 {
+            return Err(FlowError::Refusal(Refusal::Input));
+        }
+        let start = LoginStartOptions {
+            method_index: Some(method_index),
+            inputs: inputs.clone(),
+            mode: None,
+            locale: locale.clone(),
+        };
+        validate_login_start_options(&start).map_err(flow_error)?;
+        let flow_account = FlowAccount {
+            tenant_id: "default".to_owned(),
+            account_id: String::new(),
+            channel_id: String::new(),
+            provider: provider.to_owned(),
+            source_lock,
+            expected_revision: 0,
+            expected_generation: 0,
+        };
+        let cancel = CancelSignal::new();
+        let prompts = match tokio::time::timeout(
+            options.timeout,
+            driver.refresh_login_prompts(LoginPromptsRequest {
+                account: flow_account,
+                method_index,
+                inputs,
+                locale,
+                cancel,
+            }),
+        )
+        .await
+        {
+            Ok(Ok(prompts)) => prompts,
+            Ok(Err(error)) => {
+                return Err(FlowError::DriverFailed {
+                    code: safe_driver_code(&error.code),
+                })
+            }
+            Err(_) => return Err(FlowError::TimedOut),
+        };
+        if prompts.len() > MAX_LOGIN_PROMPTS {
+            return Err(FlowError::DriverFailed { code: "protocol" });
+        }
+        Ok(prompts)
+    }
+
     /// Normalizes imported credentials (credential JSON or the pinned
     /// desktop-credentials helper) through the runner adapter's
     /// `account.normalize` and applies them with the same revision/generation
@@ -4657,18 +5057,66 @@ impl ProviderAccounts<'_> {
         {
             return Err(FlowError::Refusal(Refusal::Input));
         }
-        if let ImportSource::Manual {
-            method_index,
-            inputs,
-        } = &source
-        {
-            let start = LoginStartOptions {
-                method_index: Some(*method_index),
-                inputs: inputs.clone(),
-                mode: None,
-                locale: None,
-            };
-            validate_login_start_options(&start).map_err(flow_error)?;
+        match &source {
+            ImportSource::Manual {
+                method_index,
+                inputs,
+            } => {
+                let start = LoginStartOptions {
+                    method_index: Some(*method_index),
+                    inputs: inputs.clone(),
+                    mode: None,
+                    locale: None,
+                };
+                validate_login_start_options(&start).map_err(flow_error)?;
+            }
+            ImportSource::FileText {
+                method_index,
+                content,
+                inputs,
+                ..
+            } => {
+                if content.is_empty() || content.len() > 16 * 1024 * 1024 {
+                    return Err(FlowError::Refusal(Refusal::Input));
+                }
+                let start = LoginStartOptions {
+                    method_index: *method_index,
+                    inputs: inputs.clone(),
+                    mode: None,
+                    locale: None,
+                };
+                validate_login_start_options(&start).map_err(flow_error)?;
+            }
+            ImportSource::FileBase64 {
+                method_index,
+                content_b64,
+                inputs,
+                ..
+            } => {
+                if content_b64.is_empty() || content_b64.len() > 22 * 1024 * 1024 {
+                    return Err(FlowError::Refusal(Refusal::Input));
+                }
+                let start = LoginStartOptions {
+                    method_index: *method_index,
+                    inputs: inputs.clone(),
+                    mode: None,
+                    locale: None,
+                };
+                validate_login_start_options(&start).map_err(flow_error)?;
+            }
+            ImportSource::Guest {
+                method_index,
+                inputs,
+            } => {
+                let start = LoginStartOptions {
+                    method_index: *method_index,
+                    inputs: inputs.clone(),
+                    mode: None,
+                    locale: None,
+                };
+                validate_login_start_options(&start).map_err(flow_error)?;
+            }
+            ImportSource::Desktop => {}
         }
         let flow_account = {
             let book = self.read_book().map_err(flow_error)?;
@@ -4755,6 +5203,7 @@ impl ProviderAccounts<'_> {
             action,
             form_values,
             callback_url,
+            captcha,
         } = input;
         let callback_url = callback_url.filter(|url| !url.trim().is_empty());
         let (flow_account, challenge) = {
@@ -4807,6 +5256,7 @@ impl ProviderAccounts<'_> {
             &challenge,
             &form_values,
             callback_url.as_deref(),
+            captcha.as_ref(),
             &decoded.flow,
         )
         .map_err(flow_error)?;
@@ -4818,6 +5268,7 @@ impl ProviderAccounts<'_> {
                 action,
                 form_values,
                 callback_url,
+                captcha,
                 cancel: guard.signal().clone(),
             }),
             guard.signal(),

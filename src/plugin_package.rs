@@ -53,6 +53,7 @@ pub(crate) mod task_calendar;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod task_plugins;
 pub(crate) mod wasm_attestation;
+pub(crate) mod zcode_import;
 
 type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
