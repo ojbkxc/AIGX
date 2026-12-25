@@ -671,7 +671,7 @@ function CollectorDetailDialog({
     } size="md">
       <div className="plugins-collector-stats" data-testid="collector-detail-dialog">
         <div className="plugins-stat-tile">
-          <span className="plugins-stat-label">{t('已识别目录')}</span>
+          <span className="plugins-stat-label">{t('授权目录数')}</span>
           <strong className="plugins-stat-value">{roots.length}</strong>
         </div>
         <div className="plugins-stat-tile">
@@ -702,10 +702,23 @@ function CollectorDetailDialog({
       {roots.length > 0 && (
         <div className="plugins-perm-block">
           <h4>{t('授权目录')}</h4>
+          <p className="form-hint" style={{ margin: '0 0 4px' }}>
+            {t('目录由插件包 wasm.json 白名单声明并在安装审批时固定，Web 端不支持自定义扫描路径。')}
+          </p>
           <ul className="plugins-root-list">
             {roots.map((root) => <li key={root}><code>{root}</code></li>)}
           </ul>
         </div>
+      )}
+
+      {runtimeState?.last_error && (
+        <p className="plugins-detail-note" role="note">{t('最近采集错误：{{error}}', { error: runtimeState.last_error })}</p>
+      )}
+      {runtimeState?.last_info && Object.keys(runtimeState.last_info).length > 0 && (
+        <details className="plugins-perm-details">
+          <summary className="plugins-perm-heading">{t('采集器运行时信息（collector.info）')}</summary>
+          <pre className="manage-preview-json">{JSON.stringify(runtimeState.last_info, null, 2)}</pre>
+        </details>
       )}
 
       {requires.length > 0 && (

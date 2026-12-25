@@ -525,6 +525,12 @@ export function PluginPackSettingsDialog({
                   {preview.layout_findings.length > 0 && (
                     <p className="plugins-card-reason">{preview.layout_findings.join('；')}</p>
                   )}
+                  <p className="form-hint" role="note" style={{ margin: 0 }}>
+                    {t('安全提示：第三方代码未经官方逐行审计，请核对联网域名、根目录与能力范围后再批准。')}
+                  </p>
+                  {row.publishedAt && (
+                    <p className="form-hint" style={{ margin: 0 }}>{t('发布日期：{{date}}', { date: row.publishedAt.slice(0, 10) })}</p>
+                  )}
                   {pluginPreviewInstallable(preview) && (
                     <>
                       {preview.verification_state === 'unsigned' && (
@@ -597,6 +603,9 @@ export function PluginPackSettingsDialog({
                 <strong>{t('提供商启停')}</strong>
                 <span className="form-hint">{enabledProviderCount}/{packProviders.length} {t('已启用')}</span>
               </div>
+              <p className="form-hint" style={{ margin: 0 }}>
+                {t('开关状态已持久化保存。当前 AIGX 插件运行时默认未接入客户流量路由，子提供商开关不会立即切断线上请求；接入运行时的账号与路由后续按此表过滤。')}
+              </p>
               {packProviders.length > 6 && (
                 <input
                   type="search"

@@ -2102,6 +2102,18 @@ fn paths_settings_ops() -> Value {
             "get": op("插件", "读取 ZCode 验证码令牌池节奏配置"),
             "put": op_body("插件", "更新 ZCode 验证码令牌池节奏配置", "zcodeCaptchaPoolTarget?, zcodeCaptchaPoolPollMs?, zcodeCaptchaPoolMaxPerRound?")
         },
+        "/api/plugins/local-packages/preview": {
+            "post": op_body("插件", "预览本地 ZIP 插件包（权限/布局/运行时策略校验并暂存，需确认后批准）", "ZIP 二进制体（application/zip）+ 可选 X-Plugin-Sha256")
+        },
+        "/api/plugins/local-packages/preview-url": {
+            "post": op_body("插件", "从 HTTPS ZIP URL、GitHub 仓库或 release 地址下载并预览插件包", "url, sha256?")
+        },
+        "/api/plugins/local-packages/approve": {
+            "post": op_body("插件", "批准已预览的本地/远程包安装（可选立即启用并同步运行器）", "pluginId, version, expectedPreviewRevision, expectedInstallRevision, acknowledgeUnsigned?, confirmPermissionChange?, enable?")
+        },
+        "/api/plugins/compatibility": {
+            "get": op("插件", "按当前网关沙箱策略、制品库与运行器状态实时评估已安装插件兼容性")
+        },
         "/api/plugins/capacity": {
             "get": op("插件", "查询运行容量设置（数据面准入并发限制）"),
             "patch": op_body("插件", "更新运行容量设置（热生效）", "capacity 配置字段")
@@ -2767,6 +2779,10 @@ mod tests {
         add("/api/plugins/{id}/export", &["get"]);
         add("/api/cline/headers", &["get", "put"]);
         add("/api/zcode/captcha-pool", &["get", "put"]);
+        add("/api/plugins/local-packages/preview", &["post"]);
+        add("/api/plugins/local-packages/preview-url", &["post"]);
+        add("/api/plugins/local-packages/approve", &["post"]);
+        add("/api/plugins/compatibility", &["get"]);
         add("/api/web-tool-emulation", &["get", "put"]);
         add("/api/prompt/rules", &["get", "put"]);
         add("/api/prompt/rules/preview", &["post"]);

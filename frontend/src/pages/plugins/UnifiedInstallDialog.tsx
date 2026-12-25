@@ -1,7 +1,8 @@
 /**
  * 统一插件安装弹窗（对齐 A2A UnifiedPluginInstallDialog）：
- * - 本地文件：支持多文件拖拽 / 选择（.zip 离线包检查+回执，.js/.mjs/.txt 定时脚本解析+草稿导入）
- * - 在线地址：支持 HTTPS 自定义目录 JSON 或 GitHub 仓库 URL 一键添加并刷新为插件源
+ * - 本地文件：.zip 真安装（权限预览 + 未签名/权限差确认 + 批准启用）；保留离线检查与检查回执；
+ *   .js/.mjs/.txt 定时脚本解析后导入停用草稿
+ * - 在线地址：.json 目录注册为插件源；.zip 直链 / GitHub 仓库或 release URL / owner/repo 直接预览安装
  */
 import { useId, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -15,6 +16,12 @@ import {
 } from '../../api/pluginCenter';
 import { patchPluginSourceMeta } from '../../api/pluginExtras';
 import {
+  previewLocalZip,
+  previewRemotePackage,
+  type LocalInstallResult,
+  type LocalPackagePreviewResult,
+} from '../../api/localInstall';
+import {
   previewPluginFile,
   savePluginReceipt,
   type PackagePreview,
@@ -25,8 +32,10 @@ import {
   parseTaskPluginScript,
   type TaskScriptParseResult,
 } from '../../api/taskPlugins';
+import { LocalInstallPreviewPanel } from './LocalInstallPreviewPanel';
 
 export type UnifiedInstallTab = 'local' | 'remote';
+type RemoteIntent = 'auto' | 'package' | 'source';
 
 type QueuedFile = {
   key: string;
@@ -36,6 +45,8 @@ type QueuedFile = {
   message?: string;
   inspection?: PackagePreview;
   parsed?: TaskScriptParseResult;
+  localPreview?: LocalPackagePreviewResult;
+  installedResult?: LocalInstallResult;
 };
 
 function errorStatusOf(error: unknown): number {
@@ -69,6 +80,7 @@ export function UnifiedInstallDialog({
   const [tab, setTab] = useState<UnifiedInstallTab>(initialTab);
   const [dragActive, setDragActive] = useState(false);
   const [zipKind, setZipKind] = useState<ZipPreviewKind>('package');
+  const [sha256Pin, setSha256Pin] = useState('');
   const [queue, setQueue] = useState<QueuedFile[]>([]);
   const [rawScript, setRawScript] = useState('');
   const [parsingScript, setParsingScript] = useState(false);
@@ -78,6 +90,9 @@ export function UnifiedInstallDialog({
 
   // Remote tab
   const [remoteUrl, setRemoteUrl] = useState('');
+  const [remoteIntent, setRemoteIntent] = useState<RemoteIntent>('auto');
+  const [remotePin, setRemotePin] = useState('');
+  const [remotePreview, setRemotePreview] = useState<LocalPackagePreviewResult | null>(null);
   const [remoteName, setRemoteName] = useState('');
   const [remoteId, setRemoteId] = useState('');
   const [remoteFormat, setRemoteFormat] = useState<SourceSignatureFormat>('detached_zip_sha256');
@@ -164,6 +179,30 @@ export function UnifiedInstallDialog({
     }
   };
 
+  const updateQueueItem = (key: string, patch: Partial<QueuedFile>) => {
+    setQueue((prev) => prev.map((q) => (q.key === key ? { ...q, ...patch } : q)));
+  };
+
+  const handleLocalInstallPreview = async (item: QueuedFile) => {
+    updateQueueItem(item.key, { status: 'working', message: undefined, installedResult: undefined });
+    try {
+      const res = await previewLocalZip(item.file, sha256Pin, new AbortController().signal);
+      updateQueueItem(item.key, {
+        status: 'done',
+        localPreview: res,
+        message: undefined,
+      });
+    } catch (error) {
+      const detail = error instanceof Error && error.message ? error.message : t('包预览失败');
+      setQueue((prev) => prev.map((q) => (q.key === item.key ? {
+        ...q,
+        status: 'error',
+        localPreview: undefined,
+        message: `${t('预览未通过：')}${detail}（${t('可点击「离线检查」查看逐项结果')}）`,
+      } : q)));
+    }
+  };
+
   const handleSaveReceiptFor = (item: QueuedFile) => {
     if (!item.inspection) return;
     setQueue((prev) => prev.map((q) => (q.key === item.key ? { ...q, status: 'working' } : q)));
@@ -241,19 +280,44 @@ export function UnifiedInstallDialog({
     ).finally(() => setImportingScript(false));
   };
 
+  function isCatalogJsonUrl(raw: string): boolean {
+    if (!raw.toLowerCase().startsWith('https://')) return false;
+    try {
+      return new URL(raw).pathname.toLowerCase().endsWith('.json');
+    } catch {
+      return false;
+    }
+  }
+
+  const runRemotePreview = async () => {
+    const raw = remoteUrl.trim();
+    if (!raw || remoteBusy) return;
+    setRemoteBusy(true);
+    setRemoteFeedback(null);
+    try {
+      const res = await previewRemotePackage(raw, remotePin, new AbortController().signal);
+      setRemotePreview(res);
+      setRemoteFeedback({ tone: 'status', text: t('包已下载并通过预览校验，请核对权限后确认安装。') });
+    } catch (error) {
+      setRemotePreview(null);
+      const detail = error instanceof Error && error.message ? error.message : t('远程包下载或预览失败');
+      setRemoteFeedback({ tone: 'alert', text: `${t('远程包预览失败：')}${detail}` });
+    } finally {
+      setRemoteBusy(false);
+    }
+  };
+
   const handleRemoteSubmit = (event: FormEvent) => {
     event.preventDefault();
     const raw = remoteUrl.trim();
-    if (!raw) return;
+    if (!raw || remoteBusy) return;
+    const wantPackage = remoteIntent === 'package' || (remoteIntent === 'auto' && !isCatalogJsonUrl(raw));
+    if (wantPackage) {
+      void runRemotePreview();
+      return;
+    }
     if (!raw.startsWith('https://')) {
-      if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw)) {
-        setRemoteFeedback({
-          tone: 'alert',
-          text: t('检测到 GitHub 仓库简写。请填写该仓库发布的 HTTPS catalog.json 目录地址以注册为插件源。'),
-        });
-      } else {
-        setRemoteFeedback({ tone: 'alert', text: t('插件源地址必须以 https:// 开头。') });
-      }
+      setRemoteFeedback({ tone: 'alert', text: t('插件源地址必须以 https:// 开头。') });
       return;
     }
     const slug = (remoteId.trim() || slugFromUrl(raw)).toLowerCase();
@@ -333,6 +397,20 @@ export function UnifiedInstallDialog({
             </label>
           </div>
 
+          <div className="plugins-verify-row">
+            <label className="plugins-install-filter" style={{ flex: 1 }}>
+              <span className="plugins-install-filter-label">{t('SHA-256 摘要钉住（可选）')}</span>
+              <input
+                type="text"
+                className="plugins-search"
+                aria-label={t('预期 SHA-256 摘要')}
+                placeholder={t('留空按包自身摘要钉住；填入 64 位十六进制做严格校验')}
+                value={sha256Pin}
+                onChange={(e) => setSha256Pin(e.target.value)}
+              />
+            </label>
+          </div>
+
           <div
             className={`plugins-dropzone${dragActive ? ' is-drag-active' : ''}`}
             onDragOver={(e) => { e.preventDefault(); setDragActive(true); }}
@@ -368,8 +446,18 @@ export function UnifiedInstallDialog({
                       </Badge>
                     </span>
                     <div className="plugins-badges">
+                      {item.kind === 'zip' && (
+                        <Button
+                          size="xs"
+                          variant="primary"
+                          loading={item.status === 'working' && !item.localPreview}
+                          onClick={() => void handleLocalInstallPreview(item)}
+                        >
+                          {item.localPreview ? t('重新预览安装') : t('预览并安装')}
+                        </Button>
+                      )}
                       {!item.inspection && !item.parsed && (
-                        <Button size="xs" variant="primary" loading={item.status === 'working'} onClick={() => void inspectQueueItem(item)}>
+                        <Button size="xs" variant="outline" loading={item.status === 'working'} onClick={() => void inspectQueueItem(item)}>
                           {item.kind === 'zip' ? t('离线检查') : t('解析脚本')}
                         </Button>
                       )}
@@ -396,6 +484,17 @@ export function UnifiedInstallDialog({
                     <p className="form-hint" style={{ margin: 0 }}>
                       {item.parsed.plugin.id} v{item.parsed.plugin.version} · {item.parsed.plugin.defaultCron}
                     </p>
+                  )}
+                  {item.localPreview && (
+                    <LocalInstallPreviewPanel
+                      result={item.localPreview}
+                      onRetryPreview={() => void handleLocalInstallPreview(item)}
+                      onClose={() => updateQueueItem(item.key, { localPreview: undefined })}
+                      onInstalled={(res) => {
+                        updateQueueItem(item.key, { installedResult: res, status: 'done' });
+                        onReload();
+                      }}
+                    />
                   )}
                 </li>
               ))}
@@ -428,60 +527,112 @@ export function UnifiedInstallDialog({
           </details>
         </div>
       ) : (
-        <form id={`${prefix}-panel-remote`} className="plugins-verify-box" role="tabpanel" aria-labelledby={`${prefix}-remote`} onSubmit={handleRemoteSubmit}>
-          <p className="form-hint" style={{ margin: 0 }}>
-            {t('输入第三方 HTTPS 插件目录地址（catalog.json），将自动添加并刷新为插件源。')}
-          </p>
-          <input
-            type="text"
-            className="plugins-search"
-            aria-label={t('在线目录地址')}
-            placeholder="https://example.com/catalog.json"
-            value={remoteUrl}
-            disabled={remoteBusy}
-            onChange={(e) => setRemoteUrl(e.target.value)}
-          />
-          <div className="plugins-verify-row">
-            <input
-              type="text"
-              className="plugins-search"
-              aria-label={t('来源名称')}
-              placeholder={t('来源名称（可选）')}
-              value={remoteName}
-              disabled={remoteBusy}
-              onChange={(e) => setRemoteName(e.target.value)}
-            />
-            <input
-              type="text"
-              className="plugins-search"
-              aria-label={t('源标识')}
-              placeholder={t('源标识（留空自动生成）')}
-              value={remoteId}
-              disabled={remoteBusy}
-              onChange={(e) => setRemoteId(e.target.value)}
-            />
-          </div>
-          <div className="plugins-verify-row">
-            <select
-              aria-label={t('签名格式')}
-              value={remoteFormat}
-              disabled={remoteBusy}
-              onChange={(e) => setRemoteFormat(e.target.value as SourceSignatureFormat)}
-            >
-              {SOURCE_SIGNATURE_FORMATS.map((fmt) => (
-                <option key={fmt} value={fmt}>{fmt}</option>
-              ))}
-            </select>
-            <Button type="submit" size="sm" variant="primary" loading={remoteBusy} disabled={!remoteUrl.trim()}>
-              {t('添加并刷新')}
-            </Button>
-          </div>
-          {remoteFeedback && (
-            <p role={remoteFeedback.tone} className={remoteFeedback.tone === 'alert' ? 'plugins-detail-note' : 'form-hint'} style={{ margin: 0 }}>
-              {remoteFeedback.text}
+        <div id={`${prefix}-panel-remote`} role="tabpanel" aria-labelledby={`${prefix}-remote`} className="plugins-verify-box">
+          <form className="plugins-verify-box" style={{ border: 'none', padding: 0 }} onSubmit={handleRemoteSubmit}>
+            <p className="form-hint" style={{ margin: 0 }}>
+              {remoteIntent === 'source'
+                ? t('输入第三方 HTTPS 插件目录地址（catalog.json），将自动添加并刷新为插件源。')
+                : t('输入 GitHub owner/repo、Release 地址或 ZIP 直链直接安装插件；输入 catalog.json 地址则注册插件源。')}
             </p>
+            <div className="plugins-verify-row">
+              <label className="plugins-install-filter">
+                <span className="plugins-install-filter-label">{t('远程操作类型')}</span>
+                <select
+                  aria-label={t('远程操作类型')}
+                  value={remoteIntent}
+                  disabled={remoteBusy}
+                  onChange={(e) => { setRemoteIntent(e.target.value as RemoteIntent); setRemotePreview(null); setRemoteFeedback(null); }}
+                >
+                  <option value="auto">{t('自动识别（.zip/仓库直接装，.json 注册源）')}</option>
+                  <option value="package">{t('直接安装插件包（.zip / GitHub 仓库）')}</option>
+                  <option value="source">{t('注册目录源（catalog.json）')}</option>
+                </select>
+              </label>
+            </div>
+            <input
+              type="text"
+              className="plugins-search"
+              aria-label={t('在线目录地址')}
+              placeholder={remoteIntent === 'source' ? 'https://example.com/catalog.json' : 'owner/repo 或 https://.../package.zip'}
+              value={remoteUrl}
+              disabled={remoteBusy}
+              onChange={(e) => { setRemoteUrl(e.target.value); setRemotePreview(null); }}
+            />
+            {remoteIntent !== 'source' && (
+              <input
+                type="text"
+                className="plugins-search"
+                aria-label={t('远程包预期 SHA-256')}
+                placeholder={t('预期 SHA-256（可选，64 位十六进制）')}
+                value={remotePin}
+                disabled={remoteBusy}
+                onChange={(e) => setRemotePin(e.target.value)}
+              />
+            )}
+            <div className="plugins-verify-row">
+              <input
+                type="text"
+                className="plugins-search"
+                aria-label={t('来源名称')}
+                placeholder={t('来源名称（可选）')}
+                value={remoteName}
+                disabled={remoteBusy}
+                onChange={(e) => setRemoteName(e.target.value)}
+              />
+              <input
+                type="text"
+                className="plugins-search"
+                aria-label={t('源标识')}
+                placeholder={t('源标识（留空自动生成）')}
+                value={remoteId}
+                disabled={remoteBusy}
+                onChange={(e) => setRemoteId(e.target.value)}
+              />
+            </div>
+            <div className="plugins-verify-row">
+              <select
+                aria-label={t('签名格式')}
+                value={remoteFormat}
+                disabled={remoteBusy}
+                onChange={(e) => setRemoteFormat(e.target.value as SourceSignatureFormat)}
+              >
+                {SOURCE_SIGNATURE_FORMATS.map((fmt) => (
+                  <option key={fmt} value={fmt}>{fmt}</option>
+                ))}
+              </select>
+              <Button type="submit" size="sm" variant="primary" loading={remoteBusy} disabled={!remoteUrl.trim()}>
+                {remoteIntent === 'source' || (remoteIntent === 'auto' && isCatalogJsonUrl(remoteUrl.trim()))
+                  ? t('添加并刷新')
+                  : t('预览远程安装包')}
+              </Button>
+            </div>
+            {remoteFeedback && (
+              <p role={remoteFeedback.tone} className={remoteFeedback.tone === 'alert' ? 'plugins-detail-note' : 'form-hint'} style={{ margin: 0 }}>
+                {remoteFeedback.text}
+              </p>
+            )}
+          </form>
+          {remotePreview && (
+            <LocalInstallPreviewPanel
+              result={remotePreview}
+              onRetryPreview={() => void runRemotePreview()}
+              onClose={() => setRemotePreview(null)}
+              onInstalled={(res) => {
+                setRemoteFeedback({
+                  tone: res.enabled && res.runner_attached && res.runtime_authorized ? 'status' : 'alert',
+                  text: res.enabled
+                    ? t('安装已批准并请求启用：{{id}} v{{version}}（运行器挂载：{{attached}}）', {
+                      id: res.install.plugin_id,
+                      version: res.install.active_version ?? remotePreview.preview.version,
+                      attached: res.runner_attached ? t('是') : t('否'),
+                    })
+                    : t('已批准安装（未启用）：{{id}}', { id: res.install.plugin_id }),
+                });
+                onReload();
+              }}
+            />
           )}
-        </form>
+        </div>
       )}
     </Modal>
   );
