@@ -107,6 +107,9 @@ function flattenPreview(raw: unknown): RoutingPreviewItem {
     ordered: (body.ordered as RoutingPreviewItem['ordered']) ?? [],
     blocked: (body.blocked as RoutingPreviewItem['blocked']) ?? [],
     skipped: (body.skipped as RoutingPreviewItem['skipped']) ?? undefined,
+    simulatedFailFirst: body.simulatedFailFirst === true,
+    simulatedFirstId: (body.simulatedFirstId as string | null | undefined) ?? null,
+    draftApplied: body.draftApplied === true,
   };
 }
 

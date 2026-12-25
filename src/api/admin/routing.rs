@@ -23,7 +23,7 @@ use super::common::verify_admin;
 use super::routing_workspace::provider_label;
 use crate::channel::routing_policy::{
     caps, BreakerPolicy, RequestNeeds, RouteStrategy, RoutingGroup, RoutingPolicy,
-    RoutingPolicyStore, RoutingProfiles, RoutingWriteError, StickyMode,
+    RoutingPolicyStore, RoutingProfile, RoutingProfiles, RoutingWriteError, StickyMode,
 };
 use crate::channel::Channel;
 use std::collections::{HashMap, HashSet};
@@ -789,7 +789,8 @@ fn replace_routing_profiles(
         .edit(
             expected_revision,
             |policy, _| {
-                if let Some(profiles) = profiles {
+                if let Some(mut profiles) = profiles {
+                    prune_dangling_group_refs(&mut profiles);
                     policy.profiles = profiles;
                 }
                 Ok(())
@@ -798,6 +799,28 @@ fn replace_routing_profiles(
         )
         .map(|(policy, revision, ())| (policy, revision))
         .map_err(routing_write_error)
+}
+
+/// 整份 PUT 会绕过 `RoutingProfiles::remove_group`：这里清掉指向已删组的
+/// `default_group`，与单组删除端点保持同一「不留悬空引用」口径。
+fn prune_dangling_group_refs(profiles: &mut RoutingProfiles) {
+    let ids: HashSet<&str> = profiles.groups.iter().map(|g| g.id.as_str()).collect();
+    if profiles
+        .global
+        .default_group
+        .as_deref()
+        .is_some_and(|id| !ids.contains(id))
+    {
+        profiles.global.default_group = None;
+    }
+    for p in profiles.models.values_mut() {
+        if p.default_group
+            .as_deref()
+            .is_some_and(|id| !ids.contains(id))
+        {
+            p.default_group = None;
+        }
+    }
 }
 
 pub async fn handle_get_routing_profiles_history(
@@ -1083,7 +1106,8 @@ pub async fn handle_delete_routing_group(
     })))
 }
 
-/// POST /api/routing/preview 请求体（契约 §5：{model, needs, group_id}）。
+/// POST /api/routing/preview 请求体（契约 §5：{model, needs, group_id}，另支持
+/// 可选草稿 overlay 与「模拟首选失败」推演，均只在内存副本上生效、不落库）。
 #[derive(Debug, Deserialize)]
 pub struct RoutingPreviewRequest {
     pub model: String,
@@ -1093,11 +1117,49 @@ pub struct RoutingPreviewRequest {
     /// 在后续步骤接入 —— 预演端点是管理面，不模拟 Key 白名单）。
     #[serde(default)]
     pub group_id: Option<String>,
+    /// 未保存的路由组草稿：在内存副本 upsert 后按本组参与判定，不写存储。
+    #[serde(default)]
+    pub group: Option<RoutingGroup>,
+    /// 未保存的档案草稿：默认覆盖到本次 `model` 的模型层；`profile_scope = "global"`
+    /// 时覆盖全局层。不写存储。
+    #[serde(default)]
+    pub profile: Option<RoutingProfile>,
+    #[serde(default, rename = "profile_scope", alias = "profileScope")]
+    pub profile_scope: Option<String>,
+    /// 模拟首选失败：把本次候选序首位移入被挡列表（标 simulated），看备选接管结果。
+    #[serde(default, rename = "fail_first", alias = "failFirst")]
+    pub fail_first: Option<bool>,
+}
+
+/// 纯函数：把 `ordered` 首项移入 `blocked`（附模拟标记），返回 `(模拟首选 id, 新首选 id)`。
+fn apply_fail_first_simulation(
+    ordered: &mut Vec<Value>,
+    blocked: &mut Vec<Value>,
+) -> (Option<String>, Option<String>) {
+    if ordered.is_empty() {
+        return (None, None);
+    }
+    let mut first = ordered.remove(0);
+    let simulated_id = first.get("id").and_then(|v| v.as_str()).map(str::to_string);
+    if let Some(obj) = first.as_object_mut() {
+        obj.insert(
+            "reason".to_string(),
+            json!("模拟首选失败（仅预演推演，不改真实状态）"),
+        );
+        obj.insert("simulated".to_string(), json!(true));
+    }
+    blocked.push(first);
+    let next_id = ordered
+        .first()
+        .and_then(|v| v.get("id"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    (simulated_id, next_id)
 }
 
 /// POST /api/routing/preview — 判定预演（复用 queue 的投影 helper 与数据面
-/// 同一判定序列），比 GET /api/routing/queue 多支持 `group_id` 与
-/// `needs` 入参，并回显 resolved profile 的逐字段 provenance。
+/// 同一判定序列），比 GET /api/routing/queue 多支持 `group_id`、草稿 overlay、
+/// `fail_first` 与逐字段 provenance 回显。
 ///
 /// `needs` 与数据面同口径（#40 §1）：账号池下线后渠道级能力粗筛
 /// （`channel_may_serve`）已随账号维度一并移除，`resolve_bridges_needs` 也
@@ -1117,12 +1179,47 @@ pub async fn handle_routing_preview(
     }
     // needs 仅保留在请求体形状里（反序列化兼容）；读取一次避免 dead_code。
     let _ = &body.needs;
-    let policy = state.routing_policy.snapshot();
-    let group_id = body
+    let has_draft = body.group.is_some() || body.profile.is_some();
+    let mut policy = state.routing_policy.snapshot().as_ref().clone();
+    let mut explicit_group = body
         .group_id
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if let Some(draft_group) = body.group {
+        let gid = draft_group.id.trim().to_string();
+        if gid.is_empty() {
+            return Err(super::common::error_response(
+                "group.id 不能为空",
+                axum::http::StatusCode::BAD_REQUEST,
+            ));
+        }
+        policy.profiles.upsert_group(RoutingGroup {
+            id: gid.clone(),
+            ..draft_group
+        });
+        explicit_group = Some(gid);
+    }
+    if let Some(draft_profile) = body.profile {
+        if body.profile_scope.as_deref() == Some("global") {
+            policy.profiles.global = draft_profile;
+        } else {
+            policy
+                .profiles
+                .models
+                .insert(model.to_string(), draft_profile);
+        }
+    }
+    policy.profiles.validate().map_err(|err| {
+        super::common::error_response(
+            &format!("预演草稿不合法：{err}"),
+            axum::http::StatusCode::BAD_REQUEST,
+        )
+    })?;
+
+    let group_id = explicit_group.as_deref();
     // 与数据面 / queue 完全同一判定序列（#31 教训：预演不造第二套）
     let profile = crate::channel::routing_policy::resolve_profile(
         &policy,
@@ -1139,13 +1236,33 @@ pub async fn handle_routing_preview(
     );
     let plan = crate::channel::routing_policy::plan_route(&policy, &profile, &selection.candidates);
     let breaker_map = state.channel_store.circuit_breaker().get_status_map();
-    let (ordered_json, blocked_json) =
+    let (mut ordered_json, mut blocked_json) =
         queue_projection(&policy, &profile, &selection, &plan, &breaker_map);
+
+    let fail_first = body.fail_first.unwrap_or(false);
+    let (simulated_first_id, next_after_fail_id) = if fail_first {
+        apply_fail_first_simulation(&mut ordered_json, &mut blocked_json)
+    } else {
+        (None, None)
+    };
+    let picked_id = if fail_first {
+        next_after_fail_id
+    } else {
+        plan.first().map(|c| c.id.clone())
+    };
+    let preview_state_str = if fail_first && ordered_json.is_empty() {
+        "filtered_by_profile"
+    } else {
+        preview_state(&selection, &plan)
+    };
 
     Ok(Json(json!({
         "model": model,
         "requestedGroupId": group_id,
         "profilesEnabled": policy.enabled,
+        "draftApplied": has_draft,
+        "simulatedFailFirst": fail_first,
+        "simulatedFirstId": simulated_first_id,
         "resolved": {
             "strategy": profile.strategy,
             "sticky": profile.sticky,
@@ -1157,8 +1274,8 @@ pub async fn handle_routing_preview(
             "provenance": profile.provenance,
             "appliedLayers": profile.provenance.applied_layers(),
         },
-        "previewState": preview_state(&selection, &plan),
-        "pickedId": plan.first().map(|c| c.id.clone()),
+        "previewState": preview_state_str,
+        "pickedId": picked_id,
         "ordered": ordered_json,
         "blocked": blocked_json,
         "skipped": plan.skipped,
@@ -1172,6 +1289,67 @@ mod tests {
     use crate::channel::routing_policy::{
         AccountSortRule, RoutingMember, RoutingProfile, RoutingScope, SortDir,
     };
+
+    #[test]
+    fn prune_dangling_group_refs_clears_only_removed_groups() {
+        let mut profiles = RoutingProfiles {
+            global: RoutingProfile {
+                default_group: Some("gone".to_string()),
+                ..RoutingProfile::default()
+            },
+            groups: vec![RoutingGroup {
+                id: "keep".to_string(),
+                name: "keep".to_string(),
+                model: String::new(),
+                strategy: None,
+                sticky: None,
+                priority: None,
+                description: String::new(),
+                members: Vec::new(),
+            }],
+            ..RoutingProfiles::default()
+        };
+        profiles.models.insert(
+            "m1".to_string(),
+            RoutingProfile {
+                default_group: Some("keep".to_string()),
+                ..RoutingProfile::default()
+            },
+        );
+        profiles.models.insert(
+            "m2".to_string(),
+            RoutingProfile {
+                default_group: Some("gone".to_string()),
+                ..RoutingProfile::default()
+            },
+        );
+        prune_dangling_group_refs(&mut profiles);
+        assert_eq!(profiles.global.default_group, None);
+        assert_eq!(profiles.models["m1"].default_group.as_deref(), Some("keep"));
+        assert_eq!(profiles.models["m2"].default_group, None);
+    }
+
+    #[test]
+    fn fail_first_simulation_moves_first_to_blocked_and_picks_backup() {
+        let mut ordered = vec![
+            json!({"id": "ch-a", "name": "A"}),
+            json!({"id": "ch-b", "name": "B"}),
+        ];
+        let mut blocked = vec![json!({"id": "ch-x", "reason": "冷却中"})];
+        let (sim, next) = apply_fail_first_simulation(&mut ordered, &mut blocked);
+        assert_eq!(sim.as_deref(), Some("ch-a"));
+        assert_eq!(next.as_deref(), Some("ch-b"));
+        assert_eq!(ordered.len(), 1);
+        assert_eq!(blocked.len(), 2);
+        assert_eq!(blocked[1]["id"], json!("ch-a"));
+        assert_eq!(blocked[1]["simulated"], json!(true));
+        // 空候选不伪造失败项。
+        let mut empty: Vec<Value> = Vec::new();
+        let (sim_empty, next_empty) = apply_fail_first_simulation(&mut empty, &mut blocked);
+        assert_eq!(sim_empty, None);
+        assert_eq!(next_empty, None);
+        assert_eq!(blocked.len(), 2);
+    }
 
     #[test]
     fn guarded_sticky_id_requires_exactly_two_clean_components() {
@@ -1339,6 +1517,7 @@ mod tests {
             model: String::new(),
             strategy: None,
             sticky: None,
+            description: String::new(),
             priority: None,
             members,
         }

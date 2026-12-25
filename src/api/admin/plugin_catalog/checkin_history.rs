@@ -18,6 +18,7 @@ struct Filters {
     plugin_id: Option<String>,
     source: Option<String>,
     outcome: Option<String>,
+    keyword: Option<String>,
     from_utc_ms: Option<i64>,
     through_utc_ms: Option<i64>,
     before_utc_ms: Option<i64>,
@@ -47,6 +48,9 @@ impl Filters {
             || self.account_id.as_deref().is_some_and(|id| !uuid_id(id))
             || self.plugin_id.as_deref().is_some_and(|id| !text_id(id))
             || self.outcome.as_deref().is_some_and(|id| !text_id(id))
+            || self.keyword.as_deref().is_some_and(|kw| {
+                kw.is_empty() || kw.chars().count() > 128 || kw.chars().any(char::is_control)
+            })
             || self
                 .source
                 .as_deref()
@@ -72,8 +76,17 @@ impl Filters {
             Some(Trigger::Manual) => "manual",
             Some(Trigger::Scheduled) => "scheduled",
         };
+        let kw_hit = self.keyword.as_deref().is_none_or(|kw| {
+            let needle = kw.to_lowercase();
+            event.outcome.to_lowercase().contains(&needle)
+                || event
+                    .detail
+                    .as_deref()
+                    .is_some_and(|d| d.to_lowercase().contains(&needle))
+        });
         self.source.as_deref().is_none_or(|s| s == source)
             && self.outcome.as_deref().is_none_or(|s| s == event.outcome)
+            && kw_hit
             && self.from_utc_ms.is_none_or(|t| event.at_utc_ms >= t)
             && self.through_utc_ms.is_none_or(|t| event.at_utc_ms <= t)
     }
@@ -86,6 +99,7 @@ fn read(store: Arc<FileStore>, filters: Filters, before: Option<SortKey>) -> Rep
     // Registry size and per-ledger retention are bounded. Keep at most one page
     // plus a lookahead in memory, not a full flattened copy of all accounts.
     let mut newest = BTreeMap::new();
+    let mut matched_total = 0usize;
     for account in accounts {
         let id = account.id;
         let plugin_id = account.source_lock.id();
@@ -100,6 +114,7 @@ fn read(store: Arc<FileStore>, filters: Filters, before: Option<SortKey>) -> Rep
             if !filters.matches(&event) {
                 continue;
             }
+            matched_total += 1;
             let key = (event.at_utc_ms, id.clone(), event.seq);
             if before.as_ref().is_some_and(|cursor| &key >= cursor) {
                 continue;
@@ -128,7 +143,7 @@ fn read(store: Arc<FileStore>, filters: Filters, before: Option<SortKey>) -> Rep
     }).collect();
     Ok(no_store(
         serde_json::json!({"events": events, "next_cursor": next_cursor,
-        "retained_per_account": checkin::MAX_HISTORY}),
+        "total": matched_total, "retained_per_account": checkin::MAX_HISTORY}),
     ))
 }
 

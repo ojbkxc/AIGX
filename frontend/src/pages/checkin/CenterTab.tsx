@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, EmptyState, Input, Select, Switch } from '../../components/ui';
 import FilterDisclosure from '../../components/ui/FilterDisclosure';
 import PluginIcon from '../../components/plugins/PluginIcon';
 import AsyncCheckinProgress from '../../components/AsyncCheckinProgress';
 import CheckinBatch from '../../components/CheckinBatch';
-import { readCheckinSchedule, requestCheckin, updateCheckinParticipation } from '../../components/PluginAccountCheckin';
+import { readCheckinSchedule, requestCheckin, runMessage, updateCheckinParticipation } from '../../components/PluginAccountCheckin';
 import type { BatchMonitor } from '../../api/checkinBatch';
 import {
   CLIENT_PAGE_SIZES, TablePaginationFooter, usePageSize,
@@ -76,13 +76,15 @@ function ParticipationSwitch({ row, onChanged, disabled }: {
   </span>;
 }
 
-function inlineRunNotice(data: Record<string, unknown>, t: (key: string) => string): string {
+export function inlineRunNotice(data: Record<string, unknown>, t: (key: string, opts?: Record<string, unknown>) => string): string {
   const outcome = typeof data.outcome === 'string' ? data.outcome : '';
-  if (outcome === 'confirmed' && data.checked_in === true) return t('已确认签到成功。');
-  if (outcome === 'already_claimed') return t('今日已有记录（本次未重复发起）。');
-  if (outcome === 'rejected') return t('上游拒绝本次签到。');
-  if (outcome === 'captcha') return t('需人工处理（人机验证）');
-  return t('结果待核对（不会自动补签）。');
+  const checkedIn = data.checked_in === true;
+  const reason = typeof data.reason === 'string' && data.reason ? data.reason : null;
+  const base = runMessage({ outcome, checked_in: checkedIn, reason }, (key) => t(key));
+  if (reason && reason !== 'provider_account_unavailable') {
+    return `${base} · ${t('原因：{{reason}}', { reason })}`;
+  }
+  return base;
 }
 
 function InlineRunButton({ row, hostAvailable, done, onChanged }: {
@@ -143,10 +145,11 @@ function AccountLine({ row, plugin, hostAvailable, onChanged }: {
   const derived = deriveCheckinAccountStatus(row);
   const rawVisible = derived !== 'unsupported' && derived !== 'disabled';
   const tone = accountStatusTone(derived);
+  const needsAuthAttention = derived === 'failed' || derived === 'manual' || derived === 'disabled' || !row.account_active;
   return <div className="ck-account-line">
-    <PluginIcon pluginId={row.plugin_id} label={row.plugin_id} size={20} />
+    <PluginIcon pluginId={row.plugin_id} label={row.account_label || row.plugin_id} size={20} />
     <Link to={accountHref(row.account_id, plugin)} className="ck-account-name break-all underline">
-      {row.plugin_id} · <code>{row.account_id}</code>
+      {row.account_label ? `${row.account_label} · ` : ''}{row.plugin_id} · <code>{row.account_id}</code>
     </Link>
     <span className="ck-account-hint">{checkinAccountStatusHint(derived, t)}</span>
     <Badge>{checkinCapabilityStateLabel(row.capability.state, t)}</Badge>
@@ -158,6 +161,9 @@ function AccountLine({ row, plugin, hostAvailable, onChanged }: {
       {checkinAccountStatusLabel(derived, t)}
     </Badge>
     <InlineRunButton row={row} hostAvailable={hostAvailable} done={derived === 'done'} onChanged={onChanged} />
+    {needsAuthAttention && <Link className="ck-schedule-edit underline" to={`/channels?tab=provider-accounts&account=${encodeURIComponent(row.account_id)}`}>
+      {t('前往账号授权/详情')}
+    </Link>}
     {onChanged && <ParticipationSwitch row={row} onChanged={onChanged} />}
   </div>;
 }
@@ -173,10 +179,21 @@ export default function CenterTab({ index, scoped, filter, monitor, onChanged }:
 }) {
   const { t } = useTranslation();
   const mobile = useCheckinMobile();
-  const [query, setQuery] = useState('');
-  const [outcome, setOutcome] = useState('all');
-  const [status, setStatus] = useState<StatusFilter>('all');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initStatus = searchParams.get('cstatus');
+  const [query, setQuery] = useState(() => searchParams.get('q') ?? '');
+  const [outcome, setOutcome] = useState(() => searchParams.get('coutcome') ?? 'all');
+  const [status, setStatus] = useState<StatusFilter>(() => initStatus === 'done' || initStatus === 'pending' ? initStatus : 'all');
+  const [statusFilter, setStatusFilter] = useState(() => searchParams.get('cf') ?? 'all');
+  const syncFilterUrl = (patch: Record<string, string | null>) => {
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev);
+      for (const [k, v] of Object.entries(patch)) {
+        if (!v || v === 'all') next.delete(k); else next.set(k, v);
+      }
+      return next;
+    }, { replace: true });
+  };
   // 每日签到账号列表分页（照 A2A useClientPaging('checkin-daily')）。
   const [pageSize, setPageSize] = usePageSize(tablePageSizeKey('checkin'), CLIENT_PAGE_SIZES, 50);
   const [page, setPage] = useState(1);
@@ -187,6 +204,7 @@ export default function CenterTab({ index, scoped, filter, monitor, onChanged }:
     setStatus('all');
     setStatusFilter('all');
     setPage(1);
+    syncFilterUrl({ q: null, coutcome: null, cstatus: null, cf: null });
   };
 
   const total = scoped.length;
@@ -207,16 +225,16 @@ export default function CenterTab({ index, scoped, filter, monitor, onChanged }:
   const paged = pageSize === 'all' ? visible : visible.slice(pageStart, pageStart + effectiveSize);
 
   const searchField = <Input type="search" label={t('按账号或插件搜索')} value={query}
-    onChange={event => { setQuery(event.target.value); setPage(1); }} />;
+    onChange={event => { setQuery(event.target.value); setPage(1); syncFilterUrl({ q: event.target.value }); }} />;
   const advanced = <div className="ck-filters">
     <Select label={t('最近一次签到状态')} value={outcome}
-      onChange={event => { setOutcome(event.target.value); setPage(1); }}>
+      onChange={event => { setOutcome(event.target.value); setPage(1); syncFilterUrl({ coutcome: event.target.value }); }}>
       <option value="all">{t('全部状态')}</option>
       <option value="none">{t('暂无签到历史。')}</option>
       {OCCURRENCES.map(value => <option key={value} value={value}>{checkinOccurrenceLabel(value, t)}</option>)}
     </Select>
     <Select label={t('签到处理状态')} value={statusFilter}
-      onChange={event => { setStatusFilter(event.target.value); setPage(1); }}>
+      onChange={event => { setStatusFilter(event.target.value); setPage(1); syncFilterUrl({ cf: event.target.value }); }}>
       <option value="all">{t('全部状态')}</option>
       {CHECKIN_ACCOUNT_STATUSES.map(value => <option key={value} value={value}>{checkinAccountStatusLabel(value, t)}</option>)}
     </Select>
@@ -226,20 +244,20 @@ export default function CenterTab({ index, scoped, filter, monitor, onChanged }:
     <header className="ck-task-head">
       <div>
         <h2>{t('每日签到')}</h2>
-        <span className="ck-task-summary">{total > 0 ? t('{{done}} / {{total}} 个账号已签', { done, total }) : t('今天没有需要签到的账号')}</span>
+        <span className="ck-task-summary">{total > 0 ? t('{{done}} / {{total}} 个账号今日已签', { done, total }) : t('今天没有需要签到的账号')}</span>
       </div>
       <div className="ck-segmented" role="group" aria-label={t('按签到状态筛选')}>
         {(['all', 'done', 'pending'] as const).map(value => <button key={value} type="button"
-          aria-pressed={status === value} onClick={() => { setStatus(value); setPage(1); }}>
+          aria-pressed={status === value} onClick={() => { setStatus(value); setPage(1); syncFilterUrl({ cstatus: value }); }}>
           {value === 'all' ? `${t('全部')} ${total}` : value === 'done' ? `${t('已签到')} ${done}` : `${t('未签到')} ${total - done}`}
         </button>)}
       </div>
     </header>
     {!index.hostAvailable && <p role="status" className="ck-warn">{t('运行器未就绪：不会执行签到')}</p>}
-    <AsyncCheckinProgress monitor={monitor} />
+    <AsyncCheckinProgress monitor={monitor} onSettled={() => onChanged?.()} />
     {mobile ? <FilterDisclosure primary={searchField}
       activeCount={[outcome !== 'all', statusFilter !== 'all'].filter(Boolean).length}
-      onResetAdvanced={() => { setOutcome('all'); setStatusFilter('all'); setPage(1); }}>{advanced}</FilterDisclosure>
+      onResetAdvanced={() => { setOutcome('all'); setStatusFilter('all'); setPage(1); syncFilterUrl({ coutcome: null, cf: null }); }}>{advanced}</FilterDisclosure>
       : <div className="ck-search-row">{searchField}{advanced}</div>}
     {visible.length === 0
       ? <EmptyState

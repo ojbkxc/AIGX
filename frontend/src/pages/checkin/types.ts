@@ -57,6 +57,13 @@ export function useCheckinIndex() {
     }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
   }, [generation, refreshSeq]);
+  // 后台定时/批次执行期间页面状态自动对齐（仅页面可见时 15s 轻轮询，走 refreshSeq 不重挂详情、不清提示）。
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') setRefreshSeq(n => n + 1);
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, []);
   return {
     index,
     failed,

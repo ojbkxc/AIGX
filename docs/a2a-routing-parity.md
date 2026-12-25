@@ -72,3 +72,12 @@
 |---|---|
 | 错误策略正文证据层 | 数据面 `decide` 未吃上游正文（余额信号/候选码），仅状态码归类 |
 | 回放 `sessionSearch` | 无会话索引数据源，恒不命中 |
+
+
+## A2A v3.7.4 缺口复核与补齐（2026-12-26，routing-checkin）
+
+- 路由组 `description` 后端落库与回显（`RoutingGroup.description` + 校验 ≤512 字符），删除路由组确认弹窗，新建/编辑弹窗不再承诺虚假的「客户端填写模型 ID 即调用」；删除路由组时同步清理草稿与后端已保存策略中的悬空 `default_group` 引用。
+- 预演增强：支持携带未保存草稿（`group` / `profile` / `profile_scope`，仅内存 overlay 不落库，非法草稿 400）与「模拟首选失败」（`fail_first`，响应带 `simulatedFailFirst` / `simulatedFirstId` 标记）。
+- 深链与联动：URL `tab=replay`、配置面板 `panel/group/scope/sticky` 参数同步；顶栏常驻「会话粘滞」入口；`wb:routing-errors-open` / `wb:routing-parallel-open` 事件打开对应面板；`RouteSticky` 支持 `initialModel`；未保存草稿离开页面 `beforeunload` 提醒；策略行按组/模型/全局作用域展示生效值。
+- 回放与粘滞诚实化：路由回放接口在落账日志未命中时回退返回真实在途快照（`inflight: true` + 实时 `latency_ms`），前端 2.5s 轮询并在结束后如实提示在途编号与落账编号不同；存储回放补充 `latency_ms` 总耗时。
+- 完整逐条证据见共享报告 `reports/gap-routing-checkin.md`（共享目录）。

@@ -7,9 +7,9 @@ import { useCheckinMobile } from '../pages/checkin/shared';
 import { Button, Input, Select } from './ui';
 
 type Trigger = 'manual'|'scheduled'|null;
-type Row = {account_id:string;current_plugin_id:string;event:{seq:number;at_utc_ms:number;trigger:Trigger;occurrence_day:string|null;outcome:string}};
+type Row = {account_id:string;current_plugin_id:string;event:{seq:number;at_utc_ms:number;trigger:Trigger;occurrence_day:string|null;outcome:string;detail:string|null}};
 type Cursor = {before_utc_ms:number;before_account_id:string;before_seq:number};
-type Result = {rows:Row[];cursor:Cursor|null;retained:number};
+type Result = {rows:Row[];cursor:Cursor|null;retained:number;total?:number};
 const LIMIT=25;
 const UUID=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const safeNumber=(x:unknown):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=0;
@@ -28,8 +28,10 @@ function parse(data:unknown): Result {
       (e.trigger!==null&&e.trigger!=='manual'&&e.trigger!=='scheduled')||
       (e.occurrence_day!==null&&(typeof e.occurrence_day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(e.occurrence_day)))||
       typeof e.outcome!=='string')throw new Error('Invalid event');
+    if(e.detail!==undefined&&e.detail!==null&&typeof e.detail!=='string')throw new Error('Invalid event detail');
     return {account_id:r.account_id,current_plugin_id:r.current_plugin_id,
-      event:{seq:e.seq,at_utc_ms:e.at_utc_ms,trigger:e.trigger,occurrence_day:e.occurrence_day,outcome:e.outcome}};
+      event:{seq:e.seq,at_utc_ms:e.at_utc_ms,trigger:e.trigger,occurrence_day:e.occurrence_day,outcome:e.outcome,
+        detail:typeof e.detail==='string'&&e.detail?e.detail:null}};
   });
   let cursor:Cursor|null=null;
   if(d.next_cursor!==null){
@@ -38,7 +40,8 @@ function parse(data:unknown): Result {
       c.before_seq!==last.event.seq)throw new Error('Cursor does not match last record');
     cursor={before_utc_ms:last.event.at_utc_ms,before_account_id:last.account_id,before_seq:last.event.seq};
   }
-  return {rows,cursor,retained:d.retained_per_account};
+  const total=typeof d.total==='number'&&safeNumber(d.total)?d.total:undefined;
+  return {rows,cursor,retained:d.retained_per_account,...(total!==undefined?{total}:{})};
 }
 async function query(q:URLSearchParams,signal:AbortSignal){
   const r=await fetch('/api/plugins/checkins/history?'+q,{method:'GET',signal,headers:authHeaders(),
@@ -57,7 +60,9 @@ function utcDateOffset(daysAgo: number): string {
 }
 
 function eventKey(r:Row){return r.account_id+':'+r.event.seq;}
-export default function CheckinRetainedHistory({plugins,accounts=[],visible=true,pluginContext=''}:{plugins:string[];accounts?:ReadonlyArray<{account_id:string;plugin_id:string}>;visible?:boolean;pluginContext?:string}){
+export type CheckinHistoryInitialFilters = {outcome?:string;from?:string;to?:string;keyword?:string};
+const DATE_ONLY=/^\d{4}-\d{2}-\d{2}$/;
+export default function CheckinRetainedHistory({plugins,accounts=[],visible=true,pluginContext='',initialFilters}:{plugins:string[];accounts?:ReadonlyArray<{account_id:string;plugin_id:string}>;visible?:boolean;pluginContext?:string;initialFilters?:CheckinHistoryInitialFilters}){
   const {t}=useTranslation();
   const mobile=useCheckinMobile();
   const validContext=pluginContext&&(plugins.length===0||plugins.includes(pluginContext))?pluginContext:'';
@@ -75,11 +80,16 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
   },[validContext]);
   const accountOptions=accounts.filter(a=>UUID.test(a.account_id)&&(!plugin||a.plugin_id===plugin));
   const selectedAccount=accountOptions.some(a=>a.account_id===account)?account:'';
+  const initialOutcome=initialFilters?.outcome??'';
+  const initialFrom=initialFilters?.from&&DATE_ONLY.test(initialFilters.from)?initialFilters.from:'';
+  const initialTo=initialFilters?.to&&DATE_ONLY.test(initialFilters.to)?initialFilters.to:'';
+  const initialKeyword=initialFilters?.keyword??'';
   const [source,setSource]=useState('');
-  const [outcome,setOutcome]=useState('');
-  const [from,setFrom]=useState('');
-  const [to,setTo]=useState('');
-  const [keyword,setKeyword]=useState('');
+  const [outcome,setOutcome]=useState(initialOutcome);
+  const [from,setFrom]=useState(initialFrom);
+  const [to,setTo]=useState(initialTo);
+  const [keyword,setKeyword]=useState(initialKeyword);
+  const autoQueried=useRef(false);
   const [page,setPage]=useState<Result|null>(null);
   const [filters,setFilters]=useState<URLSearchParams|null>(null);
   const [loading,setLoading]=useState(false);
@@ -117,6 +127,7 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
       if(selectedAccount)current.set('account_id',selectedAccount);
       if(source)current.set('source',source);
       if(outcome)current.set('outcome',outcome);
+      if(keyword.trim())current.set('keyword',keyword.trim());
       if(start!==null)current.set('from_utc_ms',String(start));
       if(end!==null)current.set('through_utc_ms',String(end));
       setFilters(current);setPage(null);
@@ -137,6 +148,13 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
         t('签到记录读取繁忙，请稍后重试。'):t('无法读取跨账号签到历史。'));
     }finally{if(!ctrl.signal.aborted){inflight.current=null;setLoading(false);}}
   };
+  // 带深链筛选（如 ?tab=records&outcome=rejected&from=...）打开时自动查询一次。
+  useEffect(()=>{
+    if(autoQueried.current)return;
+    autoQueried.current=true;
+    if(initialOutcome||initialFrom||initialTo||initialKeyword)void load(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[]);
   const edit=()=>{setPage(null);setFilters(null);setError('');};
   const applyPreset=(daysAgo:number|null)=>{
     edit();
@@ -155,7 +173,8 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
         const outcomeLabel=Object.prototype.hasOwnProperty.call(labels,r.event.outcome)?labels[r.event.outcome]:t('其他记录');
         return r.account_id.toLowerCase().includes(kw)
           || r.current_plugin_id.toLowerCase().includes(kw)
-          || outcomeLabel.toLowerCase().includes(kw);
+          || outcomeLabel.toLowerCase().includes(kw)
+          || (r.event.detail??'').toLowerCase().includes(kw);
       })
     : [];
   const todayUtc=utcDateOffset(0);
@@ -225,7 +244,7 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
       </form>
       {error&&<p role="alert">{error}</p>}
       {page&&<>
-        <p role="status">{t('每个账号最多保留 {{count}} 条记录。', {count:page.retained})}</p>
+        <p role="status">{page.total!==undefined?`${t('共 {{total}} 条匹配记录', {total:page.total})} · `:''}{t('每个账号最多保留 {{count}} 条记录。', {count:page.retained})}</p>
         {!visibleRows.length&&<p>{page.rows.length>0?t('当前结果中没有匹配关键词的记录。'):t('筛选范围内没有已保留的签到记录。')}</p>}
         {visibleRows.length>0&&<>
           <div className="ck-history-head" aria-hidden="true">
@@ -240,7 +259,7 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
             <Link className="break-all underline" to={'?tab=records&account='+encodeURIComponent(r.account_id)+(pluginContext?'&plugin='+encodeURIComponent(pluginContext):'')}
               onClick={e=>{if(e.button===0&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey)lastRecordLink.current=e.currentTarget;}}>{r.current_plugin_id} · {r.account_id}</Link>
             <span>{r.event.trigger==='manual'?t('手动签到'):r.event.trigger==='scheduled'?t('定时计划'):t('配置变更')}</span>
-            <span>{Object.prototype.hasOwnProperty.call(labels,r.event.outcome)?labels[r.event.outcome]:t('其他记录')}</span>
+            <span>{Object.prototype.hasOwnProperty.call(labels,r.event.outcome)?labels[r.event.outcome]:t('其他记录')}{r.event.detail?` · ${r.event.detail}`:''}</span>
             <span>{r.event.occurrence_day?<>{t('账号本地日期')} {r.event.occurrence_day}</>:'—'}</span>
           </li>)}</ul>
         </>}

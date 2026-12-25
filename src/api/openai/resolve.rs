@@ -4655,6 +4655,7 @@ mod tests {
             model: "m".to_string(),
             strategy: None,
             sticky: None,
+            description: String::new(),
             priority: None,
             members: vec![
                 RoutingMember {

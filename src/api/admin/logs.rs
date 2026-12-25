@@ -1267,11 +1267,40 @@ pub async fn handle_get_route_replay(
     Path(request_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
-    let log = state
-        .log_store
-        .requests
-        .get_by_request_id(&request_id)
-        .ok_or_else(|| error_response("Log not found", StatusCode::NOT_FOUND))?;
+    let found = state.log_store.requests.get_by_request_id(&request_id);
+    let Some(log) = found else {
+        // 回放左栏「仅在途」行传的是进程内在途表 id（与落账日志主键不同）：
+        // 在途期间返回真实在途快照并标 `inflight: true`，不伪装成已落账完整回放。
+        if let Some(entry) = state
+            .inflight
+            .list()
+            .into_iter()
+            .find(|entry| entry.id == request_id)
+        {
+            return Ok(Json(serde_json::json!({
+                "success": true,
+                "data": {
+                    "log_id": Value::Null,
+                    "request_id": entry.id,
+                    "inflight": true,
+                    "model": entry.model,
+                    "origin_model": Value::Null,
+                    "created_at": entry.started_at,
+                    "status_code": 0,
+                    "attempts": 0,
+                    "phase": "running",
+                    "candidate_channels": Vec::<String>::new(),
+                    "filtered_channels": Vec::<Value>::new(),
+                    "selected_channel": entry.channel_id,
+                    "channel_name": entry.channel_name,
+                    "latency_ms": entry.elapsed_ms,
+                    "attempt_details": Vec::<Value>::new(),
+                    "route_config": Value::Null,
+                }
+            })));
+        }
+        return Err(error_response("Log not found", StatusCode::NOT_FOUND));
+    };
     Ok(Json(serde_json::json!({
         "success": true,
         "data": {
@@ -1288,6 +1317,7 @@ pub async fn handle_get_route_replay(
             "selected_channel": log.selected_channel,
             "route_attribution": log.route_attribution(),
             "special_route": log.special_route,
+            "latency_ms": log.latency_ms,
             "first_response_ms": log.first_response_ms,
             "output_tokens": log.output_tokens,
             "route_config": log.route_config,

@@ -479,6 +479,10 @@ pub(crate) struct AccountCheckinView {
     pub(crate) capability: CapabilityView,
     pub(crate) plan: PlanView,
     pub(crate) latest: Option<OccurrenceView>,
+    /// 账号计划时区下的当前本地日期（YYYY-MM-DD），供界面区分「今天已签」与「昨天签过」。
+    pub(crate) today_day: String,
+    /// 今日（账号本地日 `today_day`）是否已确认签到成功。
+    pub(crate) done_today: bool,
     pub(crate) history_count: usize,
     #[cfg(feature = "sqlite-kv")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2309,6 +2313,24 @@ pub(crate) fn set_capability(
     Ok(view_from(&updated, &auth))
 }
 
+pub(crate) fn local_today_day(timezone: &str, now_ms: i64) -> String {
+    let tz = task_calendar::parse_timezone(timezone).unwrap_or(chrono_tz::Asia::Shanghai);
+    DateTime::<Utc>::from_timestamp_millis(now_ms)
+        .map(|dt| dt.with_timezone(&tz).format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+pub(crate) fn is_done_on_day(occ: &OccurrenceView, day: &str) -> bool {
+    if day.is_empty() || occ.occurrence_day != day {
+        return false;
+    }
+    occ.status == OccStatus::Confirmed
+        || occ
+            .verification
+            .as_ref()
+            .is_some_and(|v| v.outcome == VerificationOutcome::CheckedIn)
+}
+
 fn view_from(ledger: &Ledger, authority: &AccountAuthority) -> AccountCheckinView {
     let capability = capability_view(
         &authority.plugin_id,
@@ -2326,6 +2348,11 @@ fn view_from(ledger: &Ledger, authority: &AccountAuthority) -> AccountCheckinVie
         .values()
         .next_back()
         .map(OccurrenceView::from);
+    let plan = plan_view(ledger.plan.as_ref(), allowed);
+    let today_day = local_today_day(&plan.timezone, chrono::Utc::now().timestamp_millis());
+    let done_today = latest
+        .as_ref()
+        .is_some_and(|occ| is_done_on_day(occ, &today_day));
     AccountCheckinView {
         account_id: authority.account_id.clone(),
         plugin_id: authority.plugin_id.clone(),
@@ -2335,8 +2362,10 @@ fn view_from(ledger: &Ledger, authority: &AccountAuthority) -> AccountCheckinVie
         account_active: authority.active,
         checkin_enabled: ledger.checkin_participation,
         capability,
-        plan: plan_view(ledger.plan.as_ref(), allowed),
+        plan,
         latest,
+        today_day,
+        done_today,
         history_count: ledger.history.len(),
         #[cfg(feature = "sqlite-kv")]
         calendar_window: None,
