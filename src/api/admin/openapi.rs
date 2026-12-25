@@ -631,6 +631,9 @@ fn paths_tokens() -> Value {
         "/api/tokens/{id}/reset_usage": {
             "post": op_params("令牌", "重置令牌用量限额台账（只清独立台账 api_key_usage_events，不动已用额度；回最新用量快照）", &[path_param("id")])
         },
+        "/api/tokens/{id}/clone": {
+            "post": op_params("令牌", "克隆令牌（继承分组/四维名单与名单模式/过期/额度/IP/最大并发/用量限额，新 id 新密钥，不继承已用额度与用量台账）", &[path_param("id")])
+        },
         "/api/tokens/today": { "get": op("令牌", "今日用量摘要（token 维度）") }
         // legacy /api/keys 系列已删除：前端全量收敛到 /api/tokens（处理函数
         // 保留，运维 Agent 工具面仍以库函数复用）
@@ -2201,6 +2204,9 @@ fn paths_accounts_network() -> Value {
         "/api/proxies/pool/sync-clash": {
             "post": op("代理池", "从 Clash 端点同步代理池")
         },
+        "/api/proxies/pool/import": {
+            "post": op_body("代理池", "批量导入代理（逐条校验、重复去重、失败不阻塞）", "{ items:[{name,protocol,host,port,username,password,enabled}] }")
+        },
         "/api/admin/tickets": {
             "get": op_params("工单", "管理面工单列表", &[query_param("queue", "string", "manual / requested / processing / confirmation")])
         },
@@ -2243,6 +2249,9 @@ fn paths_accounts_network() -> Value {
         },
         "/api/proxy-pool/sync-clash": {
             "post": op_body("网络代理", "同步 Clash Verge 出口到代理池（镜像监听器）", "")
+        },
+        "/api/proxy-pool/import": {
+            "post": op_body("网络代理", "批量导入代理（逐条校验、重复去重、失败不阻塞，回 added/duplicates/errors 报告）", "{ items:[{name,protocol,host,port,username,password,enabled}] }")
         },
         "/api/proxy-pool/update": {
             "post": op_body("网络代理", "编辑代理池条目（密码留空=保留旧值）", "")
@@ -2804,8 +2813,10 @@ mod tests {
         add("/api/proxy-pool/remove", &["post"]);
         add("/api/proxy-pool/test", &["post"]);
         add("/api/proxy-pool/sync-clash", &["post"]);
+        add("/api/proxy-pool/import", &["post"]);
         add("/api/proxy-pool/update", &["post"]);
         add("/api/tokens/{id}/reset_usage", &["post"]);
+        add("/api/tokens/{id}/clone", &["post"]);
         add("/api/public/geo-lang", &["get"]);
         add("/api/public/quota-rate", &["get"]);
         add("/api/tickets", &["get", "post"]);
@@ -2829,6 +2840,7 @@ mod tests {
         add("/api/proxies/pool/remove", &["post"]);
         add("/api/proxies/pool/test", &["post"]);
         add("/api/proxies/pool/sync-clash", &["post"]);
+        add("/api/proxies/pool/import", &["post"]);
         add("/api/aff", &["get"]);
         add("/api/aff_transfer", &["post"]);
         add("/api/alerts/active", &["get"]);

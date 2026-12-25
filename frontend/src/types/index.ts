@@ -1281,6 +1281,8 @@ export interface ProxyPoolItem {
   username: string;
   /** 密码不回传，只回是否设置（编辑时留空 = 保留旧值） */
   has_password: boolean;
+  /** clash 镜像条目只读（只能到 Clash 里删），对齐 A2A canRemoveItem */
+  deletable?: boolean;
   createdAt?: number;
   updatedAt?: number;
   /** 上次测试结果（历史事实，不参与选路） */

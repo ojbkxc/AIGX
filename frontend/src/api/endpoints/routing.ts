@@ -478,6 +478,9 @@ export const endpoints = {
     request<ApiResponse<TokenItem>>('POST', `${API_BASE}/tokens/${id}/reset_usage`),
   rotateToken: (id: string | number): Promise<ApiResponse<TokenKeyResult>> =>
     request<ApiResponse<TokenKeyResult>>('POST', `${API_BASE}/tokens/${id}/rotate`),
+  // 克隆令牌（对齐 A2A v3.7.4 POST /api/keys/{id}/clone：继承全部配置、新 id 新密钥）
+  cloneToken: (id: string | number): Promise<ApiResponse<TokenItem>> =>
+    request<ApiResponse<TokenItem>>('POST', `${API_BASE}/tokens/${id}/clone`),
 
   // 模型定价目录
   upsertPrice: (data: Record<string, unknown>): Promise<ApiResponse<PriceEntry>> =>

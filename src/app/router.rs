@@ -331,6 +331,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/tokens/:id/reset_usage",
             post(api::admin::handle_reset_token_usage),
         )
+        // 克隆 Key（对齐 Agent2API v3.7.4 POST /api/keys/{id}/clone）
+        .route(
+            "/api/tokens/:id/clone",
+            post(api::admin::handle_clone_token),
+        )
         // 定价管理
         .route("/api/pricing", get(api::admin::handle_list_pricing))
         .route("/api/pricing", post(api::admin::handle_pricing_command))
@@ -1976,6 +1981,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/proxies/pool/sync-clash",
             post(api::admin::proxy_pool_api::handle_proxies_pool_sync_clash),
         )
+        .route(
+            "/api/proxies/pool/import",
+            post(api::admin::proxy_pool_api::handle_proxies_pool_import),
+        )
         // 客户端识别（对照 Agent2API core/client 非插件段）：规则 CRUD +
         // 样例预览 + Top 客户端报表。识别只读请求头，不改转发行为；
         // 规则写库后原子替换进程快照，下一个请求立即生效。
@@ -2049,6 +2058,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/proxy-pool/sync-clash",
             post(api::admin::proxy_pool_api::handle_pool_sync_clash),
+        )
+        // 批量导入代理（对齐 A2A ProxyBatchEditor：逐条校验 + 去重报告）
+        .route(
+            "/api/proxy-pool/import",
+            post(api::admin::proxy_pool_api::handle_pool_import),
         )
         // 服务器自动更新（检查/应用/重启/回滚/设置）
         .route(
