@@ -23,8 +23,8 @@
 | 请求回放：筛选（时间 5/10/30/60/模型/在途）、分页、链接复制、执行过程 | `Routing.tsx` replay 走 flow 端点（A2A 同端同参）+ `trace-exec-model` | 已对齐 v3.7.4（「仅失败」随 flow 口径移除） |
 | 插件路由（候选/主备/影响预览/历史/回滚） | `PluginRouting`、`PluginsRoutingView`、`PluginRouteHistory` | 已有 |
 | 网络代理池 | `ProxyPool` | 已有 |
-| 并发请求按目标配置（全局 / 模型 / 组） | `ParallelRequestsPanel` + `RoutingParallelTargetDialog` + `GroupParallelDialog` | 已对齐 v3.7.4 |
-| 会话粘滞强制改绑（候选 / 租户 / CAS） | `StickyRebindDialog` + `RouteSticky` | 已对齐 v3.7.4 |
+| 并发请求按目标配置（全局 / 模型 / 组） | `ParallelRequestsPanel`（双栏实时推演 `parallelSim.ts` + 搜索/仅看已开/全部关闭/恢复建议值/4 项安全边界）+ `RoutingParallelTargetDialog` + `GroupParallelDialog` | 已对齐 v3.7.4 |
+| 会话粘滞强制改绑（候选 / 租户 / CAS） | `StickyRebindDialog` + `RouteSticky`（弹窗承载，不再页底内联滚动） | 已对齐 v3.7.4 |
 | 组成员账号范围（all/selected + 排除账号） | 后端 `RoutingMember.account_scope/excluded_accounts` 契约字段已补；账号池下线，数据面不按成员账号裁候选 | 字段兼容；数据面不生效（有意偏差） |
 | 逐行 UI 细节（间距、文案、快捷键、空态） | 已按源码对照主结构 | 已对齐 v3.7.4（细节微调除外） |
 
@@ -52,6 +52,19 @@
 - 守卫测试 `frontend/src/pages/routing/a2a-parity-contract.test.tsx` 已更新为 v3.7.4 口径
   （flow 回放筛选、`executionWired` 诚实文案），并改为直接读源码文本，避免 `?raw` 把运行时代码
   带进同批测试的模块图。
+
+## Wave 3 补齐与缺陷修复（2026-12-25）
+
+- 后端 `src/api/admin/routing_parallel.rs`：模型目标补齐 `candidates` 数组与准确的 `accountCount`（与路由组目标对齐），支撑前端并发推演按真实候选排序。
+- 7 项缺陷修复：
+  1. `Routing.tsx`：0 个自定义路由组时左侧仍展示「自定义路由组」分组与「新增路由组」入口（不改变 `railItemCount`）。
+  2. `RoutingConfigView.tsx`：groups 层展示底部保存/撤销草稿栏。
+  3. `routing-member-card.tsx` / `GroupEditor.tsx`：成员拖拽 `groupId` 参数修复（避免误传 member key）。
+  4. `GroupEditor.tsx`：移除重复的第二个「会话粘滞」字段块。
+  5. `routing-create-dialog.tsx`：清理字面量 `\x00` 控制字节，改用 `routeModelKey(choice)`。
+  6. `RoutingConfigView.tsx`：优先级弹窗标题改为实际层名（`全局默认` / 模型 key / `模型覆盖`），不再误用 `inheritSource`。
+  7. `RoutingConfigView.tsx`：`openParallelPanel` 固定切至 `parallel` 面板。
+- A2A 体验对齐：`Routing.tsx` 会话粘滞改用 `Modal` 弹窗；`ParallelRequestsPanel.tsx` 升级为双栏布局（右侧粘性「过程推演」时间轴，`parallelSim.ts` 三场景推演 + 搜索/仅看已开/全部关闭/恢复建议值确认框/0 目标警告/候选不足提醒/4 项安全边界卡片）。
 
 ## 需要后端的缺口
 

@@ -233,7 +233,7 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
     : null;
   const parallelListed = parallelSettings && parallelTargetId ? isTargetEnabled(parallelSettings, parallelTargetId) : false;
   const openParallelPanel = (): void => {
-    choosePanel(layerSel === 'groups' ? 'group' : 'parallel');
+    choosePanel('parallel');
   };
   const saveParallelTarget = async (targetId: string, enabled: boolean, override: ParallelOverride | null): Promise<void> => {
     setParallelDialogError('');
@@ -659,33 +659,31 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
             )}
           </div>
 
-          {layerSel !== 'groups' ? (
-            <footer className={`routing-config-draft${dirty ? ' is-dirty' : ''}`}>
-              <span className="routing-draft-state" role="status">
-                {savingProfiles ? t('正在保存档案…') : noProfiles || !profiles ? t('当前没有可保存的档案')
-                  : dirty ? t('有未保存的修改') : t('已保存')}
-              </span>
-              <div className="right">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!dirty || savingProfiles}
-                  onClick={() => { setProfiles(savedProfiles); addToast(t('已放弃未保存的修改')); }}
-                >
-                  {t('撤销修改')}
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={saveProfiles}
-                  disabled={!dirty || savingProfiles || loading || enabledBusy || queueLoading || pvLoading || !profiles || noProfiles || !profilesEndpointReady || !policyRevision || profileConflict}
-                >
-                  {savingProfiles ? <Loader2 size={13} className="spin" /> : null}
-                  {changes?.needsConfirm ? t('检查后保存') : t('保存路由')}
-                </Button>
-              </div>
-            </footer>
-          ) : null}
+          <footer className={`routing-config-draft${dirty ? ' is-dirty' : ''}`}>
+            <span className="routing-draft-state" role="status">
+              {savingProfiles ? t('正在保存档案…') : noProfiles || !profiles ? t('当前没有可保存的档案')
+                : dirty ? t('有未保存的修改') : t('已保存')}
+            </span>
+            <div className="right">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!dirty || savingProfiles}
+                onClick={() => { setProfiles(savedProfiles); addToast(t('已放弃未保存的修改')); }}
+              >
+                {t('撤销修改')}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={saveProfiles}
+                disabled={!dirty || savingProfiles || loading || enabledBusy || queueLoading || pvLoading || !profiles || noProfiles || !profilesEndpointReady || !policyRevision || profileConflict}
+              >
+                {savingProfiles ? <Loader2 size={13} className="spin" /> : null}
+                {changes?.needsConfirm ? t('检查后保存') : t('保存路由')}
+              </Button>
+            </div>
+          </footer>
         </div>
       </RoutingCanvasLayout>
 
@@ -703,7 +701,7 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
 
       {priorityOpen && currentProfile ? (
         <RoutingPriorityDialog
-          title={layerSel === 'global' ? t('全局默认') : inheritSource}
+          title={layerSel === 'global' ? t('全局默认') : (modelKey || t('模型覆盖'))}
           value={currentProfile.priority}
           globalValue={layerSel === 'global' ? undefined : inheritedProfile.priority ?? undefined}
           sticky={currentProfile.sticky ?? inheritedProfile.sticky}

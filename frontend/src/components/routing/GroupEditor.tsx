@@ -357,21 +357,6 @@ export default function GroupEditor({
                   onChange={(value) => patchGroup(groupIndex, { sticky: (value || null) as StickyMode | null })}
                 />
               </div>
-              <div className="rt-rule-field">
-                <label>{t('会话粘滞')}</label>
-                <RoutingSelect
-                  label={t('会话粘滞')}
-                  value={group.sticky ?? ''}
-                  disabled={locked}
-                  options={[
-                    ['', t('继承上层（不覆盖）')],
-                    ...(Object.keys(STICKY_LABELS) as StickyMode[]).map(
-                      (key): [string, string] => [key, t(STICKY_LABELS[key])],
-                    ),
-                  ]}
-                  onChange={(value) => patchGroup(groupIndex, { sticky: (value || null) as StickyMode | null })}
-                />
-              </div>
             </div>
             <RoutingPriorityRow
               priority={group.priority}
@@ -416,6 +401,7 @@ export default function GroupEditor({
                     return (
                       <RoutingMemberCard
                         key={memberKey}
+                        groupId={group.id}
                         member={member}
                         label={member.provider}
                         name={member.model}
@@ -448,6 +434,7 @@ export default function GroupEditor({
                         return (
                           <RoutingMemberCard
                             key={memberKey}
+                            groupId={group.id}
                             member={member}
                             label={member.provider}
                             name={member.model}

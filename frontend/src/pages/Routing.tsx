@@ -50,7 +50,7 @@ import {
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
-import { Badge, Button, Loading, Switch } from '../components/ui';
+import { Badge, Button, Loading, Modal, Switch } from '../components/ui';
 const RouteReplayPanel = lazy(() => import('../components/RouteReplay'));
 const RouteReplayView = lazy(() => import('../components/RouteReplay').then((m) => ({ default: m.RouteReplayView })));
 import { uniqueRoutingAlias } from '../lib/routingAlias';
@@ -230,6 +230,7 @@ export default function Routing(): JSX.Element {
   const [baseStrategyOpened, setBaseStrategyOpened] = useState(false);
   const baseStrategyRef = useRef<HTMLDetailsElement>(null);
   const [stickyOpened, setStickyOpened] = useState(false);
+  const [stickyModalOpen, setStickyModalOpen] = useState(false);
   const choosePanel = (next: ConfigPanel): void => {
     setVisitedPanels((previous) => previous.has(next) ? previous : new Set([...previous, next]));
     setPanel(next);
@@ -703,17 +704,10 @@ export default function Routing(): JSX.Element {
     [savedProfiles?.groups],
   );
 
-  /** 粘滞会话卡片在配置视图底部，页头「会话粘滞」用它定位（A2A 是弹窗，AIGX 无弹窗体系） */
-  const stickyRef = useRef<HTMLDivElement | null>(null);
+  /** 对齐 A2A RoutingStickyDialog：点击「会话粘滞」在弹窗内管理，不打断当前工作区。 */
   const scrollToSticky = (): void => {
     setStickyOpened(true);
-    setMode('config');
-    setPanel('global');
-    setLayerSel('global');
-    window.requestAnimationFrame(() => {
-      stickyRef.current?.focus({ preventScroll: true });
-      stickyRef.current?.scrollIntoView?.({ block: 'start' });
-    });
+    setStickyModalOpen(true);
   };
 
   const openBaseStrategy = useCallback((): void => {
@@ -1682,7 +1676,7 @@ export default function Routing(): JSX.Element {
 
             </div>
             ) : null}
-            {visibleGroups.length ? (
+            {!railQuery || visibleGroups.length > 0 ? (
             <div className="rt-rail-section" role="group" aria-label={t('自定义路由组')}>
             <div className="rt-rail-group-title" aria-hidden="true">
               {t('自定义路由组')}<span className="rt-count">{visibleGroups.length}</span>
@@ -1707,6 +1701,16 @@ export default function Routing(): JSX.Element {
                 ) : null}
               </button>
             ))}
+            {visibleGroups.length === 0 && !railQuery ? (
+              <button
+                type="button"
+                className="rt-nav-item"
+                onClick={() => { choosePanel('group'); setLayerSel('groups'); setGroupSel(''); }}
+              >
+                <Plus size={14} className="rt-nav-icon" aria-hidden="true" />
+                <span className="rt-nav-label">{t('新增路由组')}</span>
+              </button>
+            ) : null}
 
             </div>
             ) : null}
@@ -1811,11 +1815,6 @@ export default function Routing(): JSX.Element {
             {baseStrategyOpened ? <Suspense fallback={<Loading />}><RoutingPanel onSaved={onBaseStrategySaved} /></Suspense> : null}
           </details>
           <Suspense fallback={<Loading />}>
-          {stickyOpened ? (
-            <div className="rt-workspace-sticky" ref={stickyRef} tabIndex={-1} hidden={!canvasActive || layerSel !== 'global'}>
-              <RouteSticky />
-            </div>
-          ) : null}
           {visitedPanels.has('errors') ? (
             <div hidden={!panelIsActive('errors')}><RoutingErrorsPanel onDirty={setErrorsDirty} /></div>
           ) : null}
@@ -1856,6 +1855,18 @@ export default function Routing(): JSX.Element {
         <Suspense fallback={null}>
           <GroupParallelDialog target={parallelTargetDialog} onClose={() => setParallelTargetDialog(null)} />
         </Suspense>
+      ) : null}
+      {stickyOpened ? (
+        <Modal
+          open={stickyModalOpen}
+          onClose={() => setStickyModalOpen(false)}
+          title={t('会话粘滞')}
+          size="lg"
+        >
+          <Suspense fallback={<Loading />}>
+            <RouteSticky />
+          </Suspense>
+        </Modal>
       ) : null}
       <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </div>

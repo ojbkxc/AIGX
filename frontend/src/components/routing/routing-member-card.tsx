@@ -18,6 +18,7 @@ import { DragHandle, RoutingActions, RoutingProviderMark, routingOrderKey } from
 import { routeModelKey } from './routing-group-form';
 
 export function RoutingMemberCard({
+  groupId,
   member,
   label,
   name,
@@ -30,6 +31,8 @@ export function RoutingMemberCard({
   onJoin,
   onMove,
 }: {
+  /** 所属路由组 id（供拖拽落点定位组索引） */
+  groupId: string;
   member: RoutingMember;
   /** 提供商展示名（缺省 = provider id） */
   label: string;
@@ -61,7 +64,7 @@ export function RoutingMemberCard({
         <DragHandle
           disabled={orderLocked || !member.included}
           ariaLabel={t('调整模型顺序')}
-          onPointerDown={(event) => drag.start(event, 'member', key, key)}
+          onPointerDown={(event) => drag.start(event, 'member', groupId, key)}
           onKeyDown={(event) => routingOrderKey(event, onMove)}
         />
         <span className="rt-config-rank">{member.included ? String(index + 1).padStart(2, '0') : '—'}</span>

@@ -6,20 +6,26 @@
  * 旧版视图没有该字段（`undefined`）时，面板如实提示「本版本网关尚未执行并发」，
  * 不假称已生效。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Loader2, RefreshCw } from 'lucide-react';
+import { Loader2, RefreshCw, Search } from 'lucide-react';
 import { request } from '../../api/client';
-import { Button, Switch } from '../../components/ui';
+import ConfirmDialog, { type ConfirmState } from '../../components/ConfirmDialog';
+import { Badge, Button, Switch } from '../../components/ui';
+import {
+  simulateParallel,
+  summarizeTargetParallel,
+  type ParallelCandidate,
+  type ParallelSimScenario,
+} from './parallelSim';
 
 export type ParallelSpreadMode = 'queue_order' | 'prefer_cross_provider' | 'cross_provider_only';
 export type ParallelTriggerMode = 'immediate' | 'hedged';
 type SpreadMode = ParallelSpreadMode;
-// 组件与导出的类型使用同一份字符串集合；TriggerMode 同样导出
+type TriggerMode = ParallelTriggerMode;
 
 /** 总览保存成功后派发：同页其他并发视图（按目标弹窗 / rail 徽标）据此同步。 */
 export const PARALLEL_CHANGED_EVENT = 'rt:parallel-changed';
-type TriggerMode = ParallelTriggerMode;
 
 export interface ParallelOverride {
   concurrency: number;
@@ -48,15 +54,17 @@ interface ParallelTarget {
   modelId?: string;
   providerCount: number;
   accountCount: number;
+  candidates?: ParallelCandidate[];
   missing?: boolean;
 }
 
 interface ParallelView {
   settings: ParallelSettings;
-  defaults: ParallelSettings;
+  defaults?: ParallelSettings;
   revision: string;
   configured: boolean;
   targets: ParallelTarget[];
+  modelLastUsed?: Record<string, number>;
   executionWired?: boolean;
 }
 
@@ -187,6 +195,11 @@ export default function ParallelRequestsPanel({ onDirtyChange }: { onDirtyChange
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [reload, setReload] = useState(0);
+  const [search, setSearch] = useState('');
+  const [onlyEnabled, setOnlyEnabled] = useState(false);
+  const [previewTargetId, setPreviewTargetId] = useState('');
+  const [scenario, setScenario] = useState<ParallelSimScenario>('slow-first');
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -196,8 +209,17 @@ export default function ParallelRequestsPanel({ onDirtyChange }: { onDirtyChange
       .then((res) => {
         if (!alive) return;
         if (!res?.success || !res.data) throw new Error('Invalid parallel policy response');
-        setView(res.data);
-        setDraft(res.data.settings ?? DEFAULT_PARALLEL_SETTINGS);
+        const nextView = res.data;
+        const nextSettings = nextView.settings ?? DEFAULT_PARALLEL_SETTINGS;
+        setView(nextView);
+        setDraft(nextSettings);
+        setPreviewTargetId((cur) => {
+          if (cur && (nextView.targets ?? []).some((item) => item.id === cur)) return cur;
+          const preferred = (nextView.targets ?? []).find((item) => isTargetEnabled(nextSettings, item.id) && item.accountCount >= 2)
+            || (nextView.targets ?? []).find((item) => item.accountCount >= 2)
+            || (nextView.targets ?? [])[0];
+          return preferred?.id || '';
+        });
       })
       .catch((err) => { if (alive) setError(errText(err)); })
       .finally(() => { if (alive) setLoading(false); });
@@ -252,10 +274,56 @@ export default function ParallelRequestsPanel({ onDirtyChange }: { onDirtyChange
     }
   };
 
+  const requestResetDefaults = (): void => {
+    setConfirmState({
+      title: t('恢复建议值'),
+      message: t('将恢复并发请求建议值（总开关关闭、默认严格按路由顺序），保存后才生效。'),
+      confirmText: t('恢复'),
+      onConfirm: () => {
+        setDraft(structuredClone(view?.defaults ?? DEFAULT_PARALLEL_SETTINGS));
+        setNotice('');
+      },
+    });
+  };
+
   const dirty = Boolean(view && draft && JSON.stringify(draft) !== JSON.stringify(view.settings));
   useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
+
+  const sortedTargets = useMemo(() => {
+    if (!view) return [];
+    const lastUsed = view.modelLastUsed || {};
+    return [...(view.targets ?? [])].sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'group' ? -1 : 1;
+      const aUsed = (a.modelId ? lastUsed[a.modelId] : 0) || 0;
+      const bUsed = (b.modelId ? lastUsed[b.modelId] : 0) || 0;
+      if (aUsed !== bUsed) return bUsed - aUsed;
+      return a.label.localeCompare(b.label);
+    });
+  }, [view]);
+
+  const query = search.trim().toLowerCase();
+  const visibleTargets = useMemo(() => {
+    if (!draft) return [];
+    return sortedTargets.filter((target) => {
+      if (onlyEnabled && !isTargetEnabled(draft, target.id)) return false;
+      if (!query) return true;
+      return target.label.toLowerCase().includes(query)
+        || (target.modelId || '').toLowerCase().includes(query)
+        || target.id.toLowerCase().includes(query);
+    });
+  }, [sortedTargets, draft, onlyEnabled, query]);
+
+  const previewTarget = useMemo(
+    () => sortedTargets.find((item) => item.id === previewTargetId) || sortedTargets[0],
+    [sortedTargets, previewTargetId],
+  );
+
+  const sim = useMemo(
+    () => (draft ? simulateParallel(draft, previewTarget, scenario, t) : null),
+    [draft, previewTarget, scenario, t],
+  );
 
   if (loading && !view) {
     return (
@@ -276,8 +344,8 @@ export default function ParallelRequestsPanel({ onDirtyChange }: { onDirtyChange
   }
   if (!view || !draft) return <section className="rt-parallel-panel" aria-label={t('并发请求')} />;
 
-  const targets = view.targets ?? [];
   const enabledCount = draft.enabledTargets.length;
+  const totalAttempts = draft.concurrency + draft.refillAttempts;
 
   return (
     <section className="rt-parallel-panel" aria-label={t('并发请求')}>
@@ -288,9 +356,14 @@ export default function ParallelRequestsPanel({ onDirtyChange }: { onDirtyChange
             {t('同一请求同时向多个候选渠道发车，取最先成功的一路。')}
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={reloadAll} disabled={loading || saving || dirty}>
-          <RefreshCw size={13} /> {t('重新读取')}
-        </Button>
+        <div className="rt-parallel-head-actions">
+          <Button variant="outline" size="sm" onClick={requestResetDefaults} disabled={loading || saving}>
+            {t('恢复建议值')}
+          </Button>
+          <Button variant="outline" size="sm" onClick={reloadAll} disabled={loading || saving || dirty}>
+            <RefreshCw size={13} /> {t('重新读取')}
+          </Button>
+        </div>
       </header>
 
       {view.executionWired !== true ? (
@@ -299,139 +372,295 @@ export default function ParallelRequestsPanel({ onDirtyChange }: { onDirtyChange
         </div>
       ) : null}
 
-      <fieldset disabled={loading || saving} style={{ border: 0, margin: 0, minWidth: 0, padding: 0 }}>
-      <div className="rt-parallel-grid">
-        <label className="rt-parallel-switch">
-          <span>{t('启用并发请求')}</span>
-          <Switch
-            checked={draft.enabled}
-            onChange={(next) => patch({ enabled: next })}
-            disabled={saving}
-            ariaLabel={t('启用并发请求')}
-          />
-        </label>
+      {draft.enabled && enabledCount === 0 ? (
+        <div className="rt-notice rt-notice-warn" role="status">
+          {t('尚未开启任何模型或路由组，当前所有请求仍走常规串行流程。请在下方按需开启。')}
+        </div>
+      ) : null}
 
-        <label className="rt-parallel-field">
-          <span>{t('同时发起路数（2–10）')}</span>
-          <input
-            type="number" min={2} max={10} className="form-input"
-            value={draft.concurrency}
-            onChange={(e) => patch({ concurrency: parseClampedInt(e.target.value, 2, 10, draft.concurrency) })}
-          />
-        </label>
-        <label className="rt-parallel-field">
-          <span>{t('失败补位次数（≤20）')}</span>
-          <input
-            type="number" min={0} max={20} className="form-input"
-            value={draft.refillAttempts}
-            onChange={(e) => patch({ refillAttempts: parseClampedInt(e.target.value, 0, 20, draft.refillAttempts) })}
-          />
-        </label>
-        <label className="rt-parallel-field">
-          <span>{t('补位间隔（秒，0–30）')}</span>
-          <input
-            type="number" min={0} max={30} className="form-input"
-            value={draft.refillIntervalSeconds}
-            onChange={(e) => patch({ refillIntervalSeconds: parseClampedInt(e.target.value, 0, 30, draft.refillIntervalSeconds) })}
-          />
-        </label>
-        <label className="rt-parallel-field">
-          <span>{t('候选分布')}</span>
-          <select
-            className="form-input"
-            value={draft.spreadMode}
-            onChange={(e) => patch({ spreadMode: e.target.value as SpreadMode })}
-          >
-            {SPREAD_OPTIONS.map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}
-          </select>
-        </label>
-        <label className="rt-parallel-field">
-          <span>{t('发起时机')}</span>
-          <select
-            className="form-input"
-            value={draft.triggerMode}
-            onChange={(e) => patch({ triggerMode: e.target.value as TriggerMode })}
-          >
-            {TRIGGER_OPTIONS.map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}
-          </select>
-        </label>
-        <label className="rt-parallel-field">
-          <span>{t('首字等待阈值（秒，1–30）')}</span>
-          <input
-            type="number" min={1} max={30} className="form-input"
-            value={draft.hedgeDelaySeconds}
-            onChange={(e) => patch({ hedgeDelaySeconds: parseClampedInt(e.target.value, 1, 30, draft.hedgeDelaySeconds) })}
-          />
-        </label>
-        <label className="rt-parallel-switch">
-          <span>{t('会话粘滞命中时跳过并发')}</span>
-          <Switch
-            checked={draft.bypassWhenStickyHit}
-            onChange={(next) => patch({ bypassWhenStickyHit: next })}
-            disabled={saving}
-            ariaLabel={t('会话粘滞命中时跳过并发')}
-          />
-        </label>
-      </div>
+      <div className="rt-parallel-split">
+        <div className="rt-parallel-main">
+          <fieldset disabled={loading || saving} style={{ border: 0, margin: 0, minWidth: 0, padding: 0 }}>
+            <div className="rt-parallel-strip">
+              <span>{t('单次最多尝试 {{n}} 路', { n: totalAttempts })}{draft.refillAttempts === 0 ? t('（不补位）') : ''}</span>
+            </div>
+            <div className="rt-parallel-grid">
+              <label className="rt-parallel-switch">
+                <span>{t('启用并发请求')}</span>
+                <Switch
+                  checked={draft.enabled}
+                  onChange={(next) => patch({ enabled: next })}
+                  disabled={saving}
+                  ariaLabel={t('启用并发请求')}
+                />
+              </label>
 
-      <div className="rt-parallel-targets">
-        <h3>{t('启用范围（{{n}} 个）', { n: enabledCount })}</h3>
-        {targets.length === 0 ? (
-          <p className="form-hint">{t('当前没有可启用的模型或路由组（启用渠道需声明模型，或先建立路由组）。')}</p>
-        ) : (
-          <ul className="rt-parallel-target-list">
-            {targets.map((target) => {
-              const checked = draft.enabledTargets.includes(target.id);
-              return (
-                <li key={target.id}>
-                  <label>
+              <label className="rt-parallel-field">
+                <span>{t('同时发起路数（2–10）')}</span>
+                <input
+                  type="number" min={2} max={10} className="form-input"
+                  value={draft.concurrency}
+                  onChange={(e) => patch({ concurrency: parseClampedInt(e.target.value, 2, 10, draft.concurrency) })}
+                />
+              </label>
+              <label className="rt-parallel-field">
+                <span>{t('失败补位次数（≤20）')}</span>
+                <input
+                  type="number" min={0} max={20} className="form-input"
+                  value={draft.refillAttempts}
+                  onChange={(e) => patch({ refillAttempts: parseClampedInt(e.target.value, 0, 20, draft.refillAttempts) })}
+                />
+              </label>
+              <label className="rt-parallel-field">
+                <span>{t('补位间隔（秒，0–30）')}</span>
+                <input
+                  type="number" min={0} max={30} className="form-input"
+                  value={draft.refillIntervalSeconds}
+                  onChange={(e) => patch({ refillIntervalSeconds: parseClampedInt(e.target.value, 0, 30, draft.refillIntervalSeconds) })}
+                />
+              </label>
+              <label className="rt-parallel-field">
+                <span>{t('候选分布')}</span>
+                <select
+                  className="form-input"
+                  value={draft.spreadMode}
+                  onChange={(e) => patch({ spreadMode: e.target.value as SpreadMode })}
+                >
+                  {SPREAD_OPTIONS.map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}
+                </select>
+              </label>
+              <label className="rt-parallel-field">
+                <span>{t('发起时机')}</span>
+                <select
+                  className="form-input"
+                  value={draft.triggerMode}
+                  onChange={(e) => patch({ triggerMode: e.target.value as TriggerMode })}
+                >
+                  {TRIGGER_OPTIONS.map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}
+                </select>
+              </label>
+              <label className="rt-parallel-field">
+                <span>{t('首字等待阈值（秒，1–30）')}</span>
+                <input
+                  type="number" min={1} max={30} className="form-input"
+                  value={draft.hedgeDelaySeconds}
+                  onChange={(e) => patch({ hedgeDelaySeconds: parseClampedInt(e.target.value, 1, 30, draft.hedgeDelaySeconds) })}
+                />
+              </label>
+              <label className="rt-parallel-switch">
+                <span>{t('会话粘滞命中时跳过并发')}</span>
+                <Switch
+                  checked={draft.bypassWhenStickyHit}
+                  onChange={(next) => patch({ bypassWhenStickyHit: next })}
+                  disabled={saving}
+                  ariaLabel={t('会话粘滞命中时跳过并发')}
+                />
+              </label>
+            </div>
+
+            <div className="rt-parallel-targets">
+              <div className="rt-parallel-targets-head">
+                <h3>{t('启用范围（{{n}} 个）', { n: enabledCount })}</h3>
+                <div className="rt-parallel-target-tools">
+                  <div className="rt-parallel-search">
+                    <Search size={13} aria-hidden="true" />
                     <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={(e) => toggleTarget(target.id, e.target.checked)}
+                      type="search"
+                      className="form-input"
+                      value={search}
+                      placeholder={t('搜索模型或路由组')}
+                      aria-label={t('搜索模型或路由组')}
+                      onChange={(e) => setSearch(e.target.value)}
                     />
-                    <span>{target.label || target.id}</span>
-                    <small>
-                      {target.kind === 'group' ? t('路由组') : t('模型')}
-                      {` · ${t('{{p}} 个提供商 · {{a}} 个渠道', { p: target.providerCount, a: target.accountCount })}`}
-                      {target.missing ? ` · ${t('当前目录未出现')}` : ''}
-                    </small>
-                  </label>
-                  {checked && <fieldset className="rt-parallel-override">
-                    <legend>{target.label || target.id}</legend>
-                    <label className="rt-parallel-override-toggle"><input type="checkbox" checked={Object.prototype.hasOwnProperty.call(draft.overrides, target.id)}
-                      onChange={(e) => {
-                        const overrides = { ...draft.overrides };
-                        if (e.target.checked) {
-                          Object.defineProperty(overrides, target.id, { enumerable: true, configurable: true, writable: true,
-                            value: { concurrency: draft.concurrency, refillAttempts: draft.refillAttempts,
-                              triggerMode: draft.triggerMode, hedgeDelaySeconds: draft.hedgeDelaySeconds } });
-                        } else delete overrides[target.id];
-                        patch({ overrides });
-                      }} /> {t('自定义')}</label>
-                    {Object.prototype.hasOwnProperty.call(draft.overrides, target.id) && (() => {
-                      const item = draft.overrides[target.id];
-                      const update = (changes: Partial<ParallelOverride>) => patch({
-                        overrides: { ...draft.overrides, [target.id]: { ...item, ...changes } },
-                      });
-                      return <div className="rt-parallel-override-grid">
-                        <label className="rt-parallel-field"><span>{t('同时发起路数（2–10）')}</span><input className="form-input" type="number" min={2} max={10} value={item.concurrency} onChange={(e) => update({ concurrency: parseClampedInt(e.target.value, 2, 10, item.concurrency) })} /></label>
-                        <label className="rt-parallel-field"><span>{t('失败补位次数（≤20）')}</span><input className="form-input" type="number" min={0} max={20} value={item.refillAttempts} onChange={(e) => update({ refillAttempts: parseClampedInt(e.target.value, 0, 20, item.refillAttempts) })} /></label>
-                        <label className="rt-parallel-field"><span>{t('发起时机')}</span><select className="form-select form-input" value={item.triggerMode} onChange={(e) => update({ triggerMode: e.target.value as TriggerMode })}>
-                          {TRIGGER_OPTIONS.map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}
-                        </select></label>
-                        <label className="rt-parallel-field"><span>{t('首字等待阈值（秒，1–30）')}</span><input className="form-input" type="number" min={1} max={30} value={item.hedgeDelaySeconds} onChange={(e) => update({ hedgeDelaySeconds: parseClampedInt(e.target.value, 1, 30, item.hedgeDelaySeconds) })} /></label>
-                      </div>;
-                    })()}
-                  </fieldset>}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
+                  </div>
+                  <Button
+                    variant={onlyEnabled ? 'secondary' : 'outline'}
+                    size="sm"
+                    onClick={() => setOnlyEnabled((v) => !v)}
+                  >
+                    {t('仅看已开')}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={saving || enabledCount === 0}
+                    onClick={() => patch({ enabledTargets: [], overrides: {} })}
+                  >
+                    {t('全部关闭')}
+                  </Button>
+                </div>
+              </div>
 
-      </fieldset>
+              {sortedTargets.length === 0 ? (
+                <p className="form-hint">{t('当前没有可启用的模型或路由组（启用渠道需声明模型，或先建立路由组）。')}</p>
+              ) : visibleTargets.length === 0 ? (
+                <p className="form-hint">{t('没有匹配的模型或路由组')}</p>
+              ) : (
+                <ul className="rt-parallel-target-list">
+                  {visibleTargets.map((target) => {
+                    const checked = draft.enabledTargets.includes(target.id);
+                    const insufficient = target.accountCount < 2
+                      || (draft.spreadMode === 'cross_provider_only' && target.providerCount < 2);
+                    return (
+                      <li key={target.id}>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => toggleTarget(target.id, e.target.checked)}
+                          />
+                          <span>{target.label || target.id}</span>
+                          {target.kind === 'group' ? <Badge tone="info">{t('路由组')}</Badge> : null}
+                          <small className={checked && insufficient ? 'rt-parallel-warn-text' : undefined}>
+                            {insufficient
+                              ? t('仅 {{a}} 个可用渠道（{{p}} 家提供商）· 候选不足时自动单路', { a: target.accountCount, p: target.providerCount })
+                              : t('{{p}} 个提供商 · {{a}} 个渠道', { p: target.providerCount, a: target.accountCount })}
+                            {checked ? ` · ${summarizeTargetParallel(draft, target.id, t)}` : ''}
+                            {target.missing ? ` · ${t('当前目录未出现')}` : ''}
+                          </small>
+                        </label>
+                        {checked && <fieldset className="rt-parallel-override">
+                          <legend>{target.label || target.id}</legend>
+                          <label className="rt-parallel-override-toggle"><input type="checkbox" checked={Object.prototype.hasOwnProperty.call(draft.overrides, target.id)}
+                            onChange={(e) => {
+                              const overrides = { ...draft.overrides };
+                              if (e.target.checked) {
+                                Object.defineProperty(overrides, target.id, { enumerable: true, configurable: true, writable: true,
+                                  value: { concurrency: draft.concurrency, refillAttempts: draft.refillAttempts,
+                                    triggerMode: draft.triggerMode, hedgeDelaySeconds: draft.hedgeDelaySeconds } });
+                              } else delete overrides[target.id];
+                              patch({ overrides });
+                            }} /> {t('自定义')}</label>
+                          {Object.prototype.hasOwnProperty.call(draft.overrides, target.id) && (() => {
+                            const item = draft.overrides[target.id];
+                            const update = (changes: Partial<ParallelOverride>) => patch({
+                              overrides: { ...draft.overrides, [target.id]: { ...item, ...changes } },
+                            });
+                            return <div className="rt-parallel-override-grid">
+                              <label className="rt-parallel-field"><span>{t('同时发起路数（2–10）')}</span><input className="form-input" type="number" min={2} max={10} value={item.concurrency} onChange={(e) => update({ concurrency: parseClampedInt(e.target.value, 2, 10, item.concurrency) })} /></label>
+                              <label className="rt-parallel-field"><span>{t('失败补位次数（≤20）')}</span><input className="form-input" type="number" min={0} max={20} value={item.refillAttempts} onChange={(e) => update({ refillAttempts: parseClampedInt(e.target.value, 0, 20, item.refillAttempts) })} /></label>
+                              <label className="rt-parallel-field"><span>{t('发起时机')}</span><select className="form-select form-input" value={item.triggerMode} onChange={(e) => update({ triggerMode: e.target.value as TriggerMode })}>
+                                {TRIGGER_OPTIONS.map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}
+                              </select></label>
+                              <label className="rt-parallel-field"><span>{t('首字等待阈值（秒，1–30）')}</span><input className="form-input" type="number" min={1} max={30} value={item.hedgeDelaySeconds} onChange={(e) => update({ hedgeDelaySeconds: parseClampedInt(e.target.value, 1, 30, item.hedgeDelaySeconds) })} /></label>
+                            </div>;
+                          })()}
+                        </fieldset>}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </fieldset>
+
+          <section className="rt-parallel-card" aria-label={t('消耗提醒与安全边界')}>
+            <h3>{t('消耗提醒与安全边界')}</h3>
+            <div className="rt-parallel-boundaries">
+              <div className="rt-parallel-boundary is-warn">
+                <b>{t('可能产生多倍请求与额度消耗')}</b>
+                <p>{t('被取消的在途请求仍可能已被上游计次或计费；建议只对核心或波动模型开启，或改用「首字超时后补发」。')}</p>
+              </div>
+              <div className="rt-parallel-boundary">
+                <b>{t('不适用任务自动单路执行')}</b>
+                <p>{t('图片生成、视频生成、图片兼容接管与模型连通性测试始终单路发送，不会触发多路并发。')}</p>
+              </div>
+              <div className="rt-parallel-boundary">
+                <b>{t('先响应先采纳，绝不混拼')}</b>
+                <p>{t('任一路开始输出有效内容即锁定该路并中止其余请求，客户端只会收到完整的一份回答。')}</p>
+              </div>
+              <div className="rt-parallel-boundary">
+                <b>{t('主动取消不计入失败保护')}</b>
+                <p>{t('被取消的在途路线不会触发限流冷却或连续失败熔断，只有真实上游报错才计入错误处理。')}</p>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <aside className="rt-parallel-sim" aria-label={t('过程推演')}>
+          <div className="rt-parallel-card">
+            <div className="rt-parallel-sim-head">
+              <h3>{t('过程推演')}</h3>
+              {sortedTargets.length > 0 ? (
+                <select
+                  className="form-input rt-parallel-sim-select"
+                  aria-label={t('选择推演模型')}
+                  value={previewTarget?.id || ''}
+                  onChange={(e) => setPreviewTargetId(e.target.value)}
+                >
+                  {sortedTargets.map((item) => (
+                    <option key={item.id} value={item.id}>{item.label || item.id}</option>
+                  ))}
+                </select>
+              ) : null}
+            </div>
+
+            <div className="rt-parallel-scenarios" role="group" aria-label={t('推演场景')}>
+              {([
+                ['slow-first', '首路偏慢'],
+                ['rate-limit-refill', '遇 429 补位'],
+                ['all-failed', '全员失败'],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`rt-parallel-scenario-btn${scenario === key ? ' is-on' : ''}`}
+                  aria-pressed={scenario === key}
+                  onClick={() => setScenario(key)}
+                >
+                  {t(label)}
+                </button>
+              ))}
+            </div>
+
+            {sim ? (
+              <div className="rt-parallel-sim-body">
+                <div className={`rt-parallel-sim-summary${sim.tone === 'warn' ? ' is-warn' : ''}`}>
+                  <strong>{sim.headline}</strong>
+                  <p>{sim.summary}</p>
+                </div>
+                <div className="rt-parallel-stats">
+                  <div className="rt-parallel-stat">
+                    <span>{t('同时发起')}</span>
+                    <b>{t('{{n}} 路', { n: sim.initialCount })}</b>
+                  </div>
+                  <div className="rt-parallel-stat">
+                    <span>{t('尝试上限')}</span>
+                    <b>{t('{{n}} 路', { n: sim.maxAttempts })}</b>
+                  </div>
+                  <div className="rt-parallel-stat">
+                    <span>{t('预计额度开销')}</span>
+                    <b>{sim.costLabel}</b>
+                  </div>
+                </div>
+                <div className="rt-parallel-lanes">
+                  {sim.lanes.map((lane) => {
+                    const leftPct = Math.min(92, (lane.startSec / sim.maxTimelineSec) * 100);
+                    const widthPct = Math.max(8, Math.min(100 - leftPct, ((lane.endSec - lane.startSec) / sim.maxTimelineSec) * 100));
+                    const tone = lane.status === 'winner' ? 'success' : lane.status === 'rate-limit' ? 'warning' : lane.status === 'error' ? 'danger' : 'neutral';
+                    return (
+                      <div key={lane.id} className={`rt-parallel-lane${lane.status === 'winner' ? ' is-winner' : ''}`}>
+                        <div className="rt-parallel-lane-head">
+                          <span className="rt-parallel-lane-batch">{lane.batchLabel}</span>
+                          <span className="rt-parallel-lane-name" title={lane.accountName}>{lane.accountName}</span>
+                          <Badge tone={tone}>{lane.statusText}</Badge>
+                        </div>
+                        <div className="rt-parallel-track" aria-hidden="true">
+                          <div className={`rt-parallel-bar is-${lane.status}`} style={{ left: `${leftPct}%`, width: `${widthPct}%` }} />
+                        </div>
+                        <p className="rt-parallel-lane-detail">{lane.detail}</p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+            <p className="form-hint rt-parallel-sim-foot">
+              {t('左侧调整参数后，此处按当前真实路由候选实时推演并发过程。')}
+            </p>
+          </div>
+        </aside>
+      </div>
 
       {error ? <div className="rt-notice rt-notice-warn" role="alert">{error}</div> : null}
       {notice ? <div className="rt-notice" role="status">{notice}</div> : null}
@@ -451,6 +680,7 @@ export default function ParallelRequestsPanel({ onDirtyChange }: { onDirtyChange
           </Button>
         </div>
       </footer>
+      <ConfirmDialog state={confirmState} onClose={() => setConfirmState(null)} />
     </section>
   );
 }

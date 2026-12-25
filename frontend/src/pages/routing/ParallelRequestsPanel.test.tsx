@@ -87,3 +87,88 @@ it('executionWired=true suppresses the stale "does not change behaviour" notice'
   expect(await screen.findByRole('spinbutton', { name: '同时发起路数（2–10）' })).toBeTruthy();
   expect(screen.queryByText(/保存不会改变实际请求行为/)).toBeNull();
 });
+
+it('supports search, enabled-only filter, disable-all, reset defaults, and safety boundaries', async () => {
+  const populated = {
+    enabled: true,
+    concurrency: 3,
+    refillAttempts: 2,
+    refillIntervalSeconds: 1,
+    spreadMode: 'queue_order',
+    triggerMode: 'immediate',
+    hedgeDelaySeconds: 4,
+    bypassWhenStickyHit: true,
+    enabledTargets: ['model:gpt-4o'],
+    overrides: {},
+  };
+  request.mockResolvedValueOnce({
+    success: true,
+    data: {
+      settings: populated,
+      revision: 'R10',
+      executionWired: true,
+      defaults: { ...populated, enabled: false, enabledTargets: [] },
+      targets: [
+        {
+          id: 'model:gpt-4o',
+          kind: 'model',
+          label: 'gpt-4o',
+          modelId: 'gpt-4o',
+          providerCount: 2,
+          accountCount: 3,
+          candidates: [
+            { id: 'c1', name: 'acc-1', providerId: 'openai', providerLabel: 'OpenAI' },
+            { id: 'c2', name: 'acc-2', providerId: 'azure', providerLabel: 'Azure' },
+            { id: 'c3', name: 'acc-3', providerId: 'openai', providerLabel: 'OpenAI' },
+          ],
+        },
+        {
+          id: 'model:solo-model',
+          kind: 'model',
+          label: 'solo-model',
+          modelId: 'solo-model',
+          providerCount: 1,
+          accountCount: 1,
+          candidates: [
+            { id: 's1', name: 'solo-acc', providerId: 'only', providerLabel: 'Only' },
+          ],
+        },
+      ],
+    },
+  });
+  render(<ParallelRequestsPanel />);
+  expect(await screen.findByText('消耗提醒与安全边界')).toBeTruthy();
+  expect(screen.getByText('可能产生多倍请求与额度消耗')).toBeTruthy();
+  expect(screen.getByText('不适用任务自动单路执行')).toBeTruthy();
+  expect(screen.getByText('先响应先采纳，绝不混拼')).toBeTruthy();
+  expect(screen.getByText('主动取消不计入失败保护')).toBeTruthy();
+
+  // Simulator renders 3 scenarios against real candidates
+  expect(screen.getByText('过程推演')).toBeTruthy();
+  expect(screen.getByText('acc-2')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '遇 429 补位' }));
+  expect(screen.getByText('429 限流')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '全员失败' }));
+  expect(screen.getByText('503 上游异常')).toBeTruthy();
+
+  // Search and enabled-only filter
+  const search = screen.getByPlaceholderText('搜索模型或路由组');
+  fireEvent.change(search, { target: { value: 'solo' } });
+  expect(screen.queryByRole('group', { name: 'gpt-4o' })).toBeNull();
+  expect(screen.getByRole('checkbox', { name: /solo-model/ })).toBeTruthy();
+  expect(screen.getByText(/可用渠道/)).toBeTruthy();
+
+  fireEvent.change(search, { target: { value: '' } });
+  fireEvent.click(screen.getByRole('button', { name: '仅看已开' }));
+  expect(screen.getByRole('group', { name: 'gpt-4o' })).toBeTruthy();
+  expect(screen.queryByRole('checkbox', { name: /solo-model/ })).toBeNull();
+
+  // Disable all shows 0-target warning
+  fireEvent.click(screen.getByRole('button', { name: '全部关闭' }));
+  expect(screen.getByText(/尚未开启任何模型或路由组/)).toBeTruthy();
+
+  // Reset defaults opens ConfirmDialog and restores defaults on confirm
+  fireEvent.click(screen.getByRole('button', { name: '恢复建议值' }));
+  fireEvent.click(await screen.findByRole('button', { name: '恢复' }));
+  await waitFor(() => expect(screen.queryByText(/尚未开启任何模型或路由组/)).toBeNull());
+});

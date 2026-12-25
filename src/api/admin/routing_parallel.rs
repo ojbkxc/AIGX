@@ -121,14 +121,31 @@ fn view(state: &AppState, snapshot: &ParallelPolicySnapshot) -> Value {
         if !seen.insert(parallel_policy::target_lookup_key(&id)) {
             continue;
         }
+        let candidates: Vec<Value> = enabled
+            .iter()
+            .filter(|c| {
+                c.models
+                    .iter()
+                    .any(|m| m.trim().eq_ignore_ascii_case(model))
+            })
+            .map(|c| {
+                let provider = c.channel_type.as_str();
+                json!({
+                    "id": c.id,
+                    "name": c.name,
+                    "providerId": provider,
+                    "providerLabel": super::routing_workspace::provider_label(provider),
+                })
+            })
+            .collect();
         targets.push(json!({
             "id": id,
             "kind": "model",
             "label": model,
             "modelId": model,
             "providerCount": providers.len(),
-            "accountCount": providers.len(),
-            "candidates": [],
+            "accountCount": candidates.len(),
+            "candidates": candidates,
         }));
     }
 
