@@ -144,6 +144,7 @@ export function LimiterSection({ rules, onChange, disabled = false }: LimiterSec
       {editing ? (
         <LimiterConditionDialog
           open
+          isNew={editing.index < 0}
           initial={editing.initial}
           onCancel={() => setEditing(null)}
           onConfirm={confirmSave}

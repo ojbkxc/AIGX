@@ -26,7 +26,7 @@ export type ParseCredentialFileResult =
   | { ok: true; value: ParsedCredentialFile }
   | { ok: false; error: string };
 
-const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_FILE_BYTES = 16 * 1024 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -152,7 +152,7 @@ export function mapFieldsToConfig(
 export function parseCredentialFileText(providerId: string, text: string): ParseCredentialFileResult {
   if (!text.trim()) return { ok: false, error: '文件内容为空，请选择包含凭证的文件' };
   if (new Blob([text]).size > MAX_FILE_BYTES) {
-    return { ok: false, error: '凭证文件过大（超过 4 MB），请确认选择的是凭证 JSON 文件' };
+    return { ok: false, error: '凭证文件过大（超过 16 MB），请确认选择的是凭证 JSON 文件' };
   }
   const expectedProvider = providerId.trim();
   const expectedConfig = builtinConfigOf(expectedProvider);
@@ -276,23 +276,62 @@ function parseRecordObject(providerId: string, record: Record<string, unknown>):
   };
 }
 
-/** 从 WorkBuddy `.info` 文件名或内容识别国内版 / 国际版。 */
+function readNestedText(record: Record<string, unknown>, keys: string[], nestedKey: string): string {
+  const sources: Array<Record<string, unknown>> = [];
+  if (nestedKey) {
+    const nested = record[nestedKey];
+    if (isRecord(nested)) sources.push(nested);
+  }
+  sources.push(record);
+  for (const source of sources) {
+    for (const key of keys) {
+      const value = source[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+  }
+  return '';
+}
+
+/** 校验 WorkBuddy `.info` / wb2api JSON 是否具备 accessToken 与 uid。 */
+export function extractWorkbuddyCredentialCheck(record: Record<string, unknown>): { accessToken: string; uid: string } {
+  return {
+    accessToken: readNestedText(record, ['accessToken', 'token', 'access_token'], 'auth'),
+    uid: readNestedText(record, ['uid'], 'account'),
+  };
+}
+
+/**
+ * 从 WorkBuddy `.info` / JSON 内容或文件名识别国内版 / 国际版（对齐 A2A `editionFromFile`）。
+ * 优先级：export provider/edition → `auth.domain`/`domain` → `realm`/`region`/`edition`/`provider` → 文件名。
+ */
 export function detectWorkbuddyEdition(fileName: string, text?: string): 'cn' | 'intl' | null {
-  const lower = fileName.trim().toLowerCase();
-  if (lower.includes('workbuddy-desktop-ai')) return 'intl';
-  if (lower.includes('workbuddy-desktop.info') || lower.includes('workbuddy-cn')) return 'cn';
   if (text) {
     try {
       const parsed: unknown = JSON.parse(text);
       if (isRecord(parsed)) {
-        const raw = String(parsed.edition ?? parsed.region ?? parsed.provider ?? '').toLowerCase();
-        if (raw.includes('intl') || raw.includes('ai')) return 'intl';
-        if (raw.includes('cn') || raw === 'workbuddy') return 'cn';
+        const providerRaw = readNestedText(parsed, ['provider'], '').toLowerCase();
+        if (providerRaw === 'workbuddy-intl' || providerRaw === 'workbuddy-ai') return 'intl';
+        if (providerRaw === 'workbuddy' || providerRaw === 'workbuddy-cn') return 'cn';
+
+        const domain = readNestedText(parsed, ['domain'], 'auth');
+        if (/workbuddy\.ai|codebuddy\.ai/i.test(domain)) return 'intl';
+        if (/workbuddy\.cn|codebuddy\.cn|copilot\.tencent\.com/i.test(domain)) return 'cn';
+
+        const realm = readNestedText(parsed, ['realm', 'region', 'edition', 'provider'], '').toLowerCase();
+        if (['intl', 'international', 'global', 'ai', 'workbuddy-ai', 'workbuddyai', 'en', 'workbuddy-intl'].includes(realm)) {
+          return 'intl';
+        }
+        if (['cn', 'china', 'mainland', 'workbuddy', 'zh', 'cn-intl', 'workbuddy-cn'].includes(realm)) {
+          return 'cn';
+        }
       }
     } catch {
       /* ignore non-JSON */
     }
   }
+  const lower = fileName.trim().toLowerCase();
+  if (lower.includes('workbuddy-desktop-ai')) return 'intl';
+  if (lower.includes('workbuddy-desktop.info') || lower.includes('workbuddy-cn')) return 'cn';
   return null;
 }
 

@@ -1,6 +1,5 @@
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye, EyeOff } from 'lucide-react';
 import { MAX_NAME_LENGTH } from './builtinFormConfigs';
 import { validateProxyDraft, type WizardExtrasValue, type WizardProxyDraft } from './builtinSubmit';
 import './addwizard.css';
@@ -42,7 +41,6 @@ export default function AddWizardExtras({
   const { t } = useTranslation();
   const id = useId();
   const [open, setOpen] = useState(true);
-  const [showUa, setShowUa] = useState(false);
   const [proxyTouched, setProxyTouched] = useState(false);
   const proxyError = proxyTouched ? validateProxyDraft(value.proxy) : undefined;
 
@@ -69,25 +67,16 @@ export default function AddWizardExtras({
 
         <label className="pa-wiz-field" htmlFor={`${id}-ua`}>
           <span className="pa-wiz-label">{t('User-Agent（可选）')}</span>
-          <span className="pa-wiz-secret-wrap">
-            <input
-              id={`${id}-ua`}
-              className="pa-input"
-              type={showUa ? 'text' : 'password'}
-              autoComplete="off"
-              value={value.userAgent}
-              disabled={disabled}
-              placeholder="Mozilla/5.0 …（可留空）"
-              onChange={e => patch({ userAgent: e.target.value })}
-            />
-            <button
-              type="button" className="pa-wiz-eye" disabled={disabled}
-              aria-label={showUa ? t('隐藏 User-Agent') : t('显示 User-Agent')}
-              onClick={() => setShowUa(v => !v)}
-            >
-              {showUa ? <EyeOff size={15} aria-hidden /> : <Eye size={15} aria-hidden />}
-            </button>
-          </span>
+          <input
+            id={`${id}-ua`}
+            className="pa-input"
+            type="text"
+            autoComplete="off"
+            value={value.userAgent}
+            disabled={disabled}
+            placeholder="Mozilla/5.0 …（可留空）"
+            onChange={e => patch({ userAgent: e.target.value })}
+          />
         </label>
 
         <div className="pa-wiz-field">

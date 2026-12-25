@@ -62,6 +62,7 @@ export function declaredMethodOf(method: LoginMethodInfo): DeclaredMethod {
     const control = prompt.when ? byKey.get(prompt.when.key) : undefined;
     const option = control?.options?.find(o => o.value === prompt.when?.value);
     if (prompt.when && (!control || control.secret || !option || control.when)) continue;
+    const opLabel = prompt.when?.op === 'neq' ? ' ≠ ' : ' = ';
     fields.push({
       key: prompt.key,
       label: prompt.label,
@@ -69,7 +70,7 @@ export function declaredMethodOf(method: LoginMethodInfo): DeclaredMethod {
       secret: prompt.secret,
       required: !prompt.optional,
       ...(prompt.options?.length ? { options: prompt.options } : {}),
-      ...(control ? { dependsOn: control.label + (option ? " = " + option.label : "") } : {}),
+      ...(control ? { dependsOn: control.label + (option ? opLabel + option.label : '') } : {}),
       ...(prompt.default !== undefined && !prompt.secret ? { defaultValue: prompt.default } : {}),
     });
   }
@@ -90,9 +91,7 @@ export function declaredMethodList(raw: unknown[]): DeclaredMethod[] {
   return declaredMethods(raw).map(declaredMethodOf);
 }
 
-/** A2A 有这个字段、AIGX 数据模型里没有对应位置的能力——在向导里如实说明，不渲染假输入框。 */
+/** 当前仍由运行环境或协议边界决定的能力说明（如 Web 网关无桌面内嵌窗口）。 */
 export const UNSUPPORTED_FIELDS = [
-  '自定义 UA（请求标识）',
-  '账号级代理',
-  '短信通道 / 手机号',
+  '桌面内嵌授权窗口（Web 端将在新标签页打开）',
 ] as const;

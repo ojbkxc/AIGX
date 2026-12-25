@@ -35,7 +35,8 @@ import { CUSTOM_API_TEMPLATES } from './addwizard/customTemplates';
 import { executeBuiltinSubmission } from './addwizard/builtinSubmit';
 import type { BuiltinSubmitOutcome, BuiltinSubmitPayload } from './addwizard/builtinSubmit';
 import {
-  defaultPreCreateDraft, draftToConfigPatch, hasPendingConfigPatch, type PreCreateSettingsDraft,
+  defaultPreCreateDraft, draftToConfigPatch, hasPendingConfigPatch, validatePreCreateDraft,
+  type PreCreateSettingsDraft,
 } from './addwizard/preCreateSettings';
 import './accounts.css';
 import './AddAccountPicker.css';
@@ -120,6 +121,7 @@ export default function AddAccountDialog({
   const [wbFooterHost, setWbFooterHost] = useState<HTMLDivElement | null>(null);
   const [wbAuthUrl, setWbAuthUrl] = useState('');
   const [wbBrowserOpened, setWbBrowserOpened] = useState<boolean | undefined>(undefined);
+  const [activePaneOverride, setActivePaneOverride] = useState<number | null>(null);
 
   const normalizedLocale = (() => {
     const raw = (i18n?.language || 'zh-CN').trim().toLowerCase().replace(/_/g, '-');
@@ -159,6 +161,7 @@ export default function AddAccountDialog({
     setLiveMethodsLoading(false);
     setWbAuthUrl('');
     setWbBrowserOpened(undefined);
+    setActivePaneOverride(null);
     accountApi.listCreateProviders(controller.signal).then(
       value => { if (!controller.signal.aborted) setOptions({ kind: 'ready', value }); },
       () => { if (!controller.signal.aborted) setOptions({ kind: 'error' }); },
@@ -177,8 +180,11 @@ export default function AddAccountDialog({
   }, [accounts]);
   const segmentCounts = useMemo(() => {
     const out: Record<Segment, number> = {
-      all: providers.length + PRESET_PROVIDERS.length, agent: 0, web: 0,
-      api: PRESET_PROVIDERS.length, custom: existingProviders?.length ?? CUSTOM_API_TEMPLATES.length,
+      all: providers.length + PRESET_PROVIDERS.length,
+      agent: 0,
+      web: 0,
+      api: CUSTOM_API_TEMPLATES.length,
+      custom: existingProviders?.length ?? 0,
     };
     for (const item of providers) out[pickerFamily(item)] += 1;
     return out;
@@ -195,7 +201,7 @@ export default function AddAccountDialog({
 
   const query = providerQuery.trim().toLowerCase();
   const presetHits = PRESET_PROVIDERS.filter((p: { key: string; name: string; protocol: string }) => [p.key, p.name, p.protocol].some(v => v.toLowerCase().includes(query)));
-  const showPresets = segment === 'all' || segment === 'api';
+  const showPresets = segment === 'all';
   const picked = providerId !== null ? providers.find(item => item.provider === providerId) : undefined;
   const pickedBuiltin = useMemo(() => builtinConfigOf(picked?.provider), [picked]);
 
@@ -268,6 +274,7 @@ export default function AddAccountDialog({
     setCustomApi(null);
     setShowCcSwitch(false);
     setBuiltinMode(false);
+    setActivePaneOverride(null);
   };
 
   useEffect(() => {
@@ -286,6 +293,17 @@ export default function AddAccountDialog({
     setLockIndex('');
     setPreEnrollId('');
     setError('');
+    setActivePaneOverride(null);
+  };
+
+  const validatePreCreate = (): boolean => {
+    const issue = validatePreCreateDraft(preCreateDraft);
+    if (issue) {
+      setActivePaneOverride(issue.pane);
+      setError(t(issue.message));
+      return false;
+    }
+    return true;
   };
 
   const applyPreCreateConfig = async (signal: AbortSignal, receipt: Account): Promise<Account> => {
@@ -294,22 +312,39 @@ export default function AddAccountDialog({
       label: preCreateDraft.label.trim() || label.trim(),
       group: preCreateDraft.group.trim() || group.trim(),
     };
-    // label/group 已在 create 时传递；仅当存在其他配置项时再调 updateAccountConfig
     const patch = draftToConfigPatch({ ...mergedDraft, label: '', group: '' });
-    if (Object.keys(patch).length === 0 && !hasPendingConfigPatch({ ...mergedDraft, label: '', group: '' })) {
-      return receipt;
+    let next = receipt;
+    if (Object.keys(patch).length > 0 || hasPendingConfigPatch({ ...mergedDraft, label: '', group: '' })) {
+      const updateConfigFn = optionalApi('updateAccountConfig');
+      if (updateConfigFn) {
+        try {
+          next = await updateConfigFn(signal, next, patch);
+        } catch (err) {
+          const detail = typeof accountApi.failureDetail === 'function' ? accountApi.failureDetail(err) : undefined;
+          setError(
+            detail
+              ? t('账号已创建，但部分初始设置保存失败：{{detail}}', { detail })
+              : t('账号已创建，但部分初始设置保存失败，请在账号设置中重新核对。'),
+          );
+        }
+      }
     }
-    const updateConfigFn = optionalApi('updateAccountConfig');
-    if (!updateConfigFn) return receipt;
-    try {
-      return await updateConfigFn(signal, receipt, patch);
-    } catch {
-      return receipt;
+    if (!preCreateDraft.enabled) {
+      const actionFn = optionalApi('runAccountAction');
+      if (actionFn) {
+        try {
+          next = await actionFn(signal, next, 'disable');
+        } catch {
+          // 保持已建号状态，交由用户后续操作
+        }
+      }
     }
+    return next;
   };
 
   const submit = async (directMethod?: LoginMethodInfo, startLegacyWeb = false) => {
     if (!picked || !lock || submitted.current || configSaving || authorization) return;
+    if (!validatePreCreate()) return;
     submitted.current = true;
     setPending(true);
     setError('');
@@ -326,8 +361,27 @@ export default function AddAccountDialog({
       if (controller.signal.aborted) return;
       const receipt = await applyPreCreateConfig(controller.signal, receiptRaw);
       if (controller.signal.aborted) return;
+      if (directMethod?.kind === 'desktop') {
+        const importFn = optionalApi('importCredential');
+        if (importFn) {
+          try {
+            await importFn(controller.signal, receipt, { source: 'desktop' });
+            onCreated(t('已从本机导入桌面端登录态。'));
+            onClose();
+            return;
+          } catch (err) {
+            const detail = typeof accountApi.failureDetail === 'function' ? accountApi.failureDetail(err) : undefined;
+            setError(detail || t('导入桌面端登录态失败，请确认本机已登录官方客户端后重试。'));
+            if (onContinueLogin) {
+              setCreated(receipt);
+              onContinueLogin(receipt);
+              return;
+            }
+          }
+        }
+      }
       const startLoginFn = optionalApi('startLogin');
-      if (startLoginFn && ((directMethod && directMethod.kind !== 'api') || startLegacyWeb)) {
+      if (startLoginFn && ((directMethod && directMethod.kind !== 'api' && directMethod.kind !== 'desktop') || startLegacyWeb)) {
         try {
           const started = await startLoginFn(controller.signal, receipt, {
             ...(directMethod && directMethod.kind !== 'api' ? { methodIndex: directMethod.method_index } : {}),
@@ -367,6 +421,7 @@ export default function AddAccountDialog({
 
   const handleBuiltinPayload = async (payload: BuiltinSubmitPayload): Promise<void> => {
     if (!picked || !lock) throw new Error('missing lock');
+    if (!validatePreCreate()) throw new Error('invalid pre-create config');
     if (onBuiltinSubmit) {
       await onBuiltinSubmit(payload);
       return;
@@ -374,9 +429,14 @@ export default function AddAccountDialog({
     const configMethod = pickedBuiltin?.methods.find(m => m.id === payload.methodId)
       ?? { id: payload.methodId, label: '', loginKind: 'manual-import' as const };
     const effectiveName = payload.name.trim() || label.trim() || preCreateDraft.label.trim();
+    const effectiveGroup = group.trim() || preCreateDraft.group.trim();
     const updateConfigFn = optionalApi('updateAccountConfig');
     const outcome: BuiltinSubmitOutcome = await executeBuiltinSubmission({
-      createAccount: input => createProviderAccount(new AbortController().signal, input),
+      createAccount: input => createProviderAccount(new AbortController().signal, {
+        ...input,
+        ...(effectiveName ? { label: effectiveName } : {}),
+        ...(effectiveGroup ? { group: effectiveGroup } : {}),
+      }),
       updateLabel: (acct, nextLabel) => accountApi.updateAccountLabel(new AbortController().signal, acct, nextLabel),
       updateConfig: updateConfigFn
         ? (acct, patch) => updateConfigFn(new AbortController().signal, acct, patch)
@@ -402,6 +462,7 @@ export default function AddAccountDialog({
       return;
     }
     const updated = await applyPreCreateConfig(new AbortController().signal, outcome.account);
+    setCreated(updated);
     onCreated(extra || t('账号已创建，尚未完成授权登录。'));
     if (onContinueLogin) onContinueLogin(updated, outcome.session);
   };
@@ -411,6 +472,7 @@ export default function AddAccountDialog({
 
   const handleWorkBuddySubmit = async (input: WorkBuddySubmitInput): Promise<void> => {
     if (!picked || !lock || submitted.current || configSaving || authorization) return;
+    if (!validatePreCreate()) return;
     submitted.current = true;
     setPending(true);
     setError('');
@@ -599,12 +661,12 @@ export default function AddAccountDialog({
       {(['all', 'agent', 'web', 'api', 'custom'] as const).map(key => (
         <button key={key} type="button" className="pa-segment"
           aria-pressed={segment === key}
-          onClick={() => { setSegment(key); setCustomApi(null); setShowCcSwitch(false); setProviderQuery(''); }}>
+          onClick={() => { setSegment(key); setCustomApi(null); setShowCcSwitch(false); }}>
           {key === 'all' ? t('全部')
             : key === 'agent' ? 'Agent'
               : key === 'web' ? 'Web'
                 : key === 'api' ? t('API 模板：新建供应商') : t('已建 API：管理供应商')}
-          {key !== 'custom' && <span>{segmentCounts[key]}</span>}
+          <span>{segmentCounts[key]}</span>
         </button>
       ))}
     </div>
@@ -662,7 +724,7 @@ export default function AddAccountDialog({
           <div>
             <h4>{t('已建 API')}</h4>
             {existing.length === 0 ? (
-              <p role="status" className="pa-wiz-hint">{t('还没有已建 API 渠道记录；可在下方使用模板新建，或到「已建 API：管理供应商」查看。')}</p>
+              <p role="status" className="pa-wiz-hint">{t('还没有已建 API 渠道记录；可在「API 模板」新建，或到「已建 API：管理供应商」查看。')}</p>
             ) : (
               <ul className="pa-wiz-api-card-list" aria-label={t('已建 API')}>
                 {existing.map(item => (
@@ -679,9 +741,14 @@ export default function AddAccountDialog({
                 ))}
               </ul>
             )}
+            <div className="pa-login-actions" style={{ marginTop: 10 }}>
+              <Button size="sm" variant="outline" onClick={() => setCustomApi({ mode: 'new', label: t('自定义提供商') })}>
+                + {t('新建自定义提供商')}
+              </Button>
+            </div>
           </div>
         )}
-        {(segment === 'api' || segment === 'custom' || segment === 'all') && (
+        {segment === 'api' && (
           <div>
             <h4>{t('API 模板')}</h4>
             {templates.length === 0
@@ -703,9 +770,6 @@ export default function AddAccountDialog({
             <div className="pa-login-actions" style={{ marginTop: 10 }}>
               <Button size="sm" variant="outline" onClick={() => setCustomApi({ mode: 'new', label: t('自定义提供商') })}>
                 + {t('新建自定义提供商')}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setShowCcSwitch(true)}>
-                {t('从 cc-switch 导入')}
               </Button>
             </div>
           </div>
@@ -791,24 +855,6 @@ export default function AddAccountDialog({
         <div className="pa-picker-step">
           <section className="pa-pick pa-provider-picker" aria-labelledby={titleId}>
             <h3 id={titleId}>{t('选择提供商')}</h3>
-            {(() => {
-              const kw = providerQuery.trim().toLowerCase();
-              const inSegment = providers.filter(item => {
-                if (segment !== 'all' && segment !== pickerFamily(item)) return false;
-                return kw === '' || [item.label, item.provider].some(value => (value ?? '').toLowerCase().includes(kw));
-              });
-              if (kw === '' || inSegment.length > 0) return null;
-              const presetHitsCount = PRESET_PROVIDERS.filter((p: { key: string; name: string; protocol: string }) => [p.key, p.name, p.protocol].some(v => v.toLowerCase().includes(kw))).length;
-              const otherHits = providers.filter(item => [item.label, item.provider].some(value => (value ?? '').toLowerCase().includes(kw))).length + presetHitsCount;
-              return <p className="pa-picker-hint" role="status">
-                {otherHits > 0
-                  ? t('当前分类里没有「{{keyword}}」，其它分类有 {{n}} 个匹配', { keyword: providerQuery.trim(), n: otherHits })
-                  : t('没有匹配「{{keyword}}」的提供商', { keyword: providerQuery.trim() })}
-                {otherHits > 0 && (
-                  <button type="button" className="pa-link" aria-label={t('看全部匹配')} onClick={() => setSegment('all')}>{t('看全部匹配')}</button>
-                )}
-              </p>;
-            })()}
             <div className="pa-picker-toolbar">
               {segmentButtons}
               {searchBox}
@@ -816,6 +862,47 @@ export default function AddAccountDialog({
                 {t('从 cc-switch 导入')}
               </Button>
             </div>
+            {(() => {
+              const kw = providerQuery.trim().toLowerCase();
+              if (kw === '') return null;
+              const templateHitsCount = CUSTOM_API_TEMPLATES.filter(tpl =>
+                [tpl.name, tpl.key, tpl.baseUrl].some(v => v.toLowerCase().includes(kw))).length;
+              const existingHitsCount = (existingProviders ?? []).filter(item =>
+                item.name.toLowerCase().includes(kw) || (item.baseUrl ?? '').toLowerCase().includes(kw)).length;
+              const allPluginHitsCount = providers.filter(item =>
+                [item.label, item.provider].some(value => (value ?? '').toLowerCase().includes(kw))).length;
+              const allPluginAndPresetHits = allPluginHitsCount + presetHits.length;
+              const inSegmentCount = segment === 'all'
+                ? visibleProviders.length + presetHits.length
+                : segment === 'api'
+                  ? visibleProviders.length + templateHitsCount
+                  : segment === 'custom'
+                    ? existingHitsCount
+                    : visibleProviders.length;
+              if (inSegmentCount > 0) return null;
+              const otherHits = Math.max(0, allPluginAndPresetHits + templateHitsCount + existingHitsCount - inSegmentCount);
+              return (
+                <p className="pa-picker-hint" role="status">
+                  {otherHits > 0
+                    ? t('当前分类里没有「{{keyword}}」，其它分类有 {{n}} 个匹配', { keyword: providerQuery.trim(), n: otherHits })
+                    : t('没有匹配「{{keyword}}」的提供商', { keyword: providerQuery.trim() })}
+                  {otherHits > 0 && (
+                    <button
+                      type="button"
+                      className="pa-link"
+                      aria-label={t('看全部匹配')}
+                      onClick={() => {
+                        if (allPluginAndPresetHits > 0) setSegment('all');
+                        else if (templateHitsCount > 0) setSegment('api');
+                        else if (existingHitsCount > 0) setSegment('custom');
+                      }}
+                    >
+                      {t('看全部匹配')}
+                    </button>
+                  )}
+                </p>
+              );
+            })()}
 
             {(segment === 'api' || segment === 'custom')
               ? customApiCards
@@ -878,10 +965,6 @@ export default function AddAccountDialog({
         </div>
       )}
 
-      {showPickerStep && options.kind !== 'ready' && (
-        <div className="pa-picker-toolbar">{segmentButtons}{searchBox}</div>
-      )}
-
       {!authorization && showCcSwitch && (
         <div className="pa-add-form">
           <CcSwitchImportPanel
@@ -920,6 +1003,8 @@ export default function AddAccountDialog({
             onSaving={setConfigSaving}
             providerLabel={pickedName}
             useA2aPaneLabels={isWorkbuddy}
+            activePaneOverride={activePaneOverride}
+            onActivePaneChange={() => setActivePaneOverride(null)}
             preCreateDraft={preCreateDraft}
             onChangePreCreateDraft={next => {
               setPreCreateDraft(next);

@@ -104,6 +104,7 @@ export type ProxyFormProps = {
 
 export type LimiterConditionDialogProps = {
   open: boolean;
+  isNew?: boolean;
   initial: AccountLimiterRule;
   onCancel: () => void;
   onConfirm: (rule: AccountLimiterRule) => void;

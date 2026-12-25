@@ -49,6 +49,8 @@ export type BuiltinAddMethod = {
   loginKind: 'manual-import' | 'file-import' | 'web' | 'oauth' | 'sms' | 'guest' | 'desktop';
   /** 网页/ OAuth 打开方式选项（embedded / external）。 */
   modes?: Array<{ value: string; label: string }>;
+  /** 不可用方式（如 qwenwork-intl 回调受限），展示但禁用点击。 */
+  disabled?: boolean;
 };
 
 export type BuiltinProviderConfig = {
@@ -59,7 +61,7 @@ export type BuiltinProviderConfig = {
   addButton?: string;
   manualTitle?: string;
   manualNote?: string;
-  webLogin?: { button: string; hint?: string; modes?: Array<{ value: string; label: string }>; note?: string };
+  webLogin?: { button: string; hint?: string; modes?: Array<{ value: string; label: string }>; note?: string; disabled?: boolean };
   smsLogin?: { note?: string };
   oauthLogin?: { title?: string; note?: string; modes?: Array<{ value: string; label: string }> };
   guestLogin?: { note?: string; button?: string };
@@ -162,6 +164,7 @@ function buildMethods(config: RawProviderSpec): BuiltinAddMethod[] {
       id: 'web', label: '网页登录', loginKind: 'web',
       button: config.webLogin.button, hint: config.webLogin.note || config.webLogin.hint, fields: [],
       modes: config.webLogin.modes,
+      ...(config.webLogin.disabled ? { disabled: true } : {}),
     });
   }
   // LobsterAI 等 fields 为空的 provider：A2A 不提供手填段（后端会拒绝粘贴凭证）。
@@ -279,6 +282,7 @@ function qwenworkConfig(provider: string, label: string, site: string, loginable
     desktop: false,
     webLogin: {
       button: loginable ? '打开千问办公网页登录' : '暂时无法登录', modes: EMBEDDED_EXTERNAL,
+      disabled: !loginable,
       note: loginable
         ? `在打开的页面里登录（${site}）的账号，登录完成后会自动加入列表（当前版本：${label}）。两版的账号与凭证不通用。`
         : `当前版本暂时无法登录（${label}）：上游只接受它自己的官方回调地址，授权码回不到本机。`,
@@ -401,7 +405,7 @@ const KUKU = makeConfig({
   webLogin: { button: '打开网页登录', note: '在打开的登录页里用百度账号登录 KukuAI 主站（手机验证码 / 扫码均可）。' },
   fileImport: {
     binary: true, accept: '',
-    note: 'KukuAI 客户端 Cookies 是二进制 SQLite 文件；AIGX 网页端不解 SQLite，请改用「填写凭证」粘贴完整 Cookie，或导入本软件导出的 JSON。',
+    note: '支持选择 KukuAI 客户端的二进制 SQLite Cookies 文件（将通过 Base64 传给服务端安全解析），也可改用「填写凭证」粘贴完整 Cookie。',
   },
   fields: [
     field({ key: 'cookie', label: 'Cookie', rows: 3, placeholder: 'BDUSS=…; STOKEN=…（或 Cookie 编辑器导出的 JSON）' }),
@@ -578,7 +582,10 @@ const WORKBUDDY = makeConfig({
   provider: 'workbuddy', label: 'WorkBuddy', family: 'agent',
   manualTitle: 'WorkBuddy 网页登录',
   webLogin: { button: '打开 WorkBuddy 网页登录', modes: EMBEDDED_EXTERNAL, note: '完成登录后自动加入账号列表。国内版与国际版是两家独立 provider。' },
-  fileImport: { ...JSON_FILE, note: '选择 WorkBuddy 导出的凭证 JSON 文件（含 access_token / refresh_token）。' },
+  fileImport: {
+    accept: '.info,.json,application/json',
+    note: '选择官方客户端的登录态凭证文件（workbuddy-desktop.info / workbuddy-desktop-ai.info）或 wb2api 导出的账号 JSON（嵌套 / 扁平形均可）。',
+  },
   fields: [
     field({ key: 'accessToken', label: 'accessToken', rows: 3, optional: true, placeholder: '粘贴 WorkBuddy access token（或在凭证文件中导入）' }),
   ],

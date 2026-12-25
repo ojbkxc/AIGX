@@ -381,6 +381,11 @@ export default function BuiltinProviderForm({
             setError(t('检测到 sk- 开头的收费 API Key。DeepSeek 网页版需要填写浏览器中的 userToken，如需接入官方 API 请切换至「API 模板」。'));
             return false;
           }
+          if (/[\r\n]/.test(val)) {
+            setFieldErrors(nextErrors);
+            setError(t('DeepSeek 网页访问令牌不能包含换行符，请只粘贴 userToken 的 value。'));
+            return false;
+          }
         }
       }
     }
@@ -416,7 +421,7 @@ export default function BuiltinProviderForm({
   };
 
   const submit = async () => {
-    if (inFlight.current || disabled || isZcodeSwitchMode) return;
+    if (inFlight.current || disabled || isZcodeSwitchMode || currentMethod.disabled) return;
     setError('');
     setNotice('');
     setDiagnostic(null);
@@ -562,7 +567,7 @@ export default function BuiltinProviderForm({
         </div>
       )}
 
-      {isDeepseekWeb && (
+      {isDeepseekWeb && currentMethod.id === 'manual' && (
         <details className="pa-wiz-extras">
           <summary className="pa-wiz-extras-summary">{t('如何获取 userToken？')}</summary>
           <div className="pa-wiz-extras-body">
@@ -766,7 +771,7 @@ export default function BuiltinProviderForm({
 
           <AddWizardExtras
             value={extras} onChange={setExtras} disabled={disabled || pending}
-            showBrowserMode={isBrowserFlow || currentMethod.loginKind === 'desktop'}
+            showBrowserMode={isBrowserFlow}
             proxySlot={proxySlot} renderProxyForm={renderProxyForm}
           />
 
@@ -776,7 +781,7 @@ export default function BuiltinProviderForm({
             : error ? <p role="alert" className="pa-wiz-error">{error}</p> : null}
 
           <div className="pa-wiz-actions">
-            <Button onClick={() => void submit()} loading={pending} disabled={disabled || fileReading}>
+            <Button onClick={() => void submit()} loading={pending} disabled={disabled || fileReading || Boolean(currentMethod.disabled)}>
               {submitLabel}
             </Button>
           </div>

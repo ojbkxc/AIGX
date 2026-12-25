@@ -1,4 +1,4 @@
-import { useCallback, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Globe,
@@ -54,6 +54,8 @@ export default function AddAccountConfigPanes({
   onChangePreCreateDraft,
   providerLabel,
   useA2aPaneLabels = false,
+  activePaneOverride,
+  onActivePaneChange,
 }: {
   account: Account | null;
   disabled: boolean;
@@ -66,6 +68,10 @@ export default function AddAccountConfigPanes({
   providerLabel?: string;
   /** 为 true 时使用 A2A 原版分栏标题（登录与凭证 / 模型列表 / 转发行为 / 查询设置 / 限制器 / 网络） */
   useA2aPaneLabels?: boolean;
+  /** 外部强制切换分栏（例如提交前校验失败时跳转至对应分栏） */
+  activePaneOverride?: number | null;
+  /** 切换分栏时通知外部（例如清除 override） */
+  onActivePaneChange?: (index: number) => void;
 }) {
   const { t } = useTranslation();
   const [active, setActive] = useState(0);
@@ -78,10 +84,24 @@ export default function AddAccountConfigPanes({
   const blocked = disabled || saving;
   const labels = useA2aPaneLabels ? A2A_PANE_LABELS : LEGACY_PANE_LABELS;
 
+  useEffect(() => {
+    if (
+      activePaneOverride !== null
+      && activePaneOverride !== undefined
+      && activePaneOverride >= 0
+      && activePaneOverride < labels.length
+    ) {
+      if (activePaneOverride === 1) setModelsOpened(true);
+      setActive(activePaneOverride);
+      if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    }
+  }, [activePaneOverride, labels.length]);
+
   const change = (index: number) => {
     if (blocked) return;
     if (index === 1) setModelsOpened(true);
     setActive(index);
+    onActivePaneChange?.(index);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   };
 
@@ -371,19 +391,136 @@ export default function AddAccountConfigPanes({
                           <div className="acct-dlg-row">
                             <div className="acct-dlg-row-text">
                               <label htmlFor={`${prefix}-usage-interval`} className="acct-dlg-row-title">{t('查询间隔（秒）')}</label>
-                              <span className="acct-dlg-row-desc">{t('最小 60 秒，默认 3600 秒（1 小时）。')}</span>
+                              <span className="acct-dlg-row-desc">{t('最小 30 秒，默认 3600 秒（1 小时）。')}</span>
                             </div>
                             <input
                               id={`${prefix}-usage-interval`}
                               className="pa-input acct-dlg-num"
                               type="number"
-                              min={60}
+                              min={30}
+                              max={86400}
                               value={preCreateDraft.usageQuery?.interval_seconds ?? 3600}
                               disabled={blocked}
                               onChange={e => patch({
                                 usageQuery: {
                                   ...(preCreateDraft.usageQuery ?? {}),
-                                  interval_seconds: Math.max(60, Number(e.currentTarget.value) || 3600),
+                                  interval_seconds: Number(e.currentTarget.value),
+                                },
+                              })}
+                            />
+                          </div>
+                        )}
+                        <div className="acct-dlg-row">
+                          <div className="acct-dlg-row-text">
+                            <label htmlFor={`${prefix}-usage-timeout`} className="acct-dlg-row-title">{t('整轮查询时限（秒）')}</label>
+                            <span className="acct-dlg-row-desc">{t('单次用量/余额查询的最长等待时间（15～180 秒）。')}</span>
+                          </div>
+                          <input
+                            id={`${prefix}-usage-timeout`}
+                            className="pa-input acct-dlg-num"
+                            type="number"
+                            min={15}
+                            max={180}
+                            placeholder="60"
+                            value={preCreateDraft.usageQuery?.timeout_seconds ?? ''}
+                            disabled={blocked}
+                            onChange={e => {
+                              const raw = e.currentTarget.value;
+                              patch({
+                                usageQuery: {
+                                  ...(preCreateDraft.usageQuery ?? {}),
+                                  timeout_seconds: raw === '' ? undefined : Number(raw),
+                                },
+                              });
+                            }}
+                          />
+                        </div>
+                        <div className="acct-dlg-row">
+                          <div className="acct-dlg-row-text">
+                            <label htmlFor={`${prefix}-usage-retry`} className="acct-dlg-row-title">{t('失败重试次数')}</label>
+                            <span className="acct-dlg-row-desc">{t('查询失败后自动重试的次数（0～10）。')}</span>
+                          </div>
+                          <input
+                            id={`${prefix}-usage-retry`}
+                            className="pa-input acct-dlg-num"
+                            type="number"
+                            min={0}
+                            max={10}
+                            placeholder="0"
+                            value={preCreateDraft.usageQuery?.retry_count ?? ''}
+                            disabled={blocked}
+                            onChange={e => {
+                              const raw = e.currentTarget.value;
+                              patch({
+                                usageQuery: {
+                                  ...(preCreateDraft.usageQuery ?? {}),
+                                  retry_count: raw === '' ? undefined : Number(raw),
+                                },
+                              });
+                            }}
+                          />
+                        </div>
+                        <div className="acct-dlg-row">
+                          <div className="acct-dlg-row-text">
+                            <label htmlFor={`${prefix}-usage-low-bal`} className="acct-dlg-row-title">{t('低余额告警阈值')}</label>
+                            <span className="acct-dlg-row-desc">{t('低于此阈值时触发低余额提醒。')}</span>
+                          </div>
+                          <input
+                            id={`${prefix}-usage-low-bal`}
+                            className="pa-input acct-dlg-num"
+                            type="number"
+                            min={0}
+                            step="any"
+                            placeholder="0"
+                            value={preCreateDraft.usageQuery?.low_balance_threshold ?? ''}
+                            disabled={blocked}
+                            onChange={e => {
+                              const raw = e.currentTarget.value;
+                              patch({
+                                usageQuery: {
+                                  ...(preCreateDraft.usageQuery ?? {}),
+                                  low_balance_threshold: raw === '' ? undefined : Number(raw),
+                                },
+                              });
+                            }}
+                          />
+                        </div>
+                        <div className="acct-dlg-block">
+                          <label htmlFor={`${prefix}-usage-cred-mode`}>{t('查询凭证模式')}</label>
+                          <select
+                            id={`${prefix}-usage-cred-mode`}
+                            className="pa-input"
+                            value={preCreateDraft.usageQuery?.credential_mode ?? 'default'}
+                            disabled={blocked}
+                            onChange={e => {
+                              const mode = e.currentTarget.value;
+                              patch({
+                                usageQuery: {
+                                  ...(preCreateDraft.usageQuery ?? {}),
+                                  credential_mode: mode,
+                                  ...(mode !== 'custom' ? { credential_value: undefined } : {}),
+                                },
+                              });
+                            }}
+                          >
+                            <option value="default">{t('复用账号登录凭证')}</option>
+                            <option value="custom">{t('使用独立查询凭证')}</option>
+                          </select>
+                        </div>
+                        {preCreateDraft.usageQuery?.credential_mode === 'custom' && (
+                          <div className="acct-dlg-block">
+                            <label htmlFor={`${prefix}-usage-cred-val`}>{t('独立查询凭证')}</label>
+                            <input
+                              id={`${prefix}-usage-cred-val`}
+                              className="pa-input"
+                              type="password"
+                              autoComplete="off"
+                              value={preCreateDraft.usageQuery?.credential_value ?? ''}
+                              disabled={blocked}
+                              onChange={e => patch({
+                                usageQuery: {
+                                  ...(preCreateDraft.usageQuery ?? {}),
+                                  credential_value: e.currentTarget.value,
                                 },
                               })}
                             />

@@ -83,6 +83,7 @@ export function validateLimiterDraft(
 
 export function LimiterConditionDialog({
   open,
+  isNew,
   initial,
   onCancel,
   onConfirm,
@@ -162,7 +163,7 @@ export function LimiterConditionDialog({
     <FormDialog
       open={open}
       onClose={onCancel}
-      title={initial.id ? t('编辑限制条件') : t('添加限制条件')}
+      title={isNew || !initial.id ? t('添加限制条件') : t('编辑限制条件')}
       onSubmit={confirm}
       footer={footer}
       size="md"
