@@ -730,7 +730,14 @@ mod enabled {
             let authority = account_authority(state, &account, now_ms);
             let view = checkin::account_view(store.as_ref(), &authority)
                 .map_err(|error| map_error(&error))?;
-            views.push(view);
+            let mut value = serde_json::to_value(&view).map_err(|_| unavailable())?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert(
+                    "account_label".to_owned(),
+                    serde_json::json!(account.account_label),
+                );
+            }
+            views.push(value);
         }
         let settings = crate::plugin_package::checkin_settings::get(state.alert_store.as_ref())
             .map_err(|error| map_error(&error))?;
@@ -1357,6 +1364,7 @@ mod enabled {
                     if view.plan.auto_enabled && view.checkin_enabled {
                         enabled += 1;
                     }
+                    let today_day = checkin::local_today_day(&view.plan.timezone, now_ms);
                     match &view.latest {
                         None => pending += 1,
                         Some(occurrence) => {
@@ -1364,16 +1372,11 @@ mod enabled {
                                 .finished_utc_ms
                                 .unwrap_or(occurrence.claimed_utc_ms);
                             latest_ms = Some(latest_ms.map_or(at, |prior| prior.max(at)));
-                            let verified_ok =
-                                occurrence
-                                    .verification
-                                    .as_ref()
-                                    .is_some_and(|verification| {
-                                        verification.outcome
-                                            == checkin::VerificationOutcome::CheckedIn
-                                    });
-                            if occurrence.status == checkin::OccStatus::Confirmed || verified_ok {
+                            // 「今日已签」必须落在今日本地日：昨天签过的账号今日仍算待签。
+                            if checkin::is_done_on_day(occurrence, &today_day) {
                                 done += 1;
+                            } else if occurrence.occurrence_day != today_day {
+                                pending += 1;
                             } else if occurrence.status == checkin::OccStatus::Rejected {
                                 failed += 1;
                             } else {

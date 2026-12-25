@@ -56,6 +56,11 @@ export interface RouteReplaySnapshotExt extends RouteReplaySnapshot {
   output_tokens?: number | null;
   cache_hit?: boolean;
   route_attribution?: AdminRouteAttribution | null;
+  /** 在途请求投影标记（后端进程内在途表返回，尚未落账） */
+  inflight?: boolean;
+  /** 已落账请求总耗时（ms，取自 RequestLog.latency_ms）或在途已运行毫秒 */
+  latency_ms?: number;
+  channel_name?: string | null;
 }
 
 /** 秒/毫秒自适应（对齐账号页 expiryMillis 口径：<1e11 视为秒） */
@@ -237,30 +242,45 @@ export function RouteReplayView({
   const [errMsg, setErrMsg] = useState('');
   const [snap, setSnap] = useState<RouteReplaySnapshotExt | null>(null);
   const [cfgDialogOpen, setCfgDialogOpen] = useState(false);
+  const [inflightEnded, setInflightEnded] = useState(false);
   // 换一条请求时收起对比弹窗（上游 RoutingExecSnapshot 同口径：row.id/ts 变即复位）
-  useEffect(() => { setCfgDialogOpen(false); }, [requestId]);
+  useEffect(() => { setCfgDialogOpen(false); setInflightEnded(false); }, [requestId]);
 
   useEffect(() => {
     let alive = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let wasInflight = false;
     setLoading(true);
     setErrStatus(null);
     setErrMsg('');
     setSnap(null);
-    void (async () => {
+    setInflightEnded(false);
+    const readOnce = async (): Promise<void> => {
       try {
         const res = await api.getRouteReplay(requestId);
         if (!alive) return;
-        setSnap(res?.data ?? null);
+        const data = (res?.data ?? null) as RouteReplaySnapshotExt | null;
+        setSnap(data);
+        setLoading(false);
+        if (data?.inflight) {
+          wasInflight = true;
+          timer = setTimeout(() => { void readOnce(); }, 2500);
+        }
       } catch (err) {
         if (!alive) return;
         const e = err as Error & { status?: number };
-        setErrStatus(typeof e.status === 'number' ? e.status : null);
-        setErrMsg(e.message || String(err));
-      } finally {
-        if (alive) setLoading(false);
+        if (e.status === 404 && wasInflight) {
+          // 在途内部编号与落账日志编号不同：结束后原编号不再查到记录，如实说明而非报错。
+          setInflightEnded(true);
+        } else {
+          setErrStatus(typeof e.status === 'number' ? e.status : null);
+          setErrMsg(e.message || String(err));
+        }
+        setLoading(false);
       }
-    })();
-    return () => { alive = false; };
+    };
+    void readOnce();
+    return () => { alive = false; if (timer !== null) clearTimeout(timer); };
   }, [requestId]);
 
   /* 归一化：扁平投影 → 渲染模型（字段出处见 types 锚点；全 Array.isArray 守卫，
@@ -337,10 +357,12 @@ export function RouteReplayView({
     );
   }
   // 无任何回放字段 = 旧记录或 route_replay 开关关闭（#31：判据是「有没有回放
-  // 字段」，不再是 route 对象/attempts 数组——后端 attempts 是计数）
+  // 字段」，不再是 route 对象/attempts 数组——后端 attempts 是计数）。
+  // 在途投影（inflight）没有落账字段，不能据此误判为「没有保存选路快照」。
   if (!view || (
     !view.candidates.length && !view.filtered.length
     && !view.selected && !view.recordedSelection && !view.skipsGroups.length && !view.details.length && !snap?.route_config
+    && !snap?.inflight
   )) {
     return (
       <div className="rr-degraded">
@@ -378,6 +400,8 @@ export function RouteReplayView({
   })();
 
   /** 首帧（TTFB）：后端 RequestLog.first_response_ms 已落库，回放投影带出后即显示 */
+  const totalMs = typeof snap?.latency_ms === 'number' && Number.isFinite(snap.latency_ms) && snap.latency_ms > 0
+    ? snap.latency_ms : undefined;
   const firstFrameMs = typeof snap?.first_response_ms === 'number' && Number.isFinite(snap.first_response_ms)
     ? snap.first_response_ms : undefined;
   /** 输出 tokens：后端 RequestLog.output_tokens 已落库，回放投影带出后即显示 */
@@ -463,6 +487,19 @@ export function RouteReplayView({
         ) : null}
       </header>
 
+      {snap?.inflight ? (
+        <p role="status" className="rt-notice rt-notice-info">
+          {t('请求仍在途（尚未落账）：当前已运行 {{ms}} ms{{channel}}。每 2.5 秒自动刷新；在途编号与落账编号不同，完整选路回放请在结束后点选左侧最新落账记录。', {
+            ms: snap.latency_ms ?? 0,
+            channel: snap.selected_channel ? ` · ${t('当前渠道')} ${snap.channel_name || snap.selected_channel}` : '',
+          })}
+        </p>
+      ) : null}
+      {inflightEnded ? (
+        <p role="status" className="rt-notice rt-notice-warn">
+          {t('该在途请求已结束。因在途内部编号与落账日志编号不同，此处无法按原编号取回完整回放，请点击左侧最新落账记录或「请求日志」查看。')}
+        </p>
+      ) : null}
       <section className="rr-section rr-summary" aria-label={t('历史请求摘要')}>
         <h4>{t('历史请求摘要')}</h4>
         <p className="rr-summary-result">
@@ -539,6 +576,7 @@ export function RouteReplayView({
               <h4>{t('执行耗时')}</h4>
               <span className="rr-exec-section-note">
                 {[
+                  totalMs != null ? `${t('总耗时')} ${fmtDuration(totalMs)}` : '',
                   lastAttemptMs != null ? `${t('最后一条已记录尝试耗时')} ${fmtDuration(lastAttemptMs)}` : '',
                   `${t('首帧')} ${fmtDuration(firstFrameMs)}`,
                   `${t('输出')} ${outputTokens != null ? `${outputTokens} tokens` : '—'}`,

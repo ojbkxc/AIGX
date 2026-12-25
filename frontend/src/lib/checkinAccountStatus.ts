@@ -25,23 +25,48 @@ export const CHECKIN_ACCOUNT_STATUSES: readonly CheckinAccountStatus[] = [
 export type CheckinStatusAccount = {
   account_active: boolean;
   capability: { state: string };
+  /** 后端下发的账号本地今日日期（YYYY-MM-DD）与今日是否已签；旧快照可缺省。 */
+  today_day?: string;
+  done_today?: boolean;
   latest: null | {
     status: string;
+    occurrence_day?: string;
     verification?: { outcome: string } | null;
   };
 };
+
+/** 是否在「账号本地今日」的口径内看 latest：后端给了 today_day/done_today 时严格比对账号本地日。 */
+function occurrenceIsToday(account: CheckinStatusAccount): boolean {
+  if (typeof account.done_today === 'boolean') return true;
+  if (account.today_day && account.latest?.occurrence_day) {
+    return account.latest.occurrence_day === account.today_day;
+  }
+  return true;
+}
+
+/** 「今日已签」判据：后端给了 done_today 时优先用，否则比对 occurrence_day。 */
+function confirmedToday(account: CheckinStatusAccount): boolean {
+  if (typeof account.done_today === 'boolean') return account.done_today;
+  if (account.today_day && account.latest?.occurrence_day) {
+    return account.latest.occurrence_day === account.today_day;
+  }
+  return true;
+}
 
 export function deriveCheckinAccountStatus(account: CheckinStatusAccount): CheckinAccountStatus {
   if (!account.account_active) return 'disabled';
   if (account.capability.state !== 'supported') return 'unsupported';
   const latest = account.latest;
   if (!latest) return 'pending';
-  if (latest.status === 'confirmed') return 'done';
+  // 历史状态只在「今日本地日」口径下生效：昨天的失败/待核不会冒充今天的状态，
+  // 今天尚未发起即视为待签（行内仍展示历史明细供核对）。旧快照无字段时保持旧派生。
+  if (!occurrenceIsToday(account)) return 'pending';
+  if (latest.status === 'confirmed') return confirmedToday(account) ? 'done' : 'pending';
   // A captcha is never auto-solved or retried; a human must handle it.
   if (latest.status === 'captcha') return 'manual';
   if (latest.status === 'rejected') return 'failed';
   const verification = latest.verification?.outcome;
-  if (verification === 'checked_in') return 'done';
+  if (verification === 'checked_in') return confirmedToday(account) ? 'done' : 'pending';
   if (latest.status === 'indeterminate') return 'manual';
   if (latest.status === 'started') {
     return verification === 'not_checked_in' || verification === 'unknown' ? 'manual' : 'processing';

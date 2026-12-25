@@ -1844,6 +1844,7 @@ fn paths_settings_ops() -> Value {
             "get": op_params("插件", "只读分页查询上游账号保留的签到历史，新到旧；传回完整三元游标以继续", &[
                 query_param("account_id", "string", "精确账号 ID"), query_param("plugin_id", "string", "账号当前的插件 ID"),
                 query_param("source", "string", "manual / scheduled / configuration"), query_param("outcome", "string", "事件结果"),
+                query_param("keyword", "string", "按结果或说明模糊搜索（大小写不敏感，≤128 字）"),
                 query_param("from_utc_ms", "integer", "起始时间，包含"), query_param("through_utc_ms", "integer", "截止时间，包含"),
                 query_param("before_utc_ms", "integer", "游标时间"), query_param("before_account_id", "string", "游标账号"), query_param("before_seq", "integer", "游标序号"),
                 query_param("limit", "integer", "页大小，默认 25，最多 100")])

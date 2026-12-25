@@ -14,20 +14,29 @@ function valid(r: BatchReceipt) {
     && (r.remainingSeconds === null || count(r.remainingSeconds)) && Array.isArray(r.manualAccountIds)
     && r.manualAccountIds.every(a => typeof a === 'string' && a.length > 0);
 }
-export default function AsyncCheckinProgress({ monitor, batchId }: { monitor?: BatchMonitor; batchId?: string }) {
+export default function AsyncCheckinProgress({ monitor, batchId, onSettled }: { monitor?: BatchMonitor; batchId?: string; onSettled?: () => void }) {
   const { t } = useTranslation();
   // Replacing an adapter must discard the old job and any pending confirmation.
   return <section id="batch-progress" aria-label={t('异步批量签到')} className="space-y-2"><h2>{t('异步批量签到')}</h2>
-    {monitor ? <Job key={batchId ?? ''} monitor={monitor} batchId={batchId}/> : <p>{t('当前未接入异步进度，不影响下方手动批量签到。')}</p>}
+    {monitor ? <Job key={batchId ?? ''} monitor={monitor} batchId={batchId} onSettled={onSettled}/> : <p>{t('当前未接入异步进度，不影响下方手动批量签到。')}</p>}
   </section>;
 }
-function Job({ monitor, batchId }: { monitor: BatchMonitor; batchId?: string }) {
+function Job({ monitor, batchId, onSettled }: { monitor: BatchMonitor; batchId?: string; onSettled?: () => void }) {
   const { t } = useTranslation();
   const [state,setState] = useState<{ owner: BatchMonitor; receipt: BatchReceipt | null }>();
   const [confirmed,setConfirmed] = useState<string | null>(null);
   const [sent,setSent] = useState<string | null>(null);
   const [failed,setFailed] = useState(false);
   const lock = useRef<string | null>(null);
+  const notifiedRef = useRef<string | null>(null);
+  const current = state?.owner === monitor ? state.receipt : null;
+  const terminalId = current && current.phase !== 'running' && current.phase !== 'stopping' && current.phase !== 'unknown' ? `${current.id}:${current.revision}` : null;
+  useEffect(() => {
+    if (!terminalId || notifiedRef.current === terminalId) return;
+    notifiedRef.current = terminalId;
+    onSettled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [terminalId]);
   useEffect(() => {
     let live = true;
     lock.current = null; setSent(null); setConfirmed(null); setFailed(false); setState(undefined);

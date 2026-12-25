@@ -104,7 +104,7 @@ export interface RoutingConfigViewProps {
   toggleEnabled(next: boolean): Promise<void>;
   reviewRollback(): Promise<void>;
   loadQueue(): Promise<void>;
-  runPreview(): Promise<void>;
+  runPreview(opts?: { failFirst?: boolean; useDraft?: boolean }): Promise<void>;
   openBaseStrategy(): void;
   scrollToSticky(): void;
   choosePanel(next: 'global' | 'errors' | 'parallel' | 'compact' | 'vision' | 'title' | 'group'): void;
@@ -182,6 +182,8 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
     removeModel, toggleProviderPrefixed, providerBalanceOrder, onProviderBalanceOrder,
     onConfigureGroupParallel,
   } = props;
+  const [pvFailFirst, setPvFailFirst] = useState(false);
+  const [pvUseDraft, setPvUseDraft] = useState(false);
 
   const canvasActive = mode === 'config' && (panel === 'global' || panel === 'group');
   /** 按目标快速开关并发（A2A routing-config-panel 的「配置/管理」按钮 → RoutingParallelTargetDialog） */
@@ -523,7 +525,7 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
 
                 <TriStateField
                   label={t('能力需求')}
-                  hint={t('本层要求请求具备哪些能力，不具备的账号在该层被过滤掉。')}
+                  hint={t('本层声明的能力需求会保存进档案；当前数据面暂不据此过滤候选（预演同口径），不会伪造过滤结果。')}
                   state={fieldState(currentProfile, 'needs')}
                   onStateChange={(s) => setField('needs', s)}
                   clearNote={t('不要求任何能力（等价于三个能力全不要求）。')}
@@ -795,7 +797,7 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
         <summary>{t('高级预演')}</summary>
         <Card title={t('指定组与规则来源')}>
           <div className="rt-notice">
-            {t('可指定路由组，查看每条规则来自哪一层。不模拟工具、图片、视频或客户 Key 的权限。')}
+            {t('可指定路由组，查看每条规则来自哪一层。可勾选「模拟首选失败」或「使用当前层草稿」做只读推演（草稿仅在内存副本判定，不落库）；不模拟工具、图片、视频或客户 Key 权限。')}
           </div>
           <div className="rt-flex-row rt-flex-row--center rt-mt10">
             <input
@@ -818,10 +820,20 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
             <datalist id="rt-group-ids-preview">
               {groupIds.map((g) => <option key={g} value={g} />)}
             </datalist>
-            <Button variant="outline" onClick={() => void runPreview()} disabled={pvLoading || savingProfiles || enabledBusy || loading || !pvModel.trim()}>
+            <Button variant="outline" onClick={() => void runPreview({ failFirst: pvFailFirst, useDraft: pvUseDraft })} disabled={pvLoading || savingProfiles || enabledBusy || loading || !pvModel.trim()}>
               {pvLoading ? <Loader2 size={13} className="spin" /> : null}
               {t('预演')}
             </Button>
+          </div>
+          <div className="rt-needs-row rt-mt10">
+            <label className="rt-needs-item">
+              <input type="checkbox" checked={pvFailFirst} onChange={(e) => setPvFailFirst(e.target.checked)} />
+              <span>{t('模拟首选失败（推演备选接管）')}</span>
+            </label>
+            <label className="rt-needs-item">
+              <input type="checkbox" checked={pvUseDraft} onChange={(e) => setPvUseDraft(e.target.checked)} />
+              <span>{t('使用当前选中层未保存草稿')}</span>
+            </label>
           </div>
           {pvNotReady ? (
             <div className="rt-notice rt-notice-warn rt-mt10">
@@ -830,6 +842,8 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
           ) : pv && pv.model === pvModel.trim() && (pv.groupId ?? '') === pvGroup.trim() ? (
             <div className="rt-mt12">
               <div className="rt-flex-row rt-flex-row--center">
+                {pv.draftApplied ? <Badge tone="warning">{t('含未保存草稿（仅本次内存推演）')}</Badge> : null}
+                {pv.simulatedFailFirst ? <Badge tone="info">{t('已模拟首选失败')}</Badge> : null}
                 <span className="rt-muted">{t('命中层：')}</span>
                 {pv.appliedLayers?.length ? (
                   pv.appliedLayers.map((l: Layer) => <LayerChip key={l} layer={l} size="md" />)
@@ -860,7 +874,7 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
                 <ul className="rt-list rt-list--spaced rt-list--candidates">
                   {pv.ordered.map((c, i) => renderCandidate(c, i))}
                 </ul>
-              ) : <PreviewEmpty state={pv.previewState} />}
+              ) : pv.simulatedFailFirst ? <p className="form-hint">{t('模拟首选失败后没有备选渠道可用。')}</p> : <PreviewEmpty state={pv.previewState} />}
               <PreviewExclusions channels={pv.blocked} />
             </div>
           ) : null}

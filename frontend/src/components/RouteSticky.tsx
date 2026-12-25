@@ -98,7 +98,7 @@ function entriesReducer(
   return Array.isArray(action) ? action : prev;
 }
 
-export default function RouteSticky(): JSX.Element {
+export default function RouteSticky({ initialModel = '' }: { initialModel?: string } = {}): JSX.Element {
   const { t, i18n } = useTranslation();
   const addToast = useToast();
   const [entries, setEntries] = useReducer(entriesReducer, [] as RouteStickyList['entries']);
@@ -115,7 +115,10 @@ export default function RouteSticky(): JSX.Element {
    * 有模型上下文时（从回放/模型配置进来）清除退化为「清这个模型的全部」，
    * 不会误清别的模型 —— A2A 的确认文案与按钮也随 model 变化。
    */
-  const [modelScope, setModelScope] = useState('');
+  const [modelScope, setModelScope] = useState(initialModel);
+  useEffect(() => {
+    if (initialModel) setModelScope(initialModel);
+  }, [initialModel]);
   /** 每个模型的粘滞条数（筛选下拉的候选，取自当前快照；保留已选模型） */
   const modelsInScope = Array.from(new Set([
     ...entries.map((e) => splitStickyId(e.id).model).filter(Boolean),
