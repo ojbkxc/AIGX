@@ -13,7 +13,7 @@ vi.mock('../../api/pluginPreview', async importOriginal => ({
 }));
 
 import {
-  applyAccountSorting, exportAccountFiles, getAccountSorting, getProviderGroups,
+  applyAccountSorting, applyProviderAccountSorting, exportAccountFiles, getAccountSorting, getProviderGroups,
   getUsageSnapshot, listProviderAccounts, moveAccount, probeRevealCredentials, refreshExpiringAccounts,
   refreshProviderAccount, revealCredentials, saveAccountSorting, saveProviderGroups, selectAccountIds,
 } from './api';
@@ -121,6 +121,19 @@ describe('provider account A2A-extended api (accounts-api contract)', () => {
     await saveAccountSorting(signal(), { expected_revision: 2, provider: 'CodeArts', rules: null });
     expect((fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1].method).toBe('PUT');
     await expect(applyAccountSorting(signal())).resolves.toMatchObject({ accounts: [receipt] });
+  });
+
+  it('applies only the reviewed provider and rejects ambiguous receipts without global fallback', async () => {
+    const fetchMock = vi.fn().mockImplementationOnce(() => ok({ provider: 'Alpha', revision: 4, order: ['b', 'a'] }))
+      .mockImplementationOnce(() => ok({ provider: 'Alpha', revision: 4, order: ['a','a'] }))
+      .mockImplementationOnce(() => ok({ provider: 'Beta', revision: 4, order: ['a','b'] }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(applyProviderAccountSorting(signal(), 'Alpha', 4, ['a','b'])).resolves.toEqual(['b','a']);
+    for (let i = 0; i < 2; i++) await expect(applyProviderAccountSorting(signal(), 'Alpha', 4, ['a','b'])).rejects.toThrow('Invalid');
+    for (const call of fetchMock.mock.calls as unknown as [string, RequestInit][]) {
+      expect(call[0]).toMatch(/sorting\/apply-provider$/);
+      expect(JSON.parse(String(call[1].body))).toEqual({ provider: 'Alpha', expected_revision: 4, expected_members: ['a','b'] });
+    }
   });
 
   it('provider groups round-trip with color/name validation', async () => {

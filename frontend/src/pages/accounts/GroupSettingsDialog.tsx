@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
+import AutoSortRulesPanel from './groups/AutoSortRulesPanel';
 import { displayName } from './mappers';
 import {
   createAccountGroup, deleteAccountGroup, failureStatus, listAccountGroups, updateAccountGroup,
@@ -306,6 +307,7 @@ function GroupSettingsBody({ groups, pending, onClose, onSave, onChanged }: {
   const { t } = useTranslation();
   const [order, setOrder] = useState<string[]>(groups.groupOrder);
   const [members, setMembers] = useState<Record<string, Account[]>>(groups.members);
+  const [showRules, setShowRules] = useState(false);
   const [selectedGroup, setSelectedGroup] = useState<string>(groups.groupOrder[0] ?? '');
   const accountQueue = groups.groupOrder.flatMap(provider => groups.members[provider] ?? []);
   const queue = queueFromGroups(accountQueue, order, members);
@@ -369,10 +371,18 @@ function GroupSettingsBody({ groups, pending, onClose, onSave, onChanged }: {
           )}
       </section>
 
+      {selectedGroup && <section className="pa-group-section">
+        <Button variant="outline" size="sm" aria-expanded={showRules} disabled={pending || dirty}
+          onClick={() => setShowRules(v => !v)}>{t('提供商显示排序规则')}</Button>
+        {showRules && !pending && !dirty && <AutoSortRulesPanel key={selectedGroup} provider={selectedGroup}
+          members={groups.members[selectedGroup]?.map(a => a.id) ?? []}
+          onApplied={() => { onChanged?.(); onClose(); }} />}
+      </section>}
+
       <details className="pa-group-unsupported">
         <summary>{t('本版本没有的组设置')}</summary>
         <ul>
-          <li>{t('按积分到期 / 可用余额 / 添加时间自动排序：后端没有排序规则接口，只有手动顺序。')}</li>
+          <li>{t('按积分到期 / 可用余额 / 添加时间自动排序：暂无可靠历史数据；支持按凭据到期时间调整显示顺序。')}</li>
           <li>{t('默认展开或收起、新账号落到组首还是组尾、组内并发上限、本组代理：AIGX 无对应存储。')}</li>
         </ul>
       </details>

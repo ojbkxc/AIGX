@@ -1548,7 +1548,9 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
             const ids = new Set(targets.map(account => account.id));
             const hidden = hiddenSelectionIds(visible, ids);
             if (!batchScope.provider) setSelected(ids);
-            if (verb === 'renew') {
+            if (verb === 'metadata') {
+              downloadAccountMetadata(targets, ids);
+            } else if (verb === 'renew') {
               const snapshot = targets.filter(account => canRenew(account));
               requestRenewFor(snapshot, targets.length - snapshot.length + hidden.length);
             } else if (verb === 'refresh') {

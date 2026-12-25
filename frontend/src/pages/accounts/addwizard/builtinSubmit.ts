@@ -376,7 +376,8 @@ export async function executeBuiltinSubmission(
   if (!chosen) {
     // Legacy WASM plugins (e.g. WorkBuddy) may not implement admin.action("auth.methods").
     // Fall back directly to login.start (without methodIndex) or file import (without methodIndex).
-    if (target.loginKind === 'web' || target.loginKind === 'oauth') {
+    const legacy = (discoverErr as { code?: unknown } | null)?.code === 'unsupported';
+    if (legacy && (target.loginKind === 'web' || target.loginKind === 'oauth')) {
       const inputs: Record<string, string> = {};
       for (const [k, v] of Object.entries(rawFields)) if (v !== '') inputs[k] = v;
       if (name) inputs.name = name;
@@ -401,7 +402,7 @@ export async function executeBuiltinSubmission(
         };
       }
     }
-    if (target.loginKind === 'file-import' && payload.authFileContent) {
+    if (legacy && target.loginKind === 'file-import' && payload.authFileContent) {
       try {
         const imported = await deps.importCredential(current, {
           source: 'file',

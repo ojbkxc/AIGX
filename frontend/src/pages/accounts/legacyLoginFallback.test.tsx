@@ -180,6 +180,27 @@ describe('LoginPanel legacy mode', () => {
 });
 
 describe('executeBuiltinSubmission legacy fallbacks', () => {
+  it.each([
+    ['transient error', null],
+    ['empty declaration', []],
+    ['different method', [{ method_index: 1, kind: 'sms', label: 'SMS' }]],
+    ['unavailable method', [{ method_index: 0, kind: 'oauth', label: 'OAuth', unavailable_reason: 'disabled' }]],
+  ] as const)('never starts unindexed login for %s', async (_reason, methods) => {
+    const startLogin = vi.fn();
+    const importCredential = vi.fn();
+    const outcome = await executeBuiltinSubmission({
+      createAccount: vi.fn().mockResolvedValue(account()), updateLabel: vi.fn(),
+      discoverMethods: methods === null ? vi.fn().mockRejectedValue(new Error('503')) : vi.fn().mockResolvedValue(methods),
+      importCredential, startLogin, isLoginMethod,
+    }, {
+      kind: 'builtin', configProvider: 'workbuddy', provider: 'workbuddy', methodId: 'web', fields: {},
+      name: '', userAgent: '', proxy: { mode: 'direct' }, browserMode: 'external', lock: lock('workbuddy'),
+    }, { id: 'web', label: '网页登录', loginKind: 'web' });
+    expect(outcome.status).toBe('created_needs_login');
+    expect(startLogin).not.toHaveBeenCalled();
+    expect(importCredential).not.toHaveBeenCalled();
+  });
+
   it('falls back to startLogin without methodIndex when discoverMethods fails with unsupported', async () => {
     const acct = account();
     const startLogin = vi.fn().mockResolvedValue({ outcome: 'authorized', account: { ...acct, status: 'active' } });

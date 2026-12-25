@@ -5,7 +5,7 @@ import '@testing-library/jest-dom/vitest';
 vi.mock('../api', () => ({
   getAccountSorting: vi.fn(),
   saveAccountSorting: vi.fn(),
-  applyAccountSorting: vi.fn(),
+  applyProviderAccountSorting: vi.fn(),
   failureStatus: (error: unknown) => (error as { status?: number } | undefined)?.status,
 }));
 
@@ -23,7 +23,7 @@ vi.mock('react-i18next', () => ({
 
 const snapshot = (revision: number, rules: Record<string, unknown>, unsupported: string[] = []) => ({
   provider_order: ['Alpha', 'Beta'],
-  account_order: {},
+  account_order: { Alpha: ['a1', 'a2'] },
   rules: {
     revision,
     rules: rules as Record<string, { key: 'manual' | 'priority' | 'expiry'; direction: 'asc' | 'desc'; enabled: boolean }[]>,
@@ -58,7 +58,7 @@ describe('AutoSortRulesPanel', () => {
 
     // 下移把「优先级」移到第二行
     fireEvent.click(screen.getByLabelText('下移规则 优先级'));
-    expect(screen.getByLabelText('规则方向 积分/到期时间')).toBeInTheDocument();
+    expect(screen.getByLabelText('规则方向 凭据到期时间')).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText('上移规则 优先级'));
 
     // 添加规则 + 切换类型为可用余额 → 显示不支持提示
@@ -74,12 +74,12 @@ describe('AutoSortRulesPanel', () => {
 
     // 恢复默认
     fireEvent.click(screen.getByRole('button', { name: '恢复默认' }));
-    expect(screen.getByLabelText('启用规则 积分/到期时间')).toBeChecked();
+    expect(screen.getByLabelText('启用规则 凭据到期时间')).toBeChecked();
   });
 
   it('saves rules with CAS revision, strips unsupported keys from payload and warns', async () => {
     vi.mocked(api.saveAccountSorting).mockResolvedValue(snapshot(4, {
-      Alpha: [{ key: 'priority', direction: 'asc', enabled: true }],
+      Alpha: [{ key: 'priority', direction: 'asc', enabled: true }, { key: 'expiry', direction: 'asc', enabled: false }],
     }, ['expiry']));
     render(<AutoSortRulesPanel provider="Alpha" />);
     await screen.findByLabelText('启用规则 优先级');
@@ -104,7 +104,7 @@ describe('AutoSortRulesPanel', () => {
       Alpha: [{ key: 'expiry', direction: 'asc', enabled: true }],
     }, ['balance', 'credit']));
     render(<AutoSortRulesPanel provider="Alpha" />);
-    await screen.findByLabelText('启用规则 积分/到期时间');
+    await screen.findByLabelText('启用规则 凭据到期时间');
     // 列表里还没加 balance 规则时不误报
     expect(screen.queryByTestId('unsupported-notice-Alpha')).toBeNull();
   });
@@ -118,13 +118,26 @@ describe('AutoSortRulesPanel', () => {
     expect(screen.getByRole('button', { name: '刷新最新规则' })).toBeInTheDocument();
   });
 
+  it('does not apply a partial provider or an unsaved draft', async () => {
+    const { rerender } = render(<AutoSortRulesPanel provider="Alpha" members={['a1']} />);
+    await screen.findByLabelText('启用规则 优先级');
+    const apply = screen.getByRole('button', { name: '立即按规则排序' });
+    expect(apply).toBeDisabled();
+    rerender(<AutoSortRulesPanel provider="Alpha" members={['a1','a2']} />);
+    expect(apply).toBeEnabled();
+    fireEvent.click(screen.getByLabelText('启用规则 凭据到期时间'));
+    expect(apply).toBeDisabled();
+    expect(api.applyProviderAccountSorting).not.toHaveBeenCalled();
+  });
+
   it('applies sorting via real API and calls onApplied', async () => {
-    vi.mocked(api.applyAccountSorting).mockResolvedValue({ accounts: [], report: {} });
+    vi.mocked(api.applyProviderAccountSorting).mockResolvedValue(['a2', 'a1']);
     const onApplied = vi.fn();
     render(<AutoSortRulesPanel provider="Alpha" onApplied={onApplied} />);
     await screen.findByLabelText('启用规则 优先级');
     fireEvent.click(screen.getByRole('button', { name: '立即按规则排序' }));
-    await waitFor(() => expect(api.applyAccountSorting).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(api.applyProviderAccountSorting).toHaveBeenCalledTimes(1));
+    expect(api.applyProviderAccountSorting).toHaveBeenCalledWith(expect.any(AbortSignal), 'Alpha', 3, ['a1', 'a2']);
     expect(onApplied).toHaveBeenCalledTimes(1);
   });
 });

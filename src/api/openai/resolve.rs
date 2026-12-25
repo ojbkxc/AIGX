@@ -1146,6 +1146,8 @@ pub(crate) fn no_bridge_log(
     log.model = model.to_string();
     log.origin_model = None;
     log.latency_ms = started.elapsed().as_millis() as u64;
+    // Selection failed before dispatch. Keep the legacy default of one for other rows.
+    log.attempts = 0;
     log.status_code = StatusCode::SERVICE_UNAVAILABLE.as_u16();
     // F6（审计 P2-6）：no_bridge 的日志/请求行必须带**模型 + Hub 原因码**，
     // 值班才能区分「Hub 被配置关闭」「模型无归属且无别名」「Hub 未配置」。

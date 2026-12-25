@@ -443,7 +443,7 @@ function AccountTableRow({
       ? <span className="pa-muted" title={connectionsTitle}>{t('—')}</span>
       : <span className="pa-conn-count" title={connectionsTitle}>{connections}</span>,
     limits: <AccountLimitsCell account={account} disabled={pending} onClearLimits={on.onClearLimits ? async rules => { await on.onClearLimits?.(account, rules); } : undefined} />,
-    dailyburn: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.dailyburn)}>—</span>,
+    dailyburn: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.dailyburn)}>{t('暂不支持')}</span>,
     usage: usageReading
       ? <span className="pa-usage-reading" title={usageReading}>{usageReading}</span>
       : <span className="pa-muted" title={usageEmptyTitle}>{t('—')}</span>,

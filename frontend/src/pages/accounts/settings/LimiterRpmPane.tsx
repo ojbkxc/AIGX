@@ -23,8 +23,15 @@ export default function LimiterRpmPane({
   ensureSettingsI18n();
   return (
     <div className="pa-settings">
-      <section className="pa-field-group" aria-label={t('RPM 限流（每分钟出站）')}>
-        <h3 style={{ margin: '0 0 4px', fontSize: 13 }}>{t('RPM 限流（每分钟出站）')}</h3>
+      <AccountRpmPolicy
+        key={JSON.stringify([account.id, account.revision, account.generation, account.tenant_id])}
+        account={account}
+        disabled={disabled}
+        onSaving={onSaving}
+      />
+      <p className="pa-muted">{t('统计原生插件对话的出站尝试，每次重试单独计数；超限直接拒绝，不排队。这不是当前连接数。')}</p>
+      <details className="pa-field-group" open={errors.maxRpm || errors.rpmWaitSeconds ? true : undefined}>
+        <summary>{t('兼容配置（仅保存，不控制原生限流）')}</summary>
         <p className="pa-muted">{t('以下 RPM 上限与等待秒数保存在账号配置中（0 = 不限 / 不等待）；与原生插件执行器的 rpm-policy 策略相互独立。')}</p>
         <label className="pa-field">
           <span>{t('每分钟请求上限（maxRpm）')}</span>
@@ -52,17 +59,10 @@ export default function LimiterRpmPane({
             aria-label={t('RPM 等待秒数（rpmWaitSeconds）')}
             onChange={event => onChange({ rpmWaitSeconds: event.target.value })}
           />
-          <small className="pa-muted">{t('0 表示不限制 RPM 或不额外等待。')}</small>
+          <small className="pa-muted">{t('此值不会使原生请求进入等待队列。')}</small>
           {errors.rpmWaitSeconds && <small role="alert" className="pa-dirty-hint">{t(errors.rpmWaitSeconds)}</small>}
         </label>
-      </section>
-      <AccountRpmPolicy
-        key={JSON.stringify([account.id, account.revision, account.generation, account.tenant_id])}
-        account={account}
-        disabled={disabled}
-        onSaving={onSaving}
-      />
-      <p className="pa-muted">{t('统计原生插件对话的出站尝试，每次重试单独计数；超限直接拒绝，不排队。这不是当前连接数。')}</p>
+      </details>
     </div>
   );
 }

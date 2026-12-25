@@ -6,22 +6,15 @@ const provider = 'example-provider';
 const lock = { id: 'fixture-provider', version: '1.0.0', target: 'wasm32-unknown-unknown',
   catalog_sha256: 'a'.repeat(64), archive_sha256: 'b'.repeat(64), archive_bytes: 123 };
 
-test('account menu: browse by keyboard, filter, and dismiss add without changing any account', async ({ page, isMobile }) => {
+test('account menu: browse without writes, refresh expiry and confirm deletion of one selected row', async ({ page, isMobile }) => {
   await loginAsAdmin(page);
   const writes: string[] = [];
   let listFailure = 0;
-  await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?(?:\?.*)?$/, async route => {
-    const req = route.request();
-    const path = new URL(req.url()).pathname;
-    if (req.method() !== 'GET') {
-      writes.push(req.method() + ' ' + path);
-      return route.fulfill({ status: 405, json: { success: false } });
-    }
-    if (path === root) {
-      if (listFailure) return route.fulfill({ status: listFailure, json: { success: false } });
-      const accounts = [provider, 'second-provider', 'third-provider'].map((provider, index) => {
-        const id = accountId.slice(0, -1) + String(6 + index);
-        return {
+  let expectAction = false;
+  let deleted = false;
+  const fixtureAccounts = () => [provider, 'second-provider', 'third-provider'].map((provider, index) => {
+    const id = accountId.slice(0, -1) + String(6 + index);
+    return {
       id, provider, label: 'receipt-account-' + index, tenant_id: 'default', channel_id: 'channel-fixture', source_lock: lock,
       revision: 1, generation: 1, status: 'pending_login',
       credential: { present: false, version: null, updated_at_ms: null, expires_at_ms: null },
@@ -29,8 +22,31 @@ test('account menu: browse by keyboard, filter, and dismiss add without changing
         channel_id: 'channel-fixture', provider, generation: 1 },
       ...(index === 0 ? { latest_auth_session_failure: 'login' } : {}),
       login_session: null, created_at_ms: 10, updated_at_ms: 10,
-        };
-      });
+    };
+  });
+  await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?(?:\?.*)?$/, async route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (req.method() !== 'GET') {
+      writes.push(req.method() + ' ' + path);
+      if (expectAction && req.method() === 'POST' && path === root + '/refresh-expiring') {
+        expect(req.postDataJSON()).toEqual({});
+        return route.fulfill({ json: { success: true, data: {
+          candidates: 1, refreshed: 0, failed: 1, window_ms: 86400000,
+          results: [{ id: accountId, ok: false, error: 'fixture_refresh_failed' }],
+        } } });
+      }
+      if (expectAction && req.method() === 'DELETE' && path === root + '/' + accountId) {
+        expect(req.postDataJSON()).toEqual({ expected_revision: 1 });
+        const account = fixtureAccounts()[0];
+        deleted = true;
+        return route.fulfill({ json: { success: true, data: { account } } });
+      }
+      return route.fulfill({ status: 405, json: { success: false } });
+    }
+    if (path === root) {
+      if (listFailure) return route.fulfill({ status: listFailure, json: { success: false } });
+      const accounts = fixtureAccounts().filter(account => !deleted || account.id !== accountId);
       return route.fulfill({ json: { success: true, data: { accounts } } });
     }
     if (path === root + '/create-options') return route.fulfill({ json: { success: true, data: { providers: [] } } });
@@ -159,4 +175,29 @@ test('account menu: browse by keyboard, filter, and dismiss add without changing
   await expect(rowName).toBeVisible();
   await expect(add).toBeEnabled();
   expect(writes).toEqual([]);
+
+  // Run writes only after checking all browse/dismiss paths stayed read-only.
+  expectAction = true;
+  await accounts.getByRole('button', { name: '刷新临期令牌', exact: true }).click();
+  await expect(accounts.locator('.pa-notice')).toContainText('刷新临期令牌完成：成功 0 个，失败 1 个。');
+  const scopedMore = accounts.locator('[data-account-id="' + accountId + '"]').getByRole('button', { name: '更多操作' });
+  const openDelete = async () => {
+    await scopedMore.click();
+    await page.getByRole('menuitem', { name: '删除账号' }).click();
+    const dlg = page.getByRole('dialog').filter({ hasText: '删除后账号记录与凭据一并销毁' });
+    await expect(dlg).toContainText(accountId);
+    await expect(dlg).toContainText('receipt-account-0');
+    return dlg;
+  };
+  const first = await openDelete();
+  await first.getByRole('button', { name: '取消' }).click();
+  await expect(rowName).toBeVisible();
+  expect(writes).toEqual(['POST ' + root + '/refresh-expiring']);
+  const second = await openDelete();
+  await second.getByRole('button', { name: '确认删除' }).click();
+  await expect(accounts.locator('.pa-notice')).toContainText('账号已删除。');
+  await expect(accounts.locator('[data-account-id]')).toHaveCount(2);
+  await expect(rowName).toHaveCount(0);
+  await expect(accounts.getByText('receipt-account-1', { exact: true })).toBeVisible();
+  expect(writes).toEqual(['POST ' + root + '/refresh-expiring', 'DELETE ' + root + '/' + accountId]);
 });

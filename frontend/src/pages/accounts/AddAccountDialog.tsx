@@ -118,6 +118,7 @@ export default function AddAccountDialog({
   const [liveMethods, setLiveMethods] = useState<LoginMethodInfo[] | null>(null);
   const [liveMethodsLegacy, setLiveMethodsLegacy] = useState(false);
   const [liveMethodsLoading, setLiveMethodsLoading] = useState(false);
+  const [discoveryRetry, setDiscoveryRetry] = useState(0);
   const [wbFooterHost, setWbFooterHost] = useState<HTMLDivElement | null>(null);
   const [wbAuthUrl, setWbAuthUrl] = useState('');
   const [wbBrowserOpened, setWbBrowserOpened] = useState<boolean | undefined>(undefined);
@@ -230,7 +231,7 @@ export default function AddAccountDialog({
         setLiveMethods(valid);
         setLiveMethodsLegacy(
           !Array.isArray(res) && res?.hasInstalledPlugin === true && valid.length === 0
-            && (res.unavailableReason === 'legacy_login_fallback' || !res.unavailableReason),
+            && res.provider === picked.provider && res.unavailableReason === 'legacy_login_fallback',
         );
       })
       .catch(() => {
@@ -243,7 +244,7 @@ export default function AddAccountDialog({
         if (!controller.signal.aborted) setLiveMethodsLoading(false);
       });
     return () => controller.abort();
-  }, [open, picked, authorization, normalizedLocale]);
+  }, [open, picked, authorization, normalizedLocale, discoveryRetry]);
 
   const locks = picked?.sourceLocks ?? [];
   const lock = lockIndex !== '' ? locks[Number(lockIndex)] : undefined;
@@ -464,7 +465,7 @@ export default function AddAccountDialog({
     const updated = await applyPreCreateConfig(new AbortController().signal, outcome.account);
     setCreated(updated);
     onCreated(extra || t('账号已创建，尚未完成授权登录。'));
-    if (onContinueLogin) onContinueLogin(updated, outcome.session);
+    if (onContinueLogin) onContinueLogin(updated, outcome.session); else onClose();
   };
 
   const isWorkbuddy = isWorkbuddyProvider(picked?.provider);
@@ -473,11 +474,17 @@ export default function AddAccountDialog({
   const handleWorkBuddySubmit = async (input: WorkBuddySubmitInput): Promise<void> => {
     if (!picked || !lock || submitted.current || configSaving || authorization) return;
     if (!validatePreCreate()) return;
+    if (!input.method && !liveMethodsLegacy) {
+      setError(input.kind === 'web' ? t('无法发起网页登录，请核对插件与原包来源后重试。') : t('导入失败，请核对凭证内容与插件状态后重试。'));
+      setDiscoveryRetry(value => value + 1);
+      return;
+    }
     submitted.current = true;
     setPending(true);
     setError('');
     const controller = new AbortController();
     createRequest.current = controller;
+    let pendingAccount: Account | undefined;
     try {
       const effectiveLabel = (label.trim() || preCreateDraft.label.trim());
       const effectiveGroup = (group.trim() || preCreateDraft.group.trim());
@@ -535,6 +542,7 @@ export default function AddAccountDialog({
       const receipt = await applyPreCreateConfig(controller.signal, receiptRaw);
       if (controller.signal.aborted) return;
 
+      pendingAccount = receipt;
       if (input.kind === 'web') {
         const startLoginFn = optionalApi('startLogin');
         if (startLoginFn) {
@@ -581,7 +589,9 @@ export default function AddAccountDialog({
       const importFn = optionalApi('importCredential');
       if (!importFn) {
         setError(t('当前部署未启用凭据导入接口。'));
-        submitted.current = false;
+        setCreated(receipt);
+        onCreated(t('账号已创建，尚未完成授权登录。'));
+        if (onContinueLogin) onContinueLogin(receipt); else onClose();
         return;
       }
       if (input.kind === 'file') {
@@ -620,6 +630,13 @@ export default function AddAccountDialog({
       onClose();
     } catch {
       if (controller.signal.aborted) return;
+      if (pendingAccount) {
+        // Creation already committed. Continue on that receipt; replaying create on retry duplicates it.
+        setCreated(pendingAccount);
+        onCreated(t('账号已创建，尚未完成授权登录。'));
+        if (onContinueLogin) onContinueLogin(pendingAccount); else onClose();
+        return;
+      }
       submitted.current = false;
       setError(
         input.kind === 'web'

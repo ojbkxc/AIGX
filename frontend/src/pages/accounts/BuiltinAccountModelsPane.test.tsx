@@ -65,6 +65,31 @@ describe('private catalog model picker',()=>{
     expect(screen.getByRole('link',{name:'查看审核模型'}).getAttribute('href')).toContain('account='+enrollment+'&fromProvider='+id);
   });
 
+  it('reviews additions and removals even when the search hides the removed row',async()=>{
+    vi.mocked(getProviderAccount).mockResolvedValue(account);
+    vi.mocked(request).mockResolvedValueOnce(receipt(['alpha'])).mockResolvedValueOnce(inspection);
+    render(<MemoryRouter><BuiltinAccountModelsPane account={account}/></MemoryRouter>);
+    await screen.findByRole('checkbox',{name:'alpha'});
+    fireEvent.click(screen.getByRole('button',{name:'检查账号模型'}));
+    fireEvent.click(await screen.findByRole('checkbox',{name:'beta'}));
+    fireEvent.click(screen.getByRole('checkbox',{name:'alpha'}));
+    fireEvent.change(screen.getByRole('textbox',{name:'搜索模型'}),{target:{value:'beta'}});
+    expect(screen.getByText('添加模型').nextElementSibling?.textContent).toBe('beta');
+    expect(screen.getByText('移除模型').nextElementSibling?.textContent).toBe('alpha');
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates the old snapshot when a reload cannot confirm account access',async()=>{
+    vi.mocked(getProviderAccount).mockResolvedValueOnce(account).mockRejectedValueOnce(new Error('Access denied'));
+    vi.mocked(request).mockResolvedValueOnce(receipt(['alpha']));
+    render(<MemoryRouter><BuiltinAccountModelsPane account={account}/></MemoryRouter>);
+    await screen.findByRole('checkbox',{name:'alpha'});
+    fireEvent.click(screen.getByRole('button',{name:'重新读取'}));
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('checkbox',{name:'alpha'})).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it('blocks mutation controls for already reviewed/published catalogs and pending accounts',async()=>{
     vi.mocked(getProviderAccount).mockResolvedValue(account);
     vi.mocked(request).mockResolvedValue(receipt(['alpha'],2,'approved',true));

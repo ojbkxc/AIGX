@@ -3134,6 +3134,72 @@ impl<'a> ProviderAccounts<'a> {
             .collect())
     }
 
+    /// Reorder only this provider's existing slots. Read the saved policy and
+    /// current account book in the same SQLite write transaction.
+    pub(crate) fn reorder_provider_by_policy<T, F>(
+        &self,
+        provider: String,
+        expected_members: Vec<String>,
+        policy_key: &str,
+        now_ms: u64,
+        plan: F,
+    ) -> anyhow::Result<Vec<AccountView>>
+    where
+        T: serde::de::DeserializeOwned + 'static,
+        F: FnOnce(Option<T>, &[AccountView]) -> anyhow::Result<Vec<String>> + Send + 'static,
+    {
+        let target = provider.clone();
+        let book = self.store.mutate_local_with_read_dependency(
+            KEY,
+            policy_key,
+            move |prior: Option<Book>, policy: Option<T>| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let ordered = book.ordered_accounts();
+                let members: Vec<_> = ordered
+                    .iter()
+                    .filter(|a| a.provider == provider)
+                    .map(|a| AccountView::from_book(&book, a, now_ms))
+                    .collect();
+                anyhow::ensure!(
+                    !members.is_empty()
+                        && members
+                            .iter()
+                            .map(AccountView::id)
+                            .eq(expected_members.iter().map(String::as_str)),
+                    Refusal::Conflict
+                );
+                let sorted = plan(policy, &members)?;
+                let mut ids = sorted.iter().collect::<std::collections::BTreeSet<_>>();
+                anyhow::ensure!(
+                    ids.len() == sorted.len()
+                        && sorted.len() == expected_members.len()
+                        && expected_members.iter().all(|id| ids.remove(id)),
+                    Refusal::Input
+                );
+                let mut replacement = sorted.into_iter();
+                let queue = ordered
+                    .iter()
+                    .map(|account| {
+                        if account.provider == provider {
+                            replacement.next().ok_or(Refusal::Conflict)
+                        } else {
+                            Ok(account.id.clone())
+                        }
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                book.order = queue;
+                Ok((book, vec![]))
+            },
+        )?;
+        Ok(book
+            .ordered_accounts()
+            .into_iter()
+            .filter(|a| a.provider == target)
+            .map(|a| AccountView::from_book(&book, a, now_ms))
+            .collect())
+    }
+
     /// Apply one synchronous state action to several accounts. Each item is
     /// fenced by its own `expected_revision`; failures are reported per item
     /// instead of aborting the whole batch.

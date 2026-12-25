@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
+import { readCatalogSummary as validateCatalog, CATALOG_STATE_TEXT, type CatalogSummary } from '../../../api/pluginAccountCatalog';
+import { searchDestination } from '../../../lib/search-destinations';
 import Button from '../../../components/ui/Button';
 import { apiExport } from './apiAccess';
 import { sourceLabel } from '../mappers';
@@ -23,28 +25,9 @@ export default function ProviderSettingsPane({
 }) {
   const { t } = useTranslation();
   ensureSettingsI18n();
-  const [catalogSummary, setCatalogSummary] = useState<{ loading: boolean; text: string } | null>(null);
   const catalogId = account.pre_enroll_account_id ?? '';
-  useEffect(() => {
-    if (!catalogId) { setCatalogSummary(null); return; }
-    const readFn = apiExport('readCatalogSummary');
-    if (!readFn) { setCatalogSummary(null); return; }
-    const controller = new AbortController();
-    setCatalogSummary({ loading: true, text: '' });
-    void readFn(controller.signal, catalogId).then(
-      value => {
-        if (controller.signal.aborted) return;
-        const text = typeof value === 'string'
-          ? value
-          : value && typeof value === 'object'
-            ? JSON.stringify(value, (_key, val) => (typeof val === 'string' && val.length > 80 ? `${val.slice(0, 80)}…` : val), 2)
-            : String(value);
-        setCatalogSummary({ loading: false, text });
-      },
-      () => { if (!controller.signal.aborted) setCatalogSummary({ loading: false, text: '__error__' }); },
-    );
-    return () => controller.abort();
-  }, [catalogId]);
+  // The channel id is optional. Never look up shared settings by a provider's display name.
+  const channelPath = searchDestination('channel', account.channel_id, true);
 
   return (
     <div className="pa-settings">
@@ -65,17 +48,15 @@ export default function ProviderSettingsPane({
 
       {catalogId && <BuiltinAccountModelsPane account={account} disabled={disabled} />}
 
-      {catalogId && catalogSummary && (
-        <section className="pa-field-group" aria-label={t('模型目录摘要')}>
-          <h3 style={{ margin: 0, fontSize: 13 }}>{t('模型目录摘要')}</h3>
-          {catalogSummary.loading
-            ? <p className="pa-muted">{t('正在读取模型目录摘要…')}</p>
-            : catalogSummary.text === '__error__'
-              ? <p className="pa-muted" role="status">{t('模型目录摘要读取失败（不影响账号设置保存）。')}</p>
-              : <pre className="pa-muted" style={{ maxHeight: 160, overflow: 'auto', whiteSpace: 'pre-wrap', margin: 0 }}>{catalogSummary.text}</pre>}
-        </section>
-      )}
+      {catalogId && <CatalogReceipt key={JSON.stringify([account.tenant_id, account.id, account.generation, account.revision, catalogId])}
+        catalogId={catalogId} disabled={disabled} />}
 
+      {channelPath && <section className="pa-field-group">
+        <h3>{t('供应渠道')}</h3>
+        <p>{t('渠道配置可能影响其他使用同一渠道的账号，此处不会更改共享配置。')}</p>
+        {dirty || disabled ? <span className="pa-muted">{t('管理供应商')}</span> :
+          <Link className="pa-link" to={channelPath}>{t('管理供应商')}</Link>}
+      </section>}
       <p>{t('模型清单与映射在「模型管理」中维护。')}</p>
       <p>
         <Link className="pa-link" to="/routing?tab=proxy">{t('管理网络代理池')}</Link>
@@ -96,4 +77,44 @@ export default function ProviderSettingsPane({
       </div>
     </div>
   );
+}
+
+function CatalogReceipt({ catalogId, disabled }: { catalogId: string; disabled: boolean }) {
+  const { t } = useTranslation();
+  const [receipt, setReceipt] = useState<CatalogSummary | null>(null);
+  const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle');
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => { request.current?.abort(); }, []);
+  async function read() {
+    if (request.current || disabled) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setState('loading');
+    setReceipt(null);
+    try {
+      const readFn = apiExport('readCatalogSummary');
+      if (!readFn) throw new Error('Unavailable');
+      const value = await readFn(controller.signal, catalogId);
+      if (controller.signal.aborted) return;
+      setReceipt(validateCatalog(value, catalogId));
+      setState('idle');
+    } catch {
+      if (!controller.signal.aborted) setState('error');
+    } finally {
+      request.current = null;
+    }
+  }
+  return <section className="pa-field-group" aria-label={t('模型目录摘要')}>
+    <h3>{t('模型目录摘要')}</h3>
+    <Button type="button" size="sm" variant="outline" disabled={disabled || state === 'loading'} onClick={() => void read()}>{t('读取已保存的目录快照')}</Button>
+    {state === 'loading' && <p role="status">{t('正在读取模型目录摘要…')}</p>}
+    {state === 'error' && <p role="status">{t('模型目录摘要读取失败（不影响账号设置保存）。')}</p>}
+    {receipt && <dl className="pa-row-detail">
+      <div><dt>{t('目录修订')}</dt><dd>{receipt.revision}</dd></div>
+      <div><dt>{t('状态')}</dt><dd>{t(CATALOG_STATE_TEXT[receipt.state])}</dd></div>
+      <div><dt>{t('已审核模型')}</dt><dd>{receipt.approvedModelCount}</dd></div>
+      <div><dt>{t('已发布模型')}</dt><dd>{receipt.publishedModelCount}</dd></div>
+      <div><dt>{t('路由可用')}</dt><dd>{receipt.routeEligible ? t('是') : t('否')}</dd></div>
+    </dl>}
+  </section>;
 }

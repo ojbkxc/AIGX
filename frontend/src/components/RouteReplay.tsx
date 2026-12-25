@@ -477,6 +477,9 @@ export function RouteReplayView({
             </span>
           ) : null}
           <span>{t('最终渠道：{{channel}}', { channel: carrier })}</span>
+          {snap?.attempts === 0 && !details.length && !attemptsTruncated ? (
+            <span>{t('尝试次数')}: {t('{{n}} 次', { n: 0 })}</span>
+          ) : null}
         </p>
         <p className="rr-note">
           {t('只显示当时保存的记录，不按当前配置推断。')}

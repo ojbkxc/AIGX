@@ -836,6 +836,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::provider_accounts::sorting_handlers::apply_sorting),
         )
         .route(
+            "/api/plugins/provider-accounts/sorting/apply-provider",
+            post(api::admin::plugin_catalog::provider_accounts::sorting_handlers::apply_provider_sorting),
+        )
+        .route(
             "/api/plugins/provider-accounts/provider-groups",
             get(api::admin::plugin_catalog::provider_accounts::provider_groups::get)
                 .put(api::admin::plugin_catalog::provider_accounts::provider_groups::put),

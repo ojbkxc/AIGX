@@ -39,6 +39,12 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
     setConfirm(false);
   };
   const reload = async (signal: AbortSignal) => {
+    // A fresh read may reveal loss of access or a replaced account. Do not
+    // leave the old receipt or its mutation controls usable after a failure.
+    setCatalog(null);
+    setCandidateIds([]);
+    setSelected(new Set());
+    setConfirm(false);
     const receipt = await readPrivateModels(signal, account);
     if (!signal.aborted) {
       setCandidateIds([]);
@@ -103,6 +109,9 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
   const allIds = [...new Set([...(catalog?.ids ?? []), ...candidateIds])];
   const wanted = allIds.filter(id => selected.has(id));
   const dirty = !!catalog && (wanted.length !== catalog.ids.length || wanted.some((id, i) => id !== catalog.ids[i]));
+  const savedIds = new Set(catalog?.ids);
+  const added = wanted.filter(id => !savedIds.has(id));
+  const removed = catalog?.ids.filter(id => !selected.has(id)) ?? [];
   const editable = !!catalog && privateModelsEditable(catalog) && account.status !== 'revoked' &&
     account.login_session?.phase !== 'pending';
   const visible = allIds.filter(id => id.toLowerCase().includes(query.trim().toLowerCase()) &&
@@ -172,6 +181,10 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
         {!visible.length && <p>{t('没有匹配的模型')}</p>}
       </div>
       {editable && dirty && <>
+        <dl>
+          {added.length > 0 && <><dt>{t('添加模型')}</dt><dd style={{overflowWrap:'anywhere'}}>{added.join(', ')}</dd></>}
+          {removed.length > 0 && <><dt>{t('移除模型')}</dt><dd style={{overflowWrap:'anywhere'}}>{removed.join(', ')}</dd></>}
+        </dl>
         {!canSavePrivateModels(catalog,wanted) && <p role="alert">{t('草稿超出接口容量，请减少所选模型。')}</p>}
         <label><input type="checkbox" checked={confirm} disabled={blocked}
           onChange={event => setConfirm(event.target.checked)} /> {t('确认仅保存当前账号的模型草稿，不发布模型。')}</label>

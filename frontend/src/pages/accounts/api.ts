@@ -999,6 +999,18 @@ export async function applyAccountSorting(signal: AbortSignal): Promise<{ accoun
   return { accounts: data.accounts as Account[], report: data.report };
 }
 
+/** Unlike the legacy global apply endpoint, this fails closed on older servers. */
+export async function applyProviderAccountSorting(signal: AbortSignal, provider: string, revision: number, members: string[]) {
+  const data = await call(signal, `${ACCOUNT_PATH}/sorting/apply-provider`, {
+    provider, expected_revision: revision, expected_members: members,
+  });
+  const ids = new Set(members);
+  if (data.provider !== provider || data.revision !== revision || !Array.isArray(data.order)
+    || data.order.length !== members.length || !data.order.every(id => typeof id === 'string' && ids.delete(id))
+    || ids.size !== 0) throw new Error('Invalid provider sorting receipt');
+  return data.order as string[];
+}
+
 export type ProviderGroup = { id: string; name: string; color: string };
 export type ProviderGroups = { groups: ProviderGroup[]; assignments: Record<string, string> };
 

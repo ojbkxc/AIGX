@@ -319,6 +319,84 @@ pub(crate) fn planned_queue(
     ))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ApplyProviderRequest {
+    provider: String,
+    expected_revision: u64,
+    expected_members: Vec<String>,
+}
+
+pub(crate) fn apply_provider(
+    accounts: &ProviderAccounts<'_>,
+    input: ApplyProviderRequest,
+    now_ms: u64,
+) -> anyhow::Result<Value> {
+    let ApplyProviderRequest {
+        provider,
+        expected_revision,
+        expected_members,
+    } = input;
+    anyhow::ensure!(
+        valid_provider(&provider) && !expected_members.is_empty(),
+        Refusal::Input
+    );
+    let target = provider.clone();
+    let members = accounts.reorder_provider_by_policy(
+        provider.clone(),
+        expected_members,
+        RULES_KEY,
+        now_ms,
+        move |book: Option<SortRulesBook>, members| {
+            let book = book.unwrap_or_default();
+            anyhow::ensure!(book.valid(), Refusal::Corrupt);
+            anyhow::ensure!(book.revision == expected_revision, Refusal::Conflict);
+            let rules = book.rules.get(&target).ok_or(Refusal::Conflict)?;
+            anyhow::ensure!(rules.iter().any(|rule| rule.enabled), Refusal::Input);
+            // Descending a manual-order key would reverse the current order on
+            // every click, not produce an idempotent rule-based order.
+            anyhow::ensure!(
+                !rules.iter().any(|r| r.enabled
+                    && matches!(r.key, RuleKey::Manual | RuleKey::Priority)
+                    && r.direction == RuleDirection::Desc),
+                Refusal::Input
+            );
+            let mut indexed: Vec<_> = members.iter().enumerate().collect();
+            indexed.sort_by(|(li, left), (ri, right)| {
+                for rule in rules.iter().filter(|rule| rule.enabled) {
+                    let (order, directional) = match rule.key {
+                        RuleKey::Expiry => match (
+                            left.credential_expires_at_ms(),
+                            right.credential_expires_at_ms(),
+                        ) {
+                            (Some(l), Some(r)) => (l.cmp(&r), true),
+                            (None, None) => (std::cmp::Ordering::Equal, false),
+                            (None, Some(_)) => (std::cmp::Ordering::Greater, false),
+                            (Some(_), None) => (std::cmp::Ordering::Less, false),
+                        },
+                        _ => (li.cmp(ri), true),
+                    };
+                    if !order.is_eq() {
+                        return if directional && rule.direction == RuleDirection::Desc {
+                            order.reverse()
+                        } else {
+                            order
+                        };
+                    }
+                }
+                std::cmp::Ordering::Equal
+            });
+            Ok(indexed
+                .into_iter()
+                .map(|(_, a)| a.id().to_owned())
+                .collect())
+        },
+    )?;
+    Ok(
+        json!({ "provider": provider, "revision": expected_revision, "order": members.iter().map(AccountView::id).collect::<Vec<_>>() }),
+    )
+}
+
 /// Move one account up/down inside its provider group and persist the new
 /// flat order.
 pub(crate) fn move_account(
@@ -582,6 +660,75 @@ mod tests {
         ));
         // Wrong tenant cannot delete.
         assert!(accounts.remove("other", &b1, fixture(), 1_007).is_err());
+    }
+
+    #[test]
+    fn apply_provider_rejects_stale_or_partial_scope_and_preserves_other_slots() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let accounts = ProviderAccounts::new(store.as_ref(), dir.path().to_path_buf()).unwrap();
+        let a = create(&accounts, "provider-a", 100);
+        let b = create(&accounts, "provider-b", 101);
+        let c = create(&accounts, "provider-a", 102);
+        let list = accounts.list(103).unwrap();
+        let refs = list.iter().collect::<Vec<_>>();
+        save(
+            store.as_ref(),
+            &refs,
+            UpdateRulesRequest {
+                expected_revision: 0,
+                provider: "provider-a".into(),
+                rules: Some(vec![SortRule {
+                    key: RuleKey::Expiry,
+                    direction: RuleDirection::Asc,
+                    enabled: true,
+                }]),
+            },
+            103,
+        )
+        .unwrap();
+        let apply = |revision, members| {
+            apply_provider(
+                &accounts,
+                ApplyProviderRequest {
+                    provider: "provider-a".into(),
+                    expected_revision: revision,
+                    expected_members: members,
+                },
+                104,
+            )
+        };
+        for (revision, members) in [
+            (0, vec![a.clone(), c.clone()]),
+            (1, vec![a.clone()]),
+            (1, vec![c.clone(), a.clone()]),
+        ] {
+            assert!(matches!(
+                apply(revision, members).unwrap_err().downcast::<Refusal>(),
+                Ok(Refusal::Conflict)
+            ));
+        }
+        let members = vec![a.clone(), c.clone()];
+        assert_eq!(apply(1, members.clone()).unwrap()["order"], json!(members));
+        accounts
+            .reorder_provider_by_policy(
+                "provider-a".into(),
+                members,
+                RULES_KEY,
+                105,
+                |book: Option<SortRulesBook>, rows| {
+                    assert_eq!(book.unwrap().revision, 1);
+                    Ok(rows.iter().rev().map(|row| row.id().to_owned()).collect())
+                },
+            )
+            .unwrap();
+        let observed = accounts
+            .list(106)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.id().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(observed, vec![c, b, a]);
     }
 
     #[test]

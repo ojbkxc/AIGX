@@ -2,7 +2,7 @@ import {cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/r
 import {MemoryRouter} from 'react-router-dom';
 import {afterEach,expect,it,vi} from 'vitest';
 import AccountSettingsDialog from './AccountSettingsDialog';
-import {getAccountDetailReadings} from './api';
+import {getAccountDetailReadings,readCatalogSummary} from './api';
 import {usageWindowsOf} from './AccountSettingsPanes';
 import type {Account} from './types';
 vi.mock('./AccountUsageDetail',()=>({default:()=> <div>usage-detail-fixture</div>}));
@@ -181,4 +181,49 @@ it('opens overlapping daily and weekly windows without treating them as a combin
   expect(within(windows).getByText('74.5%')).toBeTruthy();
   expect(windows.querySelector('time')?.dateTime).toBe(new Date(1800000000000).toISOString());
   expect(windows.textContent).not.toMatch(/private|140|余额/);
+});
+
+
+it('reads the provider receipt only on request and projects validated fields for this account',async()=>{
+  vi.mocked(readCatalogSummary).mockResolvedValueOnce({account_id:'catalog',catalog_revision:7,state:'approved',
+    model_ids:['one'],approved_model_ids:['one'],approved_aliases:[],published:false,customer_visible:false,
+    route_eligible:false,published_models:[],unexpected:'must-not-be-displayed'});
+  show();
+  fireEvent.click(screen.getByRole('tab',{name:'提供商'}));
+  const summary=within(screen.getByRole('region',{name:'模型目录摘要'}));
+  expect(readCatalogSummary).not.toHaveBeenCalled();
+  const read=summary.getByRole('button',{name:'读取已保存的目录快照'});
+  fireEvent.click(read);
+  expect(await summary.findByText('7')).toBeTruthy();
+  expect(summary.getByText('0')).toBeTruthy();
+  expect(summary.queryByText(/must-not-be-displayed/)).toBeNull();
+  vi.mocked(readCatalogSummary).mockResolvedValueOnce({account_id:'another',catalog_revision:9});
+  fireEvent.click(read);
+  expect(await summary.findByText('模型目录摘要读取失败（不影响账号设置保存）。')).toBeTruthy();
+  expect(summary.queryByText('7')).toBeNull();
+});
+
+it('opens only the explicitly bound shared channel and guards a dirty draft',()=>{
+  const p=show();
+  fireEvent.click(screen.getByRole('tab',{name:'提供商'}));
+  expect(screen.queryByRole('link',{name:'管理供应商'})).toBeNull();
+  cleanup();
+  render(<MemoryRouter><AccountSettingsDialog {...p} account={{...p.account,channel_id:'bound-channel'}} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('tab',{name:'提供商'}));
+  expect(screen.getByRole('link',{name:'管理供应商'}).getAttribute('href')).toBe('/channels?channel_id=bound-channel');
+  fireEvent.click(screen.getByRole('tab',{name:'基本信息'}));
+  fireEvent.change(screen.getByPlaceholderText('例如：主力 / 备用'),{target:{value:'pending'}});
+  fireEvent.click(screen.getByRole('tab',{name:'提供商'}));
+  expect(screen.queryByRole('link',{name:'管理供应商'})).toBeNull();
+});
+
+it('keeps saved-only RPM fields separate from native enforcement',()=>{
+  show();
+  fireEvent.click(screen.getByRole('tab',{name:'限流'}));
+  const summary=screen.getByText('兼容配置（仅保存，不控制原生限流）');
+  const details=summary.closest('details')!;
+  expect(details.open).toBe(false);
+  fireEvent.click(summary);
+  expect(details.open).toBe(true);
+  expect(within(details).getByText('此值不会使原生请求进入等待队列。')).toBeTruthy();
 });

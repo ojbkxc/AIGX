@@ -85,6 +85,25 @@ describe('历史请求摘要', () => {
     expect(screen.queryByText('成功')).toBeNull();
   });
 
+  it('保留网关拒绝的零次上游尝试，以及当时不同的渠道过滤原因', async () => {
+    open({
+      status_code: 503,
+      attempts: 0,
+      filtered_channels: [
+        { channel_id: 'timer', reason: 'cooldown' },
+        { channel_id: 'probe', reason: 'cooldown_probe_in_flight' },
+      ],
+    });
+    const summary = within(await screen.findByRole('region', { name: '历史请求摘要' }));
+    expect(summary.getByText('尝试次数: 0 次')).toBeTruthy();
+    expect(summary.queryByText(/部分或全部尝试明细未记录/)).toBeNull();
+    fireEvent.click(screen.getByText('查看已保存的路由明细'));
+    const table = within(screen.getByRole('table', { name: '选路情况' }));
+    expect(table.getByText('timer').closest('[role=row]')?.textContent).toContain('cooldown');
+    expect(table.getByText('probe').closest('[role=row]')?.textContent).toContain('cooldown_probe_in_flight');
+    expect(apiMock.getRoutingWorkspace).not.toHaveBeenCalled();
+  });
+
   it('不会将只有同名显示名的尝试归到候选渠道 ID 上', async () => {
     open({
       candidate_channels: ['candidate-42', 'actual-id'],

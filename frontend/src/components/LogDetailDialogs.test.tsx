@@ -98,6 +98,12 @@ describe('RequestLogDetail 供应商行', () => {
 });
 
 describe('RequestLogDetail 请求观测', () => {
+  it('选路早退显示零次尝试，不套用旧数据的默认一次', () => {
+    renderDetail(baseLog({ attempts: 0, status_code: 503, input_tokens: 0, output_tokens: 0, cost: 0 }));
+    const label = screen.getByText(/^(尝试次数|Attempts)$/);
+    expect(label.parentElement?.querySelector('.log-detail-value')?.textContent).toMatch(/^0 (次|times)$/);
+  });
+
   it('显示客户端标注的梦境入口及服务端记录的未运行状态', () => {
     renderDetail(baseLog({
       key_id: 'chat_test', chat_surface: 'dreamland', purge_applied: false, purge_evaluated: false,

@@ -1774,7 +1774,7 @@ impl ChannelStore {
     /// - 断路器走只读开关与 Open 状态判断，不消耗试探租约。
     ///
     /// 原因码（`&'static str`，前端/日志按码映射文案）：
-    /// `channel_disabled` / `cooldown` / `circuit_open` / `model_isolated` /
+    /// `channel_disabled` / `cooldown` / `cooldown_probe_in_flight` / `circuit_open` / `model_isolated` /
     /// `model_transient_cooldown` / `aimd_limited`。
     /// 只为排障服务：调用方（resolve 在候选为空且开启 route_replay 时）
     /// 规模 O(渠道数)、零 String 分配（channel_id 克隆一次）。
@@ -1786,8 +1786,8 @@ impl ChannelStore {
             }
             if !c.is_enabled() {
                 out.push((c.id.clone(), "channel_disabled"));
-            } else if self.is_in_cooldown(&c.id) {
-                out.push((c.id.clone(), "cooldown"));
+            } else if let Some(reason) = self.cooldown_block_reason(&c.id) {
+                out.push((c.id.clone(), reason));
             } else if self.circuit_breaker.is_open_for_routing(&c.id) {
                 out.push((c.id.clone(), "circuit_open"));
             } else if self.is_model_isolated(&c.id, model) {
@@ -1889,12 +1889,22 @@ impl ChannelStore {
     /// `/v1/models` 过滤等查询型调用点使用，写副作用会误占半开名额，使真实流量
     /// 被拦、半开探测失效。真正的放行由生产选择器或网站的实际派发执行。
     pub fn is_in_cooldown(&self, id: &str) -> bool {
+        self.cooldown_block_reason(id).is_some()
+    }
+
+    /// Read-only replay snapshot. An active timer and a recovery probe already
+    /// owned by another request block selection for different reasons.
+    fn cooldown_block_reason(&self, id: &str) -> Option<&'static str> {
         if self.request_only_failures(id) {
-            return false;
+            return None;
         }
-        match self.cooldowns.get(id) {
-            Some(entry) => *entry > Instant::now() || self.half_open_occupied(id),
-            None => false,
+        let expiry = self.cooldowns.get(id)?;
+        if *expiry > Instant::now() {
+            Some("cooldown")
+        } else if self.half_open_occupied(id) {
+            Some("cooldown_probe_in_flight")
+        } else {
+            None
         }
     }
 
@@ -2025,11 +2035,13 @@ impl ChannelStore {
         // 只读不清扫——清扫过期条目会改 is_dispatch_allowed 的半开判定）
         self.refresh_cooldown_gauge();
         tracing::warn!(
-            "channel {} cooled down for {}s (backoff factor {}, streak {})",
-            id,
-            backoff_secs,
-            factor,
-            streak
+            channel_id = id,
+            scope = "channel",
+            event = "channel_cooldown_started",
+            cooldown_secs = backoff_secs,
+            backoff_factor = factor,
+            consecutive_failures = streak,
+            "channel entered failure cooldown"
         );
     }
 
@@ -2058,8 +2070,11 @@ impl ChannelStore {
         self.cooldowns.insert(id.to_string(), expiry);
         self.refresh_cooldown_gauge();
         tracing::warn!(
-            "channel {id} balance/quota isolation for {}s: {error}",
-            duration_secs.max(60)
+            channel_id = id,
+            scope = "channel",
+            event = "channel_balance_isolation_started",
+            cooldown_secs = duration_secs.max(60),
+            "channel entered balance/quota isolation"
         );
     }
 
@@ -5300,10 +5315,14 @@ mod tests {
             assert!(!s.is_in_cooldown("a"));
             assert!(!s.is_in_cooldown("a"));
 
+            assert!(s.explain_filtered("m").is_empty());
             // 纯查询未占位：dispatch 仍能抢到半开名额（证明查询未误占）
             assert!(s.is_dispatch_allowed("a"), "is_in_cooldown 纯查询不应占位");
             // 占位后 is_in_cooldown 为 true（半开）
             assert!(s.is_in_cooldown("a"), "占位后应处于半开");
+            assert!(s
+                .explain_filtered("m")
+                .contains(&("a".into(), "cooldown_probe_in_flight")));
             // 第二个被拦截
             assert!(!s.is_dispatch_allowed("a"));
         });

@@ -7,7 +7,7 @@ import Select from '../../components/ui/Select';
 import { displayName } from './mappers';
 import type { Account, AccountStatus } from './types';
 
-export type BatchVerb = 'enable' | 'disable' | 'revoke' | 'renew' | 'refresh' | 'remove';
+export type BatchVerb = 'enable' | 'disable' | 'revoke' | 'renew' | 'refresh' | 'remove' | 'metadata';
 
 const VERBS: Array<{ value: BatchVerb; label: string; verb: string; danger?: boolean; note: string; available: boolean; reason?: string }> = [
   { value: 'enable', label: '批量启用', verb: '启用', note: '启用全部 {{count}} 个账号并恢复参与转发。', available: true },
@@ -15,6 +15,7 @@ const VERBS: Array<{ value: BatchVerb; label: string; verb: string; danger?: boo
   { value: 'renew', label: '逐个续期', verb: '续期', note: '逐个续期 {{count}} 个账号的授权凭证；每步以最新修订号提交，遇到未确认结果即停止。', available: true },
   { value: 'refresh', label: '刷新 Token', verb: '刷新', note: '逐个刷新 {{count}} 个账号的 Token（未到期也会尝试），不改其他配置。', available: true },
   { value: 'revoke', label: '批量撤销', verb: '撤销', danger: true, note: '永久撤销 {{count}} 个账号并销毁服务端凭据，执行前会再次确认。', available: true },
+  { value: 'metadata', label: '导出已选账号信息（不含凭据）', verb: '导出', note: '导出已选账号信息（不含凭据）', available: true },
   { value: 'remove', label: '删除', verb: '删除', danger: true, note: '永久删除 {{count}} 个账号及登录态，执行前会再次确认。', available: true },
 ];
 
@@ -85,7 +86,7 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
         <Button variant="outline" disabled={busy} onClick={onClose}>{t('取消')}</Button>
         <Button variant={activeMeta.danger ? 'danger' : 'primary'} disabled={!canRun}
           onClick={() => onRun(activeMeta.value, targets)}
-          title={t('确认执行将弹出二次确认')}>
+          title={verb === 'metadata' ? t(activeMeta.label) : t('确认执行将弹出二次确认')}>
           {busy ? t('执行中…') : t('确认并执行')}
         </Button>
       </>}>

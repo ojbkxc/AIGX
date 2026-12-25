@@ -103,6 +103,25 @@ describe('PluginAccountsPage', () => {
     expect(await screen.findByText('当前筛选条件下没有账号')).toBeTruthy();
   });
 
+  it('exports only checked group search results as non-secret metadata', async () => {
+    const a = { ...account(id(1), 'WB', 'active'), label: 'Blue' };
+    const b = { ...account(id(2), 'WB', 'active'), label: 'Green' };
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [a, b, account(id(3), 'Other', 'active')] });
+    const metadata = await import('./accountMetadataExport');
+    const emit = vi.spyOn(metadata, 'downloadAccountMetadata').mockImplementation(() => {});
+    try {
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: '批量操作 · WB' }));
+      const hub = within(await screen.findByRole('dialog'));
+      fireEvent.change(hub.getByLabelText('搜索账号'), { target: { value: 'Green' } });
+      fireEvent.click(hub.getByRole('button', { name: '导出已选账号信息（不含凭据）' }));
+      expect(emit).not.toHaveBeenCalled();
+      fireEvent.click(hub.getByRole('button', { name: '确认并执行' }));
+      expect(emit).toHaveBeenCalledWith([b], new Set([b.id]));
+      expect(api.batchAccounts).not.toHaveBeenCalled();
+    } finally { emit.mockRestore(); }
+  });
+
   it.each([false, true])('group batch opens from its own header and never touches other groups (mobile=%s)', async mobile => {
     vi.stubGlobal('matchMedia', vi.fn((q: string) => ({
       matches: mobile && q.includes('max-width'), media: q, addEventListener: vi.fn(), removeEventListener: vi.fn(),

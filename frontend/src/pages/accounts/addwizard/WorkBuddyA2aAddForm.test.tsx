@@ -176,6 +176,41 @@ describe('WorkBuddy CN 1:1 A2A AddAccountDialog', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
+  it('retries discovery instead of creating an account or starting implicit web login on a transient error', async () => {
+    vi.clearAllMocks();
+    vi.mocked(api.listCreateProviders).mockResolvedValue([wbProvider]);
+    vi.mocked(api.discoverProviderLoginMethods).mockRejectedValueOnce(new Error('503')).mockResolvedValue({
+      provider: 'workbuddy', hasInstalledPlugin: true, methods: [],
+    });
+    renderWorkBuddy();
+    fireEvent.click(await screen.findByRole('button', { name: /WorkBuddy 国内版/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '打开网页登录' }));
+    await waitFor(() => expect(api.discoverProviderLoginMethods).toHaveBeenCalledTimes(2));
+    fireEvent.click(await screen.findByRole('button', { name: '打开网页登录' }));
+    expect(api.startLogin).not.toHaveBeenCalled();
+    expect(api.createProviderAccount).not.toHaveBeenCalled();
+  });
+
+  it('hands failed desktop import to the existing account without letting a retry create another', async () => {
+    vi.clearAllMocks();
+    vi.mocked(api.listCreateProviders).mockResolvedValue([wbProvider]);
+    vi.mocked(api.discoverProviderLoginMethods).mockResolvedValue({
+      provider: 'workbuddy', hasInstalledPlugin: true, methods: [], unavailableReason: 'legacy_login_fallback',
+    });
+    vi.mocked(api.createProviderAccount).mockResolvedValue(createdAccount);
+    vi.mocked(api.importCredential).mockRejectedValue(new Error('import failed'));
+    const { onContinueLogin } = renderWorkBuddy();
+    fireEvent.click(await screen.findByRole('button', { name: /WorkBuddy 国内版/ }));
+    const methods = await screen.findByRole('group', { name: '添加方式' });
+    fireEvent.click(within(methods).getByRole('button', { name: '导入桌面端登录态' }));
+    const submit = screen.getByRole('button', { name: '从本机导入桌面端登录态' });
+    fireEvent.click(submit);
+    await waitFor(() => expect(onContinueLogin).toHaveBeenCalledWith(createdAccount));
+    fireEvent.click(submit);
+    expect(api.createProviderAccount).toHaveBeenCalledTimes(1);
+    expect(api.importCredential).toHaveBeenCalledTimes(1);
+  });
+
   it('imports desktop session via importCredential source=desktop', async () => {
     vi.mocked(api.listCreateProviders).mockResolvedValue([wbProvider]);
     vi.mocked(api.discoverProviderLoginMethods).mockResolvedValue({

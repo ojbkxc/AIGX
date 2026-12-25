@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, expect, it, vi } from 'vitest';
 
 vi.mock('./api', () => ({
+  getAccountSorting: vi.fn(),
+  applyProviderAccountSorting: vi.fn(),
   listAccountGroups: vi.fn(),
   createAccountGroup: vi.fn(),
   updateAccountGroup: vi.fn(),
@@ -102,6 +104,22 @@ it('explains why the order cannot be submitted when groups are filtered', async 
 
 it('refuses a partial queue and says so instead of silently dropping accounts', () => {
   expect(queueFromGroups([A, B, C], ['Alpha'], { Alpha: [A, B] })).toBeNull();
+});
+
+it('opens scoped sorting from group settings without applying or fetching on mount', async () => {
+  vi.mocked(api.listAccountGroups).mockResolvedValue([]);
+  vi.mocked(api.getAccountSorting).mockResolvedValue({ provider_order: ['Alpha'], account_order: { Alpha: ['a1'] },
+    rules: { revision: 4, rules: { Alpha: [{ key: 'expiry', direction: 'asc', enabled: true }] }, unsupported_keys: [] } });
+  vi.mocked(api.applyProviderAccountSorting).mockResolvedValue(['a1']);
+  const onChanged = vi.fn();
+  render(<GroupSettingsDialog open groups={groups} pending={false} onClose={vi.fn()} onSave={vi.fn()} onChanged={onChanged} />);
+  expect(api.getAccountSorting).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '提供商显示排序规则' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: '立即按规则排序' }).hasAttribute('disabled')).toBe(false));
+  expect(api.applyProviderAccountSorting).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '立即按规则排序' }));
+  await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+  expect(api.applyProviderAccountSorting).toHaveBeenCalledWith(expect.any(AbortSignal), 'Alpha', 4, ['a1']);
 });
 
 it('lists the group settings this version does not have', async () => {

@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, Plus, RotateCcw, Save, Trash2 } from 'lucide-react'
 import Button from '../../../components/ui/Button';
 import Select from '../../../components/ui/Select';
 import {
-  applyAccountSorting, failureStatus, getAccountSorting, saveAccountSorting,
+  applyProviderAccountSorting, failureStatus, getAccountSorting, saveAccountSorting,
   type AccountSortRule,
 } from '../api';
 import { ensureGroupsI18n } from './groupsI18n';
@@ -18,6 +18,7 @@ export type AutoSortRulesPanelProps = {
   /** 指定 provider 时只编辑这一家；省略时展示后端已有的全部 provider（空列表可输入新 provider）。 */
   provider?: string;
   providers?: string[];
+  members?: string[];
   onApplied?: () => void;
   onSaved?: (provider: string) => void;
 };
@@ -53,7 +54,7 @@ function directionLabel(key: SortRuleKey, dir: 'asc' | 'desc', t: (k: string) =>
 }
 
 function ruleName(key: SortRuleKey, t: (k: string) => string): string {
-  if (key === 'expiry') return t('积分/到期时间');
+  if (key === 'expiry') return t('凭据到期时间');
   if (key === 'balance') return t('可用余额');
   if (key === 'createdAt') return t('添加时间');
   if (key === 'priority') return t('优先级');
@@ -67,10 +68,12 @@ type ProviderDraft = {
   unsupported: string[];
 };
 
-export default function AutoSortRulesPanel({ provider, providers, onApplied, onSaved }: AutoSortRulesPanelProps) {
+export default function AutoSortRulesPanel({ provider, providers, members, onApplied, onSaved }: AutoSortRulesPanelProps) {
   const { t } = useTranslation();
   const [drafts, setDrafts] = useState<Record<string, ProviderDraft>>({});
   const [targetProvider, setTargetProvider] = useState(provider ?? (providers?.[0] || ''));
+  const [revision, setRevision] = useState(0);
+  const [accountOrder, setAccountOrder] = useState<Record<string, string[]>>({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [busyKey, setBusyKey] = useState<string>('');
@@ -98,6 +101,8 @@ export default function AutoSortRulesPanel({ provider, providers, onApplied, onS
             unsupported: snapshot.rules.unsupported_keys,
           };
         }
+        setRevision(snapshot.rules.revision);
+        setAccountOrder(snapshot.account_order);
         setDrafts(next);
         setConflicts({});
         if (provider) setTargetProvider(provider);
@@ -127,7 +132,8 @@ export default function AutoSortRulesPanel({ provider, providers, onApplied, onS
   ]));
 
   const active = drafts[targetProvider];
-  const rows: SortRuleDraft[] = active?.rules ?? DEFAULT_SORT_RULES.map(rule => ({ ...rule }));
+  const defaults = members ? DEFAULT_SORT_RULES.filter(rule => isSupportedKey(rule.key)) : DEFAULT_SORT_RULES;
+  const rows: SortRuleDraft[] = active?.rules ?? defaults.map(rule => ({ ...rule }));
   const unsupportedSet = new Set([
     ...(!isSupportedKey('balance') ? ['balance'] : []),
     ...(!isSupportedKey('createdAt') ? ['createdAt'] : []),
@@ -140,7 +146,7 @@ export default function AutoSortRulesPanel({ provider, providers, onApplied, onS
     setDrafts(current => ({
       ...current,
       [targetProvider]: {
-        revision: current[targetProvider]?.revision ?? 0,
+        revision: current[targetProvider]?.revision ?? revision,
         unsupported: current[targetProvider]?.unsupported ?? [],
         savedRules: current[targetProvider]?.savedRules ?? [],
         rules: next,
@@ -161,7 +167,7 @@ export default function AutoSortRulesPanel({ provider, providers, onApplied, onS
   };
 
   const save = async (providerKey: string, rulesToSave: SortRuleDraft[]) => {
-    const revision = drafts[providerKey]?.revision ?? 0;
+    const expected = revision;
     setBusyKey(providerKey);
     setErrors(current => ({ ...current, [providerKey]: '' }));
     setNotices(current => ({ ...current, [providerKey]: '' }));
@@ -170,11 +176,18 @@ export default function AutoSortRulesPanel({ provider, providers, onApplied, onS
       // 提交给后端时过滤掉不支持的键，避免整批 400；unsupported_keys 再按服务端回执合并。
       const compatible = rulesToSave.filter(rule => isSupportedKey(rule.key)) as AccountSortRule[];
       const snapshot = await saveAccountSorting(new AbortController().signal, {
-        expected_revision: revision,
+        expected_revision: expected,
         provider: providerKey,
         rules: compatible,
       });
-      const savedNormalized = normalizeRules(snapshot.rules.rules[providerKey] ?? compatible);
+      const receipt = snapshot.rules.rules[providerKey];
+      if (snapshot.rules.revision !== expected + 1 || !Array.isArray(receipt) || receipt.length !== compatible.length
+        || !compatible.every((r, i) => receipt[i]?.key === r.key && receipt[i]?.direction === r.direction && receipt[i]?.enabled === r.enabled)) {
+        throw new Error('Invalid saved sorting receipt');
+      }
+      setRevision(snapshot.rules.revision);
+      setAccountOrder(snapshot.account_order);
+      const savedNormalized = normalizeRules(receipt);
       // 本地草稿里不属于后端支持的规则保留在界面并明确标注不生效，不静默丢弃。
       const localOnly = rulesToSave.filter(rule => !isSupportedKey(rule.key));
       const mergedRules = [...savedNormalized, ...localOnly];
@@ -221,15 +234,17 @@ export default function AutoSortRulesPanel({ provider, providers, onApplied, onS
 
   const handleSave = async (providerKey: string) => {
     if (!providerKey) return;
-    await save(providerKey, drafts[providerKey]?.rules ?? DEFAULT_SORT_RULES);
+    await save(providerKey, drafts[providerKey]?.rules ?? defaults);
   };
 
   const handleApply = async (providerKey: string) => {
     setBusyKey(`apply:${providerKey}`);
     setErrors(current => ({ ...current, [providerKey]: '' }));
     try {
-      // 若当前草稿未保存，先保存再应用，避免把旧规则落库当成新规则。
-      await applyAccountSorting(new AbortController().signal);
+      const ids = accountOrder[providerKey];
+      if (!ids?.length || (members && (members.length !== ids.length || members.some((id, i) => id !== ids[i])))) return;
+      const updated = await applyProviderAccountSorting(new AbortController().signal, providerKey, revision, ids);
+      setAccountOrder(current => ({ ...current, [providerKey]: updated }));
       onApplied?.();
       setNotices(current => ({ ...current, [providerKey]: t('已按当前已保存规则立即排序') }));
     } catch (error) {
@@ -245,9 +260,9 @@ export default function AutoSortRulesPanel({ provider, providers, onApplied, onS
   const panelList = targetProvider ? [targetProvider] : knownProviders;
 
   return (
-    <section className="pa-auto-sort-panel" aria-label={t('自动消耗排序规则')}>
+    <section className="pa-auto-sort-panel" aria-label={t('提供商显示排序规则')}>
       <div className="pa-auto-sort-head" style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-        <h4 style={{ margin: 0 }}>{t('自动消耗排序规则')}</h4>
+        <h4 style={{ margin: 0 }}>{t('提供商显示排序规则')}</h4>
         {!provider && knownProviders.length > 0 && (
           <Select aria-label={t('选择排序提供商')} value={targetProvider} onChange={event => setTargetProvider(event.target.value)}>
             {knownProviders.map(item => <option key={item} value={item}>{item}</option>)}
@@ -257,9 +272,9 @@ export default function AutoSortRulesPanel({ provider, providers, onApplied, onS
           <input aria-label={t('提供商名称')} placeholder={t('提供商 ID')} value={targetProvider}
             onChange={event => setTargetProvider(event.target.value)} />
         )}
-        <Button size="sm" variant="ghost" onClick={load} disabled={loading}>{t('重新读取')}</Button>
+        <Button size="sm" variant="ghost" onClick={load} disabled={loading || !!busyKey}>{t('重新读取')}</Button>
       </div>
-      <p className="pa-muted">{t('按规则从上到下依次比较；开启自动排序后建议不要手动拖动组内顺序。')}</p>
+      <p className="pa-muted">{t('保存不会改变账号顺序。应用仅调整当前提供商的显示顺序，不修改派发优先级。')}</p>
 
       {loading && <p role="status">{t('读取排序规则中…')}</p>}
       {loadError && (
@@ -269,9 +284,15 @@ export default function AutoSortRulesPanel({ provider, providers, onApplied, onS
         </div>
       )}
 
-      {!loading && panelList.map(key => {
+      {!loading && !loadError && panelList.map(key => {
         const draft = drafts[key];
-        const list = key === targetProvider ? rows : (draft?.rules ?? DEFAULT_SORT_RULES);
+        const list = key === targetProvider ? rows : (draft?.rules ?? defaults);
+        const ids = accountOrder[key];
+        const complete = !!ids?.length && (!members || (members.length === ids.length && members.every((id, i) => id === ids[i])));
+        const saved = draft?.savedRules ?? [];
+        const canApply = complete && saved.some(rule => rule.enabled && isSupportedKey(rule.key))
+          && !saved.some(rule => rule.enabled && (rule.key === 'manual' || rule.key === 'priority') && rule.direction === 'desc')
+          && JSON.stringify(saved) === JSON.stringify(list) && !conflicts[key];
         const localUnsupported = list.filter(rule => !isSupportedKey(rule.key)).map(rule => rule.key);
         const serverUnsupported = (draft?.unsupported ?? []).filter(k => list.some(r => r.key === k));
         const unsupportedLabels = Array.from(new Set([...localUnsupported, ...serverUnsupported]));
@@ -294,14 +315,14 @@ export default function AutoSortRulesPanel({ provider, providers, onApplied, onS
                       onChange={event => updateRule(index, { enabled: event.target.checked })} />
                     <Select aria-label={t('规则类型')} value={rule.key}
                       onChange={event => updateRule(index, { key: String(event.target.value) as SortRuleKey })}>
-                      {(['expiry', 'balance', 'createdAt', 'manual', 'priority'] as SortRuleKey[]).map(option => (
+                      {(['expiry', 'balance', 'createdAt', 'manual', 'priority'] as SortRuleKey[]).filter(option => !members || isSupportedKey(option)).map(option => (
                         <option key={option} value={option}>{ruleName(option, t)}</option>
                       ))}
                     </Select>
                     <Select aria-label={t('规则方向 {{name}}', { name: ruleName(rule.key, t) })} value={rule.direction}
                       onChange={event => updateRule(index, { direction: event.target.value as 'asc' | 'desc' })}>
                       <option value="asc">{directionLabel(rule.key, 'asc', t)}</option>
-                      <option value="desc">{directionLabel(rule.key, 'desc', t)}</option>
+                      <option value="desc" disabled={rule.key === 'manual' || rule.key === 'priority'}>{directionLabel(rule.key, 'desc', t)}</option>
                     </Select>
                     {unsupported && (
                       <span className="pa-unsupported-tag" title={t('服务端暂不支持按此规则自动执行')}>
@@ -329,17 +350,18 @@ export default function AutoSortRulesPanel({ provider, providers, onApplied, onS
             )}
             {errors[key] && !conflicts[key] && <p role="alert">{errors[key]}</p>}
             {notices[key] && <p role="status">{notices[key]}</p>}
+            {!complete && <p className="pa-muted">{t('仅可应用到完整且顺序未变的提供商账号列表。')}</p>}
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <Button size="sm" variant="outline" onClick={() => mutateRows([...list, { key: 'priority', direction: 'asc', enabled: true }])}>
                 <Plus size={12} aria-hidden /> {t('添加规则')}
               </Button>
-              <Button size="sm" variant="outline" onClick={() => mutateRows(DEFAULT_SORT_RULES.map(rule => ({ ...rule, enabled: rule.key === 'expiry' })))}>
+              <Button size="sm" variant="outline" onClick={() => mutateRows(defaults.map(rule => ({ ...rule, enabled: rule.key === 'expiry' })))}>
                 <RotateCcw size={12} aria-hidden /> {t('恢复默认')}
               </Button>
-              <Button size="sm" variant="primary" disabled={busyKey !== ''} onClick={() => void handleSave(key)}>
+              <Button size="sm" variant="primary" disabled={busyKey !== '' || !!conflicts[key]} onClick={() => void handleSave(key)}>
                 <Save size={12} aria-hidden /> {busyKey === key ? t('保存中…') : t('保存规则')}
               </Button>
-              <Button size="sm" variant="outline" disabled={busyKey !== ''} onClick={() => void handleApply(key)}>
+              <Button size="sm" variant="outline" disabled={busyKey !== '' || !canApply} onClick={() => void handleApply(key)}>
                 {t('立即按规则排序')}
               </Button>
             </div>

@@ -1,4 +1,11 @@
 {
+  "提供商显示排序规则": "Provider display order rules",
+  "仅可应用到完整且顺序未变的提供商账号列表。": "Applying requires the full provider account list in its saved order.",
+  "保存不会改变账号顺序。应用仅调整当前提供商的显示顺序，不修改派发优先级。": "Saving does not reorder accounts. Applying changes only this provider’s display order, not dispatch priority.",
+  "按积分到期 / 可用余额 / 添加时间自动排序：暂无可靠历史数据；支持按凭据到期时间调整显示顺序。": "Sorting by credit expiry, balance or creation date is not supported. Credential expiry can be used for display order.",
+  "渠道配置可能影响其他使用同一渠道的账号，此处不会更改共享配置。": "Channel settings may affect other accounts using the same channel. This pane does not change shared settings.",
+  "兼容配置（仅保存，不控制原生限流）": "Compatibility settings (stored only; do not enforce native limits)",
+  "此值不会使原生请求进入等待队列。": "This value does not queue native requests.",
   " · 单独配置": " · custom",
   " · 目录还不存在，写入时会自动建出来": " · the directory does not exist yet; it will be created on write",
   " 或 ": " or ",

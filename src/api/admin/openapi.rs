@@ -1717,6 +1717,9 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/provider-accounts/sorting/apply": {
             "post": op("插件", "把已保存且启用的自动排序规则落库为管理员显示顺序（仅同一提供商分组内重排，applied/skipped 逐提供商报告）；无规则时保持原顺序")
         },
+        "/api/plugins/provider-accounts/sorting/apply-provider": {
+            "post": op_body("插件", "按已保存规则重排一个提供商的账号显示顺序；在同一事务检查规则版本和组内完整顺序，其他提供商槽位不变", "provider, expected_revision, expected_members: [account_id, ...]")
+        },
         "/api/plugins/provider-accounts/provider-groups": {
             "get": op("插件", "读取管理员自定义的提供商分组与分组映射（仅展示设置，不影响路由）"),
             "put": op_body("插件", "保存提供商分组与映射（最多 64 组、512 条映射；未知分组映射自动清理；颜色限定 blue/emerald/amber/violet/rose/slate）", "groups: [{id, name, color?}], assignments: {provider: group_id}")
@@ -2586,6 +2589,10 @@ mod tests {
         add("/api/plugins/provider-accounts/reorder", &["post"]);
         add("/api/plugins/provider-accounts/sorting", &["get", "put"]);
         add("/api/plugins/provider-accounts/sorting/apply", &["post"]);
+        add(
+            "/api/plugins/provider-accounts/sorting/apply-provider",
+            &["post"],
+        );
         add(
             "/api/plugins/provider-accounts/provider-groups",
             &["get", "put"],

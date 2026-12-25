@@ -241,6 +241,14 @@ test('cancels a login session and reports the unavailable runner blocker honestl
   expect(calls).toEqual([]);
   await page.getByRole('region', { name: '登录提示' }).getByRole('button', { name: '取消登录', exact: true }).click();
   await expect(page.getByText('登录会话已取消。')).toBeVisible();
+  // A fresh page must not reopen the old challenge, replay its poll or claim authorization.
+  // This is a browser contract check; the isolated Rust registry tests fence a late callback.
+  await page.reload();
+  const cancelledRow = page.locator(`.pa-row[data-account-id="${accountId}"]`);
+  await expect(cancelledRow.getByText('待登录', { exact: true })).toBeVisible();
+  await expect(cancelledRow.getByText('已授权', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Open the upstream page manually.')).toHaveCount(0);
+  expect(calls).toEqual([`POST ${root}/${accountId}/sessions/${sessionId}/cancel`]);
   await expect(page.getByRole('button', { name: '提交', exact: true })).toHaveCount(0);
   await page.locator('.pa-row-actions').getByRole('button', { name: '登录', exact: true }).click();
   const start = page.getByRole('button', { name: '开始登录', exact: true });

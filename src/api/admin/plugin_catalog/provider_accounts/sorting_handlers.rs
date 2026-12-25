@@ -74,6 +74,26 @@ pub(crate) async fn apply_sorting(State(state): State<AppState>, headers: Header
     }
 }
 
+pub(crate) async fn apply_provider_sorting(
+    State(state): State<AppState>,
+    request: Request,
+) -> Reply {
+    let _ = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input = read_json(request, 128 * 1024).await?;
+        run(state, move |accounts| {
+            super::sorting::apply_provider(&accounts, input, now_ms())
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = request;
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn move_account(
     State(state): State<AppState>,
     Path(id): Path<String>,
