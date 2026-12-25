@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import Badge from '../../../components/ui/Badge';
 import Button from '../../../components/ui/Button';
+import { authHeaders } from '../../../api/auth-session';
+import { parsePoolItems, type ProxyPoolItemLite } from '../shared/ProxyForm';
 import type { Account } from '../types';
 import type { AccountProxyConfig, AccountProxyMode } from '../configTypes';
 import { errorReason, useCellsT } from './utils';
@@ -9,13 +11,15 @@ import './cells.css';
 export type AccountProxyCellProps = {
   account: Account;
   disabled?: boolean;
+  /** 可选：由父级预加载的代理池节点；缺省时打开下拉才按需请求 /api/proxy-pool。 */
+  poolNodes?: readonly ProxyPoolItemLite[];
   /** 由父组件调用 updateAccountConfig 持久化；直连模式传 null（清空代理）。 */
   onChangeProxy: (account: Account, proxy: AccountProxyConfig | null) => Promise<void>;
 };
 
 const MODES: AccountProxyMode[] = ['direct', 'pool', 'round-robin', 'custom'];
 
-export default function AccountProxyCell({ account, disabled = false, onChangeProxy }: AccountProxyCellProps) {
+export default function AccountProxyCell({ account, disabled = false, poolNodes, onChangeProxy }: AccountProxyCellProps) {
   const t = useCellsT();
   const [open, setOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
@@ -23,6 +27,7 @@ export default function AccountProxyCell({ account, disabled = false, onChangePr
   const [saving, setSaving] = useState(false);
   const [errorText, setErrorText] = useState('');
   const [pendingProxy, setPendingProxy] = useState<{ value: AccountProxyConfig | null } | null>(null);
+  const [loadedNodes, setLoadedNodes] = useState<ProxyPoolItemLite[] | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const propsProxy = account.proxy ?? null;
@@ -32,6 +37,27 @@ export default function AccountProxyCell({ account, disabled = false, onChangePr
     setPendingProxy(null);
     setCustomUrl(account.proxy?.url ?? '');
   }, [account.proxy]);
+
+  useEffect(() => {
+    if (!open || poolNodes !== undefined || loadedNodes !== null) return;
+    const controller = new AbortController();
+    fetch('/api/proxy-pool', {
+      method: 'GET',
+      headers: { ...authHeaders(), Accept: 'application/json' },
+      signal: controller.signal,
+    })
+      .then(async res => {
+        if (!res.ok) return;
+        const body: unknown = await res.json().catch(() => null);
+        if (!controller.signal.aborted) {
+          setLoadedNodes(parsePoolItems(body));
+        }
+      })
+      .catch(() => {
+        // 代理池接口不可用时静默回退，不阻塞或污染表格错误态。
+      });
+    return () => controller.abort();
+  }, [open, poolNodes, loadedNodes]);
 
   useEffect(() => {
     if (!open) return;
@@ -55,6 +81,8 @@ export default function AccountProxyCell({ account, disabled = false, onChangePr
     };
   }, [open]);
 
+  const effectiveNodes = poolNodes ?? loadedNodes ?? [];
+  const enabledNodes = effectiveNodes.filter(node => node.enabled);
   const mode: AccountProxyMode = displayed?.mode ?? 'direct';
   const modeLabels: Record<AccountProxyMode, string> = {
     direct: t('直连'),
@@ -62,6 +90,10 @@ export default function AccountProxyCell({ account, disabled = false, onChangePr
     'round-robin': t('轮询'),
     custom: t('自定义'),
   };
+  const matchedNode = mode === 'pool' && displayed?.pool_id
+    ? effectiveNodes.find(node => node.id === displayed.pool_id)
+    : undefined;
+  const nodeLabel = matchedNode?.name ?? displayed?.pool_id ?? '';
   const fullUrl = mode === 'custom' ? (displayed?.url ?? '') : '';
   const shortUrl = fullUrl.length > 20 ? `${fullUrl.slice(0, 17)}…` : fullUrl;
 
@@ -101,8 +133,8 @@ export default function AccountProxyCell({ account, disabled = false, onChangePr
 
   const titleText = mode === 'custom'
     ? `${modeLabels.custom}${fullUrl ? `：${fullUrl}` : ''}`
-    : mode === 'pool' && displayed?.pool_id
-      ? `${modeLabels.pool}：${displayed.pool_id}`
+    : mode === 'pool' && nodeLabel
+      ? `${modeLabels.pool}：${nodeLabel}`
       : modeLabels[mode];
 
   return (
@@ -120,7 +152,11 @@ export default function AccountProxyCell({ account, disabled = false, onChangePr
           onClick={() => setOpen(value => !value)}
         >
           <Badge tone={mode === 'direct' ? 'neutral' : mode === 'custom' ? 'info' : 'success'}>
-            {mode === 'custom' && shortUrl ? `${modeLabels.custom} · ${shortUrl}` : modeLabels[mode]}
+            {mode === 'custom' && shortUrl
+              ? `${modeLabels.custom} · ${shortUrl}`
+              : mode === 'pool' && nodeLabel
+                ? `${modeLabels.pool} · ${nodeLabel}`
+                : modeLabels[mode]}
           </Badge>
           {' ▾'}
         </button>
@@ -138,6 +174,35 @@ export default function AccountProxyCell({ account, disabled = false, onChangePr
                 {item === mode ? `${modeLabels[item]} ✓` : modeLabels[item]}
               </button>
             ))}
+            {enabledNodes.length > 0 ? (
+              <div style={{ borderTop: '1px solid var(--border-color, #e5e7eb)', marginTop: 4, paddingTop: 4 }} role="group" aria-label={t('代理池节点')}>
+                <div className="pa-cell-muted" style={{ padding: '2px 8px', fontSize: 11 }}>{t('代理池节点')}</div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pa-dropdown-item"
+                  disabled={disabled || saving}
+                  onClick={() => void save({ mode: 'pool', pool_id: null })}
+                >
+                  {mode === 'pool' && !displayed?.pool_id ? `${t('自动分配')} ✓` : t('自动分配')}
+                </button>
+                {enabledNodes.map(node => {
+                  const selected = mode === 'pool' && displayed?.pool_id === node.id;
+                  return (
+                    <button
+                      key={node.id}
+                      type="button"
+                      role="menuitem"
+                      className="pa-dropdown-item"
+                      disabled={disabled || saving}
+                      onClick={() => void save({ mode: 'pool', pool_id: node.id })}
+                    >
+                      {selected ? `${node.name} ✓` : node.name}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
             {customOpen ? (
               <div style={{ padding: 4 }} role="group" aria-label={t('自定义代理')}>
                 <label className="pa-cell-muted" style={{ display: 'block', marginBottom: 4 }}>

@@ -8,7 +8,7 @@ import {
 import { restoreHiddenQueueSlots, useAccountPluginAvailability } from './AccountPluginAvailability';
 import { HiddenAccountsNotice, requeryPluginInstalls } from './HiddenAccountsDrawer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Plus, RefreshCw, Search } from 'lucide-react';
 import Button from '../../components/ui/Button';
@@ -133,6 +133,7 @@ export default function PluginAccountsPage() {
 function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }) {
   const { t, i18n } = useTranslation();
   const toast = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const mobile = useAccountMobile();
   const [providers, setProviders] = useState<string[]>([]);
@@ -387,6 +388,33 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     () => accounts.find(account => account.id === settingsFor) ?? null,
     [accounts, settingsFor],
   );
+
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const handledDeepLinkRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const targetId = searchParams.get('account')?.trim() || null;
+    if (!targetId) {
+      handledDeepLinkRef.current = null;
+      return;
+    }
+    if (state.kind !== 'ready' || handledDeepLinkRef.current === targetId) return;
+    handledDeepLinkRef.current = targetId;
+    const matched = state.accounts.find(account => account.id === targetId);
+    if (matched) {
+      setProviders(prev => (prev.length === 0 ? prev : []));
+      setStatus('');
+      setGroupFilter('');
+      setQuery('');
+      setSettingsFor(matched.id);
+    } else {
+      toastRef.current(t('未找到目标账号：{{id}}', { id: targetId }), 'error');
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete('account');
+    setSearchParams(next, { replace: true });
+  }, [state, searchParams, setSearchParams, t]);
 
   const togglePick = (accountId: string, next: boolean) => {
     setSelected(previous => {
@@ -687,6 +715,16 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
         }
       }
       return t('账号信息已保存。');
+    });
+  };
+
+  const saveEnabledOnly = (account: Account, enabled: boolean): Promise<void> => {
+    const controller = new AbortController();
+    return runAccountAction(controller.signal, account, enabled ? 'enable' : 'disable').then(changed => {
+      if (changed.id !== account.id || changed.tenant_id !== account.tenant_id || changed.provider !== account.provider ||
+        changed.revision <= account.revision || changed.status !== (enabled ? 'active' : 'disabled')) {
+        throw new Error('Invalid status receipt');
+      }
     });
   };
 
@@ -1461,10 +1499,13 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       />
       <AccountSettingsDialog
         account={settingsAccount}
+        missing={Boolean(settingsFor && !settingsAccount)}
         pending={pending}
         groups={savedGroups}
         onClose={() => setSettingsFor(null)}
         onSaveSettings={saveSettings}
+        onSaveEnabled={saveEnabledOnly}
+        onSaved={() => { refresh(); }}
           onSaveMeta={(account, label, group) => saveSettings(account, label, group, account.status === "active")}
         onExport={account => { setSettingsFor(null); handlers.onExport?.(account); }}
         onReveal={account => { setSettingsFor(null); handlers.onReveal?.(account); }}

@@ -44,7 +44,9 @@ export type AccountSettingsDialogProps = {
   onDelete?: (account: Account) => void;
   onLinkCatalog: (account: Account) => void;
   /** A2A 设置「基本信息」里的启用开关（AIGX 走 /enable 与 /disable）。 */
-  onSaveEnabled?: (account: Account, enabled: boolean) => void;
+  onSaveEnabled?: (account: Account, enabled: boolean) => void | Promise<void>;
+  /** 跨分区配置保存并回执确认后通知父级刷新。 */
+  onSaved?: (account: Account) => void;
   /** 页面侧导出回调（可选；默认弹窗内走 exportAccountFiles 真实下载）。 */
   onExport?: (account: Account) => void;
   /** 页面侧查看凭据回调（可选；默认弹窗内走 probe + reveal 流程）。 */
@@ -109,7 +111,7 @@ function MissingAccountDialog({ onClose }: { onClose: () => void }) {
 function SettingsDialogBody(props: AccountSettingsDialogProps & { account: Account }) {
   const {
     account: initialAccount, pending, groups = [], onClose, onSaveMeta, onSaveSettings, onLogin, onRenew, onRevoke,
-    onDelete, onLinkCatalog, onSaveEnabled, onExport, onSaveConfig, concurrencyDefault, supportsAllowRouteSkip,
+    onDelete, onLinkCatalog, onSaveEnabled, onSaved, onExport, onSaveConfig, concurrencyDefault, supportsAllowRouteSkip,
   } = props;
   const { t } = useTranslation();
   ensureSettingsI18n();
@@ -264,7 +266,6 @@ function SettingsDialogBody(props: AccountSettingsDialogProps & { account: Accou
         return;
       }
 
-      if (enabledChanged && onSaveEnabled) onSaveEnabled(saved, draft.enabled);
       const nextSaved: Account = result && typeof result === 'object' && (result as Account).id === saved.id
         ? (result as Account)
         : ({
@@ -275,9 +276,11 @@ function SettingsDialogBody(props: AccountSettingsDialogProps & { account: Accou
             status: enabledChanged ? (draft.enabled ? 'active' : 'disabled') : saved.status,
           } as Account);
       setSaved(nextSaved);
+      if (enabledChanged && onSaveEnabled) await onSaveEnabled(nextSaved, draft.enabled);
       setDraft(current => ({ ...current, credentialDraft: '', credentialCleared: false }));
       setUsageReload(n => n + 1);
       setStatus({ ok: true, text: t('账号设置已保存') });
+      onSaved?.(nextSaved);
       onClose();
     } catch (error) {
       if (controller.signal.aborted) return;

@@ -11198,5 +11198,8 @@
   "按关键词筛选当前结果": "Filter loaded results by keyword",
   "当前结果中没有匹配关键词的记录。": "No records match the keyword in the loaded results.",
   "时间（UTC）": "Time (UTC)",
-  "本地日期": "Local date"
+  "本地日期": "Local date",
+  "未找到目标账号：{{id}}": "Target account not found: {{id}}",
+  "代理池节点": "Proxy pool node",
+  "自动分配": "Auto assign"
 }
