@@ -2006,6 +2006,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/assistant/tools",
             get(api::admin::assistant::handle_assistant_tools),
         )
+        // 助手聊天页单工具执行（确认卡确认后调用；身份分派到注册表执行体）
+        .route(
+            "/api/assistant/tools/:name/execute",
+            post(api::admin::assistant::handle_assistant_tool_execute),
+        )
         .route(
             "/api/assistant/chat",
             post(api::admin::assistant::handle_assistant_chat),

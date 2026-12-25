@@ -1352,6 +1352,9 @@ fn paths_settings_ops() -> Value {
         "/api/assistant/tools": {
             "get": op("助手", "聊天助手工具目录（管理员+开关开启→非 HighRisk 全集；否则空清单）")
         },
+        "/api/assistant/tools/{name}/execute": {
+            "post": op_params("助手", "助手聊天页单工具执行（确认卡确认后调用；管理员走注册表 exec、普通用户走 user_exec；被禁用/高危拦截留审计）", &[path_param("name")])
+        },
         "/api/assistant/chat": {
             "post": op_body("助手", "工具回路聊天（多轮 tool-call 循环，12 轮上限；计费走订阅池+钱包；一条请求日志归集全程）", "model/messages[{role,content}]/channel_id?/max_rounds?")
         },
@@ -2978,6 +2981,7 @@ mod tests {
         add("/api/routing/replays", &["get"]);
         add("/api/update/cleanup-artifacts", &["post"]);
         add("/api/assistant/tools", &["get"]);
+        add("/api/assistant/tools/{name}/execute", &["post"]);
         add("/api/assistant/chat", &["post"]);
         // 助手历史会话（A2A 3.6.1 对齐；集合三条 + 单条两条，按用户隔离）
         add("/api/assistant/sessions", &["get", "post", "delete"]);

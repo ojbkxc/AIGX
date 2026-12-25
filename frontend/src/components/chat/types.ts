@@ -38,6 +38,12 @@ export interface DebugMessage {
   files?: AssistantTextFile[];
   /** 本次回复聚合到的工具调用（#63；流式分片已按 index 拼接） */
   toolCalls?: ToolCallState[];
+  /**
+   * 与 `toolCalls` 平行的工具结果（下标一一对应）。确认卡确认后逐条执行，
+   * 结果写入这里，既回灌上游（`role:"tool"`）也随会话落库回显（A2A
+   * `assistant-replay.ts` 的 tool 结果还原）。
+   */
+  toolResults?: string[];
   /** 本次回复的用量收尾（#63；usage 终帧，旧上游可能缺省） */
   usage?: ChatStreamUsage;
   /** 本次回复的整体状态。有 toolCalls 时驱动卡片着色；无 toolCalls 时

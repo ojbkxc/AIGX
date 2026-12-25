@@ -204,6 +204,93 @@
 .asst-flow .asst-msg-retry:hover { background: var(--hover-bg); border-color: var(--line-strong); }
 .asst-flow .asst-msg-retry:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 2px; }
 
+/* ── 助手工具回路确认卡（对齐 A2A assistant-messages 的 confirm 卡）────── */
+.asst-flow .asst-confirm-card {
+  margin-top: 8px;
+  border: 1px solid var(--line-strong, var(--border-color));
+  border-radius: 10px;
+  background: var(--surface-3, var(--bg-surface));
+  overflow: hidden;
+}
+.asst-flow .asst-confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border-color);
+}
+.asst-flow .asst-confirm-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+.asst-flow .asst-confirm-count {
+  font-size: 11px;
+  color: var(--text-3);
+}
+.asst-flow .asst-confirm-body { padding: 10px 12px; }
+.asst-flow .asst-confirm-lead {
+  font-size: 12px;
+  color: var(--text-2);
+  margin-bottom: 8px;
+}
+.asst-flow .asst-confirm-list { display: flex; flex-direction: column; gap: 6px; }
+.asst-flow .asst-confirm-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  padding: 6px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--surface-2, transparent);
+}
+.asst-flow .asst-confirm-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+.asst-flow .asst-confirm-args {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  color: var(--text-3);
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+.asst-flow .asst-confirm-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-color);
+}
+.asst-flow .asst-confirm-hint { font-size: 11px; color: var(--text-3); }
+.asst-flow .asst-confirm-actions { display: flex; gap: 8px; }
+.asst-flow .asst-confirm-btn {
+  min-height: 32px;
+  padding: 3px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+.asst-flow .asst-confirm-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.asst-flow .asst-confirm-cancel {
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-2);
+}
+.asst-flow .asst-confirm-cancel:hover:not(:disabled) { background: var(--hover-bg); }
+.asst-flow .asst-confirm-run {
+  border: 1px solid var(--accent-color, #2563eb);
+  background: var(--accent-color, #2563eb);
+  color: #fff;
+}
+.asst-flow .asst-confirm-run:hover:not(:disabled) { opacity: 0.9; }
+.asst-flow .asst-confirm-btn:focus-visible { outline: 2px solid var(--accent-color, #2563eb); outline-offset: 2px; }
+
 /* 长对话窗口化：只渲染最近若干条，更早的消息点按钮再放进 DOM */
 .asst-msg-earlier {
   display: flex;

@@ -38,7 +38,7 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::Json,
 };
@@ -612,6 +612,82 @@ pub async fn handle_assistant_chat(
 }
 
 type AssistantRoute = (crate::channel::Channel, String);
+
+/// 助手聊天页的单工具执行出口（对齐 A2A 前端编排 + 后端执行形态）。
+///
+/// A2A 的工具执行在前端（桥上现成入口）；AIGX 的工具声明与执行体统一在
+/// agent registry，聊天页没有也不该有第二份执行逻辑。助手页的确认卡确认后，
+/// 由本端点按身份分派到注册表执行体：
+/// - 管理员 → `registry::exec_tool`（与 Agent 面同语义，非高危免审批）；
+/// - 普通用户 → `registry::exec_user_tool`（`user_exec` 执行体，高危封顶）。
+///
+/// 与 `handle_assistant_chat` 的执行前准入**同源**：`exec_denial` 把「被禁用」
+/// 与「高危无审批矩阵」两刀独立再挡一次，审计留痕，拒绝文案回灌给模型换路。
+#[derive(Debug, Deserialize)]
+pub struct AssistantToolExecuteRequest {
+    /// 工具参数原文（模型给出的 JSON 字符串；非法 JSON 由执行体按 `_raw` 兜底）
+    #[serde(default)]
+    pub arguments: String,
+}
+
+/// POST /api/assistant/tools/:name/execute —— 执行一只已确认的工具调用。
+///
+/// 响应 `data`：`{ text, ok }`（`text` 即回灌给模型的工具结果文本，
+/// 已过 `handler_to_outcome` 的 16K 截断与脱敏）。
+pub async fn handle_assistant_tool_execute(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(body): Json<AssistantToolExecuteRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let user: User = verify_user(&state, &headers).await?;
+    let tool_name = name.trim().to_owned();
+    let Some(def) = tools::find_tool(&tool_name) else {
+        return Err(error_response(
+            &format!("未知工具: {tool_name}"),
+            StatusCode::NOT_FOUND,
+        ));
+    };
+    // 执行前准入（与 handle_assistant_chat 同一份判据，不新增第二套口径）
+    let disabled = disabled_tools(&state).await;
+    if let Some(kind) = exec_denial(def, user.is_admin(), &disabled) {
+        super::common::record_audit(
+            &state,
+            &user.email,
+            "assistant_tool_denied",
+            def.name,
+            None,
+            Some(json!({ "reason": kind.audit_reason() })),
+        );
+        return Err(error_response(
+            &kind.reply_text(def.label),
+            StatusCode::FORBIDDEN,
+        ));
+    }
+    let args: Value =
+        serde_json::from_str(&body.arguments).unwrap_or_else(|_| json!({ "_raw": body.arguments }));
+    let outcome: ToolOutcome = if user.is_admin() {
+        match tools::exec_tool(&state, &headers, def.name, &args).await {
+            Ok(o) => o,
+            Err((_code, msg)) => ToolOutcome {
+                text: msg,
+                ok: false,
+            },
+        }
+    } else {
+        match crate::agent::registry::exec_user_tool(&state, &headers, def.name, &args).await {
+            Ok(o) => o,
+            Err((_code, msg)) => ToolOutcome {
+                text: msg,
+                ok: false,
+            },
+        }
+    };
+    Ok(Json(json!({
+        "success": true,
+        "data": { "text": outcome.text, "ok": outcome.ok },
+    })))
+}
 
 /// 渠道选择（与 playground 同口径：管理员可指定，普通用户按模型路由）。
 fn pick_channel(

@@ -11201,5 +11201,12 @@
   "本地日期": "Local date",
   "未找到目标账号：{{id}}": "Target account not found: {{id}}",
   "代理池节点": "Proxy pool node",
-  "自动分配": "Auto assign"
+  "自动分配": "Auto assign",
+  "待确认 · 工具执行": "Pending confirmation · tool execution",
+  "勾选即注入本轮对话": "Checked = injected into this conversation",
+  "模型想调用下列工具。确认后立即执行并把结果回灌给模型继续回答；取消则不做任何改动。": "The model wants to call the following tools. Confirm to execute them immediately and feed the results back to the model so it can continue the answer; cancel makes no changes.",
+  "确认后立即生效，执行结果会记录在这条消息里": "Takes effect immediately after confirmation; execution results are recorded in this message",
+  "确认模式下工具先弹确认卡，等你确认后才执行；完全访问模式直接执行，结果回灌给模型继续回答。": "In confirm mode, tools first show a confirmation card and run only after you confirm; full mode runs them directly and feeds the results back to the model.",
+  "未命名工具": "Unnamed tool",
+  "这一轮来回已达 12 次上限，我先停下等你指示": "This turn has reached the 12-round limit; I'm stopping and waiting for your instructions"
 }
