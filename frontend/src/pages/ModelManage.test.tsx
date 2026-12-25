@@ -12,6 +12,8 @@ import { act, render, screen, fireEvent, waitFor, cleanup, within } from '@testi
 import { StrictMode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AUTH } from '../lib/storage-keys';
+import { FILTERS } from '../lib/storage-keys';
+import { setFilter } from '../lib/filterMemory';
 import { MemoryRouter } from 'react-router-dom';
 import i18n from 'i18next';
 import ModelManage from './ModelManage';
@@ -404,5 +406,38 @@ describe('ModelManage — provider rail unpriced counts', () => {
     expect(channelItem?.querySelector('.mm-rail-count')?.textContent).toBe('2');
     expect(container.querySelector('.mm-rail-summary-meta')?.textContent).toContain('个模型');
     expect(container.querySelector('.mm-rail-summary-meta')?.textContent).toContain('未定价 1');
+  });
+});
+
+describe('ModelManage — 定价倍率弹窗（对齐 Agent2API 标题栏「计价倍率」按钮）', () => {
+  it('仅选中某家供应商时显示「定价倍率」按钮，点击打开走真实倍率配置的弹窗', async () => {
+    vi.spyOn(api, 'getRatios').mockResolvedValue({
+      success: true,
+      data: { model_ratio: {}, group_ratio: {} },
+    } as never);
+    vi.spyOn(api, 'listPrices').mockResolvedValue({ success: true, data: [] } as never);
+
+    // 全部视图：按钮不出现
+    renderPage();
+    await waitFor(() => expect(screen.queryByText('定价倍率')).toBeNull());
+    cleanup();
+
+    // 选中某渠道供应商：按钮出现，点击打开弹窗（RatioPanel 真实组件）
+    setFilter(FILTERS.MODELS, { navKey: 'ch:ch-1' });
+    const app = (
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/model-manage?tab=catalog']}>
+          <ToastProvider>
+            <ModelManage />
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    render(app);
+    await waitFor(() => expect(screen.getByText('定价倍率')).toBeTruthy());
+    fireEvent.click(screen.getByText('定价倍率'));
+    // 弹窗打开后 RatioPanel 挂载（加载真实倍率接口）
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+    expect(await api.getRatios).toHaveBeenCalled();
   });
 });

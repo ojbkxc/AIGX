@@ -11201,5 +11201,6 @@
   "本地日期": "Local date",
   "未找到目标账号：{{id}}": "Target account not found: {{id}}",
   "代理池节点": "Proxy pool node",
-  "自动分配": "Auto assign"
+  "自动分配": "Auto assign",
+  "查看 / 修改该供应商的模型与分组定价倍率": "View / edit this provider's model and group pricing ratios"
 }
