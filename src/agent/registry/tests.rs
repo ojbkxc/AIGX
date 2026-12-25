@@ -294,6 +294,10 @@ fn write_verbs_of(real: &BTreeMap<String, BTreeSet<String>>, p: &str) -> Vec<&'s
 const EXEMPT_PREFIXES: &[(&str, &str)] = &[
         ("/api/auth", "登录/会话签发：人在环流程，且会让凭据过一遍 LLM"),
         (
+            "/api/import",
+            "本机第三方工具凭证/供应商扫描与导入（cc-switch / zcode-switch）：涉及读取宿主凭据与批量创建，仅管理员 UI 手动操作，不开放给 AI 面",
+        ),
+        (
             "/api/chat/sessions",
             "用户私域聊天记录，不给运维 Agent（旧裸前缀 `/api/chat` 太宽，本批收窄；`/api/chat/settings` 是欠债，已进 KNOWN_GAPS）",
         ),

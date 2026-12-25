@@ -1170,7 +1170,12 @@ impl ProviderLoginDriver for RuntimeLoginDriver {
                     ),
                     Err(_) => {
                         let trimmed = raw.trim();
+                        let looks_like_url = trimmed.contains("://")
+                            || trimmed.starts_with('/')
+                            || trimmed.contains('?')
+                            || trimmed.contains('&');
                         if trimmed.is_empty()
+                            || looks_like_url
                             || trimmed.len() > 4096
                             || trimmed.chars().any(char::is_control)
                         {

@@ -2163,7 +2163,7 @@ async fn resolve_provider_lock(
     use crate::plugin_package::source_match::source_locks;
 
     let installs =
-        super::center::call_registry(state, None, |registry| Ok(registry.list_installs()?)).await?;
+        super::center::call_registry(state, None, |registry| registry.list_installs()).await?;
     let store = state.alert_store.clone();
     let provider_owned = provider.to_owned();
     let recorded_locks = tokio::task::spawn_blocking(move || source_locks::list(store.as_ref()))
