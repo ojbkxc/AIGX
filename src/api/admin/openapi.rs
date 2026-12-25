@@ -1976,6 +1976,7 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/sources/{id}": {
             "put": op_body("插件", "创建或修订 HTTPS 插件源配置（签名模式仅创建时选择，需 expected_revision）", "url, trusted_keys[], signature_format?, expected_revision"),
+            "patch": op_body("插件", "更新插件源展示名称与启停标记", "displayName?, enabled?"),
             "delete": op_body("插件", "移除 HTTPS 插件源及其快照与待审批预览；仍有已批准/启用安装引用该源时拒绝（需 expected_revision）", "expected_revision")
         },
         "/api/plugins/sources/{id}/refresh": {
@@ -2049,6 +2050,45 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/scripts/runtime": {
             "get": op("插件", "查询脚本宿主运行环境状态；AIGX 无 Bun 宿主时明确返回 supported=false 与原因，不伪造运行环境")
+        },
+        "/api/plugins/settings": {
+            "get": op("插件", "读取插件全局设置（检查计划、更新通道、自动更新与出网代理）"),
+            "patch": op_body("插件", "更新插件全局设置", "checkMode?, autoCheck?, interval?, channelMode?, stable?, beta?, autoUpdate?, proxyMode?, proxyId?")
+        },
+        "/api/plugins/diagnostics": {
+            "get": op("插件", "读取插件宿主诊断信息（插件目录、平台、协议版本、运行器计数与错误）")
+        },
+        "/api/plugins/startup": {
+            "get": op("插件", "读取已注册插件运行器的启动与健康状态列表")
+        },
+        "/api/plugins/reload": {
+            "post": op_body("插件", "重载指定插件运行器（卸载旧实例并按已批准账本重新装配）", "id")
+        },
+        "/api/plugins/providers-state": {
+            "get": op("插件", "读取多提供商插件包内的单提供商启停状态表")
+        },
+        "/api/plugins/provider": {
+            "post": op_body("插件", "切换多提供商插件包内单个提供商的启用状态", "id, provider, enabled")
+        },
+        "/api/plugins/sources/meta": {
+            "get": op("插件", "读取插件源的展示名称与启停标记元数据")
+        },
+        "/api/plugins/missing": {
+            "get": op("插件", "汇总引用了未安装或已停用插件的活动账号")
+        },
+        "/api/plugins/missing/remove-accounts": {
+            "post": op_body("插件", "移除指定缺失插件对应的不可用账号（需 confirm=true）", "pluginId, confirm")
+        },
+        "/api/plugins/{id}/export": {
+            "get": op_params("插件", "导出已安装插件当前归档 ZIP（Base64）", &[path_param("id")])
+        },
+        "/api/cline/headers": {
+            "get": op("插件", "读取 Cline 伪装头覆盖表"),
+            "put": op_body("插件", "整体替换 Cline 伪装头覆盖表（热生效）", "overrides")
+        },
+        "/api/zcode/captcha-pool": {
+            "get": op("插件", "读取 ZCode 验证码令牌池节奏配置"),
+            "put": op_body("插件", "更新 ZCode 验证码令牌池节奏配置", "zcodeCaptchaPoolTarget?, zcodeCaptchaPoolPollMs?, zcodeCaptchaPoolMaxPerRound?")
         },
         "/api/plugins/capacity": {
             "get": op("插件", "查询运行容量设置（数据面准入并发限制）"),
@@ -2659,7 +2699,7 @@ mod tests {
         add("/api/plugins/trials/builtin", &["post"]);
         add("/api/plugins/trials/builtin/grant", &["delete", "post"]);
         add("/api/plugins/sources", &["get"]);
-        add("/api/plugins/sources/{id}", &["put", "delete"]);
+        add("/api/plugins/sources/{id}", &["put", "patch", "delete"]);
         add("/api/plugins/sources/{id}/refresh", &["post"]);
         add("/api/plugins/sources/refresh", &["post"]);
         add("/api/plugins/update", &["get"]);
@@ -2693,6 +2733,18 @@ mod tests {
         add("/api/plugins/scripts/installed", &["get"]);
         add("/api/plugins/scripts/update-check", &["post"]);
         add("/api/plugins/scripts/runtime", &["get"]);
+        add("/api/plugins/settings", &["get", "patch"]);
+        add("/api/plugins/diagnostics", &["get"]);
+        add("/api/plugins/startup", &["get"]);
+        add("/api/plugins/reload", &["post"]);
+        add("/api/plugins/providers-state", &["get"]);
+        add("/api/plugins/provider", &["post"]);
+        add("/api/plugins/sources/meta", &["get"]);
+        add("/api/plugins/missing", &["get"]);
+        add("/api/plugins/missing/remove-accounts", &["post"]);
+        add("/api/plugins/{id}/export", &["get"]);
+        add("/api/cline/headers", &["get", "put"]);
+        add("/api/zcode/captcha-pool", &["get", "put"]);
         add("/api/web-tool-emulation", &["get", "put"]);
         add("/api/prompt/rules", &["get", "put"]);
         add("/api/prompt/rules/preview", &["post"]);

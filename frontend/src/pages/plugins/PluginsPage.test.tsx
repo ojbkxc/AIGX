@@ -90,6 +90,53 @@ vi.mock('../../api/localCollectors', () => ({
   scanLocalCollector: vi.fn(),
 }));
 
+vi.mock('../../api/taskPlugins', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/taskPlugins')>();
+  return {
+    ...actual,
+    listTaskPlugins: () => Promise.reject(Object.assign(new Error('off'), { status: 503 })),
+    listTaskJobs: () => Promise.reject(Object.assign(new Error('off'), { status: 503 })),
+    getTaskPluginsPayload: () => Promise.reject(Object.assign(new Error('off'), { status: 503 })),
+    checkInstalledScriptUpdates: () => Promise.resolve([]),
+  };
+});
+
+vi.mock('../../api/pluginExtras', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/pluginExtras')>();
+  return {
+    ...actual,
+    getPluginSettings: () => Promise.resolve({
+      checkMode: 'follow', autoCheck: true, interval: 60,
+      channelMode: 'follow', stable: true, beta: false,
+      autoUpdate: false, proxyMode: 'system', proxyId: '',
+    }),
+    patchPluginSettings: vi.fn((patch: Record<string, unknown>) => Promise.resolve({
+      checkMode: 'follow', autoCheck: true, interval: 60,
+      channelMode: 'follow', stable: true, beta: false,
+      autoUpdate: false, proxyMode: 'system', proxyId: '',
+      ...patch, saved: true,
+    })),
+    getPluginDiagnostics: () => Promise.resolve({
+      pluginsDir: '/opt/aigx/plugins',
+      target: 'wasm32-unknown-unknown',
+      protocol: '1',
+      host: { running: true, ready: true, runnerCount: 1, activeRunners: 1, lastError: null },
+      runtime: { supported: false, host: 'none', reason: 'no_bun_host' },
+    }),
+    getPluginStartup: () => Promise.resolve([]),
+    getPluginProvidersState: () => Promise.resolve({}),
+    getPluginSourcesMeta: () => Promise.resolve({}),
+    patchPluginSourceMeta: vi.fn((_id: string, meta: Record<string, unknown>) => Promise.resolve({ enabled: true, ...meta })),
+    getMissingPlugins: () => Promise.resolve({ items: [], totalAccounts: 0 }),
+    reloadPlugin: vi.fn(() => Promise.resolve({ id: 'x', reloaded: true, runner_attached: true, runtime_authorized: true, error: null })),
+    exportPluginZip: vi.fn(() => Promise.resolve({ filename: 'x.zip', zipBase64: '', sha256: '', bytes: 0, version: '1.0.0' })),
+    getClineHeaders: () => Promise.resolve({ overrides: {}, defaults: {}, effective: {} }),
+    putClineHeaders: vi.fn(() => Promise.resolve({ overrides: {}, defaults: {}, effective: {} })),
+    getZcodeCaptchaPool: () => Promise.resolve({ zcodeCaptchaPoolTarget: 3, zcodeCaptchaPoolPollMs: 2500, zcodeCaptchaPoolMaxPerRound: 1 }),
+    putZcodeCaptchaPool: vi.fn(() => Promise.resolve({ zcodeCaptchaPoolTarget: 3, zcodeCaptchaPoolPollMs: 2500, zcodeCaptchaPoolMaxPerRound: 1 })),
+  };
+});
+
 vi.mock('../../api/pluginCenter', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/pluginCenter')>();
   return {
@@ -288,22 +335,25 @@ describe('PluginsPage（插件主页面）', () => {
     expect(screen.queryByLabelText('插件排序')).toBeNull();
   });
 
-  it('opens local package upload dialog and MoreDialog audit log viewer', async () => {
+  it('opens local package upload dialog and diagnostics audit log viewer', async () => {
     magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
     renderAt('/plugins?rail=installed');
     await screen.findByText('Alpha');
 
     fireEvent.click(screen.getByRole('button', { name: '本地包 / 导入' }));
-    const uploadDialog = await screen.findByRole('dialog', { name: '本地包检查与脚本导入' });
-    expect(within(uploadDialog).getByRole('tab', { name: '离线包检查 (.zip)' })).toBeTruthy();
-    fireEvent.click(within(uploadDialog).getByRole('tab', { name: '导入定时脚本 (.js)' }));
+    const uploadDialog = await screen.findByRole('dialog', { name: '安装插件 / 本地导入' });
+    expect(within(uploadDialog).getByRole('tab', { name: '本地文件' })).toBeTruthy();
     expect(within(uploadDialog).getByLabelText('定时脚本源码')).toBeTruthy();
+    fireEvent.click(within(uploadDialog).getByRole('tab', { name: '在线地址' }));
+    expect(within(uploadDialog).getByLabelText('在线目录地址')).toBeTruthy();
     fireEvent.click(within(uploadDialog).getByRole('button', { name: '关闭' }));
 
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
-    const moreDialog = await screen.findByRole('dialog', { name: '更多操作' });
-    fireEvent.click(within(moreDialog).getByRole('button', { name: '查看审计' }));
-    expect(await within(moreDialog).findByText('approve_install')).toBeTruthy();
+    const menu = await screen.findByRole('menu', { name: '更多操作' });
+    fireEvent.click(within(menu).getByRole('menuitem', { name: '诊断信息' }));
+    const diagDialog = await screen.findByRole('dialog', { name: '诊断信息' });
+    fireEvent.click(within(diagDialog).getByRole('button', { name: '查看审计' }));
+    expect(await within(diagDialog).findByText('approve_install')).toBeTruthy();
     expect(pluginMocks.listPluginAudit).toHaveBeenCalledTimes(1);
   });
 
@@ -376,27 +426,27 @@ describe('PluginsPage（插件主页面）', () => {
     expect(screen.queryByRole('button', { name: '显示全部' })).toBeNull();
   });
 
-  it('supports keyboard ArrowRight/ArrowLeft and panel ARIA linking in UploadPackageDialog', async () => {
+  it('supports keyboard ArrowRight/ArrowLeft and panel ARIA linking in UnifiedInstallDialog', async () => {
     magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
     renderAt('/plugins?rail=installed');
     await screen.findByText('Alpha');
     fireEvent.click(screen.getByRole('button', { name: '本地包 / 导入' }));
-    const uploadDialog = await screen.findByRole('dialog', { name: '本地包检查与脚本导入' });
-    const zipTab = within(uploadDialog).getByRole('tab', { name: '离线包检查 (.zip)' });
-    const scriptTab = within(uploadDialog).getByRole('tab', { name: '导入定时脚本 (.js)' });
-    const zipPanel = within(uploadDialog).getByRole('tabpanel');
-    expect(zipTab.getAttribute('aria-controls')).toBe(zipPanel.id);
-    expect(zipPanel.getAttribute('aria-labelledby')).toBe(zipTab.id);
+    const uploadDialog = await screen.findByRole('dialog', { name: '安装插件 / 本地导入' });
+    const localTab = within(uploadDialog).getByRole('tab', { name: '本地文件' });
+    const remoteTab = within(uploadDialog).getByRole('tab', { name: '在线地址' });
+    const localPanel = within(uploadDialog).getByRole('tabpanel');
+    expect(localTab.getAttribute('aria-controls')).toBe(localPanel.id);
+    expect(localPanel.getAttribute('aria-labelledby')).toBe(localTab.id);
 
-    zipTab.focus();
-    fireEvent.keyDown(zipTab, { key: 'ArrowRight' });
-    expect(scriptTab.getAttribute('aria-selected')).toBe('true');
-    const scriptPanel = within(uploadDialog).getByRole('tabpanel');
-    expect(scriptTab.getAttribute('aria-controls')).toBe(scriptPanel.id);
-    expect(scriptPanel.getAttribute('aria-labelledby')).toBe(scriptTab.id);
+    localTab.focus();
+    fireEvent.keyDown(localTab, { key: 'ArrowRight' });
+    expect(remoteTab.getAttribute('aria-selected')).toBe('true');
+    const remotePanel = within(uploadDialog).getByRole('tabpanel');
+    expect(remoteTab.getAttribute('aria-controls')).toBe(remotePanel.id);
+    expect(remotePanel.getAttribute('aria-labelledby')).toBe(remoteTab.id);
 
-    fireEvent.keyDown(scriptTab, { key: 'ArrowLeft' });
-    expect(zipTab.getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(remoteTab, { key: 'ArrowLeft' });
+    expect(localTab.getAttribute('aria-selected')).toBe('true');
   });
 
   it('keeps DetailDialog open when disable confirmation is cancelled, and fixes collector install link without duplicates', async () => {

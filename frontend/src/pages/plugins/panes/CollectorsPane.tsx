@@ -2,14 +2,20 @@ import PluginIcon from '../../../components/plugins/PluginIcon';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { Badge, Button } from '../../../components/ui';
-import type { PluginInstall, PluginSource } from '../../../api/pluginCenter';
+import { Badge, Button, Modal } from '../../../components/ui';
+import {
+  pluginInstallAction,
+  type PluginInstall,
+  type PluginSource,
+} from '../../../api/pluginCenter';
 import {
   listLocalCollectors,
   previewLocalCollector,
   scanLocalCollector,
   type LocalCollectorRuntime,
 } from '../../../api/localCollectors';
+import { downloadBase64Zip, exportPluginZip } from '../../../api/pluginExtras';
+import type { PluginSortKey, PluginViewMode } from '../docs';
 import {
   collectorEntries,
   installedCollectorVersions,
@@ -19,9 +25,7 @@ import {
   buildCollectorRows,
   countCollectorSourceBuckets,
   filterCollectorRows,
-  MANAGE_INSTALL_FILTERS,
   type CollectorRow,
-  type ManageInstallFilter,
   type ManageSourceBucket,
 } from './managePanes';
 import { InstallBadge, ResourceStatus, Segmented } from './ManageShared';
@@ -30,12 +34,20 @@ import './managePanes.css';
 
 export type CollectorsPaneProps = {
   query?: string;
+  view?: PluginViewMode;
+  sort?: PluginSortKey;
+  selecting?: boolean;
+  selectedIds?: ReadonlySet<string>;
+  onToggleSelect?: (entryId: string, checked: boolean) => void;
   reloadToken?: number;
   onRefresh?: () => void;
   onClearQuery?: () => void;
+  onOpenSources?: () => void;
   sharedSources?: Resource<PluginSource[]>;
   sharedInstalls?: Resource<PluginInstall[]>;
 };
+
+type CollectorInstallFilter = 'all' | 'installed' | 'uninstalled' | 'updatable';
 
 const SOURCE_LABEL: Record<ManageSourceBucket, string> = {
   all: '全部',
@@ -45,10 +57,11 @@ const SOURCE_LABEL: Record<ManageSourceBucket, string> = {
   local: '本地',
 };
 
-const INSTALL_LABEL: Record<ManageInstallFilter, string> = {
+const INSTALL_LABEL: Record<CollectorInstallFilter, string> = {
   all: '全部',
   installed: '已安装',
   uninstalled: '未安装',
+  updatable: '可更新',
 };
 
 type RuntimeLoad =
@@ -63,16 +76,21 @@ type RowActionResult = {
 };
 
 /**
- * 插件页「用量采集」rail：
+ * 插件页「用量采集」rail（对齐 A2A 采集视图与详情弹窗）：
  * 展示本地采集器目录、安装状态以及 `/api/plugins/collectors` 返回的真实运行器状态。
- * 当采集器已启用并附着运行器时，可直接执行 `collector.preview` / `collector.scan`；
- * 当后端接口不可用（503/404）或运行器未就绪时，诚实禁用并给出原因。
+ * 支持卡片/列表切换、筛选可更新项、内联启停、详情弹窗（3 格统计 + 只读沙箱说明 + 目录/权限 + 导出 ZIP + 卸载）。
  */
 export default function CollectorsPane({
   query,
+  view = 'list',
+  sort = 'default',
+  selecting = false,
+  selectedIds,
+  onToggleSelect,
   reloadToken = 0,
   onRefresh,
   onClearQuery,
+  onOpenSources,
   sharedSources,
   sharedInstalls,
 }: CollectorsPaneProps): JSX.Element {
@@ -90,10 +108,19 @@ export default function CollectorsPane({
     () => (useShared ? (sharedInstalls.kind === 'ready' ? installedCollectorVersions(sharedInstalls.value) : []) : fetched.installRows),
     [useShared, sharedInstalls, fetched.installRows],
   );
+  const installRecordById = useMemo(() => {
+    const map = new Map<string, PluginInstall>();
+    if (installs.kind === 'ready') {
+      for (const item of installs.value) map.set(item.plugin_id, item);
+    }
+    return map;
+  }, [installs]);
+
   const [source, setSource] = useState<ManageSourceBucket>('all');
-  const [install, setInstall] = useState<ManageInstallFilter>('all');
+  const [install, setInstall] = useState<CollectorInstallFilter>('all');
   const [runtime, setRuntime] = useState<RuntimeLoad>({ kind: 'loading' });
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [detailRowId, setDetailRowId] = useState<string | null>(null);
   const [rowFeedback, setRowFeedback] = useState<Record<string, RowActionResult>>({});
   const actionControllersRef = useRef<Set<AbortController>>(new Set());
   const mountedRef = useRef(true);
@@ -138,7 +165,21 @@ export default function CollectorsPane({
   }, [entries, installRows, installs.kind]);
 
   const sourceCounts = useMemo(() => countCollectorSourceBuckets(allRows), [allRows]);
-  const rows = useMemo(() => filterCollectorRows(allRows, { query, source, install }), [allRows, query, source, install]);
+  const rows = useMemo(() => {
+    const base = install === 'updatable'
+      ? filterCollectorRows(allRows, { query, source, install: 'installed' }).filter(
+        (row) => installRecordById.get(row.id)?.updatable === true,
+      )
+      : filterCollectorRows(allRows, { query, source, install });
+    if (sort === 'installed-first') {
+      return [...base].sort((a, b) => Number(b.installed === true) - Number(a.installed === true) || a.name.localeCompare(b.name));
+    }
+    if (sort === 'name') {
+      return [...base].sort((a, b) => a.name.localeCompare(b.name));
+    }
+    return base;
+  }, [allRows, query, source, install, installRecordById, sort]);
+
   const installedCount = allRows.filter((row) => row.installed === true).length;
   const readyRunnerCount = runtime.kind === 'ready'
     ? [...runtime.byId.values()].filter((r) => r.runtime_authorized).length
@@ -149,6 +190,56 @@ export default function CollectorsPane({
   );
 
   const isFiltered = source !== 'all' || install !== 'all' || Boolean(query?.trim());
+
+  const refreshAll = () => {
+    setReload((n) => n + 1);
+    onRefresh?.();
+  };
+
+  const handleToggleInstall = (row: CollectorRow, record: PluginInstall) => {
+    if (busyKey) return;
+    const enabling = record.state !== 'enabled';
+    const version = record.active_version ?? row.versions[row.versions.length - 1];
+    if (enabling && !version) {
+      setRowFeedback((prev) => ({
+        ...prev,
+        [row.id]: { tone: 'alert', text: t('无法确定要启用的版本，请前往安装管理页处理。') },
+      }));
+      return;
+    }
+    setBusyKey(`toggle:${row.id}`);
+    setRowFeedback((prev) => {
+      const next = { ...prev };
+      delete next[row.id];
+      return next;
+    });
+    const controller = startActionController();
+    pluginInstallAction(
+      row.id,
+      enabling ? 'enable' : 'disable',
+      enabling ? { expected_revision: record.revision, version } : { expected_revision: record.revision },
+      controller.signal,
+    ).then(
+      () => {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        setRowFeedback((prev) => ({
+          ...prev,
+          [row.id]: { tone: 'status', text: enabling ? t('已启用插件：{{name}}', { name: row.name }) : t('已停用插件：{{name}}', { name: row.name }) },
+        }));
+        refreshAll();
+      },
+      () => {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        setRowFeedback((prev) => ({
+          ...prev,
+          [row.id]: { tone: 'alert', text: enabling ? t('启用插件失败：{{name}}', { name: row.name }) : t('停用插件失败：{{name}}', { name: row.name }) },
+        }));
+      },
+    ).finally(() => {
+      actionControllersRef.current.delete(controller);
+      if (mountedRef.current) setBusyKey(null);
+    });
+  };
 
   const handleScan = (pluginId: string) => {
     if (busyKey) return;
@@ -256,8 +347,10 @@ export default function CollectorsPane({
     });
   };
 
+  const detailRow = detailRowId ? allRows.find((r) => r.id === detailRowId) ?? null : null;
+
   return (
-    <div className="manage-pane" data-testid="collectors-pane">
+    <div className="manage-pane" data-testid="collectors-pane" data-view={view}>
       {runtime.kind === 'unavailable' && (
         <div role="status" className="manage-notice">
           <strong>{t('采集运行不可用')}</strong>
@@ -278,12 +371,20 @@ export default function CollectorsPane({
             count: sourceCounts[key],
           }))}
         />
-        <Segmented<ManageInstallFilter>
+        <Segmented<CollectorInstallFilter>
           label={t('安装状态')}
           value={install}
           onChange={setInstall}
-          options={MANAGE_INSTALL_FILTERS.map((key) => ({ value: key, label: t(INSTALL_LABEL[key]) }))}
+          options={(['all', 'installed', 'uninstalled', 'updatable'] as CollectorInstallFilter[]).map((key) => ({
+            value: key,
+            label: t(INSTALL_LABEL[key]),
+          }))}
         />
+        {onOpenSources && (
+          <Button variant="outline" size="sm" onClick={onOpenSources}>
+            {t('管理自定义源')}
+          </Button>
+        )}
         {!onRefresh && (
           <Button variant="outline" size="sm" onClick={() => setReload((n) => n + 1)}>
             {t('刷新')}
@@ -320,20 +421,29 @@ export default function CollectorsPane({
             )}
           </div>
         ) : (
-          <ul className="manage-list">
-            {rows.map((row) => (
-              <CollectorRowItem
-                key={row.key}
-                row={row}
-                runtimeAvailable={runtime.kind === 'ready'}
-                runtimeState={runtime.kind === 'ready' ? runtime.byId.get(row.id) : undefined}
-                busyKey={busyKey}
-                feedback={rowFeedback[row.id]}
-                fmtTime={fmtTime}
-                onScan={() => handleScan(row.id)}
-                onPreview={() => handlePreview(row.id)}
-              />
-            ))}
+          <ul className={view === 'cards' ? 'manage-grid' : 'manage-list'}>
+            {rows.map((row) => {
+              const record = installRecordById.get(row.id);
+              return (
+                <CollectorRowItem
+                  key={row.key}
+                  row={row}
+                  installRecord={record}
+                  selecting={selecting}
+                  selected={selectedIds?.has(row.id) ?? false}
+                  onToggleSelect={onToggleSelect}
+                  runtimeAvailable={runtime.kind === 'ready'}
+                  runtimeState={runtime.kind === 'ready' ? runtime.byId.get(row.id) : undefined}
+                  busyKey={busyKey}
+                  feedback={rowFeedback[row.id]}
+                  fmtTime={fmtTime}
+                  onToggleInstall={record ? () => handleToggleInstall(row, record) : undefined}
+                  onOpenDetail={() => setDetailRowId(row.id)}
+                  onScan={() => handleScan(row.id)}
+                  onPreview={() => handlePreview(row.id)}
+                />
+              );
+            })}
           </ul>
         ))}
         <p className="manage-hint">
@@ -341,26 +451,53 @@ export default function CollectorsPane({
           <Link to="/plugin-installations">{t('前往安装管理')}</Link>
         </p>
       </section>
+
+      {detailRow && (
+        <CollectorDetailDialog
+          row={detailRow}
+          installRecord={installRecordById.get(detailRow.id)}
+          runtimeAvailable={runtime.kind === 'ready'}
+          runtimeState={runtime.kind === 'ready' ? runtime.byId.get(detailRow.id) : undefined}
+          fmtTime={fmtTime}
+          busyKey={busyKey}
+          onScan={() => handleScan(detailRow.id)}
+          onPreview={() => handlePreview(detailRow.id)}
+          onUninstalled={() => { setDetailRowId(null); refreshAll(); }}
+          onClose={() => setDetailRowId(null)}
+        />
+      )}
     </div>
   );
 }
 
 function CollectorRowItem({
   row,
+  installRecord,
+  selecting,
+  selected,
+  onToggleSelect,
   runtimeAvailable,
   runtimeState,
   busyKey,
   feedback,
   fmtTime,
+  onToggleInstall,
+  onOpenDetail,
   onScan,
   onPreview,
 }: {
   row: CollectorRow;
+  installRecord?: PluginInstall;
+  selecting: boolean;
+  selected: boolean;
+  onToggleSelect?: (entryId: string, checked: boolean) => void;
   runtimeAvailable: boolean;
   runtimeState?: LocalCollectorRuntime;
   busyKey: string | null;
   feedback?: RowActionResult;
   fmtTime: (ms: number | null | undefined) => string;
+  onToggleInstall?: () => void;
+  onOpenDetail: () => void;
   onScan: () => void;
   onPreview: () => void;
 }): JSX.Element {
@@ -368,6 +505,7 @@ function CollectorRowItem({
   const canRun = runtimeAvailable && runtimeState?.runtime_authorized === true;
   const scanning = busyKey === `scan:${row.id}`;
   const previewing = busyKey === `preview:${row.id}`;
+  const toggling = busyKey === `toggle:${row.id}`;
   const disabledReason = !runtimeAvailable
     ? t('当前部署未启用采集运行接口，无法启动采集')
     : t('请先在插件详情或安装管理中安装并启用该采集器');
@@ -375,11 +513,20 @@ function CollectorRowItem({
   return (
     <li className="manage-row">
       <div className="manage-row-head">
+        {selecting && onToggleSelect && row.installed === true && (
+          <input
+            type="checkbox"
+            aria-label={t('选择 {{name}}', { name: row.name })}
+            checked={selected}
+            onChange={(e) => onToggleSelect(row.id, e.target.checked)}
+          />
+        )}
         <PluginIcon pluginId={row.id} label={row.name} family="local_collector" size={22} />
         <strong>{row.name}</strong>
         <code>{row.id}</code>
         <InstallBadge installed={row.installed} />
         {row.active && <Badge tone="info">{t('已启用（配置）')}</Badge>}
+        {installRecord?.updatable && <Badge tone="warning">{t('有更新')}</Badge>}
         {runtimeAvailable && row.installed === true && (
           <Badge tone={canRun ? 'success' : 'warning'}>
             {canRun ? t('运行器已就绪') : t('运行器未就绪')}
@@ -425,6 +572,20 @@ function CollectorRowItem({
         >
           {t('预览')}
         </Button>
+        {onToggleInstall && installRecord && (installRecord.state === 'enabled' || installRecord.state === 'disabled' || installRecord.state === 'approved') && (
+          <Button
+            variant="outline"
+            size="sm"
+            loading={toggling}
+            disabled={busyKey !== null && !toggling}
+            onClick={onToggleInstall}
+          >
+            {installRecord.state === 'enabled' ? t('停用') : t('启用')}
+          </Button>
+        )}
+        <Button variant="ghost" size="sm" onClick={onOpenDetail}>
+          {t('详情')}
+        </Button>
         {!canRun && (
           <span className="manage-hint">
             {runtimeAvailable ? t('不可用：运行器未就绪') : t('不可用：无采集运行接口')}
@@ -438,5 +599,169 @@ function CollectorRowItem({
         </div>
       )}
     </li>
+  );
+}
+
+function CollectorDetailDialog({
+  row,
+  installRecord,
+  runtimeAvailable,
+  runtimeState,
+  fmtTime,
+  busyKey,
+  onScan,
+  onPreview,
+  onUninstalled,
+  onClose,
+}: {
+  row: CollectorRow;
+  installRecord?: PluginInstall;
+  runtimeAvailable: boolean;
+  runtimeState?: LocalCollectorRuntime;
+  fmtTime: (ms: number | null | undefined) => string;
+  busyKey: string | null;
+  onScan: () => void;
+  onPreview: () => void;
+  onUninstalled: () => void;
+  onClose: () => void;
+}): JSX.Element {
+  const { t } = useTranslation();
+  const [exporting, setExporting] = useState(false);
+  const [confirmUninstall, setConfirmUninstall] = useState(false);
+  const [uninstalling, setUninstalling] = useState(false);
+  const [feedback, setFeedback] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
+  const canRun = runtimeAvailable && runtimeState?.runtime_authorized === true;
+  const roots = runtimeState?.allowed_roots ?? [];
+  const requires = runtimeState?.requires ?? [];
+
+  const handleExportZip = () => {
+    if (exporting) return;
+    setExporting(true);
+    setFeedback(null);
+    exportPluginZip(row.id).then(
+      (res) => {
+        downloadBase64Zip(res.filename, res.zipBase64);
+        setFeedback({ tone: 'status', text: t('已导出插件包：{{filename}}', { filename: res.filename }) });
+      },
+      () => {
+        setFeedback({ tone: 'alert', text: t('导出插件包失败。') });
+      },
+    ).finally(() => setExporting(false));
+  };
+
+  const handleUninstall = () => {
+    if (!installRecord || uninstalling) return;
+    setUninstalling(true);
+    setFeedback(null);
+    pluginInstallAction(row.id, 'uninstall', { expected_revision: installRecord.revision }, new AbortController().signal).then(
+      () => onUninstalled(),
+      () => {
+        setConfirmUninstall(false);
+        setFeedback({ tone: 'alert', text: t('卸载插件失败。') });
+      },
+    ).finally(() => setUninstalling(false));
+  };
+
+  return (
+    <Modal open onClose={onClose} title={
+      <span className="plugins-inline-identity">
+        <PluginIcon pluginId={row.id} label={row.name} family="local_collector" size={24} />
+        <span>{row.name}</span>
+      </span>
+    } size="md">
+      <div className="plugins-collector-stats" data-testid="collector-detail-dialog">
+        <div className="plugins-stat-tile">
+          <span className="plugins-stat-label">{t('已识别目录')}</span>
+          <strong className="plugins-stat-value">{roots.length}</strong>
+        </div>
+        <div className="plugins-stat-tile">
+          <span className="plugins-stat-label">{t('已采集记录')}</span>
+          <strong className="plugins-stat-value">{runtimeState?.total_items ?? 0}</strong>
+        </div>
+        <div className="plugins-stat-tile">
+          <span className="plugins-stat-label">{t('扫描次数')}</span>
+          <strong className="plugins-stat-value">{runtimeState?.total_scans ?? 0}</strong>
+        </div>
+      </div>
+
+      <div className="plugins-security-box" role="note">
+        <strong>{t('安全边界 · 离线只读沙箱')}</strong>
+        <Badge tone="success">{t('零网络权限')}</Badge>
+        <p className="form-hint" style={{ margin: '4px 0 0' }}>
+          {t('采集器仅能只读访问已批准的目录列表，无法发起任何外部网络请求。')}
+        </p>
+      </div>
+
+      <dl className="plugins-detail-grid">
+        <div><dt>{t('插件标识')}</dt><dd><code>{row.id}</code></dd></div>
+        <div><dt>{t('安装版本')}</dt><dd>{runtimeState?.installed_version ? `v${runtimeState.installed_version}` : (installRecord?.active_version ? `v${installRecord.active_version}` : '—')}</dd></div>
+        <div><dt>{t('最近采集')}</dt><dd>{fmtTime(runtimeState?.last_scan_at_ms)}</dd></div>
+        <div><dt>{t('来源')}</dt><dd>{row.sourceIds.join('、') || '—'}</dd></div>
+      </dl>
+
+      {roots.length > 0 && (
+        <div className="plugins-perm-block">
+          <h4>{t('授权目录')}</h4>
+          <ul className="plugins-root-list">
+            {roots.map((root) => <li key={root}><code>{root}</code></li>)}
+          </ul>
+        </div>
+      )}
+
+      {requires.length > 0 && (
+        <div className="plugins-perm-block">
+          <h4>{t('声明能力')}</h4>
+          <div className="plugins-badges">
+            {requires.map((cap) => <Badge key={cap} tone="neutral"><code>{cap}</code></Badge>)}
+          </div>
+        </div>
+      )}
+
+      {feedback && (
+        <p role={feedback.tone} className={feedback.tone === 'alert' ? 'plugins-detail-note' : 'form-hint'}>
+          {feedback.text}
+        </p>
+      )}
+
+      <div className="plugins-detail-actions">
+        <Button variant="primary" size="sm" disabled={!canRun || busyKey !== null} onClick={onScan}>
+          {t('立即扫描')}
+        </Button>
+        <Button variant="outline" size="sm" disabled={!canRun || busyKey !== null} onClick={onPreview}>
+          {t('预览')}
+        </Button>
+        {installRecord && (
+          <Button variant="outline" size="sm" loading={exporting} onClick={handleExportZip}>
+            {t('导出 ZIP')}
+          </Button>
+        )}
+        <Link
+          className="btn btn-outline btn-sm"
+          to={`/plugin-installations?kind=local_collector&entry=${encodeURIComponent(row.id)}`}
+        >
+          {t('打开安装管理')}
+        </Link>
+        {installRecord && !confirmUninstall && (
+          <Button variant="danger" size="sm" onClick={() => setConfirmUninstall(true)}>
+            {t('卸载')}
+          </Button>
+        )}
+        <Button variant="ghost" size="sm" onClick={onClose}>{t('关闭')}</Button>
+      </div>
+
+      {confirmUninstall && installRecord && (
+        <div className="plugins-confirm-box" role="alertdialog" aria-label={t('确认卸载')}>
+          <p>{t('确定卸载采集器「{{name}}」吗？', { name: row.name })}</p>
+          <div className="plugins-badges">
+            <Button variant="danger" size="sm" loading={uninstalling} onClick={handleUninstall}>
+              {t('确认卸载')}
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setConfirmUninstall(false)}>
+              {t('取消')}
+            </Button>
+          </div>
+        </div>
+      )}
+    </Modal>
   );
 }

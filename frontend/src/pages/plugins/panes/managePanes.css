@@ -112,5 +112,20 @@
   word-break: break-word;
 }
 
+/* 卡片网格（view === 'cards'）与草稿标识 */
+.manage-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+}
+
+.manage-row--draft {
+  border-style: dashed;
+  border-color: var(--warning, #d97706);
+}
+
 /* 独立页 /scheduled-tasks 的 tabs 下方留白 */
 .scheduled-tasks-page { display: flex; flex-direction: column; gap: 12px; }

@@ -1,29 +1,36 @@
 /**
- * 画廊右侧内容区（照 A2A plugins-gallery-pane.tsx）。
- *
- * 按 rail 渲染：
- *  - installed / updatable / providers → 筛选条 + 卡片 / 列表；
- *  - scheduled / collectors → 交给 #4 的 pane（`panes/ScheduledPane` / `panes/CollectorsPane`，
- *    契约 `{ query?: string }`）；本文件提供 lazy 容器，#4 未落地时给只读说明，不伪造列表与计数。
+ * 画廊右侧内容区（对齐 A2A plugins-gallery-pane.tsx）。
+ * - installed / updatable：按「提供商 / 定时任务 / 用量采集」分组标题聚合显示
+ * - error：不渲染概览类型筛选条，直接列出异常项
+ * - providers：多维生态/分级/状态筛选
+ * - scheduled / collectors：透传 view / sort / selecting / onCreatePlugin / onOpenSources
  */
 import { useTranslation } from 'react-i18next';
 import type { ComponentType } from 'react';
 import { EmptyState, Button } from '../../components/ui';
-import type { PluginRailKey } from './docs';
+import type { PluginRailKey, PluginSortKey, PluginViewMode } from './docs';
 import type { PluginRow, PluginEcosystem, PluginTier } from './mappers';
 import type { PluginInstall, PluginSource } from '../../api/pluginCenter';
 import type { Resource } from './resourceTypes';
 import { CollectorsScopeNotice, OverviewFilterBar, ProvidersFilterBar } from './PluginsFilterBar';
 import { PluginCards, PluginRows } from './PluginsCards';
 import type { OverviewType, ProvidersFilter } from './PluginsPage';
+import type { PluginNotesValue } from './PluginNotesDialog';
 
 type PaneProps = {
   query?: string;
+  view?: PluginViewMode;
+  sort?: PluginSortKey;
+  selecting?: boolean;
+  selectedIds?: ReadonlySet<string>;
+  onToggleSelect?: (entryId: string, checked: boolean) => void;
   reloadToken?: number;
   onRefresh?: () => void;
   onClearQuery?: () => void;
   onCountChange?: (count: number | null) => void;
   onUpdatableCountChange?: (count: number | null) => void;
+  onOpenSources?: () => void;
+  onCreatePlugin?: () => void;
   sharedSources?: Resource<PluginSource[]>;
   sharedInstalls?: Resource<PluginInstall[]>;
 };
@@ -32,12 +39,16 @@ export type DelegatedPane = ComponentType<PaneProps> | null;
 export interface PluginsGalleryPaneProps {
   rail: PluginRailKey;
   visible: readonly PluginRow[];
-  /** 工具栏搜索关键字：透传给 #4 的定时任务 / 用量采集 pane（空/缺省 = 不过滤）。 */
   query?: string;
+  sort?: PluginSortKey;
   reloadToken?: number;
   onRefresh?: () => void;
   onScheduledCountChange?: (count: number | null) => void;
   onScheduledUpdatableChange?: (count: number | null) => void;
+  onOpenSources?: () => void;
+  onCreatePlugin?: () => void;
+  onBrowseProviders?: () => void;
+  onCheckUpdates?: () => void;
   sharedSources?: Resource<PluginSource[]>;
   sharedInstalls?: Resource<PluginInstall[]>;
   overviewType: OverviewType;
@@ -48,16 +59,16 @@ export interface PluginsGalleryPaneProps {
   ecoCounts: Record<PluginEcosystem | 'all', number>;
   tierCounts: Record<PluginTier | 'all', number>;
   hasMagpie: boolean;
-  view: 'cards' | 'list';
+  view: PluginViewMode;
   selecting?: boolean;
   selectedIds?: ReadonlySet<string>;
   onToggleSelect?: (entryId: string, checked: boolean) => void;
   actionBusyId?: string | null;
   onToggleEnable?: (row: PluginRow, nextEnabled: boolean) => void;
-  /** #4 注入的 pane（未就绪为 null）。 */
   scheduledPane?: DelegatedPane;
   collectorsPane?: DelegatedPane;
   onOpenDetail: (row: PluginRow) => void;
+  onOpenNotes?: (notes: PluginNotesValue) => void;
   isFiltered?: boolean;
   onResetFilters?: () => void;
   onClearQuery?: () => void;
@@ -71,11 +82,14 @@ function UnavailablePane({ label, hint }: { label: string; hint: string }): JSX.
 export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element {
   const { t } = useTranslation();
   const {
-    rail, visible, query, reloadToken, onRefresh, onScheduledCountChange, onScheduledUpdatableChange, sharedSources, sharedInstalls,
+    rail, visible, query, sort, reloadToken, onRefresh,
+    onScheduledCountChange, onScheduledUpdatableChange, onOpenSources, onCreatePlugin,
+    onBrowseProviders, onCheckUpdates,
+    sharedSources, sharedInstalls,
     overviewType, onOverviewType, overviewCounts, filter, onFilter,
     ecoCounts, tierCounts, hasMagpie, view, selecting, selectedIds, onToggleSelect, actionBusyId, onToggleEnable,
     scheduledPane: ScheduledPane, collectorsPane: CollectorsPane,
-    onOpenDetail,
+    onOpenDetail, onOpenNotes,
     isFiltered = false,
     onResetFilters,
     onClearQuery,
@@ -87,18 +101,40 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
       ? (
         <ScheduledPane
           query={query}
+          view={view}
+          sort={sort}
+          selecting={selecting}
+          selectedIds={selectedIds}
+          onToggleSelect={onToggleSelect}
           reloadToken={reloadToken}
           onRefresh={onRefresh}
           onClearQuery={onClearQuery}
           onCountChange={onScheduledCountChange}
           onUpdatableCountChange={onScheduledUpdatableChange}
+          onOpenSources={onOpenSources}
+          onCreatePlugin={onCreatePlugin}
         />
       )
       : <UnavailablePane label={t('定时任务')} hint={t('该分类的真实视图随插件集成任务接入；本页不展示占位假数据。')} />;
   }
   if (rail === 'collectors') {
     return CollectorsPane
-      ? <CollectorsPane query={query} reloadToken={reloadToken} onRefresh={onRefresh} onClearQuery={onClearQuery} sharedSources={sharedSources} sharedInstalls={sharedInstalls} />
+      ? (
+        <CollectorsPane
+          query={query}
+          view={view}
+          sort={sort}
+          selecting={selecting}
+          selectedIds={selectedIds}
+          onToggleSelect={onToggleSelect}
+          reloadToken={reloadToken}
+          onRefresh={onRefresh}
+          onClearQuery={onClearQuery}
+          onOpenSources={onOpenSources}
+          sharedSources={sharedSources}
+          sharedInstalls={sharedInstalls}
+        />
+      )
       : (
         <>
           <CollectorsScopeNotice />
@@ -106,6 +142,40 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
         </>
       );
   }
+
+  const renderList = (rows: readonly PluginRow[], sectionKey?: string) => (
+    view === 'cards' ? (
+      <PluginCards
+        rows={rows}
+        selecting={selecting}
+        selectedIds={selectedIds}
+        onToggleSelect={onToggleSelect}
+        actionBusyId={actionBusyId}
+        onToggleEnable={onToggleEnable}
+        onOpenDetail={onOpenDetail}
+        onOpenNotes={onOpenNotes}
+        resetKey={sectionKey ? `${resetKey ?? ''}:${sectionKey}` : resetKey}
+      />
+    ) : (
+      <PluginRows
+        rows={rows}
+        selecting={selecting}
+        selectedIds={selectedIds}
+        onToggleSelect={onToggleSelect}
+        actionBusyId={actionBusyId}
+        onToggleEnable={onToggleEnable}
+        onOpenDetail={onOpenDetail}
+        onOpenNotes={onOpenNotes}
+        resetKey={sectionKey ? `${resetKey ?? ''}:${sectionKey}` : resetKey}
+      />
+    )
+  );
+
+  const groupedOverview = (rail === 'installed' || rail === 'updatable') && overviewType === 'all' && visible.length > 0;
+  const providerRows = groupedOverview ? visible.filter((r) => r.family === 'agent' || r.family === 'web' || r.family === 'provider') : [];
+  const scheduledRows = groupedOverview ? visible.filter((r) => r.family === 'scheduled_task') : [];
+  const collectorRows = groupedOverview ? visible.filter((r) => r.family === 'local_collector') : [];
+  const hasMultipleGroups = [providerRows, scheduledRows, collectorRows].filter((g) => g.length > 0).length > 1;
 
   return (
     <div className="plugins-gallery">
@@ -116,42 +186,64 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
           ecoCounts={ecoCounts}
           tierCounts={tierCounts}
           hasMagpie={hasMagpie}
+          onManageSources={onOpenSources}
         />
-      ) : (
+      ) : rail === 'error' ? null : (
         <OverviewFilterBar value={overviewType} onChange={onOverviewType} counts={overviewCounts} />
       )}
 
       {visible.length === 0 ? (
         <div className="plugins-empty" role="status">
-          <p>{isFiltered ? t('没有匹配当前筛选条件的插件。') : t('当前分类下没有插件。')}</p>
-          {isFiltered && onResetFilters && (
-            <Button variant="outline" size="sm" onClick={onResetFilters}>
-              {t('重置筛选')}
-            </Button>
+          <p>
+            {isFiltered
+              ? t('没有匹配当前筛选条件的插件。')
+              : rail === 'installed'
+                ? t('暂未安装任何插件，可前往提供商目录浏览安装。')
+                : rail === 'updatable'
+                  ? t('当前没有待更新的插件。')
+                  : t('当前分类下没有插件。')}
+          </p>
+          <div className="plugins-badges">
+            {isFiltered && onResetFilters && (
+              <Button variant="outline" size="sm" onClick={onResetFilters}>
+                {t('重置筛选')}
+              </Button>
+            )}
+            {!isFiltered && rail === 'installed' && onBrowseProviders && (
+              <Button variant="primary" size="sm" onClick={onBrowseProviders}>
+                {t('浏览提供商插件')}
+              </Button>
+            )}
+            {!isFiltered && rail === 'updatable' && onCheckUpdates && (
+              <Button variant="outline" size="sm" onClick={onCheckUpdates}>
+                {t('检查更新')}
+              </Button>
+            )}
+          </div>
+        </div>
+      ) : groupedOverview && hasMultipleGroups ? (
+        <div className="plugins-overview-groups">
+          {providerRows.length > 0 && (
+            <section className="plugins-group-section" aria-label={t('提供商插件')}>
+              <h3 className="plugins-group-heading">{t('提供商插件')} <span className="plugins-count">{providerRows.length}</span></h3>
+              {renderList(providerRows, 'providers')}
+            </section>
+          )}
+          {scheduledRows.length > 0 && (
+            <section className="plugins-group-section" aria-label={t('定时任务')}>
+              <h3 className="plugins-group-heading">{t('定时任务')} <span className="plugins-count">{scheduledRows.length}</span></h3>
+              {renderList(scheduledRows, 'scheduled')}
+            </section>
+          )}
+          {collectorRows.length > 0 && (
+            <section className="plugins-group-section" aria-label={t('用量采集')}>
+              <h3 className="plugins-group-heading">{t('用量采集')} <span className="plugins-count">{collectorRows.length}</span></h3>
+              {renderList(collectorRows, 'collectors')}
+            </section>
           )}
         </div>
-      ) : view === 'cards' ? (
-        <PluginCards
-          rows={visible}
-          selecting={selecting}
-          selectedIds={selectedIds}
-          onToggleSelect={onToggleSelect}
-          actionBusyId={actionBusyId}
-          onToggleEnable={onToggleEnable}
-          onOpenDetail={onOpenDetail}
-          resetKey={resetKey}
-        />
       ) : (
-        <PluginRows
-          rows={visible}
-          selecting={selecting}
-          selectedIds={selectedIds}
-          onToggleSelect={onToggleSelect}
-          actionBusyId={actionBusyId}
-          onToggleEnable={onToggleEnable}
-          onOpenDetail={onOpenDetail}
-          resetKey={resetKey}
-        />
+        renderList(visible)
       )}
     </div>
   );

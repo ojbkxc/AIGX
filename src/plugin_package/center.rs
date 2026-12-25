@@ -399,6 +399,18 @@ impl PermissionSet {
     pub(crate) fn requires(&self) -> &[String] {
         &self.requires
     }
+
+    /// Declared network origins (`wasm.json` `origins`) of an approved version.
+    #[allow(dead_code)]
+    pub(crate) fn origins(&self) -> &[String] {
+        &self.origins
+    }
+
+    /// Declared allowed root bucket counts (`wasm.json` `allowed_roots`) of an approved version.
+    #[allow(dead_code)]
+    pub(crate) fn roots(&self) -> &BTreeMap<String, u64> {
+        &self.roots
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

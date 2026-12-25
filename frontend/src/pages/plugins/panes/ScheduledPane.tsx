@@ -15,6 +15,8 @@ import {
 } from './managePanes';
 import { ResourceStatus, Segmented } from './ManageShared';
 import {
+  exportTaskPlugin,
+  getTaskPluginsPayload,
   listTaskJobRuns,
   patchTaskJob,
   runTaskJob,
@@ -22,18 +24,28 @@ import {
   type TaskJob,
   type TaskJobRun,
   type TaskPlugin,
+  type TaskPluginDraft,
 } from '../../../api/taskPlugins';
+import { downloadTextFile } from '../../../api/pluginExtras';
+import type { PluginSortKey, PluginViewMode } from '../docs';
 import { useScheduledData } from './useManageData';
 import './managePanes.css';
 
 export type ScheduledPaneProps = {
   query?: string;
+  view?: PluginViewMode;
+  sort?: PluginSortKey;
+  selecting?: boolean;
+  selectedIds?: ReadonlySet<string>;
+  onToggleSelect?: (entryId: string, checked: boolean) => void;
   reloadToken?: number;
   onRefresh?: () => void;
   onClearQuery?: () => void;
   onCountChange?: (count: number | null) => void;
   /** 有可更新版本的已安装任务插件数（rail 上 warning 点用）；接口未就绪时为 null。 */
   onUpdatableCountChange?: (count: number | null) => void;
+  onOpenSources?: () => void;
+  onCreatePlugin?: () => void;
 };
 
 const EMPTY_PLUGINS: TaskPlugin[] = [];
@@ -41,19 +53,33 @@ const EMPTY_JOBS: TaskJob[] = [];
 
 /**
  * 插件页「定时任务」rail（A2A plugins-scheduled-pane 同构）：
- * 汇总 → 任务插件（runtimeReady + 关联实例数）→ 任务实例（cron/时区/下次·上次运行/最近状态）。
+ * 汇总 → 任务插件（runtimeReady + 关联实例数 + 草稿 + 导出 .js）→ 任务实例（cron/时区/下次·上次运行/最近状态）。
  * 数据全部来自 `/api/task-plugins` 与 `/api/task-jobs`；创建/编辑/运行在 `/scheduled-tasks` 页。
- * rail 内**不放**默认按下的假操作按钮；两个接口未就绪或 503 如实显示。
  */
 export default function ScheduledPane({
-  query, reloadToken = 0, onRefresh, onClearQuery, onCountChange, onUpdatableCountChange,
+  query,
+  view = 'list',
+  sort = 'default',
+  selecting = false,
+  selectedIds,
+  onToggleSelect,
+  reloadToken = 0,
+  onRefresh,
+  onClearQuery,
+  onCountChange,
+  onUpdatableCountChange,
+  onOpenSources,
+  onCreatePlugin,
 }: ScheduledPaneProps): JSX.Element {
   const { t, i18n } = useTranslation();
   const [reload, setReload] = useState(0);
   const { plugins, jobs, loading } = useScheduledData(reload + reloadToken);
-  const [runtime, setRuntime] = useState<'all' | 'ready' | 'not-ready'>('all');
+  const [drafts, setDrafts] = useState<TaskPluginDraft[]>([]);
+  const [updatableIds, setUpdatableIds] = useState<Set<string>>(() => new Set());
+  const [runtime, setRuntime] = useState<'all' | 'ready' | 'not-ready' | 'draft'>('all');
   const [enabled, setEnabled] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [jobBusy, setJobBusy] = useState<string | null>(null);
+  const [exportingId, setExportingId] = useState<string | null>(null);
   const [jobNotice, setJobNotice] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
   const [openRunsId, setOpenRunsId] = useState<string | null>(null);
   const [runsByJob, setRunsByJob] = useState<Record<string, TaskJobRun[]>>({});
@@ -69,6 +95,46 @@ export default function ScheduledPane({
       runsControllerRef.current = null;
     };
   }, []);
+
+  // Fail-safely read drafts & updates from the full payload (does not break tests that only mock listTaskPlugins).
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    getTaskPluginsPayload(controller.signal).then(
+      (payload) => {
+        if (!active) return;
+        setDrafts(payload.drafts ?? []);
+        const nextUpdates = new Set<string>();
+        for (const u of payload.updates ?? []) {
+          if (typeof u.id === 'string' && u.id) nextUpdates.add(u.id);
+        }
+        setUpdatableIds(nextUpdates);
+      },
+      () => {
+        if (!active) return;
+        setDrafts([]);
+        setUpdatableIds(new Set());
+      },
+    );
+    return () => { active = false; controller.abort(); };
+  }, [reload, reloadToken]);
+
+  const handleExportPlugin = (pluginId: string) => {
+    if (exportingId) return;
+    setExportingId(pluginId);
+    setJobNotice(null);
+    exportTaskPlugin(pluginId).then(
+      (exported) => {
+        if (!mountedRef.current) return;
+        downloadTextFile(exported.filename || `${pluginId}.js`, exported.content);
+        setJobNotice({ tone: 'status', text: t('已导出脚本：{{filename}}', { filename: exported.filename || `${pluginId}.js` }) });
+      },
+      () => {
+        if (!mountedRef.current) return;
+        setJobNotice({ tone: 'alert', text: t('导出任务脚本失败：{{id}}', { id: pluginId }) });
+      },
+    ).finally(() => { if (mountedRef.current) setExportingId(null); });
+  };
 
   const handleRunJob = (job: TaskJob) => {
     if (jobBusy) return;
@@ -168,18 +234,31 @@ export default function ScheduledPane({
 
   useEffect(() => {
     if (!onUpdatableCountChange) return;
-    // 任务插件更新候选接口未提供时如实给 null，不冒充 0。
-    onUpdatableCountChange(null);
-  }, [onUpdatableCountChange, plugins]);
+    onUpdatableCountChange(updatableIds.size > 0 ? updatableIds.size : null);
+  }, [onUpdatableCountChange, updatableIds]);
 
   const pluginList = plugins.kind === 'ready' ? plugins.value : EMPTY_PLUGINS;
   const jobList = jobs.kind === 'ready' ? jobs.value : EMPTY_JOBS;
   const counts = useMemo(() => countScheduled(pluginList, jobList), [pluginList, jobList]);
 
-  const pluginRows = useMemo(
-    () => filterScheduledPlugins(buildScheduledPluginRows(pluginList, jobList), { query, runtime }),
-    [pluginList, jobList, query, runtime],
-  );
+  const pluginRows = useMemo(() => {
+    if (runtime === 'draft') return [];
+    const base = filterScheduledPlugins(buildScheduledPluginRows(pluginList, jobList), { query, runtime });
+    if (sort === 'name') {
+      return [...base].sort((a, b) => a.name.localeCompare(b.name));
+    }
+    if (sort === 'installed-first') {
+      return [...base].sort((a, b) => Number(b.runtimeReady) - Number(a.runtimeReady) || a.name.localeCompare(b.name));
+    }
+    return base;
+  }, [pluginList, jobList, query, runtime, sort]);
+
+  const draftRows = useMemo(() => {
+    if (runtime === 'ready' || runtime === 'not-ready') return [];
+    const kw = query?.trim().toLocaleLowerCase() ?? '';
+    return drafts.filter((d) => !kw || [d.id, d.name, d.description, d.version].join(' ').toLocaleLowerCase().includes(kw));
+  }, [drafts, query, runtime]);
+
   const jobRows = useMemo(
     () => filterScheduledJobs(buildScheduledJobRows(jobList, pluginList), { query, enabled }),
     [pluginList, jobList, query, enabled],
@@ -192,7 +271,7 @@ export default function ScheduledPane({
   const fmt = (ms: number | null) => (ms == null ? '—' : new Date(ms).toLocaleString(i18n?.language));
 
   return (
-    <div className="manage-pane" data-testid="scheduled-pane">
+    <div className="manage-pane" data-testid="scheduled-pane" data-view={view}>
       <div className="manage-filters">
         <Segmented
           label={t('运行器状态')}
@@ -202,6 +281,7 @@ export default function ScheduledPane({
             { value: 'all', label: t('全部') },
             { value: 'ready', label: t('运行器已就绪') },
             { value: 'not-ready', label: t('运行器未就绪') },
+            ...(drafts.length > 0 ? [{ value: 'draft' as const, label: t('草稿'), count: drafts.length }] : []),
           ]}
         />
         <Segmented
@@ -219,9 +299,20 @@ export default function ScheduledPane({
             {t('刷新')}
           </Button>
         )}
-        <Link className="btn btn-outline btn-sm" to="/scheduled-tasks">
-          {t('管理任务实例')}
-        </Link>
+        {onOpenSources && (
+          <Button variant="outline" size="sm" onClick={onOpenSources}>
+            {t('管理自定义源')}
+          </Button>
+        )}
+        {onCreatePlugin ? (
+          <Button variant="primary" size="sm" onClick={onCreatePlugin}>
+            {t('新建定时任务插件')}
+          </Button>
+        ) : (
+          <Link className="btn btn-outline btn-sm" to="/scheduled-tasks">
+            {t('管理任务实例')}
+          </Link>
+        )}
       </div>
 
       <div className="manage-summary" aria-label={t('定时任务汇总')}>
@@ -229,6 +320,9 @@ export default function ScheduledPane({
         <Badge tone={counts.readyPlugins < counts.plugins ? 'warning' : 'success'}>
           {t('运行器已就绪 {{count}}', { count: counts.readyPlugins })}
         </Badge>
+        {drafts.length > 0 && (
+          <Badge tone="warning">{t('草稿 {{count}}', { count: drafts.length })}</Badge>
+        )}
         <Badge tone="info">{t('任务实例 {{count}}', { count: counts.jobs })}</Badge>
         <Badge tone="neutral">{t('已启用实例 {{count}}', { count: counts.enabledJobs })}</Badge>
       </div>
@@ -236,7 +330,7 @@ export default function ScheduledPane({
       <section className="manage-section" aria-label={t('任务插件')}>
         <h3>{t('任务插件')}</h3>
         <ResourceStatus label={t('任务插件')} resource={plugins} />
-        {plugins.kind === 'ready' && (pluginRows.length === 0 ? (
+        {plugins.kind === 'ready' && (pluginRows.length === 0 && draftRows.length === 0 ? (
           <div className="manage-empty" role="status">
             <p style={{ margin: '0 0 8px' }}>
               {pluginFiltered ? t('没有匹配当前筛选条件的定时任务插件。') : t('没有已启用的定时任务插件。')}
@@ -248,10 +342,18 @@ export default function ScheduledPane({
             )}
           </div>
         ) : (
-          <ul className="manage-list">
+          <ul className={view === 'cards' ? 'manage-grid' : 'manage-list'}>
             {pluginRows.map((row) => (
               <li key={row.key} className="manage-row">
                 <div className="manage-row-head">
+                  {selecting && onToggleSelect && (
+                    <input
+                      type="checkbox"
+                      aria-label={t('选择 {{name}}', { name: row.name })}
+                      checked={selectedIds?.has(row.id) ?? false}
+                      onChange={(e) => onToggleSelect(row.id, e.target.checked)}
+                    />
+                  )}
                   <PluginIcon pluginId={row.id} label={row.name} family="scheduled_task" size={22} />
                   <strong>{row.name}</strong>
                   <code>{row.id}</code>
@@ -259,8 +361,10 @@ export default function ScheduledPane({
                   <Badge tone={runtimeTone(row.runtimeReady)}>
                     {row.runtimeReady ? t('运行器已就绪') : t('运行器未就绪')}
                   </Badge>
+                  {updatableIds.has(row.id) && <Badge tone="warning">{t('有更新')}</Badge>}
                   <Badge tone="neutral">{t('实例 {{count}}', { count: row.jobCount })}</Badge>
                 </div>
+                {row.description && <p className="manage-row-meta">{row.description}</p>}
                 {row.domainsText && <p className="manage-row-meta">{t('适用域')}：{row.domainsText}</p>}
                 <div className="manage-row-actions">
                   {/* A2A openCreateForPlugin 同口径：带插件 id 跳到定时任务页并预填新建草稿 */}
@@ -270,6 +374,44 @@ export default function ScheduledPane({
                   >
                     {t('新建任务')}
                   </Link>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    loading={exportingId === row.id}
+                    disabled={exportingId !== null && exportingId !== row.id}
+                    onClick={() => handleExportPlugin(row.id)}
+                  >
+                    {t('导出 .js')}
+                  </Button>
+                </div>
+              </li>
+            ))}
+            {draftRows.map((draft) => (
+              <li key={`draft:${draft.id}`} className="manage-row manage-row--draft">
+                <div className="manage-row-head">
+                  <PluginIcon pluginId={draft.id} label={draft.name || draft.id} family="scheduled_task" size={22} />
+                  <strong>{draft.name || draft.id}</strong>
+                  <code>{draft.id}</code>
+                  {draft.version && <Badge tone="neutral">v{draft.version}</Badge>}
+                  <Badge tone="warning">{t('草稿 · 未批准')}</Badge>
+                </div>
+                {draft.description && <p className="manage-row-meta">{draft.description}</p>}
+                <div className="manage-row-actions">
+                  <Link
+                    className="btn btn-outline btn-xs"
+                    to={`/scheduled-tasks?tab=plugins&draft=${encodeURIComponent(draft.id)}`}
+                  >
+                    {t('查看详情')}
+                  </Link>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    loading={exportingId === draft.id}
+                    disabled={exportingId !== null && exportingId !== draft.id}
+                    onClick={() => handleExportPlugin(draft.id)}
+                  >
+                    {t('导出 .js')}
+                  </Button>
                 </div>
               </li>
             ))}

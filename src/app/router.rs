@@ -1192,6 +1192,7 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/sources/:id",
             put(api::admin::plugin_catalog::center::save_source)
+                .patch(api::admin::plugin_catalog::a2a_extras::patch_source_meta)
                 .delete(api::admin::plugin_catalog::center::remove_source),
         )
         .route(
@@ -1289,6 +1290,58 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/scripts/runtime",
             get(api::admin::plugin_catalog::scripts::runtime),
+        )
+        // A2A 插件页完整对齐扩展接口
+        .route(
+            "/api/plugins/settings",
+            get(api::admin::plugin_catalog::a2a_extras::get_settings)
+                .patch(api::admin::plugin_catalog::a2a_extras::patch_settings),
+        )
+        .route(
+            "/api/plugins/diagnostics",
+            get(api::admin::plugin_catalog::a2a_extras::get_diagnostics),
+        )
+        .route(
+            "/api/plugins/startup",
+            get(api::admin::plugin_catalog::a2a_extras::get_startup),
+        )
+        .route(
+            "/api/plugins/reload",
+            post(api::admin::plugin_catalog::a2a_extras::reload_plugin),
+        )
+        .route(
+            "/api/plugins/providers-state",
+            get(api::admin::plugin_catalog::a2a_extras::get_providers_state),
+        )
+        .route(
+            "/api/plugins/provider",
+            post(api::admin::plugin_catalog::a2a_extras::set_provider_toggle),
+        )
+        .route(
+            "/api/plugins/sources/meta",
+            get(api::admin::plugin_catalog::a2a_extras::get_sources_meta),
+        )
+        .route(
+            "/api/plugins/missing",
+            get(api::admin::plugin_catalog::a2a_extras::get_missing_plugins),
+        )
+        .route(
+            "/api/plugins/missing/remove-accounts",
+            post(api::admin::plugin_catalog::a2a_extras::remove_missing_plugin_accounts),
+        )
+        .route(
+            "/api/plugins/:id/export",
+            get(api::admin::plugin_catalog::a2a_extras::export_plugin),
+        )
+        .route(
+            "/api/cline/headers",
+            get(api::admin::plugin_catalog::a2a_extras::get_cline_headers)
+                .put(api::admin::plugin_catalog::a2a_extras::put_cline_headers),
+        )
+        .route(
+            "/api/zcode/captcha-pool",
+            get(api::admin::plugin_catalog::a2a_extras::get_captcha_pool)
+                .put(api::admin::plugin_catalog::a2a_extras::put_captcha_pool),
         )
         // 网页工具调用模拟开关（webToolEmulation，对照 beta.2 /api/web-tool-emulation）
         .route(

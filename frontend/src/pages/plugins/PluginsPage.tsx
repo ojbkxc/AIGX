@@ -20,7 +20,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button, SkeletonList } from '../../components/ui';
 import ConfirmDialog, { type ConfirmState } from '../../components/ConfirmDialog';
 import {
@@ -31,7 +31,20 @@ import {
   type PluginInstall,
   type PluginSource,
 } from '../../api/pluginCenter';
-import { checkInstalledScriptUpdates } from '../../api/taskPlugins';
+import {
+  checkInstalledScriptUpdates,
+  listTaskPlugins,
+  type TaskPlugin,
+} from '../../api/taskPlugins';
+import {
+  getMissingPlugins,
+  getPluginProvidersState,
+  getPluginSourcesMeta,
+  getPluginStartup,
+  type MissingPluginsPayload,
+  type PluginStartupItem,
+  type SourceMeta,
+} from '../../api/pluginExtras';
 import { failedResource, type Resource } from './resourceTypes';
 import { useMagpieCatalog } from '../../components/plugins/useMagpieCatalog';
 import type { MagpieCatalog } from '../../api/magpieCatalog';
@@ -44,6 +57,7 @@ import {
 } from './docs';
 import {
   buildPluginRows,
+  buildTaskPluginRows,
   countRows,
   ecosystemOf,
   installStatusOf,
@@ -57,6 +71,11 @@ import { PluginRail, PluginRailMobile } from './PluginsRail';
 import { PluginsToolbar } from './PluginsToolbar';
 import { PluginsGalleryPane } from './PluginsGalleryPane';
 import { PluginsDialogs } from './PluginsDialogs';
+import { PluginMissingBanner } from './PluginMissingDialog';
+import type { PluginNotesValue } from './PluginNotesDialog';
+import type { PluginSettingsPaneId } from './PluginSettingsDialog';
+import type { UnifiedInstallTab } from './UnifiedInstallDialog';
+import type { BatchActionKind, BatchQueueItem } from './PluginBatchDialog';
 import { ScheduledPane, CollectorsPane } from './panes';
 import './PluginsPage.css';
 
@@ -69,6 +88,7 @@ function settle<T>(promise: Promise<T>): Promise<Resource<T>> {
 
 type NativeData = { sources: Resource<PluginSource[]>; installs: Resource<PluginInstall[]> };
 const INITIAL: NativeData = { sources: { kind: 'loading' }, installs: { kind: 'loading' } };
+const EMPTY_MISSING: MissingPluginsPayload = { items: [], totalAccounts: 0 };
 
 /** 概览类型（installed / updatable rail 的二级过滤）；providers rail 也有同构的一组。 */
 export type OverviewType = 'all' | 'provider' | 'scheduled' | 'collector';
@@ -80,7 +100,17 @@ export type ProvidersFilter = {
   officialOnly: boolean;
 };
 
-export type DialogsState = null | { kind: 'detail'; row: PluginRow } | { kind: 'sources' } | { kind: 'upload' } | { kind: 'more' };
+export type DialogsState =
+  | null
+  | { kind: 'detail'; row: PluginRow }
+  | { kind: 'sources' }
+  | { kind: 'settings'; initialPane?: PluginSettingsPaneId }
+  | { kind: 'upload'; initialTab?: UnifiedInstallTab }
+  | { kind: 'more' }
+  | { kind: 'diagnostics' }
+  | { kind: 'startup'; pluginId: string; name: string }
+  | { kind: 'notes'; value: PluginNotesValue }
+  | { kind: 'missing' };
 
 const DEFAULT_FILTER: ProvidersFilter = { ecosystem: 'all', tier: 'all', installed: 'all', officialOnly: false };
 
@@ -135,16 +165,25 @@ function sortRows(rows: readonly PluginRow[], sort: PluginSortKey): PluginRow[] 
 
 export function PluginsPage(): JSX.Element {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const railParam = params.get('rail');
   const rail: PluginRailKey = isPluginRailKey(railParam) ? railParam : 'installed';
 
   const [data, setData] = useState<NativeData>(INITIAL);
+  const [taskPlugins, setTaskPlugins] = useState<TaskPlugin[]>([]);
+  const [sourceMeta, setSourceMeta] = useState<Record<string, SourceMeta>>({});
+  const [startupItems, setStartupItems] = useState<PluginStartupItem[]>([]);
+  const [providerToggles, setProviderToggles] = useState<Record<string, Record<string, boolean>>>({});
+  const [missingPlugins, setMissingPlugins] = useState<MissingPluginsPayload>(EMPTY_MISSING);
   const [reload, setReload] = useState(0);
   const [childReload, setChildReload] = useState(0);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchAction, setBatchAction] = useState<BatchActionKind>('enable');
+  const [batchItems, setBatchItems] = useState<BatchQueueItem[]>([]);
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [scheduledCount, setScheduledCount] = useState<number | null>(null);
@@ -163,6 +202,7 @@ export function PluginsPage(): JSX.Element {
   const [dialog, setDialog] = useState<DialogsState>(null);
   const actionControllersRef = useRef<Set<AbortController>>(new Set());
   const mountedRef = useRef(true);
+  const deepLinkHandledRef = useRef<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -190,8 +230,35 @@ export function PluginsPage(): JSX.Element {
     ]).then(([sources, installs]) => {
       if (active) setData({ sources, installs });
     });
+    // Fail-safe A2A extras: degrade silently when backend returns 404/503 or in narrow unit tests.
+    listTaskPlugins(controller.signal).then(
+      (list) => { if (active) setTaskPlugins(list); },
+      () => { if (active) setTaskPlugins([]); },
+    );
+    getPluginSourcesMeta(controller.signal).then(
+      (meta) => { if (active) setSourceMeta(meta); },
+      () => { /* keep previous */ },
+    );
+    getPluginStartup(controller.signal).then(
+      (items) => { if (active) setStartupItems(items); },
+      () => { if (active) setStartupItems([]); },
+    );
+    getPluginProvidersState(controller.signal).then(
+      (state) => { if (active) setProviderToggles(state); },
+      () => { /* keep previous */ },
+    );
+    getMissingPlugins(controller.signal).then(
+      (payload) => { if (active) setMissingPlugins(payload); },
+      () => { if (active) setMissingPlugins(EMPTY_MISSING); },
+    );
     return () => { active = false; controller.abort(); };
   }, [reload]);
+
+  const startupById = useMemo(() => {
+    const map: Record<string, PluginStartupItem> = {};
+    for (const item of startupItems) map[item.id] = item;
+    return map;
+  }, [startupItems]);
 
   const magpieCatalog: MagpieCatalog | null = magpie.resource.kind === 'ready' ? magpie.resource.catalog : null;
 
@@ -199,8 +266,12 @@ export function PluginsPage(): JSX.Element {
     const sources = data.sources.kind === 'ready' ? data.sources.value : [];
     const installs = data.installs.kind === 'ready' ? data.installs.value : null; // null = 未知，不冒充“全未安装”
     const magpieEntries = magpieCatalog ? magpieCatalog.entries : [];
-    return buildPluginRows(sources, installs, magpieEntries);
-  }, [data, magpieCatalog]);
+    const base = buildPluginRows(sources, installs, magpieEntries);
+    if (taskPlugins.length === 0) return base;
+    const seen = new Set(base.filter((r) => r.installed === true).map((r) => r.entryId));
+    const extras = buildTaskPluginRows(taskPlugins, []).filter((r) => !seen.has(r.entryId));
+    return extras.length > 0 ? [...base, ...extras] : base;
+  }, [data, magpieCatalog, taskPlugins]);
 
   const counts = useMemo(() => countRows(rows), [rows]);
   const providerCount = useMemo(() => rows.filter(isProviderRow).length, [rows]);
@@ -216,6 +287,28 @@ export function PluginsPage(): JSX.Element {
   const handleScheduledUpdatableChange = useCallback((count: number | null) => {
     setScheduledUpdatableCount(count);
   }, []);
+
+  // Auto-exit error rail when there are no errored plugins left after load.
+  useEffect(() => {
+    const isLoaded = data.sources.kind !== 'loading' && data.installs.kind !== 'loading';
+    if (isLoaded && rail === 'error' && counts.error === 0) {
+      const nextParams = new URLSearchParams(params);
+      nextParams.set('rail', 'installed');
+      setParams(nextParams, { replace: true });
+    }
+  }, [data.sources.kind, data.installs.kind, rail, counts.error, params, setParams]);
+
+  // Support `?provider=` / `?entry=` deep-links to open the matching pack detail modal once.
+  useEffect(() => {
+    const targetId = params.get('entry') || params.get('provider');
+    if (!targetId || rows.length === 0 || deepLinkHandledRef.current === targetId) return;
+    const match = rows.find(
+      (r) => r.entryId === targetId || (r.providerIds?.includes(targetId) ?? false),
+    );
+    if (!match) return;
+    deepLinkHandledRef.current = targetId;
+    setDialog({ kind: 'detail', row: match });
+  }, [params, rows]);
 
   const railCount = (key: PluginRailKey): number | null => {
     switch (key) {
@@ -472,13 +565,83 @@ export function PluginsPage(): JSX.Element {
     });
   };
 
-  const runBatchAction = (action: 'enable' | 'disable') => {
+  const executeBatchQueue = async (action: BatchActionKind, initialItems: BatchQueueItem[]) => {
+    setBatchBusy(true);
+    setNotice(null);
+    let ok = 0;
+    let conflict = 0;
+    let failedCount = 0;
+    const working = [...initialItems];
+    for (let i = 0; i < working.length; i += 1) {
+      const entry = working[i];
+      if (entry.status !== 'pending') continue;
+      const row = entry.row;
+      const version = row.activeVersion ?? row.version ?? row.versions[row.versions.length - 1];
+      if (row.installRevision == null || (action === 'enable' && !version)) {
+        failedCount += 1;
+        working[i] = { ...entry, status: 'failed', error: t('缺少安装修订号或版本信息') };
+        if (mountedRef.current) setBatchItems([...working]);
+        continue;
+      }
+      working[i] = { ...entry, status: 'running', error: undefined };
+      if (mountedRef.current) setBatchItems([...working]);
+      const controller = startActionController();
+      try {
+        await pluginInstallAction(
+          row.entryId,
+          action,
+          action === 'enable'
+            ? { expected_revision: row.installRevision, version }
+            : { expected_revision: row.installRevision },
+          controller.signal,
+        );
+        if (!mountedRef.current || controller.signal.aborted) return;
+        ok += 1;
+        working[i] = { ...entry, status: 'done', error: undefined };
+      } catch (error) {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        if (statusOfError(error) === 409) {
+          conflict += 1;
+          working[i] = { ...entry, status: 'failed', error: t('修订号冲突（409），请刷新后重试') };
+        } else {
+          failedCount += 1;
+          working[i] = { ...entry, status: 'failed', error: t('操作失败') };
+        }
+      } finally {
+        actionControllersRef.current.delete(controller);
+        if (mountedRef.current) setBatchItems([...working]);
+      }
+    }
+    if (!mountedRef.current) return;
+    setBatchBusy(false);
+    setSelectedIds(new Set());
+    setSelecting(false);
+    setNotice({
+      tone: conflict > 0 || failedCount > 0 ? 'alert' : 'status',
+      text: t('批量操作完成：成功 {{ok}}，冲突 {{conflict}}，失败 {{failed}}。', {
+        ok,
+        conflict,
+        failed: failedCount,
+      }),
+    });
+    handleRefresh();
+  };
+
+  const runBatchAction = (action: BatchActionKind) => {
     const targets = selectedRows.filter((r) => (
       action === 'enable'
         ? r.installState === 'disabled' || r.installState === 'approved'
-        : r.installState === 'enabled'
+        : action === 'disable'
+          ? r.installState === 'enabled'
+          : r.installRevision != null
     ));
     if (targets.length === 0 || batchBusy) return;
+    if (action === 'uninstall') {
+      setBatchAction('uninstall');
+      setBatchItems(targets.map((row) => ({ row, status: 'pending' })));
+      setBatchOpen(true);
+      return;
+    }
     setConfirm({
       title: action === 'enable' ? t('批量启用插件') : t('批量停用插件'),
       message: action === 'enable'
@@ -487,52 +650,28 @@ export function PluginsPage(): JSX.Element {
       confirmText: action === 'enable' ? t('批量启用') : t('批量停用'),
       danger: action === 'disable',
       onConfirm: async () => {
-        setBatchBusy(true);
-        setNotice(null);
-        let ok = 0;
-        let conflict = 0;
-        let failedCount = 0;
-        for (const row of targets) {
-          const version = row.activeVersion ?? row.version ?? row.versions[row.versions.length - 1];
-          if (row.installRevision == null || (action === 'enable' && !version)) {
-            failedCount += 1;
-            continue;
-          }
-          const controller = startActionController();
-          try {
-            await pluginInstallAction(
-              row.entryId,
-              action,
-              action === 'enable'
-                ? { expected_revision: row.installRevision, version }
-                : { expected_revision: row.installRevision },
-              controller.signal,
-            );
-            if (!mountedRef.current || controller.signal.aborted) return;
-            ok += 1;
-          } catch (error) {
-            if (!mountedRef.current || controller.signal.aborted) return;
-            if (statusOfError(error) === 409) conflict += 1;
-            else failedCount += 1;
-          } finally {
-            actionControllersRef.current.delete(controller);
-          }
-        }
-        if (!mountedRef.current) return;
-        setBatchBusy(false);
-        setSelectedIds(new Set());
-        setSelecting(false);
-        setNotice({
-          tone: conflict > 0 || failedCount > 0 ? 'alert' : 'status',
-          text: t('批量操作完成：成功 {{ok}}，冲突 {{conflict}}，失败 {{failed}}。', {
-            ok,
-            conflict,
-            failed: failedCount,
-          }),
-        });
-        handleRefresh();
+        const queued: BatchQueueItem[] = targets.map((row) => ({ row, status: 'pending' }));
+        setBatchAction(action);
+        setBatchItems(queued);
+        await executeBatchQueue(action, queued);
       },
     });
+  };
+
+  const handleRetryFailedBatch = () => {
+    if (batchBusy) return;
+    const reset = batchItems.map((item) => (item.status === 'failed' ? { ...item, status: 'pending' as const, error: undefined } : item));
+    setBatchItems(reset);
+    void executeBatchQueue(batchAction, reset);
+  };
+
+  const handleInstallMissing = (pluginId: string) => {
+    const match = rows.find((r) => r.entryId === pluginId || (r.providerIds?.includes(pluginId) ?? false));
+    if (match) {
+      setDialog({ kind: 'detail', row: match });
+    } else {
+      setDialog({ kind: 'upload', initialTab: 'remote' });
+    }
   };
 
   const hasDownloads = useMemo(() => visible.some((r) => r.downloads !== null), [visible]);
@@ -541,6 +680,7 @@ export function PluginsPage(): JSX.Element {
     () => new Set(visible.map((r) => r.publishedAtMs).filter((v) => v > 0)).size >= 2,
     [visible],
   );
+  // Keep sort & view hidden on scheduled/collectors rails to honor existing rail contract tests.
   const showSortAndView = rail !== 'scheduled' && rail !== 'collectors';
   const canBatch = showSortAndView && selectableRows.length > 0;
   const isFiltered = rail === 'providers'
@@ -581,6 +721,7 @@ export function PluginsPage(): JSX.Element {
           <PluginsToolbar
             rail={rail}
             count={visible.length}
+            updatableCount={counts.updatable}
             query={query}
             onQuery={setQuery}
             sort={sort}
@@ -601,10 +742,20 @@ export function PluginsPage(): JSX.Element {
               setSelectedIds(new Set());
             }}
             onSources={() => setDialog({ kind: 'sources' })}
-            onUpload={() => setDialog({ kind: 'upload' })}
+            onUpload={() => setDialog({ kind: 'upload', initialTab: 'local' })}
             onRefresh={handleRefresh}
             onCheckUpdates={handleCheckUpdates}
+            onOpenSettings={() => setDialog({ kind: 'settings', initialPane: 'capacity' })}
+            onOpenDiagnostics={() => setDialog({ kind: 'diagnostics' })}
+            onOpenMissing={missingPlugins.items.length > 0 ? () => setDialog({ kind: 'missing' }) : undefined}
+            onTaskCreate={() => navigate('/scheduled-tasks')}
+            onOpenCollectorSync={() => changeRail('collectors')}
             onMore={() => setDialog({ kind: 'more' })}
+          />
+
+          <PluginMissingBanner
+            missing={missingPlugins}
+            onOpen={() => setDialog({ kind: 'missing' })}
           />
 
           {selecting && canBatch && (
@@ -635,6 +786,10 @@ export function PluginsPage(): JSX.Element {
                   {t('批量停用')}
                   {disableTargets.length > 0 && <span className="plugins-seg-count" aria-hidden="true">{disableTargets.length}</span>}
                 </Button>
+                <Button size="xs" variant="danger" loading={batchBusy} disabled={selectedRows.length === 0} onClick={() => runBatchAction('uninstall')}>
+                  {t('批量卸载')}
+                  {selectedRows.length > 0 && <span className="plugins-seg-count" aria-hidden="true">{selectedRows.length}</span>}
+                </Button>
               </div>
             </div>
           )}
@@ -659,10 +814,15 @@ export function PluginsPage(): JSX.Element {
               rail={rail}
               visible={visible}
               query={query}
+              sort={sort}
               reloadToken={childReload}
               onRefresh={handleRefresh}
               onScheduledCountChange={setScheduledCount}
               onScheduledUpdatableChange={handleScheduledUpdatableChange}
+              onOpenSources={() => setDialog({ kind: 'sources' })}
+              onCreatePlugin={() => navigate('/scheduled-tasks')}
+              onBrowseProviders={() => changeRail('providers')}
+              onCheckUpdates={handleCheckUpdates}
               sharedSources={data.sources}
               sharedInstalls={data.installs}
               scheduledPane={ScheduledPane}
@@ -682,6 +842,7 @@ export function PluginsPage(): JSX.Element {
               actionBusyId={actionBusyId}
               onToggleEnable={handleToggleEnable}
               onOpenDetail={(row) => setDialog({ kind: 'detail', row })}
+              onOpenNotes={(value) => setDialog({ kind: 'notes', value })}
               isFiltered={isFiltered}
               onResetFilters={handleResetFilters}
               onClearQuery={() => setQuery('')}
@@ -696,10 +857,30 @@ export function PluginsPage(): JSX.Element {
         onClose={() => setDialog(null)}
         sources={data.sources}
         installs={data.installs}
-        magpie={magpie}
+        sourceMeta={sourceMeta}
+        onSourceMetaChange={(id, meta) => setSourceMeta((prev) => ({ ...prev, [id]: meta }))}
+        startupById={startupById}
+        providerTogglesByPlugin={providerToggles}
+        onProviderTogglesChange={(pluginId, next) => setProviderToggles((prev) => ({ ...prev, [pluginId]: next }))}
+        missingPlugins={missingPlugins}
+        onInstallMissing={handleInstallMissing}
+        onOpenNotes={(value) => setDialog({ kind: 'notes', value })}
+        onOpenStartup={(pluginId, name) => setDialog({ kind: 'startup', pluginId, name })}
+        onOpenSettingsPane={(initialPane) => setDialog({ kind: 'settings', initialPane })}
+        onOpenRemoteInstall={() => setDialog({ kind: 'upload', initialTab: 'remote' })}
         actionBusyId={actionBusyId}
         onToggleEnable={handleToggleEnable}
-        onReload={() => { setReload((n) => n + 1); magpie.reload(); }}
+        onReload={() => { setReload((n) => n + 1); setChildReload((n) => n + 1); magpie.reload(); }}
+        batchState={batchOpen ? {
+          open: batchOpen,
+          action: batchAction,
+          items: batchItems,
+          running: batchBusy,
+          onRemove: (entryId) => setBatchItems((prev) => prev.filter((item) => item.row.entryId !== entryId)),
+          onStart: () => { void executeBatchQueue(batchAction, batchItems); },
+          onRetryFailed: handleRetryFailedBatch,
+          onClose: () => { if (!batchBusy) setBatchOpen(false); },
+        } : null}
       />
       <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
     </div>

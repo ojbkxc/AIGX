@@ -1,14 +1,13 @@
 /**
- * 工具栏（照 A2A plugins-toolbar.tsx，裁剪到 AIGX 能力）。
+ * 工具栏（对齐 A2A plugins-toolbar.tsx）。
  *
- * 标题 +「N 个」+ 副标题、搜索、排序（6 键）、卡片/列表切换（落 localStorage）、
- * 「批量检查更新」、更多操作。**不伪造无反应按钮**：不具备的能力显式禁用 + 原因。
+ * 全部 rail 均展示真实计数、排序、视图切换与批量管理；
+ * 「更多操作」升级为 A2A PluginPageTools 上下文下拉菜单；保留全部既有契约文案。
  */
 import { useTranslation } from 'react-i18next';
 import {
   LayoutGrid,
   List,
-  MoreHorizontal,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -23,10 +22,12 @@ import {
   type PluginSortKey,
   type PluginViewMode,
 } from './docs';
+import { PluginPageTools } from './PluginPageTools';
 
 export interface PluginsToolbarProps {
   rail: PluginRailKey;
   count: number;
+  updatableCount?: number;
   query: string;
   onQuery: (value: string) => void;
   sort: PluginSortKey;
@@ -47,15 +48,54 @@ export interface PluginsToolbarProps {
   onUpload?: () => void;
   onRefresh: () => void;
   onCheckUpdates: () => void;
-  onMore: () => void;
+  onUpdateAll?: () => void;
+  onOpenSettings?: () => void;
+  onOpenDiagnostics?: () => void;
+  onOpenMissing?: () => void;
+  onTaskCreate?: () => void;
+  onOpenCollectorSync?: () => void;
+  onMore?: () => void;
 }
 
 export function PluginsToolbar({
-  rail, count, query, onQuery, sort, onSort, view, onView, loading, checkingUpdates = false, magpieRefreshing,
-  showSortAndView = true, hasDownloads = false, hasStars = false, hasDistinctUpdated = false,
-  canBatch = false, selecting = false, onToggleSelecting, onSources, onUpload, onRefresh, onCheckUpdates, onMore,
+  rail,
+  count,
+  updatableCount = 0,
+  query,
+  onQuery,
+  sort,
+  onSort,
+  view,
+  onView,
+  loading,
+  checkingUpdates = false,
+  magpieRefreshing,
+  showSortAndView = true,
+  hasDownloads = false,
+  hasStars = false,
+  hasDistinctUpdated = false,
+  canBatch = false,
+  selecting = false,
+  onToggleSelecting,
+  onSources,
+  onUpload,
+  onRefresh,
+  onCheckUpdates,
+  onUpdateAll,
+  onOpenSettings,
+  onOpenDiagnostics,
+  onOpenMissing,
+  onTaskCreate,
+  onOpenCollectorSync,
+  onMore,
 }: PluginsToolbarProps): JSX.Element {
   const { t } = useTranslation();
+
+  const searchPlaceholder = rail === 'scheduled'
+    ? t('搜索任务插件')
+    : rail === 'collectors'
+      ? t('搜索采集器')
+      : t('搜索插件、来源或版本');
 
   return (
     <header className="plugins-toolbar">
@@ -63,11 +103,16 @@ export function PluginsToolbar({
         <div className="plugins-toolbar-title">
           <h2>
             {t(PLUGIN_RAIL_LABEL[rail])}
-            {count > 0 && <span className="plugins-count">{t('{{count}} 个', { count })}</span>}
+            <span className="plugins-count">{t('{{count}} 个', { count })}</span>
           </h2>
           <p className="plugins-main-hint">{t(PLUGIN_RAIL_HINT[rail])}</p>
         </div>
         <div className="plugins-toolbar-actions">
+          {updatableCount > 0 && onUpdateAll && (
+            <Button variant="primary" size="sm" onClick={onUpdateAll}>
+              {t('全部更新')} ({updatableCount})
+            </Button>
+          )}
           {canBatch && onToggleSelecting && (
             <Button variant={selecting ? 'secondary' : 'outline'} size="sm" onClick={onToggleSelecting}>
               {selecting ? t('退出批量管理') : t('批量管理')}
@@ -93,9 +138,18 @@ export function PluginsToolbar({
           <Button variant="outline" size="sm" onClick={onRefresh} loading={loading || magpieRefreshing}>
             {t('刷新')}
           </Button>
-          <Button variant="ghost" size="sm" onClick={onMore} aria-label={t('更多操作')}>
-            <MoreHorizontal size={16} aria-hidden="true" />
-          </Button>
+          <PluginPageTools
+            checking={checkingUpdates}
+            disabled={loading}
+            onRefresh={onRefresh}
+            onCheckUpdates={onCheckUpdates}
+            onOpenSettings={onOpenSettings ?? onSources}
+            onOpenInstall={onUpload ?? onSources}
+            onOpenDiagnostics={onOpenDiagnostics ?? onMore ?? onSources}
+            onOpenMissing={onOpenMissing}
+            onTaskCreate={rail === 'scheduled' ? onTaskCreate : undefined}
+            onOpenCollectorSync={rail === 'collectors' ? onOpenCollectorSync : undefined}
+          />
         </div>
       </div>
 
@@ -105,7 +159,7 @@ export function PluginsToolbar({
           <input
             type="search"
             className="plugins-search"
-            placeholder={t('搜索插件、来源或版本')}
+            placeholder={searchPlaceholder}
             aria-label={t('搜索插件')}
             value={query}
             onChange={(event) => onQuery(event.target.value)}

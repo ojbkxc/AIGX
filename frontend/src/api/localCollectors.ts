@@ -11,6 +11,9 @@ export type LocalCollectorRuntime = {
   runner_attached: boolean;
   runtime_authorized: boolean;
   runner_version: string | null;
+  installed_version?: string | null;
+  requires?: string[];
+  allowed_roots?: string[];
   last_scan_at_ms: number | null;
   last_item_count: number;
   total_scans: number;
@@ -78,6 +81,9 @@ function parseRuntime(value: unknown): LocalCollectorRuntime | null {
     runner_attached: row.runner_attached === true,
     runtime_authorized: row.runtime_authorized === true,
     runner_version: typeof row.runner_version === 'string' ? row.runner_version : null,
+    installed_version: typeof row.installed_version === 'string' ? row.installed_version : null,
+    requires: Array.isArray(row.requires) ? row.requires.filter((v): v is string => typeof v === 'string') : [],
+    allowed_roots: Array.isArray(row.allowed_roots) ? row.allowed_roots.filter((v): v is string => typeof v === 'string') : [],
     last_scan_at_ms: typeof row.last_scan_at_ms === 'number' ? row.last_scan_at_ms : null,
     last_item_count: numOrZero(row.last_item_count),
     total_scans: numOrZero(row.total_scans),

@@ -1,14 +1,11 @@
 /**
- * 筛选条（照 A2A plugins-filter-bar.tsx 三套：概览 / 提供商 / 定时采集）。
- *
- * AIGX 能力裁剪：
- * - 概览（installed / updatable rail）：全部 / 提供商 / 定时任务 / 用量采集（后两者仅示意分布，真实列表在各自 pane）。
- * - 提供商（providers rail）：生态（全部/Agent2API/Magpie/自定义源）→ 分级（全部/官方/推荐/社区）→「仅官方与推荐」→ 安装状态。
- * - 定时 / 采集：**不出现远端 scope 切换**（AIGX 无 client-collectors），由各自 pane 处理。
- * 全部计数来自真实行集；生态/分级计数按当前行集聚合，不伪造。
+ * 筛选条（对齐 A2A plugins-filter-bar.tsx）：
+ * - 概览（installed / updatable rail）：全部 / 提供商 / 定时任务 / 用量采集（真实合并计数）。
+ * - 提供商（providers rail）：生态（全部/Agent2API/Magpie/自定义源）→ 动态分级（a2a 隐藏推荐，custom 显示管理自定义源）→ 仅官方与推荐 → 安装状态。
  */
 import { useTranslation } from 'react-i18next';
 import type { ReactNode } from 'react';
+import { Button } from '../../components/ui';
 import {
   PLUGIN_ECOSYSTEM_LABEL,
   PLUGIN_INSTALL_STATUS_LABEL,
@@ -20,7 +17,8 @@ import type { OverviewType, ProvidersFilter } from './PluginsPage';
 const INSTALL_STATUS_OPTIONS = ['all', 'installed', 'missing', 'updatable', 'unknown'] as const;
 type InstallStatus = (typeof INSTALL_STATUS_OPTIONS)[number];
 const ECOSYSTEM_OPTIONS = ['all', 'a2a', 'magpie', 'custom'] as const;
-const TIER_OPTIONS = ['all', 'official', 'recommended', 'community'] as const;
+const TIER_OPTIONS_ALL = ['all', 'official', 'recommended', 'community'] as const;
+const TIER_OPTIONS_A2A = ['all', 'official', 'community'] as const;
 
 const seg = 'plugins-seg';
 
@@ -57,16 +55,18 @@ export function OverviewFilterBar({
 
 /** 提供商（providers rail）的多维筛选。 */
 export function ProvidersFilterBar({
-  filter, onChange, ecoCounts, tierCounts, hasMagpie,
+  filter, onChange, ecoCounts, tierCounts, hasMagpie, onManageSources,
 }: {
   filter: ProvidersFilter;
   onChange: (next: ProvidersFilter) => void;
   ecoCounts: Record<PluginEcosystem | 'all', number>;
   tierCounts: Record<PluginTier | 'all', number>;
   hasMagpie: boolean;
+  onManageSources?: () => void;
 }) {
   const { t } = useTranslation();
   const tiersVisible = filter.ecosystem !== 'custom';
+  const tierOptions = filter.ecosystem === 'a2a' ? TIER_OPTIONS_A2A : TIER_OPTIONS_ALL;
   return (
     <div className="plugins-filter-bar">
       <div role="group" aria-label={t('按生态来源筛选')} className="plugins-seg-group">
@@ -74,7 +74,11 @@ export function ProvidersFilterBar({
           <SegButton
             key={eco}
             pressed={filter.ecosystem === eco}
-            onClick={() => onChange({ ...filter, ecosystem: eco, tier: eco === 'custom' ? 'all' : filter.tier })}
+            onClick={() => onChange({
+              ...filter,
+              ecosystem: eco,
+              tier: eco === 'custom' || (eco === 'a2a' && filter.tier === 'recommended') ? 'all' : filter.tier,
+            })}
           >
             {t(PLUGIN_ECOSYSTEM_LABEL[eco])}
             <span aria-hidden="true" className="plugins-seg-count">{ecoCounts[eco]}</span>
@@ -84,7 +88,7 @@ export function ProvidersFilterBar({
 
       {tiersVisible && (
         <div role="group" aria-label={t('按来源分级筛选')} className="plugins-seg-group">
-          {TIER_OPTIONS.map((tier) => (
+          {tierOptions.map((tier) => (
             <SegButton
               key={tier}
               pressed={filter.tier === tier}
@@ -95,6 +99,12 @@ export function ProvidersFilterBar({
             </SegButton>
           ))}
         </div>
+      )}
+
+      {filter.ecosystem === 'custom' && onManageSources && (
+        <Button size="xs" variant="outline" onClick={onManageSources}>
+          {t('管理自定义源')}
+        </Button>
       )}
 
       <div className="plugins-filter-aside">

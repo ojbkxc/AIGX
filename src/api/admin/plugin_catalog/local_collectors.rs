@@ -244,6 +244,23 @@ pub(crate) async fn list(State(state): State<AppState>, headers: HeaderMap) -> R
                     PluginState::Disabled => "disabled",
                     PluginState::Uninstalled => "uninstalled",
                 };
+                let active_meta = record
+                    .active_version
+                    .as_deref()
+                    .and_then(|version| record.versions.get(version))
+                    .or_else(|| {
+                        record
+                            .versions
+                            .values()
+                            .find(|version| version.category == Category::LocalCollector)
+                    });
+                let requires: Vec<String> = active_meta
+                    .map(|meta| meta.permissions.requires().to_vec())
+                    .unwrap_or_default();
+                let allowed_roots: Vec<String> = active_meta
+                    .map(|meta| meta.permissions.roots().keys().cloned().collect())
+                    .unwrap_or_default();
+                let installed_version = active_meta.map(|meta| meta.version.clone());
                 let (runner_attached, runtime_authorized, runner_version) =
                     collector_runner_summary(&record.plugin_id);
                 let run_state = load_state_sync(store.as_ref(), &record.plugin_id);
@@ -251,10 +268,13 @@ pub(crate) async fn list(State(state): State<AppState>, headers: HeaderMap) -> R
                     "plugin_id": record.plugin_id,
                     "state": state_name,
                     "active_version": record.active_version,
+                    "installed_version": installed_version,
                     "revision": record.revision,
                     "runner_attached": runner_attached,
                     "runtime_authorized": runtime_authorized,
                     "runner_version": runner_version,
+                    "requires": requires,
+                    "allowed_roots": allowed_roots,
                     "last_scan_at_ms": run_state.last_scan_at_ms,
                     "last_item_count": run_state.last_item_count,
                     "total_scans": run_state.total_scans,

@@ -1,15 +1,16 @@
 /**
- * 卡片（照 A2A plugins-cards.tsx）。
+ * 卡片与列表视图（对齐 A2A plugins-cards.tsx）。
  *
- * 每张卡片展示真实字段；Magpie 行安装/启用禁用 + 原因（AIGX 无脚本宿主）；
- * 原生行提供「查看详情」（= 校验并安装入口，按 AIGX 审批流）与「打开管理页」。
- * 指标缺失显示「未知」而不是 0。
+ * 展示真实字段：description、beta 版、publishedAt、开源仓库链接、来源核验、指标；
+ * 支持启停、设置、更新日志、inline 更新/安装。指标缺失显示「未知」，绝不造假 0。
  */
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import {
   Download,
+  ExternalLink,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   Star,
@@ -18,6 +19,7 @@ import {
 import PluginIcon from '../../components/plugins/PluginIcon';
 import { Badge, Button } from '../../components/ui';
 import { ecosystemOf, tierOf, type PluginRow } from './mappers';
+import type { PluginNotesValue } from './PluginNotesDialog';
 
 export const PLUGIN_PAGE_SIZE = 60;
 
@@ -70,6 +72,13 @@ function Metric({ icon: Icon, value, label }: { icon: LucideIcon; value: number 
   );
 }
 
+function formatDate(ms: number): string {
+  if (!ms || ms <= 0) return '';
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 function InstallBadge({ row }: { row: PluginRow }): JSX.Element {
   const { t } = useTranslation();
   if (row.installed === true) {
@@ -92,7 +101,7 @@ function InstallBadge({ row }: { row: PluginRow }): JSX.Element {
 }
 
 function detailHref(row: PluginRow): string {
-  // 采集/定时行在安装管理页归到对应 section（带 kind），避免落到岌岖的 provider 详情锁。
+  if (row.detailPath && row.key.startsWith('task-')) return row.detailPath;
   if (row.family === 'local_collector' || row.family === 'scheduled_task') {
     return row.family === 'local_collector'
       ? '/plugin-installations?kind=local_collector'
@@ -110,6 +119,7 @@ export function PluginCard({
   actionBusyId,
   onToggleEnable,
   onOpenDetail,
+  onOpenNotes,
 }: {
   row: PluginRow;
   selecting?: boolean;
@@ -118,16 +128,21 @@ export function PluginCard({
   actionBusyId?: string | null;
   onToggleEnable?: (row: PluginRow, nextEnabled: boolean) => void;
   onOpenDetail: (row: PluginRow) => void;
+  onOpenNotes?: (notes: PluginNotesValue) => void;
 }): JSX.Element {
   const { t } = useTranslation();
   const eco = ecosystemOf(row);
   const tier = tierOf(row);
   const isMagpie = row.kind === 'magpie-catalog';
-  const selectable = selecting && !isMagpie && row.installed === true && row.installRevision != null && Boolean(onToggleSelect);
-  const canToggle = !isMagpie && row.installed === true && row.installRevision != null && Boolean(onToggleEnable)
+  const isTaskPseudo = row.key.startsWith('task-');
+  const selectable = selecting && !isMagpie && !isTaskPseudo && row.installed === true && row.installRevision != null && Boolean(onToggleSelect);
+  const canToggle = !isMagpie && !isTaskPseudo && row.installed === true && row.installRevision != null && Boolean(onToggleEnable)
     && (row.installState === 'enabled' || row.installState === 'disabled' || row.installState === 'approved');
   const nextEnabled = row.installState !== 'enabled';
   const isBusy = actionBusyId === row.entryId;
+  const dateText = formatDate(row.publishedAtMs);
+  const safeRepo = row.homepage && /^https?:\/\//i.test(row.homepage) ? row.homepage : null;
+
   return (
     <li className="plugins-card" data-kind={row.kind}>
       <div className="plugins-card-head">
@@ -145,11 +160,16 @@ export function PluginCard({
           <span className="plugins-card-name" title={row.name}>{row.name}</span>
           <span className="plugins-card-sub">
             {row.sourceName && <span>{row.sourceName}</span>}
-            {row.version && <span>v{row.version}</span>}
+            <span>{row.version ? `v${row.version}` : '—'}</span>
+            {dateText && <span>{dateText}</span>}
           </span>
         </div>
         <InstallBadge row={row} />
       </div>
+
+      {row.description && (
+        <p className="plugins-card-desc" title={row.description}>{row.description}</p>
+      )}
 
       <div className="plugins-card-tags">
         <Badge tone={eco === 'magpie' ? 'agent2api' : eco === 'a2a' ? 'info' : 'neutral'}>
@@ -158,10 +178,16 @@ export function PluginCard({
         <Badge tone={tier === 'official' ? 'success' : tier === 'recommended' ? 'info' : 'neutral'}>
           {tier === 'official' ? t('官方') : tier === 'recommended' ? t('推荐') : t('社区')}
         </Badge>
+        {row.prerelease && <Badge tone="warning">{t('beta 版')}</Badge>}
         {row.trust === 'verified' ? (
           <span className="plugins-trust" title={t('来源已核验')}><ShieldCheck size={13} aria-hidden="true" /></span>
         ) : (
           <span className="plugins-trust plugins-trust--warn" title={t('来源未核验')}><ShieldAlert size={13} aria-hidden="true" /></span>
+        )}
+        {safeRepo && row.repository && (
+          <a className="plugins-repo-link" href={safeRepo} target="_blank" rel="noopener noreferrer" title={row.repository}>
+            <ExternalLink size={11} aria-hidden="true" />
+          </a>
         )}
       </div>
 
@@ -186,6 +212,10 @@ export function PluginCard({
             </Button>
             <Button size="xs" variant="ghost" onClick={() => onOpenDetail(row)}>{t('详情')}</Button>
           </>
+        ) : isTaskPseudo ? (
+          <Link className="btn btn-primary btn-xs" to={detailHref(row)}>{t('管理')}</Link>
+        ) : row.updatable ? (
+          <Button size="xs" variant="primary" onClick={() => onOpenDetail(row)}>{t('更新')}</Button>
         ) : row.aigxInstallSupported ? (
           <Link className="btn btn-primary btn-xs" to={detailHref(row)}>
             {row.installed === true ? t('管理') : t('校验并安装')}
@@ -204,8 +234,25 @@ export function PluginCard({
             {nextEnabled ? t('启用') : t('停用')}
           </Button>
         )}
-        {!isMagpie && (
-          <Button size="xs" variant="ghost" onClick={() => onOpenDetail(row)}>{t('详情')}</Button>
+        {!isMagpie && !isTaskPseudo && (
+          <Button size="xs" variant="ghost" onClick={() => onOpenDetail(row)} aria-label={t('详情')} title={row.installed === true ? t('设置') : t('详情')}>
+            {row.installed === true ? <Settings size={13} aria-hidden="true" /> : t('详情')}
+          </Button>
+        )}
+        {onOpenNotes && (row.notes || row.releasePage) && (
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => onOpenNotes({
+              name: row.name,
+              version: row.version ?? '',
+              notes: row.notes,
+              page: row.releasePage,
+              prerelease: row.prerelease,
+            })}
+          >
+            {t('更新日志')}
+          </Button>
         )}
       </div>
     </li>
@@ -213,7 +260,7 @@ export function PluginCard({
 }
 
 export function PluginCards({
-  rows, selecting, selectedIds, onToggleSelect, actionBusyId, onToggleEnable, onOpenDetail, resetKey,
+  rows, selecting, selectedIds, onToggleSelect, actionBusyId, onToggleEnable, onOpenDetail, onOpenNotes, resetKey,
 }: {
   rows: readonly PluginRow[];
   selecting?: boolean;
@@ -222,6 +269,7 @@ export function PluginCards({
   actionBusyId?: string | null;
   onToggleEnable?: (row: PluginRow, nextEnabled: boolean) => void;
   onOpenDetail: (row: PluginRow) => void;
+  onOpenNotes?: (notes: PluginNotesValue) => void;
   resetKey?: string;
 }): JSX.Element {
   const { shown, remaining, loadMore, showAll } = useWindowedRows(rows, resetKey);
@@ -238,6 +286,7 @@ export function PluginCards({
             actionBusyId={actionBusyId}
             onToggleEnable={onToggleEnable}
             onOpenDetail={onOpenDetail}
+            onOpenNotes={onOpenNotes}
           />
         ))}
       </ul>
@@ -250,7 +299,7 @@ export function PluginCards({
 
 /** 列表（行）视图：紧凑表格，保留关键列；≤767px 通过 CSS 折叠为卡片布局。 */
 export function PluginRows({
-  rows, selecting, selectedIds, onToggleSelect, actionBusyId, onToggleEnable, onOpenDetail, resetKey,
+  rows, selecting, selectedIds, onToggleSelect, actionBusyId, onToggleEnable, onOpenDetail, onOpenNotes, resetKey,
 }: {
   rows: readonly PluginRow[];
   selecting?: boolean;
@@ -259,6 +308,7 @@ export function PluginRows({
   actionBusyId?: string | null;
   onToggleEnable?: (row: PluginRow, nextEnabled: boolean) => void;
   onOpenDetail: (row: PluginRow) => void;
+  onOpenNotes?: (notes: PluginNotesValue) => void;
   resetKey?: string;
 }): JSX.Element {
   const { t } = useTranslation();
@@ -282,7 +332,8 @@ export function PluginRows({
             {shown.map((row) => {
               const eco = ecosystemOf(row);
               const tier = tierOf(row);
-              const selectable = selecting && row.kind !== 'magpie-catalog' && row.installed === true && row.installRevision != null && Boolean(onToggleSelect);
+              const isTaskPseudo = row.key.startsWith('task-');
+              const selectable = selecting && row.kind !== 'magpie-catalog' && !isTaskPseudo && row.installed === true && row.installRevision != null && Boolean(onToggleSelect);
               return (
                 <tr key={row.key} data-kind={row.kind} data-selectable={selectable ? 'true' : undefined}>
                   {selecting && (
@@ -309,7 +360,7 @@ export function PluginRows({
                   <td data-label={t('状态')}><InstallBadge row={row} /></td>
                   <td data-label={t('版本')}>{row.version ? `v${row.version}` : '—'}</td>
                   <td className="plugins-cell-actions">
-                    {row.kind !== 'magpie-catalog' && row.installed === true && row.installRevision != null && onToggleEnable
+                    {row.kind !== 'magpie-catalog' && !isTaskPseudo && row.installed === true && row.installRevision != null && onToggleEnable
                       && (row.installState === 'enabled' || row.installState === 'disabled' || row.installState === 'approved') && (
                       <Button
                         size="xs"
@@ -321,12 +372,31 @@ export function PluginRows({
                         {row.installState === 'enabled' ? t('停用') : t('启用')}
                       </Button>
                     )}
-                    {row.kind !== 'magpie-catalog' && row.aigxInstallSupported && (
+                    {isTaskPseudo ? (
+                      <Link className="btn btn-primary btn-xs" to={detailHref(row)}>{t('管理')}</Link>
+                    ) : row.kind !== 'magpie-catalog' && row.aigxInstallSupported && (
                       <Link className="btn btn-primary btn-xs" to={detailHref(row)}>
                         {row.installed === true ? t('管理') : t('校验并安装')}
                       </Link>
                     )}
-                    <Button size="xs" variant="ghost" onClick={() => onOpenDetail(row)}>{t('详情')}</Button>
+                    {!isTaskPseudo && (
+                      <Button size="xs" variant="ghost" onClick={() => onOpenDetail(row)}>{t('详情')}</Button>
+                    )}
+                    {onOpenNotes && (row.notes || row.releasePage) && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => onOpenNotes({
+                          name: row.name,
+                          version: row.version ?? '',
+                          notes: row.notes,
+                          page: row.releasePage,
+                          prerelease: row.prerelease,
+                        })}
+                      >
+                        {t('更新日志')}
+                      </Button>
+                    )}
                   </td>
                 </tr>
               );

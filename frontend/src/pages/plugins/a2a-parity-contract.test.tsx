@@ -98,4 +98,26 @@ describe('plugins page 1:1 with A2A', () => {
       }
     }
   });
+
+  it('wires all Wave 1 A2A parity dialogs and helper views', () => {
+    const dialogs = read(dir + 'PluginsDialogs.tsx');
+    for (const symbol of [
+      'PluginPackSettingsDialog',
+      'PluginSettingsDialog',
+      'UnifiedInstallDialog',
+      'PluginDiagnosticsDialog',
+      'PluginStartupDialog',
+      'PluginNotesDialog',
+      'PluginMissingDialog',
+      'PluginBatchDialog',
+    ]) {
+      expect(dialogs, symbol).toContain(symbol);
+    }
+    expect(toolbar).toContain('PluginPageTools');
+    expect(page).toContain('PluginMissingBanner');
+    expect(page).toContain('buildTaskPluginRows');
+    const packDialog = read(dir + 'PluginPackSettingsDialog.tsx');
+    expect(packDialog).toContain('PermissionDiffView');
+    expect(packDialog).toContain('PluginPackExtras');
+  });
 });

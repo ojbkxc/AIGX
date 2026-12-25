@@ -54,6 +54,18 @@ export type PluginRow = {
   entryId: string;
   /** Optional exact provider identifiers from parsed catalog metadata, never display labels or URLs. */
   providerIds?: readonly string[];
+  /** Optional provider label pairs for multi-provider packs. */
+  providers?: readonly { id: string; label: string }[];
+  description?: string | null;
+  repository?: string | null;
+  homepage?: string | null;
+  notes?: string | null;
+  releasePage?: string | null;
+  prerelease?: boolean;
+  origins?: readonly string[];
+  requires?: readonly string[];
+  domains?: readonly string[];
+  installedAtMs?: number | null;
   installed: InstalledFlag;
   /** 真实安装生命周期状态（仅来自 installs 记录）。 */
   installState?: PluginInstall['state'];
@@ -186,9 +198,23 @@ type NormalizedEntry = {
   name: string;
   family: PluginFamily;
   enabled: boolean;
-  /** release 级可用性：{ version, enabled }。 */
-  releases: Array<{ version: string; enabled: boolean }>;
+  /** release 级可用性：{ version, enabled, prerelease, notes, page }。 */
+  releases: Array<{ version: string; enabled: boolean; prerelease?: boolean; notes?: string | null; page?: string | null }>;
+  description?: string | null;
+  repository?: string | null;
+  homepage?: string | null;
+  providers?: Array<{ id: string; label: string }>;
+  downloads?: number | null;
+  stars?: number | null;
 };
+
+function strOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+function numOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
 
 /** 从 snapshot 取规范化条目：entries 非空用 entries，否则转 upstream_discovery.packages；按 id 去重。 */
 export function snapshotEntries(snapshot: PluginSnapshot): NormalizedEntry[] {
@@ -207,7 +233,7 @@ export function snapshotEntries(snapshot: PluginSnapshot): NormalizedEntry[] {
         name: entry.name ?? entry.id,
         family: normalizeFamily(entry.category),
         enabled: entry.enabled,
-        releases: entry.releases.map((r) => ({ version: r.version, enabled: r.enabled })),
+        releases: entry.releases.map((r) => ({ version: r.version, enabled: r.enabled, prerelease: r.prerelease })),
       });
     }
     return out;
@@ -222,7 +248,7 @@ export function snapshotEntries(snapshot: PluginSnapshot): NormalizedEntry[] {
     const name = typeof p.name === 'string' && p.name.length > 0 ? p.name : p.id;
     const family = normalizeFamily(typeof p.family === 'string' ? p.family : undefined);
     const enabled = p.enabled === true;
-    const releases: Array<{ version: string; enabled: boolean }> = [];
+    const releases: NormalizedEntry['releases'] = [];
     if (Array.isArray(p.releases)) {
       for (const rel of p.releases) {
         const r = obj(rel);
@@ -231,10 +257,41 @@ export function snapshotEntries(snapshot: PluginSnapshot): NormalizedEntry[] {
         const version = artifact && typeof artifact.version === 'string' ? artifact.version : undefined;
         if (!version) continue;
         // 目录声明：release 可安装性看 包 enabled + release.prerelease。
-        releases.push({ version, enabled: enabled && r.prerelease !== true });
+        releases.push({
+          version,
+          enabled: enabled && r.prerelease !== true,
+          prerelease: r.prerelease === true,
+          notes: strOrNull(r.notes),
+          page: strOrNull(r.page),
+        });
       }
     }
-    push({ id: p.id, name, family, enabled, releases });
+    const rawProviders = Array.isArray(p.providers) ? p.providers : [];
+    const providers: Array<{ id: string; label: string }> = [];
+    for (const item of rawProviders) {
+      if (typeof item === 'string' && item.trim()) {
+        providers.push({ id: item.trim(), label: item.trim() });
+      } else {
+        const provObj = obj(item);
+        if (provObj && typeof provObj.id === 'string' && provObj.id.trim()) {
+          const id = provObj.id.trim();
+          providers.push({ id, label: strOrNull(provObj.label) ?? strOrNull(provObj.name) ?? id });
+        }
+      }
+    }
+    push({
+      id: p.id,
+      name,
+      family,
+      enabled,
+      releases,
+      description: strOrNull(p.description),
+      repository: strOrNull(p.repository),
+      homepage: strOrNull(p.homepage) ?? strOrNull(p.repository_url),
+      providers: providers.length > 0 ? providers : undefined,
+      downloads: numOrNull(p.downloads),
+      stars: numOrNull(p.stars),
+    });
   }
   return out;
 }
@@ -280,17 +337,34 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
     const installed: InstalledFlag = installsKnown ? Boolean(activeMatch) : null;
     const versions = entry.releases.map((release) => release.version);
     const version = activeMatch?.active_version ?? versions[versions.length - 1] ?? versions[0];
+    const matchedRelease = entry.releases.find((r) => r.version === version) ?? entry.releases[entry.releases.length - 1];
+    const activeVerRec = activeMatch?.active_version
+      ? activeMatch.versions[activeMatch.active_version]
+      : (activeMatch ? Object.values(activeMatch.versions).find((v) => v.installed) : undefined);
     const installableVersions = entry.enabled
       ? entry.releases.filter((release) => release.enabled).map((release) => release.version)
       : [];
     const aigxInstallSupported = installableVersions.length > 0;
     const detailPath = detailPathForFamily(entry.family);
+    const providers = entry.providers;
     rows.push({
       kind: installed === true ? 'native-installed' : 'native-catalog',
       bucket,
       family: entry.family,
       key: `native:${source.id}:${entry.id}`,
       entryId: entry.id,
+      providerIds: providers ? providers.map((p) => p.id) : undefined,
+      providers,
+      description: entry.description ?? null,
+      repository: entry.repository ?? null,
+      homepage: entry.homepage ?? null,
+      notes: matchedRelease?.notes ?? null,
+      releasePage: matchedRelease?.page ?? null,
+      prerelease: matchedRelease?.prerelease === true,
+      origins: activeVerRec?.permissions?.origins ?? undefined,
+      requires: activeVerRec?.permissions?.requires ?? undefined,
+      domains: activeVerRec?.permissions?.domains ?? undefined,
+      installedAtMs: activeVerRec?.installed_at_utc_ms ?? null,
       installed,
       installState: activeMatch?.state,
       runtimeAuthorized: activeMatch?.runtime_authorized,
@@ -302,11 +376,14 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
       name: entry.name,
       version,
       versions,
-      stars: null,
-      downloads: null,
+      stars: entry.stars ?? null,
+      downloads: entry.downloads ?? null,
       publishedAt,
       publishedAtMs: fetchedAt,
-      searchText: lowerJoin([entry.id, entry.name, source.id, version, ...versions]),
+      searchText: lowerJoin([
+        entry.id, entry.name, entry.description, entry.repository, source.id, version, ...versions,
+        ...(providers ? providers.map((p) => p.id) : []),
+      ]),
       sourceName: source.id,
       trust: feedKind === 'official' ? 'verified' : 'unverified',
       aigxInstallSupported,
@@ -339,6 +416,10 @@ function orphanInstallRows(
       family,
       key: `native:orphan:${inst.plugin_id}`,
       entryId: inst.plugin_id,
+      origins: activeRec?.permissions?.origins ?? undefined,
+      requires: activeRec?.permissions?.requires ?? undefined,
+      domains: activeRec?.permissions?.domains ?? undefined,
+      installedAtMs: activeRec?.installed_at_utc_ms ?? null,
       installed: true,
       installState: inst.state,
       runtimeAuthorized: inst.runtime_authorized,
@@ -400,6 +481,9 @@ export function buildMagpieRows(entries: readonly MagpieCatalogEntry[]): PluginR
       key: `magpie:${entry.source}:${entry.name}`,
       entryId: entry.name,
       providerIds: entry.providers,
+      description: summary?.zh || summary?.en || null,
+      repository: entry.repository ?? null,
+      homepage: entry.repository_url ?? null,
       installed: null,
       updatable: false,
       errored: false,
@@ -427,6 +511,88 @@ export function buildMagpieRows(entries: readonly MagpieCatalogEntry[]): PluginR
         : (blockedReasonLabel(blockedCode) ?? entry.unavailable_reason ?? 'AIGX 当前无 Magpie 脚本宿主，仅支持目录浏览与筛选'),
     };
   });
+}
+
+/** Task plugin summary shape accepted by `buildTaskPluginRows` (decoupled from API module). */
+export type TaskPluginRowInput = {
+  id: string;
+  name: string;
+  description?: string;
+  version: string;
+  domains?: readonly string[];
+  runtimeReady?: boolean;
+};
+
+/** Converts `/api/task-plugins` records into overview `PluginRow` entries so rails aggregate all 3 families. */
+export function buildTaskPluginRows(
+  plugins: readonly TaskPluginRowInput[],
+  drafts: readonly TaskPluginRowInput[] = [],
+): PluginRow[] {
+  const out: PluginRow[] = [];
+  const seen = new Set<string>();
+  for (const p of plugins) {
+    seen.add(p.id);
+    out.push({
+      kind: 'native-installed',
+      bucket: 'custom-sources',
+      family: 'scheduled_task',
+      key: `task-installed:${p.id}`,
+      entryId: p.id,
+      description: p.description || null,
+      domains: p.domains,
+      installed: true,
+      installState: 'enabled',
+      runtimeAuthorized: p.runtimeReady !== false,
+      runnerAttached: p.runtimeReady !== false,
+      activeVersion: p.version,
+      updatable: false,
+      errored: p.runtimeReady === false,
+      name: p.name || p.id,
+      version: p.version,
+      versions: p.version ? [p.version] : [],
+      stars: null,
+      downloads: null,
+      publishedAt: null,
+      publishedAtMs: 0,
+      searchText: lowerJoin([p.id, p.name, p.description, p.version, ...(p.domains ?? [])]),
+      sourceName: 'local',
+      trust: 'unverified',
+      aigxInstallSupported: true,
+      detailPath: '/scheduled-tasks',
+    });
+  }
+  for (const d of drafts) {
+    if (seen.has(d.id)) continue;
+    out.push({
+      kind: 'native-installed',
+      bucket: 'custom-sources',
+      family: 'scheduled_task',
+      key: `task-draft:${d.id}`,
+      entryId: d.id,
+      description: d.description || null,
+      domains: d.domains,
+      installed: true,
+      installState: 'disabled',
+      runtimeAuthorized: false,
+      runnerAttached: false,
+      activeVersion: d.version,
+      updatable: false,
+      errored: false,
+      name: d.name || d.id,
+      version: d.version,
+      versions: d.version ? [d.version] : [],
+      stars: null,
+      downloads: null,
+      publishedAt: null,
+      publishedAtMs: 0,
+      searchText: lowerJoin([d.id, d.name, d.description, d.version, ...(d.domains ?? [])]),
+      sourceName: 'local',
+      trust: 'unverified',
+      aigxInstallSupported: true,
+      detailPath: '/scheduled-tasks?tab=plugins',
+    });
+  }
+  return out;
 }
 
 /**

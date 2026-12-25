@@ -16,6 +16,7 @@ use crate::{
     plugin_package,
 };
 
+pub(crate) mod a2a_extras;
 pub(crate) mod account_registry;
 pub(crate) mod center;
 pub(crate) mod checkin;
