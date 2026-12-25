@@ -7,17 +7,17 @@ const source = (relative: string) => readFileSync(fileURLToPath(new URL(relative
 
 const routing = source('../Routing.tsx');
 const config = source('./RoutingConfigView.tsx');
-const sticky = source('../../../components/RouteSticky.tsx');
-const replay = source('../../../components/RouteReplay.tsx');
-const groupEditor = source('../../../components/routing/GroupEditor.tsx');
-const createDialog = source('../../../components/routing/routing-create-dialog.tsx');
-const tickets = source('../../../api/endpoints/tickets.ts');
-const types = source('../../../types/routing-profile.ts');
+const sticky = source('../../components/RouteSticky.tsx');
+const replay = source('../../components/RouteReplay.tsx');
+const groupEditor = source('../../components/routing/GroupEditor.tsx');
+const createDialog = source('../../components/routing/routing-create-dialog.tsx');
+const tickets = source('../../api/endpoints/tickets.ts');
+const types = source('../../types/routing-profile.ts');
 
 describe('routing A2A v3.7.4 remaining-gap closure', () => {
   it('keeps a top-bar sticky entry and a deep-linkable config panel parser', () => {
     // 顶栏常驻「会话粘滞」按钮（A2A routing-page.tsx:300 的同位置入口）
-    expect(routing).toMatch(/rt-pagebar-actions[\s\S]{0,400}?会话粘滞[\s\S]{0,200}?scrollToSticky/);
+    expect(routing).toMatch(/rt-pagebar-actions[\s\S]{0,200}?scrollToSticky[\s\S]{0,200}?会话粘滞/);
     // 深链：?tab=replay|config、?panel=…、?group=…、?sticky=1、?scope=…
     expect(routing).toContain('tabParam === \'replay\'');
     expect(routing).toContain('parseConfigPanel(params.get(\'panel\'))');

@@ -87,7 +87,7 @@ it('uses a real HTTP monitor to hydrate, poll progress and detach without stop',
 it('notifies onSettled once when the terminal state is first observed (hydration or transition)', async()=>{
  const receipt:BatchReceipt={id:'batch-to',revision:1,phase:'running',total:1,done:0,failed:0,remainingSeconds:5,manualAccountIds:[]};
  const done:BatchReceipt={id:'batch-to',revision:2,phase:'completed',total:1,done:1,failed:0,remainingSeconds:0,manualAccountIds:[]};
- let emitted=done;
+ const emitted=done;
  const onSettled=vi.fn();
  const monitor:BatchMonitor={subscribe:cb=>{cb(receipt);cb(emitted);return ()=>{};},stop:vi.fn()};
  render(<MemoryRouter><AsyncCheckinProgress monitor={monitor} onSettled={onSettled}/></MemoryRouter>);
