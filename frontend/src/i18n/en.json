@@ -11191,5 +11191,12 @@
   "空闲最短刷新间隔": "Idle minimum interval",
   "同出口空闲最短间隔": "Shared-egress idle minimum interval",
   "已禁用账号最短间隔": "Disabled account minimum interval",
-  "同出口错峰间隔": "Shared-egress stagger interval"
+  "同出口错峰间隔": "Shared-egress stagger interval",
+  "账号或状态已变化，请刷新后核对。": "Account or status has changed. Refresh and verify.",
+  "签到结果未确认，请刷新后核对。": "Check-in outcome could not be confirmed. Refresh and verify.",
+  "快速日期范围": "Quick date range",
+  "按关键词筛选当前结果": "Filter loaded results by keyword",
+  "当前结果中没有匹配关键词的记录。": "No records match the keyword in the loaded results.",
+  "时间（UTC）": "Time (UTC)",
+  "本地日期": "Local date"
 }

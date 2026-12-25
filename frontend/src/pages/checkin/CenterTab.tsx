@@ -6,7 +6,7 @@ import FilterDisclosure from '../../components/ui/FilterDisclosure';
 import PluginIcon from '../../components/plugins/PluginIcon';
 import AsyncCheckinProgress from '../../components/AsyncCheckinProgress';
 import CheckinBatch from '../../components/CheckinBatch';
-import { readCheckinSchedule, updateCheckinParticipation } from '../../components/PluginAccountCheckin';
+import { readCheckinSchedule, requestCheckin, updateCheckinParticipation } from '../../components/PluginAccountCheckin';
 import type { BatchMonitor } from '../../api/checkinBatch';
 import {
   CLIENT_PAGE_SIZES, TablePaginationFooter, usePageSize,
@@ -76,7 +76,69 @@ function ParticipationSwitch({ row, onChanged, disabled }: {
   </span>;
 }
 
-function AccountLine({ row, plugin, onChanged }: { row: CheckinAccount; plugin: string; onChanged?: () => void }) {
+function inlineRunNotice(data: Record<string, unknown>, t: (key: string) => string): string {
+  const outcome = typeof data.outcome === 'string' ? data.outcome : '';
+  if (outcome === 'confirmed' && data.checked_in === true) return t('已确认签到成功。');
+  if (outcome === 'already_claimed') return t('今日已有记录（本次未重复发起）。');
+  if (outcome === 'rejected') return t('上游拒绝本次签到。');
+  if (outcome === 'captcha') return t('需人工处理（人机验证）');
+  return t('结果待核对（不会自动补签）。');
+}
+
+function InlineRunButton({ row, hostAvailable, done, onChanged }: {
+  row: CheckinAccount;
+  hostAvailable: boolean;
+  done: boolean;
+  onChanged?: () => void;
+}) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const canRun = hostAvailable && row.account_active && row.capability.state === 'supported';
+
+  const run = async () => {
+    if (!canRun || busy) return;
+    const controller = new AbortController();
+    setBusy(true);
+    setNotice('');
+    try {
+      const data = await requestCheckin(
+        controller.signal,
+        `/api/plugins/checkins/accounts/${encodeURIComponent(row.account_id)}/run`,
+        { expected_account_revision: row.account_revision },
+      );
+      if (controller.signal.aborted) return;
+      setNotice(inlineRunNotice(data, t));
+      onChanged?.();
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const status = error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
+      setNotice(status === 409 ? t('账号或状态已变化，请刷新后核对。') : t('签到结果未确认，请刷新后核对。'));
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  };
+
+  return <span className="ck-inline-run">
+    <Button
+      size="xs"
+      variant={done ? 'ghost' : 'outline'}
+      loading={busy}
+      disabled={!canRun || busy}
+      onClick={() => void run()}
+    >
+      {done ? t('已签') : t('签到')}
+    </Button>
+    {notice && <span role="status" className="ck-account-time">{notice}</span>}
+  </span>;
+}
+
+function AccountLine({ row, plugin, hostAvailable, onChanged }: {
+  row: CheckinAccount;
+  plugin: string;
+  hostAvailable: boolean;
+  onChanged?: () => void;
+}) {
   const { t } = useTranslation();
   const derived = deriveCheckinAccountStatus(row);
   const rawVisible = derived !== 'unsupported' && derived !== 'disabled';
@@ -95,6 +157,7 @@ function AccountLine({ row, plugin, onChanged }: { row: CheckinAccount; plugin: 
     <Badge tone={tone === 'success' ? 'success' : tone === 'destructive' ? 'danger' : tone === 'warning' ? 'warning' : 'neutral'}>
       {checkinAccountStatusLabel(derived, t)}
     </Badge>
+    <InlineRunButton row={row} hostAvailable={hostAvailable} done={derived === 'done'} onChanged={onChanged} />
     {onChanged && <ParticipationSwitch row={row} onChanged={onChanged} />}
   </div>;
 }
@@ -183,7 +246,7 @@ export default function CenterTab({ index, scoped, filter, monitor, onChanged }:
           message={status === 'done' ? t('今天还没有账号签到，切到「全部」看看哪些还没签。') : t('没有匹配的上游账号。')}
           action={hasActiveFilters ? <Button size="sm" variant="outline" onClick={resetFilters}>{t('重置筛选')}</Button> : undefined}
         />
-      : <CheckinBatch accounts={scoped} visible={paged} monitor={monitor} pluginContext={filter} tabContext="center">{row => <AccountLine row={row} plugin={filter} onChanged={onChanged} />}</CheckinBatch>}
+      : <CheckinBatch accounts={scoped} visible={paged} monitor={monitor} pluginContext={filter} tabContext="center">{row => <AccountLine row={row} plugin={filter} hostAvailable={index.hostAvailable} onChanged={onChanged} />}</CheckinBatch>}
     {visible.length > 0 && (pageSize !== 'all' || visible.length > effectiveSize) && <TablePaginationFooter
       total={visible.length} page={pageNo} totalPages={pageCount} size={pageSize}
       onSizeChange={(n) => { setPageSize(n); setPage(1); }} onPageChange={setPage} />}

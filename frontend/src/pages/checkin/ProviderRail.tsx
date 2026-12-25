@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import PluginIcon from '../../components/plugins/PluginIcon';
 import type { ProviderGroup } from './types';
 
 /**
@@ -30,6 +31,7 @@ export function ProviderRail({ groups, total, selected, onSelect }: {
       {active.map(group => <li key={group.id}>
         <button type="button" className="ck-provider-item" aria-pressed={selected === group.id}
           onClick={() => onSelect(group.id)}>
+          <PluginIcon pluginId={group.id} label={group.label} size={16} />
           <span className="ck-provider-name" title={group.label}>{group.label}</span>
           <Count done={group.doneCount} total={group.totalCount} />
         </button>
@@ -41,6 +43,7 @@ export function ProviderRail({ groups, total, selected, onSelect }: {
         {empty.map(group => <li key={group.id}>
           <button type="button" className="ck-provider-item" aria-pressed={selected === group.id}
             onClick={() => onSelect(group.id)}>
+            <PluginIcon pluginId={group.id} label={group.label} size={16} />
             <span className="ck-provider-name">{group.label}</span>
             <Count done={group.doneCount} total={group.totalCount} />
           </button>

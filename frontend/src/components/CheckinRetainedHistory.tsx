@@ -49,6 +49,13 @@ async function query(q:URLSearchParams,signal:AbortSignal){
   if(json.success!==true)throw new Error('Invalid API envelope');
   return parse(json.data);
 }
+function utcDateOffset(daysAgo: number): string {
+  const date = new Date();
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCDate(date.getUTCDate() - daysAgo);
+  return date.toISOString().slice(0, 10);
+}
+
 function eventKey(r:Row){return r.account_id+':'+r.event.seq;}
 export default function CheckinRetainedHistory({plugins,accounts=[],visible=true,pluginContext=''}:{plugins:string[];accounts?:ReadonlyArray<{account_id:string;plugin_id:string}>;visible?:boolean;pluginContext?:string}){
   const {t}=useTranslation();
@@ -72,6 +79,7 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
   const [outcome,setOutcome]=useState('');
   const [from,setFrom]=useState('');
   const [to,setTo]=useState('');
+  const [keyword,setKeyword]=useState('');
   const [page,setPage]=useState<Result|null>(null);
   const [filters,setFilters]=useState<URLSearchParams|null>(null);
   const [loading,setLoading]=useState(false);
@@ -130,6 +138,35 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
     }finally{if(!ctrl.signal.aborted){inflight.current=null;setLoading(false);}}
   };
   const edit=()=>{setPage(null);setFilters(null);setError('');};
+  const applyPreset=(daysAgo:number|null)=>{
+    edit();
+    if(daysAgo===null){setFrom('');setTo('');return;}
+    setFrom(utcDateOffset(daysAgo));
+    setTo(utcDateOffset(0));
+  };
+  const hasAnyFilter=Boolean(plugin||selectedAccount||source||outcome||from||to||keyword.trim());
+  const resetAll=()=>{
+    edit();setPlugin('');setAccount('');setSource('');setOutcome('');setFrom('');setTo('');setKeyword('');
+  };
+  const kw=keyword.trim().toLowerCase();
+  const visibleRows=page
+    ? page.rows.filter(r=>{
+        if(!kw)return true;
+        const outcomeLabel=Object.prototype.hasOwnProperty.call(labels,r.event.outcome)?labels[r.event.outcome]:t('其他记录');
+        return r.account_id.toLowerCase().includes(kw)
+          || r.current_plugin_id.toLowerCase().includes(kw)
+          || outcomeLabel.toLowerCase().includes(kw);
+      })
+    : [];
+  const todayUtc=utcDateOffset(0);
+  const weekUtc=utcDateOffset(6);
+  const monthUtc=utcDateOffset(29);
+  const presets:Array<{label:string;days:number|null;active:boolean}>=[
+    {label:t('今天'),days:0,active:from===todayUtc&&to===todayUtc},
+    {label:t('近 7 天'),days:6,active:from===weekUtc&&to===todayUtc},
+    {label:t('近 30 天'),days:29,active:from===monthUtc&&to===todayUtc},
+    {label:t('全部时间'),days:null,active:!from&&!to},
+  ];
   const historyFilters=(
     <div className="grid gap-2 sm:grid-cols-3">
       <Select label={t('插件')} value={plugin} disabled={loading} onChange={e=>{edit();setPlugin(e.target.value);setAccount('');}}>
@@ -163,20 +200,50 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
             {historyFilters}
           </FilterDisclosure>
         ) : historyFilters}
-        <Button type="submit" size="sm" variant="outline" loading={loading}>{t('查询签到记录')}</Button>
+        <div className="ck-history-presets" role="group" aria-label={t('快速日期范围')}>
+          {presets.map(preset=><button
+            key={preset.label}
+            type="button"
+            className="ck-history-preset"
+            aria-pressed={preset.active}
+            disabled={loading}
+            onClick={()=>applyPreset(preset.days)}
+          >{preset.label}</button>)}
+        </div>
+        <div className="ck-history-actions">
+          <Button type="submit" size="sm" variant="outline" loading={loading}>{t('查询签到记录')}</Button>
+          {hasAnyFilter && <Button type="button" size="sm" variant="ghost" disabled={loading} onClick={resetAll}>{t('重置筛选')}</Button>}
+          <div className="ck-history-keyword">
+            <Input
+              type="search"
+              label={t('按关键词筛选当前结果')}
+              value={keyword}
+              onChange={e=>setKeyword(e.target.value)}
+            />
+          </div>
+        </div>
       </form>
       {error&&<p role="alert">{error}</p>}
       {page&&<>
         <p role="status">{t('每个账号最多保留 {{count}} 条记录。', {count:page.retained})}</p>
-        {!page.rows.length&&<p>{t('筛选范围内没有已保留的签到记录。')}</p>}
-        <ul className="divide-y">{page.rows.map(r=><li key={eventKey(r)} className="flex flex-wrap items-center gap-2 py-2">
-          <time dateTime={new Date(r.event.at_utc_ms).toISOString()}>{new Date(r.event.at_utc_ms).toISOString().slice(0,16).replace('T',' ')} UTC</time>
-          <Link className="break-all underline" to={'?tab=records&account='+encodeURIComponent(r.account_id)+(pluginContext?'&plugin='+encodeURIComponent(pluginContext):'')}
-            onClick={e=>{if(e.button===0&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey)lastRecordLink.current=e.currentTarget;}}>{r.current_plugin_id} · {r.account_id}</Link>
-          <span>{r.event.trigger==='manual'?t('手动签到'):r.event.trigger==='scheduled'?t('定时计划'):t('配置变更')}</span>
-          <span>{Object.prototype.hasOwnProperty.call(labels,r.event.outcome)?labels[r.event.outcome]:t('其他记录')}</span>
-          {r.event.occurrence_day&&<span>{t('账号本地日期')} {r.event.occurrence_day}</span>}
-        </li>)}</ul>
+        {!visibleRows.length&&<p>{page.rows.length>0?t('当前结果中没有匹配关键词的记录。'):t('筛选范围内没有已保留的签到记录。')}</p>}
+        {visibleRows.length>0&&<>
+          <div className="ck-history-head" aria-hidden="true">
+            <span>{t('时间（UTC）')}</span>
+            <span>{t('账号')}</span>
+            <span>{t('来源')}</span>
+            <span>{t('结果')}</span>
+            <span>{t('本地日期')}</span>
+          </div>
+          <ul className="ck-history-list divide-y">{visibleRows.map(r=><li key={eventKey(r)} className="ck-history-row">
+            <time dateTime={new Date(r.event.at_utc_ms).toISOString()}>{new Date(r.event.at_utc_ms).toISOString().slice(0,16).replace('T',' ')} UTC</time>
+            <Link className="break-all underline" to={'?tab=records&account='+encodeURIComponent(r.account_id)+(pluginContext?'&plugin='+encodeURIComponent(pluginContext):'')}
+              onClick={e=>{if(e.button===0&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey)lastRecordLink.current=e.currentTarget;}}>{r.current_plugin_id} · {r.account_id}</Link>
+            <span>{r.event.trigger==='manual'?t('手动签到'):r.event.trigger==='scheduled'?t('定时计划'):t('配置变更')}</span>
+            <span>{Object.prototype.hasOwnProperty.call(labels,r.event.outcome)?labels[r.event.outcome]:t('其他记录')}</span>
+            <span>{r.event.occurrence_day?<>{t('账号本地日期')} {r.event.occurrence_day}</>:'—'}</span>
+          </li>)}</ul>
+        </>}
         {page.cursor&&<Button size="sm" variant="outline" loading={loading} onClick={()=>void load(true)}>{t('加载更多记录')}</Button>}
       </>}
     </section>;

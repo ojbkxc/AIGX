@@ -478,3 +478,98 @@
   gap: 6px;
   flex: none;
 }
+
+/* 账号行内的单账号即时签到按钮 */
+.ck-inline-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+/* 签到记录页快速日期预设 / 工具条 / 五列网格 */
+.ck-history-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ck-history-preset {
+  border: 1px solid var(--border-color, #e5e7eb);
+  background: transparent;
+  color: var(--text-secondary, #6b7280);
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.ck-history-preset[aria-pressed='true'] {
+  background: var(--accent-soft, #eff6ff);
+  border-color: var(--accent, #2563eb);
+  color: var(--info-text, var(--text-1, #1d4ed8));
+  font-weight: 600;
+}
+
+.ck-history-preset:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.ck-history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.ck-history-keyword {
+  min-width: 200px;
+  flex: 1 1 220px;
+  max-width: 320px;
+}
+
+.ck-history-head,
+.ck-history-row {
+  display: grid;
+  grid-template-columns: minmax(145px, 1.1fr) minmax(200px, 2fr) minmax(82px, 0.8fr) minmax(130px, 1.2fr) minmax(130px, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+
+.ck-history-head {
+  padding: 6px 8px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-secondary, #6b7280);
+  border-bottom: 1px solid var(--border-color, #e5e7eb);
+}
+
+.ck-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ck-history-row {
+  padding: 10px 8px;
+  font-size: 0.82rem;
+}
+
+@media (max-width: 767px) {
+  .ck-history-head {
+    display: none;
+  }
+
+  .ck-history-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 10px 2px;
+  }
+
+  .ck-history-keyword {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+}
