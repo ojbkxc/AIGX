@@ -700,6 +700,23 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     }
   };
 
+  const loginLocale = (() => {
+    const raw = (i18n?.language || 'zh-CN').trim().toLowerCase().replace(/_/g, '-');
+    if (raw === 'zh-hant' || raw === 'zh-tw' || raw === 'zh-hk') return 'zh-Hant';
+    if (raw.startsWith('zh')) return 'zh-CN';
+    if (raw.startsWith('en')) return 'en';
+    if (raw.startsWith('ja')) return 'ja';
+    if (raw.startsWith('ko')) return 'ko';
+    if (raw.startsWith('pt')) return 'pt-BR';
+    return 'zh-CN';
+  })();
+
+  const readErrorField = (error: unknown, key: 'code' | 'detail'): string | undefined => {
+    if (!error || typeof error !== 'object') return undefined;
+    const value = (error as Record<string, unknown>)[key];
+    return typeof value === 'string' && value.trim() ? value : undefined;
+  };
+
   const openLogin = (account: Account) => {
     if (working.current) return;
     if (!controller.current || controller.current.signal.aborted) return;
@@ -710,10 +727,19 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     setLogin({ kind: 'discovering', accountId: account.id });
     setPending(true);
     setNotice('');
-    void discoverLoginMethods(signal, account.id, i18n.language || 'zh-CN').then(
+    void discoverLoginMethods(signal, account.id, loginLocale).then(
       methods => {
         if (signal.aborted) return;
-        if (methods.length > 0 && methods.length <= 16 && methods.every(isLoginMethod) &&
+        if (methods.length === 0) {
+          setLogin({
+            kind: 'legacy',
+            accountId: account.id,
+            revision: account.revision,
+            generation: account.generation,
+          });
+          return;
+        }
+        if (methods.length <= 16 && methods.every(isLoginMethod) &&
             new Set(methods.map(method => isLoginMethod(method) ? method.method_index : -1)).size === methods.length) {
           const declared = methods.filter(isLoginMethod);
           // 记住这家插件声明的字段：下一次「添加账号」第二步据此预览要填什么（只读）。
@@ -728,11 +754,30 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       },
       error => {
         if (signal.aborted) return;
+        const errCode = readErrorField(error, 'code');
+        const errDetail = readErrorField(error, 'detail');
+        if (errCode === 'unsupported') {
+          setLogin({
+            kind: 'legacy',
+            accountId: account.id,
+            revision: account.revision,
+            generation: account.generation,
+          });
+          return;
+        }
+        const status = failureStatus(error);
         setLogin({
-          kind: 'error', accountId: account.id,
+          kind: 'error',
+          accountId: account.id,
           message: failureBlockers(error).includes('runner_unavailable')
             ? t('运行器尚未就绪，无法开始授权登录。')
             : t('无法确认此账号的登录方式，未开始授权。'),
+          diagnostic: {
+            stage: 'discover_methods',
+            ...(status !== undefined ? { status } : {}),
+            ...(errCode ? { code: errCode } : {}),
+            ...(errDetail ? { summary: errDetail } : {}),
+          },
         });
       },
     ).finally(() => { if (!signal.aborted) setPending(false); });
@@ -742,7 +787,21 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     const account = accounts.find(item => item.id === accountId);
     if (!account) return;
     void mutate(async signal => {
-      const result = await startLogin(signal, account, { methodIndex, inputs, mode, locale: i18n.language || 'zh-CN' });
+      const result = await startLogin(signal, account, { methodIndex, inputs, mode, locale: loginLocale });
+      if (result.outcome === 'challenge') return t('已开始授权登录，请按页面提示手动操作。');
+      closeLogin();
+      return t('授权登录已完成，服务端凭据已保存。');
+    });
+  };
+
+  const startLegacyMethod = (accountId: string, mode?: string) => {
+    const account = accounts.find(item => item.id === accountId);
+    if (!account) return;
+    void mutate(async signal => {
+      const result = await startLogin(signal, account, {
+        ...(mode ? { mode } : {}),
+        locale: loginLocale,
+      });
       if (result.outcome === 'challenge') return t('已开始授权登录，请按页面提示手动操作。');
       closeLogin();
       return t('授权登录已完成，服务端凭据已保存。');
@@ -769,6 +828,22 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
         source: file.base64 ? 'file_base64' : 'file',
         methodIndex,
         inputs,
+        authFileContent: file.content,
+        authFileB64: file.base64,
+        authFileName: file.fileName,
+        bundlePassword: file.bundlePassword,
+      });
+      closeLogin();
+      return t('凭据已导入并保存到服务端。');
+    });
+  };
+
+  const importLegacyFileMethod = (accountId: string, file: LoginFilePayload) => {
+    const account = accounts.find(item => item.id === accountId);
+    if (!account) return;
+    void mutate(async signal => {
+      await importCredential(signal, account, {
+        source: file.base64 ? 'file_base64' : 'file',
         authFileContent: file.content,
         authFileB64: file.base64,
         authFileName: file.fileName,
@@ -825,9 +900,11 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     const session = account.login_session;
     const selectedLogin = login.kind === 'picking' && login.accountId === account.id &&
       login.revision === account.revision && login.generation === account.generation;
+    const legacyLogin = login.kind === 'legacy' && login.accountId === account.id &&
+      login.revision === account.revision && login.generation === account.generation;
     const discovering = login.kind === 'discovering' && login.accountId === account.id;
     const errored = login.kind === 'error' && login.accountId === account.id;
-    if (!session && !selectedLogin && !discovering && !errored) return null;
+    if (!session && !selectedLogin && !legacyLogin && !discovering && !errored) return null;
     return (
       <LoginPanel
         accountId={account.id}
@@ -844,9 +921,11 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
         )}
         onImport={(id, method, inputs) => importMethod(id, loginMethodIndex(method), inputs, method.kind === 'desktop')}
         onImportFile={(id, method, file, inputs) => importFileMethod(id, loginMethodIndex(method), file, inputs)}
+        onStartLegacy={startLegacyMethod}
+        onImportLegacyFile={importLegacyFileMethod}
         onRefreshPrompts={async (methodIndex, inputs) => {
           const ac = new AbortController();
-          const list = await refreshLoginPrompts(ac.signal, account.provider, methodIndex, inputs);
+          const list = await refreshLoginPrompts(ac.signal, account.provider, methodIndex, inputs, loginLocale);
           return list as LoginMethodPrompt[];
         }}
         onStep={runStep}

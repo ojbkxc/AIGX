@@ -10827,5 +10827,10 @@
   "追加 API Key 失败，请稍后重试。": "Failed to append API Key. Please try again later.",
   "选择多个文件": "Select multiple files",
   "高级请求载荷（Headers / extraBody）": "Advanced request payload (Headers / extraBody)",
-  "默认（不覆盖）": "Default (no override)"
+  "默认（不覆盖）": "Default (no override)",
+  "直接发起网页登录": "Start web sign-in directly",
+  "该插件未声明动态登录清单，可直接发起网页授权登录或导入凭证文件。": "This plugin does not declare a dynamic sign-in list. You can start web sign-in directly or import a credential file.",
+  "导入凭证文件（.info / .json / .zsb）": "Import credential file (.info / .json / .zsb)",
+  "重试读取方式": "Retry loading methods",
+  "加密包口令": "Bundle password"
 }

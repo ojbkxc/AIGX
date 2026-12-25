@@ -3561,6 +3561,29 @@ fn valid_prompt_key(key: &str) -> bool {
         && !matches!(key, "__proto__" | "prototype" | "constructor" | "signal")
 }
 
+fn normalize_login_locale(locale: Option<String>) -> Result<Option<String>, Refusal> {
+    let Some(raw) = locale else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(Refusal::Input);
+    }
+    let normalized = match trimmed.to_ascii_lowercase().replace('_', "-").as_str() {
+        "zh" | "zh-cn" | "zh-hans" => "zh-CN",
+        "zh-hant" | "zh-tw" | "zh-hk" => "zh-Hant",
+        "en" | "en-us" | "en-gb" => "en",
+        "ja" | "ja-jp" => "ja",
+        "ko" | "ko-kr" => "ko",
+        "pt" | "pt-br" => "pt-BR",
+        _ => return Err(Refusal::Input),
+    };
+    Ok(Some(normalized.to_owned()))
+}
+
 fn validate_login_start_options(options: &LoginStartOptions) -> anyhow::Result<()> {
     anyhow::ensure!(
         options
@@ -3589,13 +3612,7 @@ fn validate_login_start_options(options: &LoginStartOptions) -> anyhow::Result<(
             .is_none_or(|mode| matches!(mode, "external" | "embedded" | "auto")),
         Refusal::Input
     );
-    anyhow::ensure!(
-        options.locale.as_deref().is_none_or(|locale| matches!(
-            locale,
-            "zh-CN" | "zh-Hans" | "en" | "ja" | "ko" | "pt-BR" | "zh-Hant"
-        )),
-        Refusal::Input
-    );
+    normalize_login_locale(options.locale.clone())?;
     Ok(())
 }
 
@@ -4786,7 +4803,9 @@ impl ProviderAccounts<'_> {
         {
             return Err(FlowError::Refusal(Refusal::Input));
         }
+        let mut start = start;
         validate_login_start_options(&start).map_err(flow_error)?;
+        start.locale = normalize_login_locale(start.locale).map_err(FlowError::Refusal)?;
         let flow_account = self.flow_account_for_login(
             tenant_id,
             account_id,
@@ -4867,14 +4886,7 @@ impl ProviderAccounts<'_> {
         if !valid_tenant(tenant_id) || !canonical_uuid(account_id) {
             return Err(FlowError::Refusal(Refusal::Input));
         }
-        if locale.as_deref().is_some_and(|locale| {
-            !matches!(
-                locale,
-                "zh-CN" | "zh-Hans" | "en" | "ja" | "ko" | "pt-BR" | "zh-Hant"
-            )
-        }) {
-            return Err(FlowError::Refusal(Refusal::Input));
-        }
+        let locale = normalize_login_locale(locale).map_err(FlowError::Refusal)?;
         let flow_account = {
             let book = self.read_book().map_err(flow_error)?;
             let account = book
@@ -4931,14 +4943,7 @@ impl ProviderAccounts<'_> {
         if provider.trim().is_empty() || provider.len() > 128 {
             return Err(FlowError::Refusal(Refusal::Input));
         }
-        if locale.as_deref().is_some_and(|locale| {
-            !matches!(
-                locale,
-                "zh-CN" | "zh-Hans" | "en" | "ja" | "ko" | "pt-BR" | "zh-Hant"
-            )
-        }) {
-            return Err(FlowError::Refusal(Refusal::Input));
-        }
+        let locale = normalize_login_locale(locale).map_err(FlowError::Refusal)?;
         let flow_account = FlowAccount {
             tenant_id: "default".to_owned(),
             account_id: String::new(),
@@ -5000,6 +5005,7 @@ impl ProviderAccounts<'_> {
             locale: locale.clone(),
         };
         validate_login_start_options(&start).map_err(flow_error)?;
+        let locale = normalize_login_locale(locale).map_err(FlowError::Refusal)?;
         let flow_account = FlowAccount {
             tenant_id: "default".to_owned(),
             account_id: String::new(),

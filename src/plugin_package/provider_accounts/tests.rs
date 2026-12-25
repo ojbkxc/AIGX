@@ -5456,3 +5456,64 @@ fn set_config_rejects_invalid_proxy_limiter_and_ranges() {
     assert!(unchanged.max_concurrent.is_none());
     assert!(unchanged.usage_query.is_none());
 }
+
+#[test]
+fn normalize_login_locale_maps_aliases_and_rejects_invalid_values() {
+    assert_eq!(normalize_login_locale(None).unwrap(), None);
+    assert_eq!(
+        normalize_login_locale(Some("   ".to_owned())).unwrap(),
+        None
+    );
+    assert_eq!(
+        normalize_login_locale(Some("zh".to_owned())).unwrap(),
+        Some("zh-CN".to_owned())
+    );
+    assert_eq!(
+        normalize_login_locale(Some("zh_CN".to_owned())).unwrap(),
+        Some("zh-CN".to_owned())
+    );
+    assert_eq!(
+        normalize_login_locale(Some("zh-Hans".to_owned())).unwrap(),
+        Some("zh-CN".to_owned())
+    );
+    assert_eq!(
+        normalize_login_locale(Some("zh-TW".to_owned())).unwrap(),
+        Some("zh-Hant".to_owned())
+    );
+    assert_eq!(
+        normalize_login_locale(Some("zh-HK".to_owned())).unwrap(),
+        Some("zh-Hant".to_owned())
+    );
+    assert_eq!(
+        normalize_login_locale(Some("en-US".to_owned())).unwrap(),
+        Some("en".to_owned())
+    );
+    assert_eq!(
+        normalize_login_locale(Some("en_gb".to_owned())).unwrap(),
+        Some("en".to_owned())
+    );
+    assert_eq!(
+        normalize_login_locale(Some("ja-JP".to_owned())).unwrap(),
+        Some("ja".to_owned())
+    );
+    assert_eq!(
+        normalize_login_locale(Some("ko_KR".to_owned())).unwrap(),
+        Some("ko".to_owned())
+    );
+    assert_eq!(
+        normalize_login_locale(Some("pt-br".to_owned())).unwrap(),
+        Some("pt-BR".to_owned())
+    );
+    assert!(matches!(
+        normalize_login_locale(Some("../bad".to_owned())),
+        Err(Refusal::Input)
+    ));
+    assert!(matches!(
+        normalize_login_locale(Some("xx".to_owned())),
+        Err(Refusal::Input)
+    ));
+    assert!(matches!(
+        normalize_login_locale(Some("zh\nCN".to_owned())),
+        Err(Refusal::Input)
+    ));
+}

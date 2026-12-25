@@ -19,7 +19,7 @@ import {
   type Account, type BatchActionKind, type BatchItemOutcome, type PreEnrollment, type ProviderOption, type Session,
 } from './types';
 
-export type ApiFailure = Error & { status?: number; blockers?: string[] };
+export type ApiFailure = Error & { status?: number; blockers?: string[]; code?: string; detail?: string };
 
 export function failureStatus(error: unknown): number | undefined {
   const value = object(error)?.status;
@@ -29,6 +29,29 @@ export function failureStatus(error: unknown): number | undefined {
 export function failureBlockers(error: unknown): string[] {
   const value = object(error)?.blockers;
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+
+export function failureCode(error: unknown): string | undefined {
+  const value = object(error)?.code;
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+export function failureDetail(error: unknown): string | undefined {
+  const value = object(error)?.detail;
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+export function normalizeLoginLocale(locale?: string): string | undefined {
+  const raw = locale?.trim();
+  if (!raw) return undefined;
+  const lower = raw.toLowerCase().replace(/_/g, '-');
+  if (lower === 'zh-hant' || lower === 'zh-tw' || lower === 'zh-hk') return 'zh-Hant';
+  if (lower.startsWith('zh')) return 'zh-CN';
+  if (lower.startsWith('en')) return 'en';
+  if (lower.startsWith('ja')) return 'ja';
+  if (lower.startsWith('ko')) return 'ko';
+  if (lower.startsWith('pt')) return 'pt-BR';
+  return raw;
 }
 
 async function call(signal: AbortSignal, path: string, body?: object, method?: string): Promise<Record<string, unknown>> {
@@ -41,14 +64,21 @@ async function call(signal: AbortSignal, path: string, body?: object, method?: s
   if (response.status === 401) handleUnauthorized();
   if (!response.ok) {
     let blockers: string[] = [];
+    let code: string | undefined;
+    let detail: string | undefined;
     try {
       const envelope = object(await response.json());
       if (Array.isArray(envelope?.blockers)) {
         blockers = envelope.blockers.filter((item): item is string => typeof item === 'string').slice(0, 8);
       }
+      if (typeof envelope?.plugin_error_code === 'string') code = envelope.plugin_error_code;
+      if (typeof envelope?.error === 'string') detail = envelope.error;
     } catch { /* ignore non-JSON error bodies */ }
     const failure: ApiFailure = Object.assign(new Error('Provider account request failed'), {
-      status: response.status, blockers,
+      status: response.status,
+      blockers,
+      ...(code ? { code } : {}),
+      ...(detail ? { detail } : {}),
     });
     throw failure;
   }
@@ -227,7 +257,8 @@ export async function createProviderAccount(
 }
 
 export async function discoverLoginMethods(signal: AbortSignal, accountId: string, locale?: string): Promise<unknown[]> {
-  const suffix = locale ? `?${new URLSearchParams({ locale })}` : '';
+  const normalized = normalizeLoginLocale(locale);
+  const suffix = normalized ? `?${new URLSearchParams({ locale: normalized })}` : '';
   const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(accountId)}/login-methods${suffix}`);
   return Array.isArray(data.methods) ? data.methods : [];
 }
@@ -245,7 +276,8 @@ export async function discoverProviderLoginMethods(
   locale?: string,
 ): Promise<ProviderLoginDiscoveryResult> {
   const params = new URLSearchParams({ provider });
-  if (locale) params.set('locale', locale);
+  const normalized = normalizeLoginLocale(locale);
+  if (normalized) params.set('locale', normalized);
   const data = await call(signal, `${ACCOUNT_PATH}/login-methods?${params.toString()}`);
   return {
     provider: typeof data.provider === 'string' ? data.provider : provider,
@@ -262,11 +294,12 @@ export async function refreshLoginPrompts(
   inputs: Record<string, string>,
   locale?: string,
 ): Promise<unknown[]> {
+  const normalized = normalizeLoginLocale(locale);
   const data = await call(signal, `${ACCOUNT_PATH}/login-prompts`, {
     provider,
     methodIndex,
     inputs,
-    ...(locale ? { locale } : {}),
+    ...(normalized ? { locale: normalized } : {}),
   });
   return Array.isArray(data.prompts) ? data.prompts : [];
 }
@@ -410,7 +443,8 @@ export async function startLogin(
   const inputs = Object.fromEntries(Object.entries(options?.inputs ?? {}).filter(([, value]) => value !== ''));
   if (Object.keys(inputs).length > 0) payload.inputs = inputs;
   if (options?.mode) payload.mode = options.mode;
-  if (options?.locale) payload.locale = options.locale;
+  const normalizedLocale = normalizeLoginLocale(options?.locale);
+  if (normalizedLocale) payload.locale = normalizedLocale;
   const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(account.id)}/login`, payload);
   if (data.outcome === 'challenge') {
     if (!isSession(data.session) || data.session.phase !== 'pending') throw new Error('Invalid login challenge receipt');

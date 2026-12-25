@@ -24,6 +24,7 @@ export type LoginPanelState =
   | { kind: 'idle' }
   | { kind: 'discovering'; accountId: string }
   | { kind: 'picking'; accountId: string; revision: number; generation: number; methods: LoginMethodInfo[] }
+  | { kind: 'legacy'; accountId: string; revision: number; generation: number; reason?: string }
   | { kind: 'error'; accountId: string; message: string; diagnostic?: LoginDiagnostic | null };
 
 export type LoginFilePayload = {
@@ -64,7 +65,7 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
  */
 export default function LoginPanel({
   accountId, state, session, disabled, smsReceipt = 0, autoPoll = false, diagnostic = null,
-  onStart, onImport, onImportFile, onRefreshPrompts, onStep, onCancel, onClose, onRetryDiscovery,
+  onStart, onImport, onImportFile, onStartLegacy, onImportLegacyFile, onRefreshPrompts, onStep, onCancel, onClose, onRetryDiscovery,
 }: {
   accountId: string;
   state: LoginPanelState;
@@ -83,6 +84,8 @@ export default function LoginPanel({
     file: LoginFilePayload,
     inputs: Record<string, string>,
   ) => void;
+  onStartLegacy?: (accountId: string, mode?: string) => void;
+  onImportLegacyFile?: (accountId: string, file: LoginFilePayload) => void;
   onRefreshPrompts?: (
     methodIndex: number,
     inputs: Record<string, string>,
@@ -122,6 +125,19 @@ export default function LoginPanel({
   }
   if (state.kind === 'idle') return null;
   if (state.kind === 'discovering') return <p role="status" className="pa-login-hint">{t('正在读取登录方式…')}</p>;
+  if (state.kind === 'legacy') {
+    return (
+      <LegacyLoginFallback
+        key={accountId + ':' + state.revision + ':' + state.generation}
+        accountId={accountId}
+        disabled={disabled}
+        onStartLegacy={onStartLegacy}
+        onImportLegacyFile={onImportLegacyFile}
+        onRetryDiscovery={onRetryDiscovery}
+        onClose={onClose}
+      />
+    );
+  }
   if (state.kind === 'error') {
     return (
       <section className="pa-login-panel-inner" aria-label={t('登录')}>
@@ -145,6 +161,113 @@ export default function LoginPanel({
       onRefreshPrompts={onRefreshPrompts}
       onClose={onClose}
     />
+  );
+}
+
+function LegacyLoginFallback({
+  accountId,
+  disabled,
+  onStartLegacy,
+  onImportLegacyFile,
+  onRetryDiscovery,
+  onClose,
+}: {
+  accountId: string;
+  disabled: boolean;
+  onStartLegacy?: (accountId: string, mode?: string) => void;
+  onImportLegacyFile?: (accountId: string, file: LoginFilePayload) => void;
+  onRetryDiscovery?: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const [pickedFile, setPickedFile] = useState<LoginFilePayload | null>(null);
+  const [bundlePassword, setBundlePassword] = useState('');
+  const [fileError, setFileError] = useState('');
+  const isZsb = !!pickedFile && pickedFile.fileName.toLowerCase().endsWith('.zsb');
+
+  const readFileText = (file: File): Promise<string> => {
+    if (typeof file.text === 'function') return file.text();
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ''));
+      reader.onerror = () => reject(reader.error ?? new Error('Read file failed'));
+      reader.readAsText(file);
+    });
+  };
+
+  const handleFile = async (file: File | undefined) => {
+    if (!file) return;
+    setFileError('');
+    if (file.size > 4 * 1024 * 1024) {
+      setFileError(t('文件大小超出限制（最大 {{n}} KB）', { n: 4096 }));
+      return;
+    }
+    const text = await readFileText(file);
+    setPickedFile({ content: text, fileName: file.name });
+  };
+
+  return (
+    <section className="pa-login-panel-inner" aria-label={t('选择登录方式')}>
+      <p className="pa-login-hint">{t('该插件未声明动态登录清单，可直接发起网页授权登录或导入凭证文件。')}</p>
+      <div className="pa-login-actions">
+        {onStartLegacy && (
+          <Button size="sm" disabled={disabled} onClick={() => onStartLegacy(accountId)}>
+            {t('打开网页登录')}
+          </Button>
+        )}
+      </div>
+      {onImportLegacyFile && (
+        <div className="pa-field-group">
+          <label className="pa-field">
+            <span>{t('导入凭证文件（.info / .json / .zsb）')}</span>
+            <input
+              type="file"
+              accept=".info,.json,.zsb,.txt"
+              disabled={disabled}
+              onChange={event => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = '';
+                void handleFile(file);
+              }}
+            />
+          </label>
+          {pickedFile && <p className="pa-login-hint">{pickedFile.fileName}</p>}
+          {isZsb && (
+            <label className="pa-field">
+              <span>{t('加密包口令')}</span>
+              <input
+                className="pa-input"
+                type="password"
+                autoComplete="off"
+                value={bundlePassword}
+                disabled={disabled}
+                onChange={event => setBundlePassword(event.currentTarget.value)}
+              />
+            </label>
+          )}
+          {fileError && <p role="alert">{fileError}</p>}
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={disabled || !pickedFile || (isZsb && bundlePassword.trim().length === 0)}
+            onClick={() => {
+              if (!pickedFile) return;
+              onImportLegacyFile(accountId, isZsb ? { ...pickedFile, bundlePassword } : pickedFile);
+            }}
+          >
+            {t('导入凭证文件')}
+          </Button>
+        </div>
+      )}
+      <div className="pa-login-actions">
+        {onRetryDiscovery && (
+          <Button size="sm" variant="outline" disabled={disabled} onClick={onRetryDiscovery}>
+            {t('重试读取方式')}
+          </Button>
+        )}
+        <Button size="sm" variant="ghost" disabled={disabled} onClick={onClose}>{t('关闭')}</Button>
+      </div>
+    </section>
   );
 }
 

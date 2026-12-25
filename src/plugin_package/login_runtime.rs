@@ -142,6 +142,20 @@ impl RuntimeLoginDriver {
         cancel: &CancelSignal,
         cancel_flow: Option<&str>,
     ) -> Result<Option<ProviderAuthOutcome>, DriverError> {
+        self.run_auth_call_raw(account, lease, method, params, cancel, cancel_flow)
+            .await
+            .map_err(|failure| classify_provider_failure(&failure))
+    }
+
+    async fn run_auth_call_raw(
+        &self,
+        account: &FlowAccount,
+        lease: &PinnedLease,
+        method: &str,
+        params: Value,
+        cancel: &CancelSignal,
+        cancel_flow: Option<&str>,
+    ) -> Result<Option<ProviderAuthOutcome>, crate::plugin_runtime::RuntimeFailure> {
         if cancel.is_cancelled() {
             return Ok(None);
         }
@@ -166,14 +180,18 @@ impl RuntimeLoginDriver {
             _ = tokio::time::sleep(self.timeout) => {
                 runtime_cancel.cancel();
                 let _ = tokio::time::timeout(CANCEL_ACK_TIMEOUT, invoke.as_mut()).await;
-                return Err(DriverError::new("timeout"));
+                return Err(crate::plugin_runtime::RuntimeFailure::new(
+                    failure_code::TIMEOUT,
+                    "timeout",
+                    true,
+                ));
             }
             result = invoke.as_mut() => result,
         };
         match result {
             Ok(outcome) => Ok(Some(outcome)),
             Err(failure) if failure.code == failure_code::CANCELLED => Ok(None),
-            Err(failure) => Err(classify_provider_failure(&failure)),
+            Err(failure) => Err(failure),
         }
     }
 
@@ -251,6 +269,39 @@ fn classify_provider_failure(failure: &crate::plugin_runtime::RuntimeFailure) ->
         return DriverError::new(mapped);
     }
     DriverError::new(driver_code(&failure.code))
+}
+
+/// Detects legacy WASM provider plugins that do not implement
+/// `admin.action("auth.methods")` (aligned with Agent2API `plugin_host/rpc.rs`).
+/// Network, auth, trap, protocol and readiness errors are never swallowed.
+fn is_unimplemented_auth_methods(failure: &crate::plugin_runtime::RuntimeFailure) -> bool {
+    if failure.code == "unsupported" {
+        return true;
+    }
+    let http_status = parse_provider_http_metadata(&failure.code).map(|meta| meta.status);
+    if http_status == Some(501) {
+        return true;
+    }
+    let msg = failure.message.to_lowercase();
+    let has_marker = [
+        "没有实现管理动作",
+        "不认识管理动作",
+        "不支持管理动作",
+        "unknown action",
+        "unsupported action",
+        "not implemented",
+        "method not found",
+        "unimplemented",
+    ]
+    .iter()
+    .any(|marker| msg.contains(marker));
+    if !has_marker {
+        return false;
+    }
+    msg.contains("auth.methods")
+        || msg.contains("admin.action")
+        || matches!(http_status, Some(404 | 500 | 501))
+        || failure.code == failure_code::HOST_CALL
 }
 
 fn driver_code(code: &str) -> &'static str {
@@ -1517,13 +1568,13 @@ impl RuntimeLoginDriver {
             "payload": {"locale": locale.unwrap_or("zh-CN")},
         });
         let outcome = match self
-            .run_auth_call(account, lease, METHOD_ADMIN_ACTION, params, cancel, None)
+            .run_auth_call_raw(account, lease, METHOD_ADMIN_ACTION, params, cancel, None)
             .await
         {
             Ok(Some(outcome)) => outcome,
             Ok(None) => return Err(DriverError::new("cancelled")),
-            Err(error) if error.code == "unsupported" => return Ok(None),
-            Err(error) => return Err(error),
+            Err(ref failure) if is_unimplemented_auth_methods(failure) => return Ok(None),
+            Err(failure) => return Err(classify_provider_failure(&failure)),
         };
         if outcome.result.is_null() {
             return Ok(None);
@@ -4966,5 +5017,78 @@ mod tests {
             .err()
             .expect("invalid phone number must fail login start");
         assert_eq!(error.code, "invalid_request");
+    }
+
+    #[tokio::test]
+    async fn login_methods_maps_unimplemented_admin_action_to_unsupported() {
+        for failure in [
+            RuntimeFailure::new(
+                failure_code::HOST_CALL,
+                "没有实现管理动作: auth.methods",
+                false,
+            ),
+            RuntimeFailure::new(
+                failure_code::HOST_CALL,
+                "unknown action auth.methods",
+                false,
+            ),
+            RuntimeFailure::new(
+                format!(
+                    "provider_http:{}",
+                    json!({
+                        "status": 501,
+                        "code": null,
+                        "upstreamCode": null,
+                        "resetAt": null,
+                        "credentialScope": null
+                    })
+                ),
+                "not implemented",
+                false,
+            ),
+        ] {
+            let runner = Arc::new(LoginTestRunner::new());
+            runner.push_admin_action(Err(failure));
+            let driver =
+                RuntimeLoginDriver::for_test(registry_with(runner), Duration::from_secs(2));
+            let err = driver
+                .login_methods(LoginMethodsRequest {
+                    account: flow_account(),
+                    locale: Some("zh-CN".to_owned()),
+                    cancel: CancelSignal::new(),
+                })
+                .await
+                .err()
+                .expect("legacy plugin without auth.methods should report unsupported");
+            assert_eq!(err.code, "unsupported");
+        }
+
+        // Real runtime / HTTP errors must NOT be swallowed as unsupported.
+        let runner = Arc::new(LoginTestRunner::new());
+        runner.push_admin_action(Err(RuntimeFailure::new(
+            format!(
+                "provider_http:{}",
+                json!({
+                    "status": 403,
+                    "code": null,
+                    "upstreamCode": null,
+                    "resetAt": null,
+                    "credentialScope": null
+                })
+            ),
+            "forbidden",
+            false,
+        )));
+        let driver = RuntimeLoginDriver::for_test(registry_with(runner), Duration::from_secs(2));
+        let err = driver
+            .login_methods(LoginMethodsRequest {
+                account: flow_account(),
+                locale: Some("zh-CN".to_owned()),
+                cancel: CancelSignal::new(),
+            })
+            .await
+            .err()
+            .expect("HTTP 403 must not become unsupported");
+        assert_eq!(err.code, "upstream_denied");
     }
 }

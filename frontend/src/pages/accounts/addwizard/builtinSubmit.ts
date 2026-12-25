@@ -358,19 +358,14 @@ export async function executeBuiltinSubmission(
     }
   }
 
-  let rawMethods: unknown[];
+  let rawMethods: unknown[] | null = null;
+  let discoverErr: unknown;
   try {
     rawMethods = await deps.discoverMethods(current.id, deps.locale);
   } catch (err) {
-    notes.push('账号已创建，但暂时无法读取该插件声明的登录方式，请在下方授权面板重试。');
-    return {
-      account: current,
-      status: 'created_needs_login',
-      notes,
-      diagnostic: { stage: 'discover_methods', summary: err instanceof Error ? err.message : undefined },
-    };
+    discoverErr = err;
   }
-  const methods = rawMethods.filter(deps.isLoginMethod).filter(m => !m.unavailable_reason);
+  const methods = rawMethods ? rawMethods.filter(deps.isLoginMethod).filter(m => !m.unavailable_reason) : [];
   const matched = methods
     .filter(m => isBuiltinMethodMatchedMethod(m, target))
     .sort((a, b) => {
@@ -379,6 +374,62 @@ export async function executeBuiltinSubmission(
     });
   const chosen = matched[0];
   if (!chosen) {
+    // Legacy WASM plugins (e.g. WorkBuddy) may not implement admin.action("auth.methods").
+    // Fall back directly to login.start (without methodIndex) or file import (without methodIndex).
+    if (target.loginKind === 'web' || target.loginKind === 'oauth') {
+      const inputs: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawFields)) if (v !== '') inputs[k] = v;
+      if (name) inputs.name = name;
+      if (payload.edition) inputs.edition = payload.edition;
+      try {
+        const result = await deps.startLogin(current, {
+          inputs,
+          ...(payload.browserMode ? { mode: payload.browserMode } : {}),
+          ...(deps.locale ? { locale: deps.locale } : {}),
+        });
+        if (result.outcome === 'authorized') {
+          return { account: result.account ?? current, status: 'authorized', notes };
+        }
+        return { account: result.account ?? current, status: 'challenge', session: result.session, notes };
+      } catch (err) {
+        notes.push('已创建账号并发起登录，但启动未完成，请在下方授权面板重试登录。');
+        return {
+          account: current,
+          status: 'created_needs_login',
+          notes,
+          diagnostic: { stage: 'start_login', summary: err instanceof Error ? err.message : undefined },
+        };
+      }
+    }
+    if (target.loginKind === 'file-import' && payload.authFileContent) {
+      try {
+        const imported = await deps.importCredential(current, {
+          source: 'file',
+          authFileContent: payload.authFileContent,
+          ...(payload.fileName ? { authFileName: payload.fileName } : {}),
+          ...(payload.bundlePassword ? { bundlePassword: payload.bundlePassword } : {}),
+          inputs: rawFields,
+        });
+        return { account: imported, status: 'imported', notes };
+      } catch (err) {
+        notes.push('凭证文件导入失败，请核对文件格式、口令或插件状态。');
+        return {
+          account: current,
+          status: 'created_needs_login',
+          notes,
+          diagnostic: { stage: 'file_import', summary: err instanceof Error ? err.message : undefined },
+        };
+      }
+    }
+    if (discoverErr !== undefined) {
+      notes.push('账号已创建，但暂时无法读取该插件声明的登录方式，请在下方授权面板重试。');
+      return {
+        account: current,
+        status: 'created_needs_login',
+        notes,
+        diagnostic: { stage: 'discover_methods', summary: discoverErr instanceof Error ? discoverErr.message : undefined },
+      };
+    }
     notes.push('该插件当前未声明匹配的内置登录方式，请在下方授权面板选择插件声明的方式继续。');
     return { account: current, status: 'created_needs_login', notes };
   }

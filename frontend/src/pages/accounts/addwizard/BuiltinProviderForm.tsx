@@ -329,7 +329,16 @@ export default function BuiltinProviderForm({
               importCredential: (acct, source) => importCredential(new AbortController().signal, acct, source),
               startLogin: (acct, options) => startLogin(new AbortController().signal, acct, options),
               isLoginMethod,
-              locale: i18n?.language || 'zh-CN',
+              locale: (() => {
+                const raw = (i18n?.language || 'zh-CN').trim().toLowerCase().replace(/_/g, '-');
+                if (raw === 'zh-hant' || raw === 'zh-tw' || raw === 'zh-hk') return 'zh-Hant';
+                if (raw.startsWith('zh')) return 'zh-CN';
+                if (raw.startsWith('en')) return 'en';
+                if (raw.startsWith('ja')) return 'ja';
+                if (raw.startsWith('ko')) return 'ko';
+                if (raw.startsWith('pt')) return 'pt-BR';
+                return 'zh-CN';
+              })(),
             }, payload, currentMethod);
             if (outcome.status === 'imported' || outcome.status === 'authorized') added += 1;
             else {
@@ -428,8 +437,8 @@ export default function BuiltinProviderForm({
         fields: mergedFields,
         ...(fileParsed && currentMethod.id === 'file' ? { fileFields: fileParsed.fields, fileName } : {}),
         ...(fileBase64 && currentMethod.id === 'file' ? { authFileB64: fileBase64, binary: true } : {}),
-        ...(isZsb && fileRawText && currentMethod.id === 'file'
-          ? { authFileContent: fileRawText, bundlePassword: bundlePassword.trim() }
+        ...(!fileBase64 && fileRawText && currentMethod.id === 'file'
+          ? { authFileContent: fileRawText, ...(isZsb ? { bundlePassword: bundlePassword.trim() } : {}) }
           : {}),
         ...(isWorkbuddy ? { edition } : {}),
         name: extras.name.trim(),
@@ -456,7 +465,16 @@ export default function BuiltinProviderForm({
         importCredential: (acct, source) => importCredential(new AbortController().signal, acct, source),
         startLogin: (acct, options) => startLogin(new AbortController().signal, acct, options),
         isLoginMethod,
-        locale: i18n?.language || 'zh-CN',
+        locale: (() => {
+          const raw = (i18n?.language || 'zh-CN').trim().toLowerCase().replace(/_/g, '-');
+          if (raw === 'zh-hant' || raw === 'zh-tw' || raw === 'zh-hk') return 'zh-Hant';
+          if (raw.startsWith('zh')) return 'zh-CN';
+          if (raw.startsWith('en')) return 'en';
+          if (raw.startsWith('ja')) return 'ja';
+          if (raw.startsWith('ko')) return 'ko';
+          if (raw.startsWith('pt')) return 'pt-BR';
+          return 'zh-CN';
+        })(),
       }, payload, currentMethod);
       setNotice([...outcome.notes, outcome.status === 'imported' || outcome.status === 'authorized'
         ? t('凭据已提交并保存到服务端')

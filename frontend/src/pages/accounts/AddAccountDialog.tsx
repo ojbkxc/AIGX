@@ -113,7 +113,19 @@ export default function AddAccountDialog({
   const [showCcSwitch, setShowCcSwitch] = useState(false);
   const [preCreateDraft, setPreCreateDraft] = useState<PreCreateSettingsDraft>(defaultPreCreateDraft);
   const [liveMethods, setLiveMethods] = useState<LoginMethodInfo[] | null>(null);
+  const [liveMethodsLegacy, setLiveMethodsLegacy] = useState(false);
   const [liveMethodsLoading, setLiveMethodsLoading] = useState(false);
+
+  const normalizedLocale = (() => {
+    const raw = (i18n?.language || 'zh-CN').trim().toLowerCase().replace(/_/g, '-');
+    if (raw === 'zh-hant' || raw === 'zh-tw' || raw === 'zh-hk') return 'zh-Hant';
+    if (raw.startsWith('zh')) return 'zh-CN';
+    if (raw.startsWith('en')) return 'en';
+    if (raw.startsWith('ja')) return 'ja';
+    if (raw.startsWith('ko')) return 'ko';
+    if (raw.startsWith('pt')) return 'pt-BR';
+    return 'zh-CN';
+  })();
 
   useEffect(() => {
     if (!open) return;
@@ -138,6 +150,7 @@ export default function AddAccountDialog({
     setShowCcSwitch(false);
     setPreCreateDraft(defaultPreCreateDraft());
     setLiveMethods(null);
+    setLiveMethodsLegacy(false);
     setLiveMethodsLoading(false);
     accountApi.listCreateProviders(controller.signal).then(
       value => { if (!controller.signal.aborted) setOptions({ kind: 'ready', value }); },
@@ -183,31 +196,41 @@ export default function AddAccountDialog({
   useEffect(() => {
     if (!open || !picked || authorization) {
       setLiveMethods(null);
+      setLiveMethodsLegacy(false);
       setLiveMethodsLoading(false);
       return;
     }
     const discoverFn = optionalApi('discoverProviderLoginMethods');
     if (!discoverFn) {
       setLiveMethods(null);
+      setLiveMethodsLegacy(false);
       setLiveMethodsLoading(false);
       return;
     }
     const controller = new AbortController();
     setLiveMethodsLoading(true);
-    void discoverFn(controller.signal, picked.provider, i18n?.language || 'zh-CN')
-      .then(list => {
+    void discoverFn(controller.signal, picked.provider, normalizedLocale)
+      .then(res => {
         if (controller.signal.aborted) return;
-        const valid = Array.isArray(list) ? list.filter(isLoginMethod) : [];
+        const rawList = Array.isArray(res) ? res : Array.isArray(res?.methods) ? res.methods : [];
+        const valid = rawList.filter(isLoginMethod);
         setLiveMethods(valid);
+        setLiveMethodsLegacy(
+          !Array.isArray(res) && res?.hasInstalledPlugin === true && valid.length === 0
+            && (res.unavailableReason === 'legacy_login_fallback' || !res.unavailableReason),
+        );
       })
       .catch(() => {
-        if (!controller.signal.aborted) setLiveMethods(null);
+        if (!controller.signal.aborted) {
+          setLiveMethods(null);
+          setLiveMethodsLegacy(false);
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setLiveMethodsLoading(false);
       });
     return () => controller.abort();
-  }, [open, picked, authorization, i18n?.language]);
+  }, [open, picked, authorization, normalizedLocale]);
 
   const locks = picked?.sourceLocks ?? [];
   const lock = lockIndex !== '' ? locks[Number(lockIndex)] : undefined;
@@ -278,7 +301,7 @@ export default function AddAccountDialog({
     }
   };
 
-  const submit = async (directMethod?: LoginMethodInfo) => {
+  const submit = async (directMethod?: LoginMethodInfo, startLegacyWeb = false) => {
     if (!picked || !lock || submitted.current || configSaving || authorization) return;
     submitted.current = true;
     setPending(true);
@@ -297,11 +320,11 @@ export default function AddAccountDialog({
       const receipt = await applyPreCreateConfig(controller.signal, receiptRaw);
       if (controller.signal.aborted) return;
       const startLoginFn = optionalApi('startLogin');
-      if (directMethod && startLoginFn && directMethod.kind !== 'api') {
+      if (startLoginFn && ((directMethod && directMethod.kind !== 'api') || startLegacyWeb)) {
         try {
           const started = await startLoginFn(controller.signal, receipt, {
-            methodIndex: directMethod.method_index,
-            locale: i18n?.language || 'zh-CN',
+            ...(directMethod && directMethod.kind !== 'api' ? { methodIndex: directMethod.method_index } : {}),
+            locale: normalizedLocale,
           });
           if (controller.signal.aborted) return;
           if (started.outcome === 'authorized') {
@@ -355,7 +378,7 @@ export default function AddAccountDialog({
       importCredential: (acct, source) => accountApi.importCredential(new AbortController().signal, acct, source),
       startLogin: (acct, options) => accountApi.startLogin(new AbortController().signal, acct, options),
       isLoginMethod: (value): value is LoginMethodInfo => isLoginMethod(value),
-      locale: i18n?.language || 'zh-CN',
+      locale: normalizedLocale,
     }, { ...payload, name: effectiveName, provider: picked.provider }, configMethod);
 
     const extra = outcome.notes.join(' ');
@@ -800,6 +823,18 @@ export default function AddAccountDialog({
                     {t(m.label)}
                   </Button>
                 ))}
+              </div>
+            )}
+            {!builtinMode && lock && liveMethods !== null && liveMethods.length === 0 && (liveMethodsLegacy || pickedBuiltin) && (
+              <div className="pa-wiz-method-bar" role="group" aria-label={t('一键发起登录')}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={pending || configSaving}
+                  onClick={() => void submit(undefined, true)}
+                >
+                  {t('直接发起网页登录')}
+                </Button>
               </div>
             )}
 

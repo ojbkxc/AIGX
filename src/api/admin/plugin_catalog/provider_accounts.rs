@@ -2245,6 +2245,14 @@ pub(crate) async fn login_methods_by_provider(
                 "has_installed_plugin": true,
                 "methods": methods,
             })),
+            Err(FlowError::DriverFailed {
+                code: "unsupported",
+            }) => ok_data(serde_json::json!({
+                "provider": provider,
+                "has_installed_plugin": true,
+                "methods": [],
+                "unavailable_reason": "legacy_login_fallback",
+            })),
             Err(error) => Err(flow_failure(error)),
         }
     }
