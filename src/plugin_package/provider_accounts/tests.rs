@@ -594,6 +594,7 @@ fn callback_step(expected_revision: u64, url: &str) -> StepInput {
         action: LoginAction::Callback,
         form_values: BTreeMap::new(),
         callback_url: Some(url.to_owned()),
+        captcha: None,
     }
 }
 

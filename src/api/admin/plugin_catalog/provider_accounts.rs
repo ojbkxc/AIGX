@@ -2388,9 +2388,11 @@ pub(crate) async fn import_records_batch(
             let provider_c = provider.to_owned();
             let lock_c = lock.clone();
             let actor_c = actor.to_owned();
+            let name_c = record_name.clone();
+            let group_c = group.trim().to_owned();
             tokio::task::spawn_blocking(move || {
                 let accounts = ProviderAccounts::new(store_c.as_ref(), data_dir_c)?;
-                accounts.create(
+                accounts.create_gated(
                     CreateInput {
                         tenant_id: None,
                         channel_id: String::new(),
@@ -2398,8 +2400,14 @@ pub(crate) async fn import_records_batch(
                         source_lock: lock_c,
                         pre_enroll_account_id: None,
                     },
+                    None,
                     actor_c,
                     now_ms(),
+                    true,
+                    InitialDisplay {
+                        label: (!name_c.trim().is_empty()).then_some(name_c),
+                        group: (!group_c.is_empty()).then_some(group_c),
+                    },
                 )
             })
             .await
