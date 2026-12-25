@@ -69,11 +69,11 @@ describe('AccountTable', () => {
     const trigger = screen.getByRole('button', {name:'更多操作'});
     fireEvent.click(trigger);
     const menu = screen.getByRole('menu');
-    expect(document.activeElement).toBe(within(menu).getByRole('menuitem', {name:'禁用'}));
+    expect(document.activeElement).toBe(within(menu).getByRole('menuitem', {name:'登录'}));
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' });
-    expect(document.activeElement).toBe(within(menu).getByRole('menuitem', {name:'删除账号'}));
+    expect(document.activeElement).toBe(within(menu).getByRole('menuitem', {name:'删除'}));
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' });
-    expect(document.activeElement).toBe(within(menu).getByRole('menuitem', {name:'禁用'}));
+    expect(document.activeElement).toBe(within(menu).getByRole('menuitem', {name:'登录'}));
     fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
     expect(document.activeElement).toBe(trigger);
     expect(screen.queryByRole('menu')).toBeNull();
@@ -148,20 +148,26 @@ describe('AccountTable', () => {
     expect(on.onToggleStatus).toHaveBeenCalledWith(active, false);
     fireEvent.click(screen.getByRole('switch', { name: '启用 agent2api-wasm-codearts · 0.1.0' }));
     expect(on.onToggleStatus).toHaveBeenCalledWith(disabled, true);
-    // 操作列：登录 / 续期 / 设置 / 撤销
-    expect(screen.getAllByRole('button', { name: '登录' })).toHaveLength(2);
-    fireEvent.click(screen.getAllByRole('button', { name: '续期' })[0]);
+    // 操作列对齐 A2A：行内平铺「余额 / 设置 / ⋯」，登录 / 续期 / 重查 / 详情 / 撤销 / 删除收进 ⋯ 菜单
+    const firstRowMore = screen.getAllByRole('button', { name: '更多操作' })[0];
+    fireEvent.click(firstRowMore);
+    fireEvent.click(screen.getByRole('menuitem', { name: '续期' }));
     expect(on.onRenew).toHaveBeenCalledWith(active);
+    expect(screen.queryByRole('menu')).toBeNull();
+    fireEvent.click(firstRowMore);
+    fireEvent.click(screen.getByRole('menuitem', { name: '登录' }));
+    expect(on.onLogin).toHaveBeenCalledWith(active);
     fireEvent.click(screen.getAllByRole('button', { name: '设置' })[0]);
     expect(on.onSettings).toHaveBeenCalledWith(active);
-    fireEvent.click(screen.getAllByRole('button', { name: '撤销' })[0]);
+    fireEvent.click(firstRowMore);
+    fireEvent.click(screen.getByRole('menuitem', { name: '撤销' }));
     expect(on.onRevoke).toHaveBeenCalledWith(active);
-    // 删除：两行都有入口（含已停用/已撤销），危险色，title 说明不可恢复
-    const deletes = screen.getAllByRole('button', { name: '删除' });
-    expect(deletes).toHaveLength(2);
-    expect(deletes[0].className).toContain('btn-danger');
-    expect(deletes[0].getAttribute('title')).toContain('不可恢复');
-    fireEvent.click(deletes[0]);
+    // 删除：两行 ⋯ 菜单里都有入口，点击后触发 onDelete
+    fireEvent.click(firstRowMore);
+    const deleteItem = screen.getByRole('menuitem', { name: '删除' });
+    expect(deleteItem.className).toContain('pa-more-danger');
+    expect(deleteItem.getAttribute('title')).toContain('不可恢复');
+    fireEvent.click(deleteItem);
     expect(on.onDelete).toHaveBeenCalledWith(active);
     // 顺序列：组内序号 + 上移/下移
     fireEvent.click(screen.getAllByRole('button', { name: /^下移 / })[0]);
@@ -295,7 +301,8 @@ describe('AccountTable', () => {
       </MemoryRouter>,
     );
     expect(screen.queryByRole('button', { name: '登录' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '取消登录' }));
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '取消登录' }));
     expect(on.onCancelLogin).toHaveBeenCalledWith(pending);
     expect(screen.getByText('登录面板')).toBeTruthy();
   });
@@ -393,7 +400,8 @@ describe('AccountTable', () => {
         />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除' }));
     expect(on.onDelete).toHaveBeenCalledWith(revoked);
   });
 

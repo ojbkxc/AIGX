@@ -23,6 +23,7 @@ export type ScheduledPluginsTabProps = {
   /** 由页面统一发起重新拉取（工具栏刷新）。 */
   onRefresh: () => void;
   onImportScript: () => void;
+  onCreateScript?: () => void;
   onResetFilters?: () => void;
   onEditDraft: (draft: TaskPluginDraft) => void;
   onManageVersions: (draft: TaskPluginDraft) => void;
@@ -55,6 +56,7 @@ export default function ScheduledPluginsTab({
   onViewJobs,
   onRefresh,
   onImportScript,
+  onCreateScript,
   onResetFilters,
   onEditDraft,
   onManageVersions,
@@ -129,6 +131,16 @@ export default function ScheduledPluginsTab({
           >
             {t('导入任务脚本')}
           </Button>
+          {onCreateScript ? (
+            <Button
+              variant="outline"
+              size="sm"
+              title={t('打开脚本编辑器编写单文件任务脚本，保存为停用草稿（需插件中心审批后才会运行）')}
+              onClick={onCreateScript}
+            >
+              {t('编写脚本任务')}
+            </Button>
+          ) : null}
           <Button variant="outline" size="sm" onClick={onRefresh}>{t('刷新')}</Button>
         </div>
       </div>

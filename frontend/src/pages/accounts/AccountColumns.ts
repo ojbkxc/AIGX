@@ -34,18 +34,18 @@ export const UNAVAILABLE_COLUMNS: Partial<Record<AccountColumnKey, { reasonKey: 
  * 今日消耗列默认隐藏（照 A2A `visible: false`）。
  */
 export const ACCOUNT_TABLE_DEFS: TableColumnDef[] = [
-  { key: 'pick', label: '选择', align: 'center', width: 47, locked: true },
-  { key: 'order', label: '顺序', align: 'center', width: 84, locked: true },
+  { key: 'pick', label: '选择', align: 'center', width: 44, locked: true },
+  { key: 'order', label: '顺序', align: 'center', width: 80, locked: true },
   { key: 'account', label: '账号', align: 'left', locked: true },
-  { key: 'proxy', label: '代理', align: 'center', width: 186 },
-  { key: 'connections', label: '连接数', align: 'center', width: 56 },
-  { key: 'status', label: '状态', align: 'center', width: 132, locked: true },
-  { key: 'limits', label: '限流', align: 'center', width: 148 },
-  { key: 'expiry', label: '有效期', align: 'center', width: 132 },
-  { key: 'catalog', label: '模型目录', align: 'center', width: 110 },
-  { key: 'usage', label: '余额', align: 'center', width: 308 },
-  { key: 'dailyburn', label: '今日消耗', align: 'center', width: 150, visible: false },
-  { key: 'actions', label: '操作', align: 'right', width: 260, locked: true },
+  { key: 'proxy', label: '代理', align: 'center', width: 126 },
+  { key: 'connections', label: '连接数', align: 'center', width: 84 },
+  { key: 'status', label: '状态', align: 'center', width: 124, locked: true },
+  { key: 'limits', label: '限流', align: 'center', width: 108 },
+  { key: 'expiry', label: '有效期', align: 'center', width: 116 },
+  { key: 'catalog', label: '模型目录', align: 'center', width: 116 },
+  { key: 'usage', label: '余额', align: 'center', width: 150 },
+  { key: 'dailyburn', label: '今日消耗', align: 'center', width: 120, visible: false },
+  { key: 'actions', label: '操作', align: 'right', width: 160, locked: true },
 ];
 
 export function isAvailableColumn(key: string): boolean {

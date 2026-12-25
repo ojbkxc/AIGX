@@ -62,6 +62,7 @@ import ScheduledJobDeleteDialog from './scheduled/ScheduledJobDeleteDialog';
 import ScheduledJobHistoryDialog from './scheduled/ScheduledJobHistoryDialog';
 import ScheduledJobsTable from './scheduled/ScheduledJobsTable';
 import ScheduledPluginsTab from './scheduled/ScheduledPluginsTab';
+import { serializeTaskPluginFile, templateLoginCheckin } from './scheduled/scheduledScriptTemplates';
 import ScheduledScriptDialog, { type ScriptEditorState } from './scheduled/ScheduledScriptDialog';
 import {
   availabilityReason,
@@ -394,6 +395,19 @@ export function ScheduledTasksPage(): JSX.Element {
     setScriptParseError(null);
     setScriptParsing(false);
     setScriptEditor({ mode: 'import', id: null, revision: null, script: '' });
+  };
+
+  // 对齐 A2A「编写脚本任务」：打开脚本编辑器并预填可编辑的登录签到种子模板（仍只是停用草稿）
+  const openWriteScript = () => {
+    setScriptParsed(null);
+    setScriptParseError(null);
+    setScriptParsing(false);
+    setScriptEditor({
+      mode: 'import',
+      id: null,
+      revision: null,
+      script: serializeTaskPluginFile(templateLoginCheckin()),
+    });
   };
 
   const openEditDraft = (draft: TaskPluginDraft) => void (async () => {
@@ -964,6 +978,7 @@ export function ScheduledTasksPage(): JSX.Element {
           }}
           onRefresh={() => void load()}
           onImportScript={openImportScript}
+          onCreateScript={openWriteScript}
           onInstallPlugin={() => {
             navigate('/plugins?rail=scheduled');
           }}

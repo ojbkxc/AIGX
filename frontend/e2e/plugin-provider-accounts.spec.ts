@@ -136,7 +136,8 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
   await page.goto('/channels?tab=provider-accounts');
   await expect(page.getByText(accountId)).toBeVisible();
   expect(calls).toEqual([]);
-  await page.locator('.pa-row-actions').getByRole('button', { name: '登录', exact: true }).click();
+  await page.locator('.pa-row-actions').getByRole('button', { name: '更多操作' }).click();
+  await page.getByRole('menuitem', { name: '登录', exact: true }).click();
   const start = page.getByRole('button', { name: '开始登录', exact: true });
   await expect(start).toBeVisible();
   expect(writes).toHaveLength(0);
@@ -153,7 +154,8 @@ test('runs server-side plugin login form, poll, renewal and authorized state', a
   await page.getByRole('button', { name: '继续检查', exact: true }).click();
   await expect(page.getByText('授权登录已完成，服务端凭据已保存。')).toBeVisible();
   await expect(page.locator(`.pa-row[data-account-id="${accountId}"]`).getByText('已授权')).toBeVisible();
-  await page.getByRole('button', { name: '续期', exact: true }).click();
+  await page.locator(`.pa-row[data-account-id="${accountId}"]`).getByRole('button', { name: /更多操作|More actions/ }).click();
+  await page.getByRole('menuitem', { name: '续期', exact: true }).click();
   await expect(page.getByText('账号授权已续期，服务端凭据版本已更新。')).toBeVisible();
   expect(writes).toEqual([
     { path: `${root}/${accountId}/login`, body: { expected_revision: 1, method_index: 0, locale: 'zh-CN' } },
@@ -250,7 +252,8 @@ test('cancels a login session and reports the unavailable runner blocker honestl
   await expect(page.getByText('Open the upstream page manually.')).toHaveCount(0);
   expect(calls).toEqual([`POST ${root}/${accountId}/sessions/${sessionId}/cancel`]);
   await expect(page.getByRole('button', { name: '提交', exact: true })).toHaveCount(0);
-  await page.locator('.pa-row-actions').getByRole('button', { name: '登录', exact: true }).click();
+  await page.locator('.pa-row-actions').getByRole('button', { name: '更多操作' }).click();
+  await page.getByRole('menuitem', { name: '登录', exact: true }).click();
   const start = page.getByRole('button', { name: '开始登录', exact: true });
   await expect(start).toBeVisible();
   expect(writes).toHaveLength(1);

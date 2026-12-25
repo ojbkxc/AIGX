@@ -1237,9 +1237,9 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           <p>{t('在此添加已安装插件的账号，检查登录状态，并管理账号顺序和分组。')}</p>
         </div>
         <div className="pa-toolbar-actions">
-          <Link className="pa-link" to="/routing?tab=plugins">{t('按渠道配置派发顺序')}</Link>
-          <Link className="pa-link" to="/channels/checkins">{t('签到中心')}</Link>
-          <Link className="pa-link" to="/scheduled-tasks">{t('定时任务与执行记录')}</Link>
+          <Link className="pa-link pa-toolbar-btn" to="/routing?tab=plugins">{t('按渠道配置派发顺序')}</Link>
+          <Link className="pa-link pa-toolbar-btn" to="/channels/checkins">{t('签到中心')}</Link>
+          <Link className="pa-link pa-toolbar-btn" to="/scheduled-tasks">{t('定时任务与执行记录')}</Link>
           <Button variant="outline" size="sm" disabled={pending || selectedUsageBusy || state.kind === 'loading' || usage.kind === 'loading'}
             title={t('查询全部账号的余额与用量（后端不支持时明确提示，不显示假 0）')}
             onClick={runUsageQuery}>

@@ -943,15 +943,13 @@ export default function AddAccountDialog({
                             <button type="button" className="pa-card"
                               ref={node => { if (node) cardNodes.current.set(item.provider, node); else cardNodes.current.delete(item.provider); }}
                               disabled={!ready}
-                              title={ready ? undefined : t('该插件还没有记录原包来源，请先在插件页完成安装或校验原包')}
+                              title={ready
+                                ? `${item.provider}${item.version ? ` · ${item.version}` : ''}`
+                                : t('该插件还没有记录原包来源，请先在插件页完成安装或校验原包')}
                               onClick={() => pickProvider(item)}>
                               <ProviderIcon provider={item.provider} label={name} className="pa-card-logo" />
                               <span className="pa-card-info">
                                 <strong className="pa-card-name">{name}</strong>
-                                <small className="pa-card-sub">
-                                  {item.provider}
-                                  {item.version ? ` · ${item.version}` : ''}
-                                </small>
                                 <small className="pa-card-meta">
                                   {accountCount > 0 ? t('{{n}} 个账号', { n: accountCount }) : t('还没有账号')}
                                   {ready ? '' : ` · ${t('无已记录的原包来源')}`}

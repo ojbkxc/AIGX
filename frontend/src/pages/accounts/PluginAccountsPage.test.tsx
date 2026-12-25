@@ -436,7 +436,8 @@ describe('PluginAccountsPage', () => {
     vi.mocked(api.getProviderAccount).mockResolvedValue({ ...account(id(1), 'WB', 'disabled') });
     renderPage();
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
-    fireEvent.click(screen.getByRole('button', { name: '重查' }));
+    fireEvent.click(screen.getByRole('button', { name: /更多操作/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '重查' }));
     await waitFor(() => expect(api.getProviderAccount).toHaveBeenCalledWith(expect.anything(), id(1)));
     expect(await screen.findByText('已重新读取该账号的服务端状态。')).toBeTruthy();
   });
@@ -510,7 +511,7 @@ describe('PluginAccountsPage', () => {
     renderPage();
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '删除账号' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/账号记录与凭据一并销毁/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
@@ -546,7 +547,8 @@ describe('PluginAccountsPage', () => {
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
     // 行按提供商分组，第一个「删除」按钮不一定属于 target：按行定位。
     const row = document.querySelector(`tr[data-account-id="${target.id}"]`) as HTMLElement;
-    fireEvent.click(within(row).getByRole('button', { name: '删除' }));
+    fireEvent.click(within(row).getByRole('button', { name: '更多操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除' }));
     const dialog = await screen.findByRole('dialog');
     // 文案写清：记录与凭据一并销毁、不可恢复、进行中的登录会话会被取消
     expect(within(dialog).getByText(/账号记录与凭据一并销毁，不可恢复；进行中的登录会话会被取消/)).toBeTruthy();
@@ -564,7 +566,8 @@ describe('PluginAccountsPage', () => {
     vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
     renderPage();
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
-    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -578,7 +581,8 @@ describe('PluginAccountsPage', () => {
     vi.mocked(api.deleteProviderAccount).mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }));
     renderPage();
     await waitFor(() => expect(screen.getAllByText('WB').length).toBeGreaterThan(0));
-    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
     expect(await screen.findByText('账号已变化或当前状态不允许此操作，请刷新后重试。')).toBeTruthy();

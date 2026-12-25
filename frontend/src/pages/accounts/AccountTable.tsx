@@ -106,12 +106,22 @@ export type RowActionHandlers = {
  * 行尾「⋯」更多操作菜单（照 A2A MoreMenu）：启用/停用、复制账号 ID、重新读取、
  * 刷新 Token、导出账号、查看凭据、删除账号。后端未提供的项禁用并标原因（不假成功）。
  */
-function AccountMoreMenu({ account, pending, on, onCopyId, moveToFront }: {
+type MoreMenuExtraItem = {
+  key: string;
+  label: string;
+  onRun: () => void;
+  disabled?: boolean;
+  danger?: boolean;
+  title?: string;
+};
+
+function AccountMoreMenu({ account, pending, on, onCopyId, moveToFront, extraItems = [] }: {
   account: Account;
   pending: boolean;
   on: RowActionHandlers;
   onCopyId: () => void;
   moveToFront?: () => void;
+  extraItems?: MoreMenuExtraItem[];
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -179,6 +189,15 @@ function AccountMoreMenu({ account, pending, on, onCopyId, moveToFront }: {
               : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
             items[next].focus();
           }}>
+          {extraItems.map(item => (
+            <button key={item.key} type="button" role="menuitem"
+              className={item.danger ? 'pa-more-item pa-more-danger' : 'pa-more-item'}
+              disabled={item.disabled} title={item.title}
+              onClick={() => close(item.onRun)}>
+              {item.label}
+            </button>
+          ))}
+          {extraItems.length > 0 && <div className="pa-more-sep" role="separator" />}
           <button type="button" role="menuitem" className="pa-more-item"
             disabled={pending || !toggleable}
             title={toggleable
@@ -193,11 +212,6 @@ function AccountMoreMenu({ account, pending, on, onCopyId, moveToFront }: {
             title={t('把该账号 ID 复制到剪贴板')}
             onClick={() => close(onCopyId)}>
             {t('复制账号 ID')}
-          </button>
-          <button type="button" role="menuitem" className="pa-more-item" disabled={pending}
-            title={t('重新读取该账号的服务端状态，不改写')}
-            onClick={() => close(() => on.onRequery(account))}>
-            {t('重新读取')}
           </button>
           <button type="button" role="menuitem" className="pa-more-item"
             disabled={!refreshReady || account.status === 'revoked' || pending}
@@ -226,7 +240,7 @@ function AccountMoreMenu({ account, pending, on, onCopyId, moveToFront }: {
               ? t('删除这条账号记录（包括其登录态），此操作不可恢复')
               : `${t('不可用')}：${t('删除账号接口尚未提供（A2A: DELETE /api/accounts/:id）')}`}
             onClick={() => close(() => on.onDelete?.(account))}>
-            {t('删除账号')}
+            {t('删除')}
           </button>
           <div className="pa-more-sep" role="separator" />
           <div className="pa-more-detail">
@@ -449,35 +463,27 @@ function AccountTableRow({
       : <span className="pa-muted" title={usageEmptyTitle}>{t('—')}</span>,
     actions: <>
           <div className="pa-row-actions">
-            {!sessionPending && account.status !== 'revoked' && (
-              <Button size="xs" variant="outline" disabled={pending} onClick={() => on.onLogin(account)}>{t('登录')}</Button>
-            )}
-            {sessionPending && (
-              <Button size="xs" variant="outline" disabled={pending} onClick={() => on.onCancelLogin(account)}>{t('取消登录')}</Button>
-            )}
-            {enabled && (
-              <Button size="xs" variant="outline" disabled={pending} onClick={() => on.onRenew(account)}>{t('续期')}</Button>
-            )}
+            {queryState === 'error' && <span role="alert">{t('查询失败')}</span>}
             {enabled && account.credential.present && account.dispatch?.eligible && expiry.kind !== 'expired' &&
               <Button size="xs" variant="outline" disabled={pending || queryState === 'loading'}
-                aria-busy={queryState === 'loading'} onClick={() => { void query(); }}>{t('查询该账号余额')}</Button>}
-            {queryState === 'error' && <span role="alert">{t('查询失败')}</span>}
+                aria-label={t('查询该账号余额')} title={t('查询该账号余额')}
+                aria-busy={queryState === 'loading'} onClick={() => { void query(); }}>{t('余额')}</Button>}
             <Button size="xs" variant="outline" disabled={pending} onClick={() => on.onSettings(account)}>{t('设置')}</Button>
-            <Button size="xs" variant="ghost" disabled={pending} title={t('重新读取该账号的服务端状态，不改写')}
-              onClick={() => on.onRequery(account)}>{t('重查')}</Button>
-            <Button size="xs" variant="ghost" onClick={() => setExpanded(value => !value)} aria-expanded={expanded}>
-              {expanded ? t('收起详情') : t('详情')}
-            </Button>
             <AccountMoreMenu moveToFront={groupHead && groupHead !== account.id && on.onDropAt
               ? () => on.onDropAt?.(account.id, groupHead, false) : undefined} account={account} pending={pending} on={on}
-              onCopyId={() => { void copyText(account.id).then(ok => on.onCopyId?.(account, ok)); }} />
-            {account.status !== 'revoked' && (
-              <Button size="xs" variant="danger" disabled={pending} onClick={() => on.onRevoke(account)}>{t('撤销')}</Button>
-            )}
-            {/* 删除是比撤销更重的动作（物理删除账号记录、不可恢复），排在最末并保持危险色。 */}
-            <Button size="xs" variant="danger" disabled={pending}
-              title={t('物理删除账号记录：销毁服务端凭据、取消进行中的登录会话，不可恢复')}
-              onClick={() => on.onDelete(account)}>{t('删除')}</Button>
+              onCopyId={() => { void copyText(account.id).then(ok => on.onCopyId?.(account, ok)); }}
+              extraItems={[
+                ...(!sessionPending && account.status !== 'revoked'
+                  ? [{ key: 'login', label: t('登录'), onRun: () => on.onLogin(account), disabled: pending }] : []),
+                ...(sessionPending
+                  ? [{ key: 'cancel-login', label: t('取消登录'), onRun: () => on.onCancelLogin(account), disabled: pending }] : []),
+                ...(enabled
+                  ? [{ key: 'renew', label: t('续期'), onRun: () => on.onRenew(account), disabled: pending }] : []),
+                { key: 'requery', label: t('重查'), onRun: () => on.onRequery(account), disabled: pending, title: t('重新读取该账号的服务端状态，不改写') },
+                { key: 'detail', label: expanded ? t('收起详情') : t('详情'), onRun: () => setExpanded(value => !value) },
+                ...(account.status !== 'revoked'
+                  ? [{ key: 'revoke', label: t('撤销'), onRun: () => on.onRevoke(account), disabled: pending, danger: true }] : []),
+              ]} />
           </div>
     </>,
   };
@@ -644,7 +650,9 @@ export default function AccountTable({
           anchorRef={anchorRef} unavailable={unavailableMap} />
       </div>
       <div className="pa-scroll">
-        <table className="pa-table">
+        <table className="pa-table" style={{
+          minWidth: columns.reduce((sum, col) => sum + (colResize.effectiveWidth(col.key) ?? col.width ?? 220), 0),
+        }}>
           <colgroup>
             {columns.map(column => <col data-col-key={column.key} data-col={column.key} key={column.key}
               style={{ width: colResize.effectiveWidth(column.key) ?? column.width }} />)}

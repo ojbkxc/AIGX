@@ -683,10 +683,23 @@ export async function clearTaskJobRuns(id: string): Promise<void> {
 /** `POST /api/task-plugins/parse`: read-only header parse + normalization. */
 export async function parseTaskPluginScript(rawScript: string, signal?: AbortSignal): Promise<TaskScriptParseResult> {
   const data = await requestData(`${PLUGINS_PATH}/parse`, jsonInit('POST', { rawScript }), signal);
-  if (!isPlugin(data.plugin) || typeof data.rawScript !== 'string') {
+  // 后端 /parse 序列化的是 TaskPluginView（脚本头部元数据），不携带已安装运行态字段；
+  // 补齐诚实默认值后再走统一 isPlugin 校验，避免「未安装草稿解析」被误当成非法响应。
+  const rawPlugin = objectOf(data.plugin);
+  const pluginCandidate = rawPlugin
+    ? {
+      ...rawPlugin,
+      runtimeReady: typeof rawPlugin.runtimeReady === 'boolean' ? rawPlugin.runtimeReady : false,
+      archiveSha256: typeof rawPlugin.archiveSha256 === 'string' ? rawPlugin.archiveSha256 : '',
+      moduleSha256: typeof rawPlugin.moduleSha256 === 'string' ? rawPlugin.moduleSha256 : '',
+      notifyChannel: typeof rawPlugin.notifyChannel === 'string' ? rawPlugin.notifyChannel : 'not_configured',
+      captchaChannel: typeof rawPlugin.captchaChannel === 'string' ? rawPlugin.captchaChannel : 'not_configured',
+    }
+    : data.plugin;
+  if (!isPlugin(pluginCandidate) || typeof data.rawScript !== 'string') {
     throw new Error('Invalid task plugin parse response');
   }
-  return { plugin: data.plugin, rawScript: data.rawScript };
+  return { plugin: pluginCandidate, rawScript: data.rawScript };
 }
 
 export type TaskPluginPreviewResult = {

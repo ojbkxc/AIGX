@@ -352,6 +352,25 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     expect(screen.getByText('官方商店暂无可用任务插件')).toBeTruthy();
   });
 
+  it('opens the script editor with a seed template via 编写脚本任务 and saves it as a disabled draft', async () => {
+    renderPage('/scheduled-tasks?tab=plugins');
+    await screen.findByTestId('scheduled-plugins-tab');
+    const writeBtn = screen.getByRole('button', { name: '编写脚本任务' });
+    expect((writeBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(writeBtn);
+    const textarea = await screen.findByLabelText('任务脚本') as HTMLTextAreaElement;
+    expect(textarea.value).toContain('@agent2api-task-plugin');
+    fireEvent.change(textarea, { target: { value: '/* @agent2api-task-plugin */\nexport async function onSchedule() {}' } });
+    await waitFor(
+      () => expect(mocks.parseTaskPluginScript).toHaveBeenCalledWith('/* @agent2api-task-plugin */\nexport async function onSchedule() {}'),
+      { timeout: 5000 },
+    );
+    fireEvent.click(screen.getByRole('button', { name: '保存为停用草稿' }));
+    await waitFor(() => expect(mocks.importTaskPluginDraft).toHaveBeenCalledWith(
+      '/* @agent2api-task-plugin */\nexport async function onSchedule() {}',
+    ), { timeout: 5000 });
+  });
+
   it('opens directly on ?tab=plugins and pre-opens a new draft from ?plugin=', async () => {
     renderPage('/scheduled-tasks?tab=plugins');
     expect(await screen.findByTestId('scheduled-plugins-tab')).toBeTruthy();

@@ -137,6 +137,23 @@ describe('task plugin drafts and schedule template API', () => {
     }));
   });
 
+  it('accepts the real /parse TaskPluginView payload that omits installed-runtime fields', async () => {
+    // 线上 POST /api/task-plugins/parse 真实响应：只含头部字段，没有 runtimeReady / archiveSha256 等安装态字段
+    const headerOnly = {
+      actions: [{ attachToField: null, confirm: null, cooldownSeconds: null, id: 'run', label: 'Run', placement: 'footer', variant: 'outline' }],
+      declaresCaptcha: false, declaresNotify: false, defaultCron: '0 9 * * *', defaultTimeout: 30,
+      defaultTimezone: 'Asia/Shanghai', description: '', domains: ['example.com'],
+      fields: [{ key: 'account', label: 'Account', type: 'text', required: true, secret: false }],
+      icon: '', id: 'login-checkin-demo', name: 'Demo', statusFields: [], version: '0.1.0',
+    };
+    const fetch = vi.fn().mockResolvedValue(envelope({ plugin: headerOnly, rawScript: '/* normalized */' }));
+    vi.stubGlobal('fetch', fetch);
+    const parsed = await parseTaskPluginScript('/* raw */');
+    expect(parsed.plugin.id).toBe('login-checkin-demo');
+    expect(parsed.plugin.runtimeReady).toBe(false);
+    expect(parsed.rawScript).toBe('/* normalized */');
+  });
+
   it('imports, edits, activates and deletes drafts through draft endpoints', async () => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(envelope({ plugin: draftRow, draft: true, approvalRequired: true, runnable: false }))

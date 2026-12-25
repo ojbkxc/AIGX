@@ -873,3 +873,15 @@
   color: var(--text-muted);
   font-size: 12px;
 }
+
+/* 对齐修复：卡片头部标题列不再被右侧按钮挤成竖排单字（实测被压到 11px 宽） */
+.routing-config-head { flex-wrap: wrap; align-items: flex-start; }
+.routing-config-head > div:first-child { flex: 1 1 240px; min-width: 0; }
+.routing-config-head h2, .routing-config-head .routing-config-eyebrow { overflow-wrap: break-word; }
+
+/* 对齐修复：路由编辑器（ProfileForm）占左主槽位，不再被 314px 窄轨压成竖排多行 */
+@media (min-width: 1280px) {
+  .rt-config-overview .routing-canvas:not(.routing-canvas--simple) {
+    grid-template-columns: minmax(520px, 1.25fr) minmax(360px, 1fr);
+  }
+}

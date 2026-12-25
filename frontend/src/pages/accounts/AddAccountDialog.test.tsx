@@ -46,9 +46,10 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     vi.mocked(api.listCreateProviders).mockResolvedValue(providers);
     render(wrap(<AddAccountDialog open accounts={[account('codearts')]} onClose={() => {}} onCreated={() => {}} />));
     const codeArts = await screen.findByRole('button', { name: /CodeArts/ });
-    // 卡片：30px 图标 + 名称 + provider id/版本 + 账号数 meta + 右侧 ›（照 A2A 卡片三行结构）
+    // 卡片对齐 A2A：图标 + 友好名 + 账号数（provider id / 版本收进 title，不再单占一行）
     expect(codeArts.querySelector('.pa-card-logo img')?.getAttribute('src')).toBe('/providers/codearts.png');
-    expect(codeArts.textContent).toContain('codearts · 1.0.0');
+    expect(codeArts.textContent).not.toContain('codearts · 1.0.0');
+    expect(codeArts.getAttribute('title')).toContain('1.0.0');
     expect(codeArts.textContent).toContain('{{n}} 个账号');
     expect(codeArts.textContent).toContain('"n":1');
     expect(codeArts.querySelector('.pa-card-go')?.textContent).toBe('›');
