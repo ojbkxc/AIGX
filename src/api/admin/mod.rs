@@ -1,4 +1,5 @@
 pub mod agents; // 本机 Agent 客户端接入（对齐 A2A core/agents + /api/agents*）
+pub(crate) mod agents_ext;
 pub mod aliases; // A2A 兼容别名（/api/{timeouts,retry,cors} → 同一份配置）
 pub mod assistant;
 pub mod assistant_config; // 助手服务端配置（GET/PUT /api/assistant/config，服务端权威整块替换）
@@ -9,6 +10,7 @@ pub mod backup_crypto;
 pub mod branding;
 pub mod cache;
 pub mod channels;
+pub mod checkin_vouchers;
 pub mod client_id;
 pub mod common;
 pub mod dashboard;
@@ -17,7 +19,8 @@ pub mod diagnostics;
 pub mod guardrail;
 pub mod image_compat_api; // 图片压缩与视觉兼容设置面（对照 Agent2API /api/image-compat/settings）
 pub mod image_compress; // 会话图片压缩设置（GET/PUT /api/image-compress）
-pub mod import_sources; // zcode-switch / cc-switch 第三方工具扫描与导入
+pub mod import_sources;
+pub mod ip_blacklist; // zcode-switch / cc-switch 第三方工具扫描与导入
 pub mod legal;
 pub mod logs;
 pub mod maintenance; // 维护任务管理面（对齐 A2A api/maintenance.rs；T7 填充）
@@ -41,6 +44,7 @@ pub mod prompts;
 pub mod proxy_pool_api;
 pub mod purge;
 pub mod queue_api;
+pub mod quota;
 pub mod redemptions;
 pub mod route_special; // 特殊路由设置面（压缩/标题，对照 Agent2API /api/models/*-routes）
 pub mod routing;
@@ -67,8 +71,8 @@ pub mod vision_compat; // 视觉兼容设置面（对照 Agent2API /api/vision-c
 pub mod wallet_ledger;
 
 pub use auth::{
-    handle_captcha, handle_change_password, handle_forgot_password, handle_geo_lang,
-    handle_get_session, handle_github_bind_start, handle_github_oauth_authorize,
+    handle_captcha, handle_change_password, handle_change_username, handle_forgot_password,
+    handle_geo_lang, handle_get_session, handle_github_bind_start, handle_github_oauth_authorize,
     handle_github_oauth_callback, handle_google_bind_start, handle_google_oauth_authorize,
     handle_google_oauth_callback, handle_linuxdo_bind_start, handle_linuxdo_oauth_authorize,
     handle_linuxdo_oauth_callback, handle_login, handle_login_send_code, handle_login_totp,
@@ -77,6 +81,12 @@ pub use auth::{
     handle_reset_password, handle_totp_disable, handle_totp_enable, handle_totp_setup,
 };
 
+pub use ip_blacklist::{
+    handle_ban_ip, handle_clear_ip_blacklist, handle_get_ip_blacklist, handle_unban_ip,
+    handle_update_ip_blacklist_settings,
+};
+pub use quota::{handle_gateway_quota, handle_get_quota_api, handle_update_quota_api};
+
 pub use users::{
     handle_adjust_user_quota, handle_admin_disable_2fa, handle_create_user, handle_delete_user,
     handle_list_users, handle_manage_user, handle_update_self, handle_update_user,
@@ -84,11 +94,11 @@ pub use users::{
 
 pub use logs::{
     handle_agg_rebuild, handle_agg_tz_migrate, handle_cleanup_logs, handle_clear_audit_logs,
-    handle_clear_preview, handle_clear_request_logs, handle_delete_audit_logs,
-    handle_delete_request_logs, handle_export_request_logs, handle_export_runtime_logs,
-    handle_get_log_retention, handle_get_runtime_logs, handle_list_audit_logs,
-    handle_list_inflight, handle_list_request_logs, handle_terminate_inflight,
-    handle_update_log_retention,
+    handle_clear_preview, handle_clear_request_logs, handle_clear_runtime_logs,
+    handle_delete_audit_logs, handle_delete_request_logs, handle_export_request_logs,
+    handle_export_runtime_logs, handle_get_log_retention, handle_get_runtime_logs,
+    handle_list_audit_logs, handle_list_inflight, handle_list_request_logs,
+    handle_terminate_inflight, handle_update_log_retention,
 };
 
 pub use channels::{
@@ -100,8 +110,8 @@ pub use channels::{
 };
 
 pub use tokens::{
-    handle_add_token, handle_delete_token, handle_get_token_key, handle_list_tokens,
-    handle_reset_token_usage, handle_reset_token_used, handle_update_token,
+    handle_add_token, handle_clone_token, handle_delete_token, handle_get_token_key,
+    handle_list_tokens, handle_reset_token_usage, handle_reset_token_used, handle_update_token,
 };
 
 pub use pricing::{
@@ -119,7 +129,8 @@ pub use pricing_square::{
 pub use model_manage::{
     handle_add_custom_model, handle_manage_view, handle_remove_alias, handle_remove_custom_model,
     handle_remove_price, handle_set_alias, handle_set_alias_reasoning, handle_set_alias_state,
-    handle_set_capabilities, handle_set_state, handle_upsert_model_price,
+    handle_set_auto_enable_new_models, handle_set_capabilities, handle_set_model_states_batch,
+    handle_set_state, handle_upsert_model_price,
 };
 // 模型测试（钉 provider/渠道的真实链路最小对话，对照 Agent2API model_test）
 pub use model_test::{

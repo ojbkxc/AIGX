@@ -58,7 +58,7 @@ export default function LoginManagedStep({
           {t('保存操作已提交但未收到确认回执，为防止重复创建账号，请刷新账号列表确认结果。')}
         </p>
       )}
-      {onSave && (managed.state === 'ready' || managed.state === 'unconfirmed') && (
+      {onSave && managed.state === 'ready' && (
         <Button
           size="sm"
           disabled={!canClickSave}
@@ -68,7 +68,7 @@ export default function LoginManagedStep({
             onSave();
           }}
         >
-          {managed.state === 'unconfirmed' ? t('重试保存') : t('确认并保存凭证')}
+          {t('确认并保存凭证')}
         </Button>
       )}
     </div>

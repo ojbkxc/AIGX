@@ -241,3 +241,32 @@ it('never falls back to latest for missing or mismatched pinned IDs', async () =
     offMismatch();
   }
 });
+
+it('broadcasts real wb:checkin-job progress events on start/poll/terminal transitions', async () => {
+  const events: Array<Record<string, unknown> | null> = [];
+  const onJob = (e: Event) => events.push((e as CustomEvent).detail);
+  window.addEventListener('wb:checkin-job', onJob);
+  let polls = 0;
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === 'POST' && url.endsWith('/start')) return reply({ receipt: receipt({ id: 'batch-evt', revision: 1 }) });
+    if (url.endsWith('/status/batch-evt')) {
+      polls += 1;
+      return reply({ receipt: receipt({ id: 'batch-evt', revision: 2, phase: 'completed', done: 2, remainingSeconds: 0 }) });
+    }
+    return reply({ receipt: null });
+  });
+  const monitor = createCheckinBatchMonitor({ fetchImpl: fetchImpl as unknown as typeof fetch, pollMs: 10 });
+  const off = monitor.subscribe(() => {});
+  try {
+    await until(() => polls === 0 && fetchImpl.mock.calls.length >= 1);
+    expect(monitor.start).toBeDefined();
+    await monitor.start?.([{ account_id: 'a1', excluded: false }]);
+    await until(() => events.some(d => d?.running === false));
+    expect(events[0]).toMatchObject({ running: true, phase: 'running', batchId: 'batch-evt', done: 0, total: 2, remaining: 2 });
+    expect(events[events.length - 1]).toMatchObject({ running: false, phase: 'completed', done: 2, remaining: 0 });
+  } finally {
+    off();
+    window.removeEventListener('wb:checkin-job', onJob);
+  }
+});

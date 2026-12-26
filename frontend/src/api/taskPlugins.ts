@@ -155,6 +155,14 @@ export type TaskPluginExport = {
   runnable: boolean;
 };
 
+/** Exported re-importable task plugin ZIP package (pack.json + script.js + icon). */
+export type TaskPluginExportZip = {
+  filename: string;
+  zipBase64: string;
+  size: number;
+  version: string;
+};
+
 /** Schedule template: cron/timezone/timeout + plugin identity only. */
 export type TaskJobTemplate = {
   schema?: number;
@@ -786,6 +794,29 @@ export async function exportTaskPlugin(id: string, version?: string): Promise<Ta
   );
   if (!isExport(data)) throw new Error('Invalid task plugin export response');
   return data;
+}
+
+/** `GET /api/task-plugins/:id/export-zip`: re-importable ZIP package (no secrets/results). */
+export async function exportTaskPluginZip(
+  id: string,
+  version?: string,
+  signal?: AbortSignal,
+): Promise<TaskPluginExportZip> {
+  const query = version ? `?version=${encodeURIComponent(version)}` : '';
+  const data = await requestData(
+    `${PLUGINS_PATH}/${encodeURIComponent(id)}/export-zip${query}`,
+    { method: 'GET', headers: authHeaders(), signal },
+  );
+  if (typeof data.filename !== 'string' || !data.filename
+      || typeof data.zipBase64 !== 'string' || !data.zipBase64) {
+    throw new Error('Invalid task plugin zip export response');
+  }
+  return {
+    filename: data.filename,
+    zipBase64: data.zipBase64,
+    size: typeof data.size === 'number' ? data.size : 0,
+    version: typeof data.version === 'string' ? data.version : '',
+  };
 }
 
 /** `POST /api/task-plugins/:id/versions/:version/activate`: set the active draft version. */

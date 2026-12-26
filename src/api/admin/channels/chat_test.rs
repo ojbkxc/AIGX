@@ -76,6 +76,17 @@ pub struct ChannelChatTestRequest {
     /// OpenAI 拼到 messages 头，Anthropic 塞顶层 `system` 字段。
     #[serde(default)]
     pub system_prompt: Option<String>,
+    /// 工具 schema（OpenAI function-calling `tools` 数组）。助手聊天页按勾选
+    /// 注入（对齐 A2A `streamChat` 的 `body.tools`）；调试面不传。
+    /// 有值时按协议注入：OpenAI payload 顶层 `tools`，bridge 路径走
+    /// `ChatFormat.tools`（原生协议渠道由各 Bridge 归一化，不另写形状）。
+    #[serde(default)]
+    pub tools: Option<Vec<Value>>,
+    /// 工具结果续跑消息（`role:"tool"` 数组）。助手聊天页执行完确认的工具后，
+    /// 把结果作为**末条**消息送上游触发续生成（对齐 A2A 的 `role:"tool"` 回灌）。
+    /// 有值时不再拼 `message` 为 user 消息（工具回路的下一轮没有用户输入）。
+    #[serde(default)]
+    pub tool_results: Option<Vec<Value>>,
     /// 客户端自报的页面，仅接受固定标签，不参与转发或访问控制。
     #[serde(default)]
     pub chat_surface: Option<Value>,
@@ -227,9 +238,11 @@ fn wire_content_text(content: &Value) -> String {
 /// Anthropic 协议的 system 必须留在顶层 `system` 字段（消息数组里不能有
 /// role=system），治理后把 system 消息抽回 `system_prompt` 并从消息里剥掉；
 /// 其余协议保留 system 消息并把 `system_prompt` 置空，避免 attempt 内重复注入。
+#[allow(clippy::too_many_arguments)]
 fn apply_chat_test_policy(
     history: &[Value],
     message: &Value,
+    tool_results: Option<&[Value]>,
     system_prompt: Option<&str>,
     model: &str,
     is_anthropic: bool,
@@ -241,7 +254,11 @@ fn apply_chat_test_policy(
         wire.push(serde_json::json!({ "role": "system", "content": prompt }));
     }
     wire.extend_from_slice(history);
-    wire.push(serde_json::json!({ "role": "user", "content": message.clone() }));
+    // 工具回路续跑：末条是 tool 结果（没有用户消息）；否则按原样拼当前用户消息。
+    match tool_results {
+        Some(results) if !results.is_empty() => wire.extend_from_slice(results),
+        _ => wire.push(serde_json::json!({ "role": "user", "content": message.clone() })),
+    }
 
     let mut parsed = crate::api::openai::parse_messages_with_dev(
         Some(&Value::Array(wire)),
@@ -528,12 +545,17 @@ fn build_openai_chat_test_payload(
     frequency_penalty: Option<f64>,
     presence_penalty: Option<f64>,
     reasoning: Option<&'static str>,
+    tools: Option<&[Value]>,
 ) -> Value {
     let mut payload = serde_json::json!({
         "model": upstream,
         "messages": messages,
         "stream": stream,
     });
+    // 工具 schema（助手聊天页按勾选注入；空清单不发，保持与改造前一致的纯聊天）
+    if let Some(list) = tools.filter(|list| !list.is_empty()) {
+        payload["tools"] = Value::Array(list.to_vec());
+    }
     // 采样参数（原本前端发了但后端未落地，导致参数面板形同虚设）
     if let Some(v) = temperature {
         payload["temperature"] = serde_json::json!(v);
@@ -1209,7 +1231,7 @@ async fn chat_test_attempt_once(
         let chat_req = crate::bridge::ChatFormat {
             model: ctx.upstream.clone(),
             messages: parsed,
-            tools: None,
+            tools: body.tools.clone(),
             max_tokens: body.max_tokens,
             temperature: body.temperature,
             top_p: body.top_p,
@@ -1369,6 +1391,7 @@ async fn chat_test_attempt_once(
             body.frequency_penalty,
             body.presence_penalty,
             openai_chat_reasoning_effort(&body.reasoning_effort, &model, &ctx.upstream, &declared),
+            body.tools.as_deref(),
         );
         let build_req = |p: &Value| {
             let mut r = client.post(&url).json(p);
@@ -2091,8 +2114,12 @@ pub async fn handle_channel_chat_test(
     // 构建消息列表：history + 当前消息（多模态时 content 为块数组）。
     // 网页聊天 / 心动梦境与数据面同口径先过网关提示词 + 破甲控制台；
     // 权限按用户：管理员默认拥有，普通用户看所属分组。
+    // 工具回路续跑（tool_results 非空）时末条是 tool 结果，不再拼用户消息。
     let mut messages: Vec<Value> = body.history.clone();
-    messages.push(serde_json::json!({ "role": "user", "content": body.message.clone() }));
+    match body.tool_results.as_deref() {
+        Some(results) if !results.is_empty() => messages.extend_from_slice(results),
+        _ => messages.push(serde_json::json!({ "role": "user", "content": body.message.clone() })),
+    }
     if policy_surface {
         let purge_cfg = state.purge.snapshot_for_group(purge_permitted(
             user.is_admin(),
@@ -2104,6 +2131,7 @@ pub async fn handle_channel_chat_test(
         let policy = apply_chat_test_policy(
             &body.history,
             &body.message,
+            body.tool_results.as_deref(),
             body.system_prompt.as_deref(),
             &model,
             is_anthropic,
@@ -3312,6 +3340,7 @@ mod declared_reasoning_tests {
             None,
             None,
             effort,
+            None,
         );
         assert_eq!(wire["reasoning_effort"], serde_json::json!("max"));
         for (requested, upstream, declared) in [
@@ -3446,6 +3475,7 @@ mod tests {
         let policy = apply_chat_test_policy(
             &history,
             &serde_json::json!("坏词测试"),
+            None,
             Some("你是助手"),
             "m1",
             false,
@@ -3469,6 +3499,7 @@ mod tests {
         let policy = apply_chat_test_policy(
             &history,
             &serde_json::json!("坏词本轮"),
+            None,
             Some("你是助手"),
             "m1",
             true,
@@ -3496,6 +3527,7 @@ mod tests {
         let policy = apply_chat_test_policy(
             &[],
             &serde_json::json!("hi"),
+            None,
             Some("你是助手"),
             "m1",
             false,
@@ -3506,6 +3538,33 @@ mod tests {
         assert_eq!(policy.messages[0]["role"], "system");
         assert_eq!(policy.messages[0]["content"], "网关提示");
         assert_eq!(policy.messages[1]["content"], "hi");
+    }
+
+    /// 工具回路续跑：tool_results 非空时末条是 role:tool 结果，不再拼用户消息。
+    #[test]
+    fn chat_test_policy_tool_results_replace_user_tail() {
+        let gateway = crate::prompt::GatewayPrompt::default();
+        let cfg = policy_purge_cfg();
+        let history =
+            vec![serde_json::json!({ "role": "assistant", "content": "上一轮", "tool_calls": [] })];
+        let tool_results = vec![serde_json::json!({
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "工具结果",
+        })];
+        let policy = apply_chat_test_policy(
+            &history,
+            &serde_json::json!("不该出现的用户消息"),
+            Some(&tool_results),
+            None,
+            "m1",
+            false,
+            &gateway,
+            &cfg,
+        );
+        assert_eq!(policy.messages.len(), 2);
+        assert_eq!(policy.messages[1]["role"], "tool");
+        assert_eq!(policy.messages[1]["tool_call_id"], "call_1");
     }
 
     #[test]
@@ -3599,6 +3658,7 @@ mod tests {
             "m",
             msgs.clone(),
             false,
+            None,
             None,
             None,
             None,
@@ -4400,6 +4460,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         assert_eq!(
             streaming["stream_options"]["include_usage"],
@@ -4412,6 +4473,7 @@ mod tests {
             "gpt-4o",
             one_message(),
             false,
+            None,
             None,
             None,
             None,
@@ -4438,6 +4500,7 @@ mod tests {
             Some(-1.0),
             Some(0.5),
             Some("high"),
+            None,
         );
         assert_eq!(full["temperature"], serde_json::json!(0.7));
         assert_eq!(full["top_p"], serde_json::json!(0.9));
@@ -4450,6 +4513,7 @@ mod tests {
             "m",
             one_message(),
             true,
+            None,
             None,
             None,
             None,

@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MaintenancePage from './MaintenancePage';
-import type { MaintenanceOverviewView } from '../../types/a2a';
+import type { MaintenanceDetailView, MaintenanceOverviewView } from '../../types/a2a';
+import MaintenanceDetailDialog from './MaintenanceDetailDialog';
+import { maintenanceMessage } from './format';
 
 const mocks = vi.hoisted(() => ({
   getMaintenanceOverview: vi.fn(),
@@ -276,5 +278,67 @@ describe('MaintenancePage（A2A 自动维护 1:1 面板）', () => {
     } finally {
       window.matchMedia = orig;
     }
+  });
+
+  it('renders credential maintenance card and detail expiry columns', async () => {
+    const data = overview();
+    data.tasks = [
+      { id: 'credentialMaintenance', enabled: true, interval: 10, min: 1, max: 1440, running: false, nextRunAt: Date.now() + 60000 },
+      ...data.tasks,
+    ];
+    mocks.getMaintenanceOverview.mockResolvedValue({ success: true, data });
+    render(<MaintenancePage t={t} />);
+    expect((await screen.findAllByText('凭证维护')).length).toBeGreaterThan(0);
+
+    const detail: MaintenanceDetailView = {
+      id: 'cred-run-1', taskId: 'credentialMaintenance', source: 'manual', startedAt: 1_700_000_000_000,
+      status: 'completed', refreshed: 1, skipped: 0, failed: 0, total: 1, durationMs: 500,
+      results: [{
+        id: '0', provider: 'demo', providerLabel: 'Demo', accountId: 'acc-ok', accountName: '账号A',
+        status: 'refreshed', expiresBefore: 1_700_000_000_000, expiresAfter: 1_700_003_600_000,
+      }],
+    };
+    render(
+      <MaintenanceDetailDialog
+        t={t} detail={detail} loading={false} error="" busy={false}
+        onReload={() => undefined} onClose={() => undefined} onRetry={() => undefined}
+      />,
+    );
+    expect(screen.getByText('凭证变化')).toBeTruthy();
+    expect(screen.getByText('有效期已延长')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '查看详情' }));
+    expect(screen.getByText('刷新前有效期')).toBeTruthy();
+    expect(screen.getByText('刷新后有效期')).toBeTruthy();
+  });
+
+  it('hides single-item retry for invalid credential failures and offers account link', () => {
+    const detail: MaintenanceDetailView = {
+      id: 'cred-run-2', taskId: 'credentialMaintenance', source: 'manual', startedAt: 1_700_000_000_000,
+      status: 'failed', refreshed: 0, skipped: 0, failed: 1, total: 1, durationMs: 200,
+      results: [{
+        id: '0', provider: 'demo', providerLabel: 'Demo', accountId: 'acc-bad', accountName: '账号B',
+        status: 'failed', message: '登录授权已失效', invalid: true,
+      }],
+    };
+    const onAccount = vi.fn();
+    render(
+      <MaintenanceDetailDialog
+        t={t} detail={detail} loading={false} error="" busy={false}
+        onReload={() => undefined} onClose={() => undefined} onRetry={() => undefined} onAccount={onAccount}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '查看原因' }));
+    expect(screen.getAllByText('登录授权已失效').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: '仅重试这一项' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '去账号页处理' }));
+    expect(onAccount).toHaveBeenCalledWith('acc-bad');
+  });
+
+  it('maintenanceMessage localizes refresh-unconfirmed prefix and keeps error code suffix', () => {
+    const msg = '上次续期结果未确认，不会重放一次性刷新令牌；请到账号页重新登录（错误码：refresh_outcome_uncertain）';
+    const localized = maintenanceMessage((key) => `EN:${key}`, msg);
+    expect(localized.startsWith('EN:上次续期结果未确认')).toBe(true);
+    expect(localized.endsWith('（错误码：refresh_outcome_uncertain）')).toBe(true);
   });
 });

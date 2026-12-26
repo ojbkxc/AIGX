@@ -121,6 +121,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/auth/change-password",
             post(api::admin::handle_change_password),
         )
+        .route(
+            "/api/panel/change-username",
+            post(api::admin::handle_change_username),
+        )
         // 阶段1：Google OAuth
         .route(
             "/api/auth/google",
@@ -331,6 +335,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/tokens/:id/reset_usage",
             post(api::admin::handle_reset_token_usage),
         )
+        // 克隆 Key（对齐 Agent2API v3.7.4 POST /api/keys/{id}/clone）
+        .route(
+            "/api/tokens/:id/clone",
+            post(api::admin::handle_clone_token),
+        )
         // 定价管理
         .route("/api/pricing", get(api::admin::handle_list_pricing))
         .route("/api/pricing", post(api::admin::handle_pricing_command))
@@ -393,6 +402,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         // 统一模型管理（渠道模型 + 账号池模型聚合视图）
         .route("/api/models/manage", get(api::admin::handle_manage_view))
         .route("/api/models/state", post(api::admin::handle_set_state))
+        .route(
+            "/api/models/state/batch",
+            post(api::admin::handle_set_model_states_batch),
+        )
+        .route(
+            "/api/models/auto-enable",
+            post(api::admin::handle_set_auto_enable_new_models),
+        )
         // 模型测试（模型管理页「测试」按钮：钉 provider+model 走真实链路）
         .route("/api/models/test", post(api::admin::handle_model_test))
         .route(
@@ -584,6 +601,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/logs/runtime/export",
             get(api::admin::handle_export_runtime_logs),
+        )
+        .route(
+            "/api/logs/runtime/clear",
+            post(api::admin::handle_clear_runtime_logs),
         )
         // 日聚合手动重建（逃生门：聚合数字可疑时管理员一键重算历史）
         .route(
@@ -804,6 +825,18 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::provider_accounts::login_method_schema),
         )
         .route(
+            "/api/plugins/provider-accounts/import-batch",
+            post(api::admin::plugin_catalog::provider_accounts::import_batch),
+        )
+        .route(
+            "/api/plugins/provider-accounts/metrics",
+            get(api::admin::plugin_catalog::provider_accounts::metrics),
+        )
+        .route(
+            "/api/plugins/provider-accounts/:id/rate-limits/clear",
+            post(api::admin::plugin_catalog::provider_accounts::rate_limits_clear),
+        )
+        .route(
             "/api/plugins/provider-accounts/connections",
             get(api::admin::plugin_catalog::provider_accounts::connections),
         )
@@ -995,6 +1028,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::checkin::batch_stop),
         )
         .route(
+            "/api/plugins/checkins/vouchers/active",
+            get(api::admin::checkin_vouchers::handle_active_checkin_voucher),
+        )
+        .route(
+            "/api/plugins/checkins/vouchers/claim",
+            post(api::admin::checkin_vouchers::handle_claim_checkin_voucher),
+        )
+        .route(
             "/api/plugins/checkins/accounts/:id",
             get(api::admin::plugin_catalog::checkin::detail),
         )
@@ -1060,6 +1101,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/task-plugins/:id/export",
             get(api::admin::plugin_catalog::task_jobs::export_task_plugin),
+        )
+        .route(
+            "/api/task-plugins/:id/export-zip",
+            get(api::admin::plugin_catalog::task_jobs::export_task_plugin_zip),
         )
         .route(
             "/api/task-plugins/:id/versions/:version/activate",
@@ -1190,6 +1235,22 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/package/source-match",
             post(api::admin::plugin_catalog::handle_match_package_source),
+        )
+        .route(
+            "/api/plugins/local-packages/preview",
+            post(api::admin::plugin_catalog::local_install::preview_local_package),
+        )
+        .route(
+            "/api/plugins/local-packages/preview-url",
+            post(api::admin::plugin_catalog::local_install::preview_remote_package),
+        )
+        .route(
+            "/api/plugins/local-packages/approve",
+            post(api::admin::plugin_catalog::local_install::approve_local_package),
+        )
+        .route(
+            "/api/plugins/compatibility",
+            get(api::admin::plugin_catalog::local_install::compatibility_status),
         )
         .route(
             "/api/plugins/package/source-locks",
@@ -1396,6 +1457,32 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/model-key-source/refresh",
             post(api::admin::handle_refresh_model_key_source),
+        )
+        // IP 黑名单与防爆破（对照 A2A v3.7.5 /api/panel/ip-blacklist*）
+        .route(
+            "/api/panel/ip-blacklist",
+            get(api::admin::handle_get_ip_blacklist),
+        )
+        .route(
+            "/api/panel/ip-blacklist/settings",
+            axum::routing::put(api::admin::handle_update_ip_blacklist_settings),
+        )
+        .route(
+            "/api/panel/ip-blacklist/ban",
+            post(api::admin::handle_ban_ip),
+        )
+        .route(
+            "/api/panel/ip-blacklist/unban",
+            post(api::admin::handle_unban_ip),
+        )
+        .route(
+            "/api/panel/ip-blacklist/clear",
+            post(api::admin::handle_clear_ip_blacklist),
+        )
+        // 额度快照只读接口开关（对照 A2A v3.7.5 /api/quota）
+        .route(
+            "/api/quota",
+            get(api::admin::handle_get_quota_api).put(api::admin::handle_update_quota_api),
         )
         // 安全策略（登录失败锁定 / 登录限流阈值，对照 Agent2API「设置 → 安全」）
         .route(
@@ -2001,6 +2088,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/proxies/pool/sync-clash",
             post(api::admin::proxy_pool_api::handle_proxies_pool_sync_clash),
         )
+        .route(
+            "/api/proxies/pool/import",
+            post(api::admin::proxy_pool_api::handle_proxies_pool_import),
+        )
         // 客户端识别（对照 Agent2API core/client 非插件段）：规则 CRUD +
         // 样例预览 + Top 客户端报表。识别只读请求头，不改转发行为；
         // 规则写库后原子替换进程快照，下一个请求立即生效。
@@ -2030,6 +2121,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/assistant/tools",
             get(api::admin::assistant::handle_assistant_tools),
+        )
+        // 助手聊天页单工具执行（确认卡确认后调用；身份分派到注册表执行体）
+        .route(
+            "/api/assistant/tools/:name/execute",
+            post(api::admin::assistant::handle_assistant_tool_execute),
         )
         .route(
             "/api/assistant/chat",
@@ -2074,6 +2170,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/proxy-pool/sync-clash",
             post(api::admin::proxy_pool_api::handle_pool_sync_clash),
+        )
+        // 批量导入代理（对齐 A2A ProxyBatchEditor：逐条校验 + 去重报告）
+        .route(
+            "/api/proxy-pool/import",
+            post(api::admin::proxy_pool_api::handle_pool_import),
         )
         // 服务器自动更新（检查/应用/重启/回滚/设置）
         .route(
@@ -2167,6 +2268,7 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route("/v1/audio/speech", post(api::openai::handle_audio_speech))
         .route("/v1/models", get(api::openai::handle_list_models))
         .route("/v1/models/:model", get(api::openai::handle_get_model))
+        .route("/v1/quota", get(api::admin::handle_gateway_quota))
         // 无前缀兼容：客户端 base_url 填根地址（http://host:9527）时
         // 请求 /chat/completions 等无 /v1 路径 —— new-api 同样双挂，避免 405。
         .route(
@@ -2241,6 +2343,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             dynamic_body_limit,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            super::middleware::ip_ban_gate,
         ))
         // 最外层：每请求维护 in-flight 计数（含探针与静态资源请求）
         .layer(axum::middleware::from_fn(track_inflight))

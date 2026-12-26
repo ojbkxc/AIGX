@@ -60,7 +60,9 @@ function utcDateOffset(daysAgo: number): string {
 }
 
 function eventKey(r:Row){return r.account_id+':'+r.event.seq;}
-export default function CheckinRetainedHistory({plugins,accounts=[],visible=true,pluginContext=''}:{plugins:string[];accounts?:ReadonlyArray<{account_id:string;plugin_id:string}>;visible?:boolean;pluginContext?:string}){
+export type CheckinHistoryInitialFilters = {outcome?:string;from?:string;to?:string;keyword?:string};
+const DATE_ONLY=/^\d{4}-\d{2}-\d{2}$/;
+export default function CheckinRetainedHistory({plugins,accounts=[],visible=true,pluginContext='',initialFilters}:{plugins:string[];accounts?:ReadonlyArray<{account_id:string;plugin_id:string}>;visible?:boolean;pluginContext?:string;initialFilters?:CheckinHistoryInitialFilters}){
   const {t}=useTranslation();
   const mobile=useCheckinMobile();
   const validContext=pluginContext&&(plugins.length===0||plugins.includes(pluginContext))?pluginContext:'';
@@ -81,12 +83,17 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
   },[validContext]);
   const accountOptions=accounts.filter(a=>UUID.test(a.account_id)&&(!plugin||a.plugin_id===plugin));
   const selectedAccount=accountOptions.some(a=>a.account_id===account)?account:'';
+  const initialOutcome=initialFilters?.outcome??'';
+  const initialFrom=initialFilters?.from&&DATE_ONLY.test(initialFilters.from)?initialFilters.from:'';
+  const initialTo=initialFilters?.to&&DATE_ONLY.test(initialFilters.to)?initialFilters.to:'';
+  const initialKeyword=initialFilters?.keyword??'';
   const [source,setSource]=useState('');
-  const [outcome,setOutcome]=useState('');
-  const [from,setFrom]=useState('');
-  const [to,setTo]=useState('');
-  const [keyword,setKeyword]=useState('');
+  const [outcome,setOutcome]=useState(initialOutcome);
+  const [from,setFrom]=useState(initialFrom);
+  const [to,setTo]=useState(initialTo);
+  const [keyword,setKeyword]=useState(initialKeyword);
   const [pageSize,setPageSize]=useState<number>(PAGE_SIZES[0]);
+  const autoQueried=useRef(false);
   const [page,setPage]=useState<Result|null>(null);
   const [filters,setFilters]=useState<URLSearchParams|null>(null);
   const [loading,setLoading]=useState(false);
@@ -162,6 +169,13 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
         t('签到记录读取繁忙，请稍后重试。'):t('无法读取跨账号签到历史。'));
     }finally{if(!ctrl.signal.aborted){inflight.current=null;setLoading(false);}}
   };
+  // 带深链筛选（如 ?tab=records&outcome=rejected&from=...）打开时自动查询一次。
+  useEffect(()=>{
+    if(autoQueried.current)return;
+    autoQueried.current=true;
+    if(initialOutcome||initialFrom||initialTo||initialKeyword)void load(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[]);
   const edit=()=>{setPage(null);setFilters(null);setError('');};
   const applyPreset=(daysAgo:number|null)=>{
     edit();

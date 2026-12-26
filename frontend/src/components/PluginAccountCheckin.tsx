@@ -59,6 +59,9 @@ type AccountView = {
   plan: Plan;
   calendar_window?: unknown;
   latest: Occurrence | null;
+  today_day?: string;
+  done_today?: boolean;
+  account_label?: string | null;
   today?: { day: string; occurrence: Occurrence | null } | null;
   history_count: number;
 };
@@ -154,6 +157,7 @@ export function readCheckinSchedule(row: AccountView): {
   state: 'legacy_active' | 'legacy_disabled' | 'window_active' | 'window_disabled' | 'unconfigured' | 'unknown';
   timezone?: string;
   cron?: string;
+  windowText?: string;
 } {
   const legacy = row.plan;
   const configuredLegacy = legacy.exists && !!legacy.cron.trim() && !!legacy.timezone.trim();
@@ -181,7 +185,10 @@ export function readCheckinSchedule(row: AccountView): {
           !Number.isFinite(new Date(next.at_utc_ms).getTime()) || legacy.auto_enabled
         : calendar.next !== null)) return { state: 'unknown' };
   if (legacyActive) return { state: 'legacy_active', ...legacyDetails };
-  return { state: calendar.enabled ? 'window_active' : 'window_disabled', timezone: calendar.timezone };
+  const pad2 = (v: number) => String(v).padStart(2, '0');
+  const fmtMinute = (m: number) => `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
+  const windowText = `${fmtMinute(start)}–${fmtMinute(end)}`;
+  return { state: calendar.enabled ? 'window_active' : 'window_disabled', timezone: calendar.timezone, windowText };
 }
 
 function isAccountView(value: unknown): value is AccountView {
@@ -197,6 +204,9 @@ function isAccountView(value: unknown): value is AccountView {
     optionalBoolean(row.checkin_enabled) &&
     isCapability(row.capability) && isPlan(row.plan) &&
     (row.latest === null || isOccurrence(row.latest)) &&
+    optionalBoolean(row.done_today) &&
+    (row.today_day === undefined || typeof row.today_day === 'string') &&
+    (row.account_label === undefined || row.account_label === null || typeof row.account_label === 'string') &&
     typeof row.history_count === 'number';
 }
 
@@ -276,7 +286,7 @@ async function request(signal: AbortSignal, path: string, body?: object, method 
 
 export { request as requestCheckin };
 
-function runMessage(result: RunResult, t: (key: string) => string): string {
+export function runMessage(result: Pick<RunResult, 'outcome' | 'checked_in' | 'reason'>, t: (key: string) => string): string {
   switch (result.outcome) {
     case 'confirmed':
       return result.checked_in ? t('已确认签到成功。') : t('结果未确认（不会自动补签）。');
@@ -708,7 +718,7 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
           {history.length === 0 ? <p>{t('暂无签到历史。')}</p> : (
             <ul className="list-disc ps-5">
               {history.map(event => <li key={event.seq}>
-                {event.occurrence_day ?? '-'} · {historyOutcomeText(event.outcome, t)}
+                {new Date(event.at_utc_ms).toLocaleString(undefined, { hour12: false })} · {event.occurrence_day ?? '-'} · {historyOutcomeText(event.outcome, t)}
                 {event.detail ? ` · ${event.detail}` : ''}
               </li>)}
             </ul>

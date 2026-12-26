@@ -109,6 +109,10 @@ function validReplayId(value: string | null): value is string {
 
 /** 配置视图左栏可切换的面板 */
 type ConfigPanel = 'global' | 'errors' | 'parallel' | 'compact' | 'vision' | 'title' | 'group';
+const CONFIG_PANELS: readonly ConfigPanel[] = ['global', 'errors', 'parallel', 'compact', 'vision', 'title', 'group'];
+function parseConfigPanel(raw: string | null): ConfigPanel | null {
+  return (CONFIG_PANELS as readonly string[]).includes(raw ?? '') ? (raw as ConfigPanel) : null;
+}
 /** 特殊请求路由三项（照 Agent2API SPECIAL_RAIL 的文案与顺序） */
 const SPECIAL_RAIL: Array<{ key: 'compact' | 'vision' | 'title'; label: string; icon: typeof SlidersHorizontal }> = [
   { key: 'compact', label: '压缩上下文', icon: Archive },
@@ -185,8 +189,10 @@ export default function Routing(): JSX.Element {
   const requestedReplay = params.get('request');
   const replayId = validReplayId(requestedReplay) ? requestedReplay : null;
   const replayViewParam = params.get(REPLAY_VIEW_PARAM);
-  const mode: RoutingMode = params.get('tab') === 'plugins' ? 'plugins' : params.get('tab') === 'proxy' ? 'proxy'
-    : replayId || replayViewParam === 'latest' || replayViewParam === 'choose' ? 'replay' : 'config';
+  const tabParam = params.get('tab');
+  const mode: RoutingMode = tabParam === 'plugins' ? 'plugins' : tabParam === 'proxy' ? 'proxy'
+    : replayId || replayViewParam === 'latest' || replayViewParam === 'choose' || tabParam === 'replay' ? 'replay'
+      : 'config';
   const [pluginVisited, setPluginVisited] = useState(mode === 'plugins');
   const [pluginReloadSeq, setPluginReloadSeq] = useState(0);
   useEffect(() => { if (mode === 'plugins') setPluginVisited(true); }, [mode]);
@@ -219,7 +225,7 @@ export default function Routing(): JSX.Element {
     if (copied) addToast(t('回放链接已复制'));
     else addToast(t('复制失败，请从地址栏复制回放链接。'), 'error');
   };
-  const [panel, setPanel] = useState<ConfigPanel>('global');
+  const [panel, setPanel] = useState<ConfigPanel>(() => parseConfigPanel(params.get('panel')) ?? (params.get('group') ? 'group' : 'global'));
   const [visitedPanels, setVisitedPanels] = useState<ReadonlySet<ConfigPanel>>(() => new Set());
   const [railOpen, setRailOpen] = useState(() => !window.matchMedia?.('(max-width: 900px)').matches);
   const [showGraph, setShowGraph] = useState(true);
@@ -237,6 +243,40 @@ export default function Routing(): JSX.Element {
     if (window.matchMedia?.('(max-width: 900px)').matches) setRailOpen(false);
   };
   const panelIsActive = (target: ConfigPanel): boolean => mode === 'config' && panel === target;
+  // 深链参数（?tab=replay|config&panel=...&group=...&model=...&sticky=1）在 URL 变化时同步到本地选择态。
+  useEffect(() => {
+    const q = new URLSearchParams(location.search);
+    const p = parseConfigPanel(q.get('panel'));
+    if (p) {
+      setVisitedPanels((prev) => (prev.has(p) ? prev : new Set([...prev, p])));
+      setPanel(p);
+    }
+    const g = q.get('group');
+    if (g) setGroupSel(g);
+    const scope = q.get('scope');
+    if (scope) setLayerSel(scope === 'global' ? 'global' : `m:${scope}`);
+    if (q.get('sticky') === '1') {
+      setStickyOpened(true);
+      setStickyModalOpen(true);
+    }
+  }, [location.search]);
+
+  // A2A 跨页 CustomEvent：其他菜单派发 wb:routing-errors-open / wb:routing-parallel-open 打开对应面板。
+  useEffect(() => {
+    const openInConfig = (next: ConfigPanel) => () => {
+      setVisitedPanels((prev) => (prev.has(next) ? prev : new Set([...prev, next])));
+      setPanel(next);
+      navigate({ pathname: location.pathname, search: `?tab=config&panel=${next}` }, { replace: true });
+    };
+    const onErrors = openInConfig('errors');
+    const onParallel = openInConfig('parallel');
+    window.addEventListener('wb:routing-errors-open', onErrors);
+    window.addEventListener('wb:routing-parallel-open', onParallel);
+    return () => {
+      window.removeEventListener('wb:routing-errors-open', onErrors);
+      window.removeEventListener('wb:routing-parallel-open', onParallel);
+    };
+  }, [location.pathname, navigate]);
   /**
    * 回放左栏「最近请求」的行（A2A routing-request-list）。
    *
@@ -328,10 +368,14 @@ export default function Routing(): JSX.Element {
   const addModelRef = useRef<HTMLInputElement | null>(null);
 
   // 层选择
-  const [layerSel, setLayerSel] = useState<LayerSel>('global');
+  const [layerSel, setLayerSel] = useState<LayerSel>(() => {
+    const scope = params.get('scope') ?? (tabParam === 'config' || params.get('panel') ? params.get('model') : null);
+    if (!scope || scope === 'global') return 'global';
+    return `m:${scope}`;
+  });
   const [newModel, setNewModel] = useState('');
   /** rail 点中的路由组（对齐 A2A：点是条目 → 右侧只展开那一个组） */
-  const [groupSel, setGroupSel] = useState('');
+  const [groupSel, setGroupSel] = useState(() => params.get('group') ?? '');
 
   // 预览：候选与命中层（走既有 /api/routing/queue）
   const [handoffModel] = useState<string | null>(() => {
@@ -771,16 +815,6 @@ export default function Routing(): JSX.Element {
     }
   };
 
-  /** 页头那行状态摘要（A2A routing-page-policy 同位置同分派口径） */
-  const policyLine = ((): string => {
-    if (mode === 'replay') return t('历史只读，不影响当前配置');
-    if (panel === 'errors') return t('全局错误规则 · 所有路由共用');
-    if (panel === 'compact' || panel === 'vision' || panel === 'title') {
-      return t('特殊请求路由 · 只改写模型，不改变渠道选择规则');
-    }
-    return `${t('已保存基础策略')} · ${strategyText(policy?.strategy)} · ${t('粘滞')} ${stickyText(policy?.sticky)}`;
-  })();
-
   const modelKey = layerSel.startsWith('m:') ? layerSel.slice(2) : null;
 
   /** 当前选中层要编辑的档案 */
@@ -838,6 +872,23 @@ export default function Routing(): JSX.Element {
     : layerSel === 'global'
       ? (savedGlobal?.priority ?? policy?.priority)
       : (savedModel?.priority ?? savedGlobal?.priority ?? policy?.priority);
+
+  /** 页头那行状态摘要（按当前选中作用域回显已保存生效值，不用全局策略冒充组策略） */
+  const policyLine = ((): string => {
+    if (mode === 'replay') return t('历史只读，不影响当前配置');
+    if (panel === 'errors') return t('全局错误规则 · 所有路由共用');
+    if (panel === 'compact' || panel === 'vision' || panel === 'title') {
+      return t('特殊请求路由 · 只改写模型，不改变渠道选择规则');
+    }
+    if (panel === 'parallel') return t('并发请求 · 按目标覆盖发车策略');
+    if (panel === 'group') {
+      return `${activeGroup?.name || groupSel || t('路由组')} · ${strategyText(effectiveStrategy)} · ${t('粘滞')} ${stickyText(effectiveSticky)}`;
+    }
+    if (modelKey) {
+      return `${t('模型')} ${modelKey} · ${strategyText(effectiveStrategy)} · ${t('粘滞')} ${stickyText(effectiveSticky)}`;
+    }
+    return `${t('已保存基础策略')} · ${strategyText(effectiveStrategy)} · ${t('粘滞')} ${stickyText(effectiveSticky)}`;
+  })();
   const referencedGroupId = layerSel === 'groups'
     ? (savedActiveGroup?.id ?? '')
     : layerSel === 'global'
@@ -856,8 +907,28 @@ export default function Routing(): JSX.Element {
 
   const patchGroupList = (next: RoutingGroup[]): void => {
     if (!profiles) return;
-    setProfiles({ ...profiles, groups: next });
+    // 草稿阶段同步清掉已删组的 default_group 悬空引用（与后端整份 PUT 清理口径一致）。
+    const ids = new Set(next.map((g) => g.id));
+    const cleanRef = (p: RoutingProfile): RoutingProfile =>
+      p.default_group && !ids.has(p.default_group) ? { ...p, default_group: null } : p;
+    setProfiles({
+      ...profiles,
+      groups: next,
+      global: cleanRef(profiles.global),
+      models: Object.fromEntries(Object.entries(profiles.models).map(([k, p]) => [k, cleanRef(p)])),
+    });
   };
+
+  // 未保存档案草稿离页提醒（对齐 A2A routing-editor-state 的 beforeunload 守卫）。
+  useEffect(() => {
+    if (!dirty) return undefined;
+    const onBeforeUnload = (event: BeforeUnloadEvent): void => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirty]);
 
   const setModelProfile = (name: string, next: RoutingProfile): void => {
     if (!profiles) return;
@@ -1031,17 +1102,28 @@ export default function Routing(): JSX.Element {
     }
   };
 
-  /** 指定组与逐字段来源预演：POST /api/routing/preview */
-  const runPreview = async (): Promise<void> => {
+  /** 指定组与逐字段来源预演：POST /api/routing/preview（支持草稿 overlay 与模拟首选失败） */
+  const runPreview = async (opts?: { failFirst?: boolean; useDraft?: boolean }): Promise<void> => {
     const m = pvModel.trim();
     if (!m || pvLoading || savingProfiles || enabledBusy || loading) return;
     setPv(null);
     setPvLoading(true);
     try {
+      const draftGroup = opts?.useDraft && profiles && pvGroup.trim()
+        ? profiles.groups.find((g) => g.id === pvGroup.trim())
+        : undefined;
+      const draftProfile = opts?.useDraft && currentProfile && layerSel !== 'groups'
+        ? currentProfile
+        : undefined;
       const res = await api.previewRouting({
         model: m,
-        needs: { ...EMPTY_NEEDS },
-        group_id: pvGroup.trim() || null,
+        needs: { ...(draftProfile?.needs ?? currentProfile?.needs ?? EMPTY_NEEDS) },
+        group_id: draftGroup ? draftGroup.id : (pvGroup.trim() || null),
+        ...(draftGroup ? { group: draftGroup } : {}),
+        ...(draftProfile
+          ? { profile: draftProfile, profile_scope: (layerSel === 'global' ? 'global' : 'model') as 'global' | 'model' }
+          : {}),
+        ...(opts?.failFirst ? { fail_first: true } : {}),
       });
       setPv(res?.data ?? null);
       setPvNotReady(false);
@@ -1204,7 +1286,7 @@ export default function Routing(): JSX.Element {
     showWorkspace, setShowWorkspace,
     copyJson, reloadWithConfirm, saveProfiles, toggleEnabled, reviewRollback,
     loadQueue, runPreview,
-    openBaseStrategy, scrollToSticky, choosePanel,
+    openBaseStrategy, choosePanel,
     removeModel, toggleProviderPrefixed,
     providerBalanceOrder: profiles?.provider_balance_order,
     onProviderBalanceOrder: (next) => {
@@ -1509,6 +1591,9 @@ export default function Routing(): JSX.Element {
         </span>
 
         <div className="rt-pagebar-actions">
+          <Button variant="outline" size="sm" onClick={scrollToSticky}>
+            {t('会话粘滞')}
+          </Button>
           {/* F1：仅回放模式提供「请求日志」出口（对齐 A2A：mode==='replay' 才出该按钮），
               跳转到独立的 /logs 请求日志页（可查长历史 + 审计，回放左栏仅窗口快照）。 */}
           {mode === 'replay' ? (
@@ -1864,7 +1949,7 @@ export default function Routing(): JSX.Element {
           size="lg"
         >
           <Suspense fallback={<Loading />}>
-            <RouteSticky />
+            <RouteSticky initialModel={modelKey ?? (activeGroup?.model ? activeGroup.model : undefined) ?? (replayModel || undefined)} />
           </Suspense>
         </Modal>
       ) : null}

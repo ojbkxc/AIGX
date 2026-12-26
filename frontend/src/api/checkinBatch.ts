@@ -4,7 +4,7 @@ export type Selection = { account_id: string; excluded: boolean; fence?: Fence }
 type Fence = { account_id: string; account_revision: number; account_generation: number; authority_revision: number;
   plan_revision: number; package_digest: string; occurrence_day: string };
 export type Review = { account_id: string; outcome: string; fence?: Fence };
-export type Receipt = { account_id: string; outcome: string; checked: boolean };
+export type Receipt = { account_id: string; outcome: string; checked: boolean; reason: string | null };
 
 // Async batch receipt contract: POST /api/plugins/checkins/batch/start,
 // GET /api/plugins/checkins/batch/status[/:id], POST /api/plugins/checkins/batch/stop.
@@ -78,6 +78,6 @@ export function readReview(data: Record<string, unknown>, selection: Selection[]
 export function readReceipts(data: Record<string,unknown>, selection: Selection[]): Receipt[] {
   return rows(data,'manual_run',selection).map(({row,account_id,outcome},i) => {
     if (selection[i].excluded && outcome !== 'excluded') throw invalid();
-    return {account_id,outcome,checked:row.checked_in === true};
+    return {account_id,outcome,checked:row.checked_in === true,reason:typeof row.reason === 'string' && row.reason ? row.reason : null};
   });
 }

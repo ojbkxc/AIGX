@@ -25,7 +25,7 @@ import {
   probeRevealCredentials, revealCredentials, getUsageSnapshot, type RevealedCredential,
   listAccountConnections, listAccountGroups, getProviderGroups, refreshLoginPrompts, type ProviderGroups, type AccountGroup, type StepAction, type UsageSnapshot,
 } from './api';
-import { isLoginMethod, readAccountList, type Account, type BatchActionKind, type LoginMethodPrompt, type Session } from './types';
+import { isLoginMethod, readAccountList, UUID, type Account, type BatchActionKind, type LoginMethodPrompt, type Session } from './types';
 import {
   customGroups, displayName, formatDateTime, groupByProvider, hiddenSelectionIds, matchesAccount, moveToAccountAnchor, moveWithinProviderGroup,
   rowsByProvider, selectionSummary, statusCounts,
@@ -464,7 +464,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const handledDeepLinkRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const legacyReview = searchParams.has('catalogAccount') || searchParams.has('providerAccount');
+    const hasCatalogAccount = searchParams.has('catalogAccount');
+    const legacyReview = hasCatalogAccount || searchParams.has('providerAccount');
     const targetId = searchParams.get('account') ?? searchParams.get('catalogAccount') ?? searchParams.get('providerAccount');
     if (targetId === null) {
       handledDeepLinkRef.current = null;
@@ -478,8 +479,16 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     const candidates = state.accounts.filter(account => account.id === targetId);
     const unique = candidates.length === 1 && searchParams.getAll('account').length === 1 ? candidates[0] : null;
     const isAccountRoute = !searchParams.has('catalog_account') && !searchParams.has('fromProvider');
-    const matched = legacyReview ? legacyReviewReturn(state.accounts, searchParams)
-      : unique && isAccountRoute && (!scoped || (target && matchesRegistryTarget(unique, target))) ? unique : null;
+    // Ours also emits bare ?providerAccount=<id> links; keep main's stricter verified-enrollment
+    // resolution whenever catalogAccount or any scoped account parameter is present.
+    const providerOnly = legacyReview && !hasCatalogAccount
+      && searchParams.getAll('providerAccount').length === 1
+      && UUID.test(searchParams.get('providerAccount') ?? '')
+      && !['account', 'registry_account', 'catalog_account', 'tenant', 'provider', 'generation', 'fromProvider'].some(key => searchParams.has(key));
+    const providerMatches = providerOnly ? state.accounts.filter(account => account.id === targetId) : [];
+    const matched = legacyReview
+      ? (providerOnly && providerMatches.length === 1 ? providerMatches[0] : legacyReviewReturn(state.accounts, searchParams))
+      : (unique && isAccountRoute && (!scoped || (target && matchesRegistryTarget(unique, target))) ? unique : null);
     if (matched) {
       setProviders(prev => (prev.length === 0 ? prev : []));
       setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false);
@@ -904,12 +913,29 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     ).finally(() => { if (!signal.aborted) setPending(false); });
   };
 
-  const startMethod = (accountId: string, methodIndex: number, inputs: Record<string, string>, mode?: string) => {
+  const startMethod = (
+    accountId: string,
+    methodIndex: number,
+    inputs: Record<string, string>,
+    mode?: string,
+    extra?: { captcha?: Record<string, unknown>; autoSendSms?: boolean; label?: string },
+  ) => {
     const account = accounts.find(item => item.id === accountId);
     if (!account) return;
     void mutate(async signal => {
       const result = await startLogin(signal, account, { methodIndex, inputs, mode, locale: loginLocale });
-      if (result.outcome === 'challenge') return t('已开始授权登录，请按页面提示手动操作。');
+      if (result.outcome === 'challenge') {
+        if (extra?.autoSendSms && result.session?.challenge.kind === 'sms') {
+          const phone = inputs.phone ?? '';
+          if (phone && !result.session.challenge.sms?.sent) {
+            const smsInputs: Record<string, string> = { phone };
+            if (inputs.country_code) smsInputs.country_code = inputs.country_code;
+            await stepSession(signal, account, result.session, 'sms_send', smsInputs, undefined, extra.captcha);
+            return t('验证码已发送，请查收短信。');
+          }
+        }
+        return t('已开始授权登录，请按页面提示手动操作。');
+      }
       closeLogin();
       return t('授权登录已完成，服务端凭据已保存。');
     });
@@ -1039,6 +1065,10 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           loginMethodIndex(method),
           inputs,
           options?.mode ?? (method.browser_mode === 'external' ? 'external' : undefined),
+          {
+            autoSendSms: method.kind === 'sms',
+            ...(options?.captcha ? { captcha: options.captcha } : {}),
+          },
         )}
         onImport={(id, method, inputs) => importMethod(id, loginMethodIndex(method), inputs, method.kind === 'desktop')}
         onImportFile={(id, method, file, inputs) => importFileMethod(id, loginMethodIndex(method), file, inputs)}
@@ -1575,7 +1605,16 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
         accounts={accounts}
         existingProviders={existingProviders}
         onClose={() => {
-          if (addLoginId !== null) closeLogin();
+          if (addLoginId !== null) {
+            const active = accounts.find(item => item.id === addLoginId);
+            if (active?.login_session) {
+              const closing = active.login_session;
+              void cancelSession(new AbortController().signal, active, closing)
+                .catch(() => { /* best-effort cancel on close */ })
+                .finally(() => { refresh(); });
+            }
+            closeLogin();
+          }
           setAddOpen(false);
           refresh();
         }}

@@ -21,21 +21,25 @@ use crate::api::openai::AppState;
 /// 拉取渠道模型请求
 #[derive(Debug, Deserialize)]
 pub struct FetchModelsRequest {
-    #[serde(default)]
+    #[serde(default, alias = "channelType")]
     pub channel_type: String,
-    #[serde(default)]
+    #[serde(default, alias = "baseUrl")]
     pub base_url: String,
-    #[serde(default)]
+    #[serde(default, alias = "apiKey")]
     pub api_key: String,
-    #[serde(default)]
+    #[serde(default, alias = "channelId")]
     pub channel_id: String,
     /// 拉取成功后顺带清理失效映射（缺省 true；与账号池目录同步同口径，
     /// 前端 ModelManage「获取模型」按钮消费 removed_mappings）。
+    /// 草稿态（无 channel_id）强制不清理。
     #[serde(default = "default_cleanup")]
     pub cleanup: bool,
     /// 可选内联上游特判（新建自定义 API 提供商、尚未落库时也可带上 headers / url_suffix / protocol）。
     #[serde(default)]
     pub quirks: Option<crate::channel::ChannelQuirks>,
+    /// 免鉴权拉取（A2A noAuth）：true 时置空 api_key 且不回落存储渠道多 Key。
+    #[serde(default, alias = "noAuth")]
+    pub no_auth: Option<bool>,
 }
 
 fn default_cleanup() -> bool {
@@ -730,8 +734,11 @@ pub async fn handle_fetch_channel_models(
     // 存储渠道兜底源（批量拉取取首个 id）：body 里空着的字段从这里补齐。
     let stored_channel = ids.first().and_then(|cid| state.channel_store.get(cid));
 
-    // 密钥：body 明文优先，空则从存储渠道解码。
-    let api_key = if !body.api_key.is_empty() {
+    let no_auth = body.no_auth.unwrap_or(false);
+    // 密钥：body 明文优先，空则从存储渠道解码；no_auth=true 强制置空。
+    let api_key = if no_auth {
+        String::new()
+    } else if !body.api_key.is_empty() {
         body.api_key.clone()
     } else {
         stored_channel
@@ -782,7 +789,8 @@ pub async fn handle_fetch_channel_models(
             .map(|ch| ch.quirks.clone())
             .unwrap_or_default()
     };
-    let (url, models) = if body.api_key.is_empty()
+    let (url, models) = if !no_auth
+        && body.api_key.is_empty()
         && stored_channel
             .as_ref()
             .is_some_and(|c| !c.api_keys.is_empty())
@@ -831,25 +839,49 @@ pub async fn handle_fetch_channel_models(
         fetch_upstream_models(&state, channel_type, &base_url, &api_key, &quirks).await?
     };
 
-    for cid in &ids {
-        if state.channel_store.get(cid).is_some() {
-            if let Err(e) = state
-                .channel_store
-                .save_discovered_models(cid, models.clone())
-            {
-                tracing::error!("Failed to persist discovered models for channel {cid}: {e}");
+    // 草稿预览（未传有效 channel_id）只回上游清单，不落 discovered 快照、
+    // 不写模型启停规则、不清全局失效映射。
+    let has_channel_id = !ids.is_empty();
+    if has_channel_id {
+        for cid in &ids {
+            if state.channel_store.get(cid).is_some() {
+                if let Err(e) = state
+                    .channel_store
+                    .save_discovered_models(cid, models.clone())
+                {
+                    tracing::error!("Failed to persist discovered models for channel {cid}: {e}");
+                }
             }
+        }
+    }
+    // 新模型自动启用开关（v3.7.5）：关闭时把本次首次发现的模型登记进 disabled，
+    // 已见过的模型保持原启停；开启时仅登记 seen，不改启停。
+    if has_channel_id && !models.is_empty() {
+        let seed_provider = if channel_type == crate::channel::ChannelType::Plugin {
+            stored_channel
+                .as_ref()
+                .map(|c| c.plugin_provider.as_str())
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| channel_type.as_str())
+        } else {
+            channel_type.as_str()
+        };
+        if let Err(e) = state
+            .model_rules
+            .seed_new_catalog_models(seed_provider, &models)
+        {
+            tracing::warn!("Failed to seed new catalog models for {seed_provider}: {e}");
         }
     }
 
     // ── 失效映射自动清理（与账号池目录同步同一条链，三重闸门）────────
-    // 1. 请求方显式允许（cleanup，缺省 true）；
+    // 1. 请求方显式允许（cleanup，缺省 true）且非草稿预览（有 channel_id）；
     // 2. 本轮**真实回源**拿到非空目录（fetch_upstream_models 失败在前面
     //    已经 Err 返回，能走到这里就是回源成功）；
     // 3. 存活集非空（冷启动态不清）。
     // 前端 ModelManage 已消费 removed_mappings 字段，此前后端缺省 0。
     let mut removed_mappings: Vec<(String, String)> = Vec::new();
-    let cleanup_ran = body.cleanup && !models.is_empty();
+    let cleanup_ran = has_channel_id && body.cleanup && !models.is_empty();
     if cleanup_ran {
         // 存活集（宁可漏删不可误删）：本轮目录 ∪ 启用渠道声明的模型 ∪ 渠道成本价
         // key ∪ 定价表 ∪ 自定义模型 ∪ 现有映射的 target（链式中间名被别的别名引用）。
@@ -1813,5 +1845,34 @@ mod tests {
         assert_eq!(kept, Some(600), "不带键 ⇒ 保持");
         assert_eq!(closed, None, "显式 null ⇒ 关闭");
         assert_ne!(kept, closed, "两个状态塌成同一个就没法关定频了");
+    }
+
+    #[test]
+    fn fetch_models_request_accepts_camel_case_and_no_auth() {
+        let req: FetchModelsRequest = serde_json::from_value(serde_json::json!({
+            "channelType": "openai_compatible",
+            "baseUrl": "https://api.example.com/v1",
+            "apiKey": "fixture-key",
+            "channelId": "ch-1",
+            "noAuth": true
+        }))
+        .unwrap();
+        assert_eq!(req.channel_type, "openai_compatible");
+        assert_eq!(req.base_url, "https://api.example.com/v1");
+        assert_eq!(req.api_key, "fixture-key");
+        assert_eq!(req.channel_id, "ch-1");
+        assert_eq!(req.no_auth, Some(true));
+        assert!(req.cleanup, "cleanup 缺省仍为 true");
+
+        let snake: FetchModelsRequest = serde_json::from_value(serde_json::json!({
+            "channel_type": "anthropic",
+            "base_url": "https://api.anthropic.com",
+            "cleanup": false
+        }))
+        .unwrap();
+        assert_eq!(snake.channel_type, "anthropic");
+        assert_eq!(snake.base_url, "https://api.anthropic.com");
+        assert!(!snake.cleanup);
+        assert_eq!(snake.no_auth, None);
     }
 }

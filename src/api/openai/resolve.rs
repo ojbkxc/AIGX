@@ -24,6 +24,8 @@ use std::sync::Arc;
 /// chat/anthropic 记录点已有的人类可读文案，两者键空间不重叠）
 pub const REASON_MODEL_RULES_DISABLED: &str = "model_rules_disabled";
 pub const REASON_KEY_PROVIDER_NOT_ALLOWED: &str = "key_provider_not_allowed";
+pub const REASON_KEY_ACCOUNT_NOT_ALLOWED: &str = "key_account_not_allowed";
+pub const REASON_KEY_ROUTING_GROUP_NOT_ALLOWED: &str = "key_routing_group_not_allowed";
 /// Hub 兜底（`hub:<provider>`）被 Key 的 provider 白名单明确排除。
 ///
 /// 第一级渠道候选已按 `allowed_providers` 过滤，兜底若绕过它，就会把 Key
@@ -608,6 +610,27 @@ pub(crate) fn resolve_bridges_with_affinity_needs(
     capture: Option<&mut RouteCapture>,
     needs: RequestNeeds,
 ) -> Vec<BridgeCandidate> {
+    resolve_bridges_with_affinity_needs_scope(
+        state,
+        model,
+        session_id,
+        allowed_providers,
+        None,
+        capture,
+        needs,
+    )
+}
+
+/// [`resolve_bridges_with_affinity_needs`] 的带 Key 账号/路由组名单版本。
+pub(crate) fn resolve_bridges_with_affinity_needs_scope(
+    state: &AppState,
+    model: &str,
+    session_id: Option<&str>,
+    allowed_providers: Option<&[String]>,
+    key_scope: Option<&KeyScopeFilter>,
+    capture: Option<&mut RouteCapture>,
+    needs: RequestNeeds,
+) -> Vec<BridgeCandidate> {
     resolve_scoped_bridges_with_affinity(
         state,
         model,
@@ -616,9 +639,11 @@ pub(crate) fn resolve_bridges_with_affinity_needs(
         capture,
         needs,
         None,
+        key_scope,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_scoped_bridges_with_affinity(
     state: &AppState,
     model: &str,
@@ -627,6 +652,7 @@ pub(super) fn resolve_scoped_bridges_with_affinity(
     mut capture: Option<&mut RouteCapture>,
     needs: RequestNeeds,
     provider: Option<crate::channel::ChannelType>,
+    key_scope: Option<&KeyScopeFilter>,
 ) -> Vec<BridgeCandidate> {
     let mut result = resolve_scoped_bridges(
         state,
@@ -635,6 +661,7 @@ pub(super) fn resolve_scoped_bridges_with_affinity(
         capture.as_deref_mut(),
         needs,
         provider,
+        key_scope,
     );
     // 亲和键与选路键一致：用全局映射后的 routing_model（上游真名）查找。
     // 成功路径的写入（`record_channel_success*`）同样按上游真名建键，
@@ -704,6 +731,172 @@ pub(crate) fn channel_matches_allowed_providers(
     match channel_type {
         ChannelType::Plugin => allowed.iter().any(|p| p == plugin_provider),
         other => allowed.iter().any(|p| p == other.as_str()),
+    }
+}
+
+/// Key 级「provider / 账号 / 路由组」数据面选路过滤范围（A2A v3.7.5 `KeyScope` 对应维度）。
+///
+/// - 名单为空（`None` / `Some([])`）= 该维度不限制（与存储层归一化口径一致）；
+/// - `*_list_mode` 为 `"deny"` 时按黑名单处理，其余一律按白名单（`allow`）处理；
+/// - 三维名单均空时 [`KeyScopeFilter::for_api_key`] 返回 `None`，热路径零额外开销。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct KeyScopeFilter {
+    pub allowed_providers: Vec<String>,
+    pub provider_list_mode: String,
+    pub allowed_accounts: Vec<String>,
+    pub account_list_mode: String,
+    pub allowed_routing_groups: Vec<String>,
+    pub routing_group_list_mode: String,
+}
+
+fn clean_scope_list(list: &Option<Vec<String>>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(items) = list {
+        for raw in items {
+            let item = raw.trim();
+            if item.is_empty() {
+                continue;
+            }
+            if !out
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(item))
+            {
+                out.push(item.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn scope_list_mode(mode: &str) -> &'static str {
+    if mode.trim().eq_ignore_ascii_case("deny") {
+        "deny"
+    } else {
+        "allow"
+    }
+}
+
+/// 候选 `(provider, target_model)` 是否属于路由组 `group` 的启用成员。
+fn group_has_member(
+    group: &crate::channel::routing_policy::RoutingGroup,
+    provider: &str,
+    target: &str,
+) -> bool {
+    group.members.iter().any(|m| {
+        m.included
+            && m.provider.trim().eq_ignore_ascii_case(provider)
+            && m.model.trim().eq_ignore_ascii_case(target)
+    })
+}
+
+impl KeyScopeFilter {
+    /// 由已鉴权的 ApiKey 构造过滤范围；三维名单均为空时返回 `None`。
+    pub(crate) fn for_api_key(key: &crate::api::auth::ApiKey) -> Option<Self> {
+        let filter = Self {
+            allowed_providers: clean_scope_list(&key.allowed_providers),
+            provider_list_mode: scope_list_mode(&key.provider_list_mode).to_string(),
+            allowed_accounts: clean_scope_list(&key.allowed_accounts),
+            account_list_mode: scope_list_mode(&key.account_list_mode).to_string(),
+            allowed_routing_groups: clean_scope_list(&key.allowed_routing_groups),
+            routing_group_list_mode: scope_list_mode(&key.routing_group_list_mode).to_string(),
+        };
+        if filter.allowed_providers.is_empty()
+            && filter.allowed_accounts.is_empty()
+            && filter.allowed_routing_groups.is_empty()
+        {
+            None
+        } else {
+            Some(filter)
+        }
+    }
+
+    /// provider 维度判定：空名单放行；白名单模式只放行名单内 provider；黑名单模式排除名单内。
+    pub(crate) fn allows_provider_id(&self, provider: &str) -> bool {
+        if self.allowed_providers.is_empty() {
+            return true;
+        }
+        let p = provider.trim();
+        let hit = !p.is_empty()
+            && self
+                .allowed_providers
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(p));
+        if self.provider_list_mode == "deny" {
+            !hit
+        } else {
+            hit
+        }
+    }
+
+    /// 账号维度判定：空名单放行；白名单模式只放行名单内账号；黑名单模式排除名单内账号。
+    pub(crate) fn allows_account_id(&self, account_id: &str) -> bool {
+        if self.allowed_accounts.is_empty() {
+            return true;
+        }
+        let id = account_id.trim();
+        let hit = !id.is_empty()
+            && self
+                .allowed_accounts
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(id));
+        if self.account_list_mode == "deny" {
+            !hit
+        } else {
+            hit
+        }
+    }
+
+    /// 路由组 id 判定（白名单模式：命中才放行；黑名单模式：命中即排除）。
+    pub(crate) fn allows_group_id(&self, group_id: &str) -> bool {
+        if self.allowed_routing_groups.is_empty() {
+            return true;
+        }
+        let gid = group_id.trim();
+        let hit = !gid.is_empty()
+            && self
+                .allowed_routing_groups
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(gid));
+        if self.routing_group_list_mode == "deny" {
+            !hit
+        } else {
+            hit
+        }
+    }
+
+    /// 路由组维度对候选 `(provider, target_model)` 的裁决：
+    /// - 黑名单模式：候选属于任一被拉黑路由组的成员 → 排除；不属于黑名单组 → 放行；
+    /// - 白名单模式：候选必须属于至少一个白名单路由组的启用成员，否则排除。
+    pub(crate) fn routing_group_allows_candidate(
+        &self,
+        provider: &str,
+        target: &str,
+        groups: &[crate::channel::routing_policy::RoutingGroup],
+    ) -> bool {
+        if self.allowed_routing_groups.is_empty() {
+            return true;
+        }
+        if self.routing_group_list_mode == "deny" {
+            !groups
+                .iter()
+                .any(|g| !self.allows_group_id(&g.id) && group_has_member(g, provider, target))
+        } else {
+            groups
+                .iter()
+                .any(|g| self.allows_group_id(&g.id) && group_has_member(g, provider, target))
+        }
+    }
+
+    pub(crate) fn candidate_allowed(
+        &self,
+        provider: &str,
+        account_id: &str,
+        target: &str,
+        groups: &[crate::channel::routing_policy::RoutingGroup],
+    ) -> bool {
+        self.allows_provider_id(provider)
+            && self.allows_account_id(account_id)
+            && self.routing_group_allows_candidate(provider, target, groups)
     }
 }
 
@@ -1317,6 +1510,7 @@ pub(crate) fn select_target_candidates(
     provider: Option<crate::channel::ChannelType>,
     requested: &str,
     bindings: &[RoutingBinding],
+    key_scope: Option<&KeyScopeFilter>,
 ) -> (
     Vec<(Arc<crate::channel::Channel>, String)>,
     Vec<(String, &'static str)>,
@@ -1363,6 +1557,25 @@ pub(crate) fn select_target_candidates(
                     continue;
                 }
             }
+            if let Some(scope) = key_scope {
+                let prov = if ch.channel_type == crate::channel::ChannelType::Plugin {
+                    ch.plugin_provider.as_str()
+                } else {
+                    ch.channel_type.as_str()
+                };
+                if !scope.allows_provider_id(prov) {
+                    filtered.push((ch.id.clone(), REASON_KEY_PROVIDER_NOT_ALLOWED));
+                    continue;
+                }
+                if !scope.allows_account_id(&ch.account_id) {
+                    filtered.push((ch.id.clone(), REASON_KEY_ACCOUNT_NOT_ALLOWED));
+                    continue;
+                }
+                if !scope.routing_group_allows_candidate(prov, target, &policy.profiles.groups) {
+                    filtered.push((ch.id.clone(), REASON_KEY_ROUTING_GROUP_NOT_ALLOWED));
+                    continue;
+                }
+            }
             seen.insert(ch.id.clone());
             selected.push((Arc::clone(ch), target.clone()));
         }
@@ -1382,7 +1595,46 @@ pub(crate) fn resolve_bridges_needs(
     capture: Option<&mut RouteCapture>,
     needs: RequestNeeds,
 ) -> Vec<BridgeCandidate> {
-    resolve_scoped_bridges(state, model, allowed_providers, capture, needs, None)
+    resolve_scoped_bridges(state, model, allowed_providers, capture, needs, None, None)
+}
+
+/// [`resolve_bridges_needs`] 的带 Key 账号/路由组名单版本。
+pub(crate) fn resolve_bridges_needs_with_key_scope(
+    state: &AppState,
+    model: &str,
+    allowed_providers: Option<&[String]>,
+    key_scope: Option<&KeyScopeFilter>,
+    capture: Option<&mut RouteCapture>,
+    needs: RequestNeeds,
+) -> Vec<BridgeCandidate> {
+    resolve_scoped_bridges(
+        state,
+        model,
+        allowed_providers,
+        capture,
+        needs,
+        None,
+        key_scope,
+    )
+}
+
+/// [`resolve_bridges`] 的带 Key 账号/路由组名单版本。
+pub(crate) fn resolve_bridges_with_key_scope(
+    state: &AppState,
+    model: &str,
+    allowed_providers: Option<&[String]>,
+    key_scope: Option<&KeyScopeFilter>,
+    capture: Option<&mut RouteCapture>,
+) -> Vec<BridgeCandidate> {
+    resolve_scoped_bridges(
+        state,
+        model,
+        allowed_providers,
+        capture,
+        RequestNeeds::default(),
+        None,
+        key_scope,
+    )
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -1517,6 +1769,7 @@ fn build_plugin_candidates(
     model: &str,
     targets: &[String],
     allowed_providers: Option<&[String]>,
+    key_scope: Option<&KeyScopeFilter>,
 ) -> Vec<BridgeCandidate> {
     let Some(registry) = plugin_registry(state) else {
         return Vec::new();
@@ -1525,6 +1778,8 @@ fn build_plugin_candidates(
     let bindings = select_plugin_bindings(&names, |name| {
         registry.published_bindings_for(name).unwrap_or_default()
     });
+    let snapshot = state.routing_policy.snapshot();
+    let groups = &snapshot.profiles.groups;
     bindings
         .into_iter()
         .filter_map(|binding| {
@@ -1532,6 +1787,16 @@ fn build_plugin_candidates(
                 !allowed
                     .iter()
                     .any(|provider| provider == &binding.plugin_id)
+            }) {
+                return None;
+            }
+            if key_scope.is_some_and(|scope| {
+                !scope.candidate_allowed(
+                    &binding.plugin_id,
+                    &binding.account_id,
+                    &binding.model_id,
+                    groups,
+                )
             }) {
                 return None;
             }
@@ -1634,6 +1899,7 @@ fn resolve_scoped_bridges(
     mut capture: Option<&mut RouteCapture>,
     _needs: RequestNeeds,
     provider: Option<crate::channel::ChannelType>,
+    key_scope: Option<&KeyScopeFilter>,
 ) -> Vec<BridgeCandidate> {
     let mut result: Vec<BridgeCandidate> = Vec::new();
 
@@ -1709,6 +1975,7 @@ fn resolve_scoped_bridges(
         provider,
         model,
         &bindings,
+        key_scope,
     );
     if let Some(c) = capture.as_mut() {
         for (channel_id, reason) in prefiltered {
@@ -1799,6 +2066,7 @@ fn resolve_scoped_bridges(
             model,
             &targets,
             allowed_providers,
+            key_scope,
         ));
     }
 
@@ -1815,6 +2083,17 @@ fn resolve_scoped_bridges(
         // 门禁顺序唯一在 [`hub_fallback_decision`]，本处只消费决策结果：
         // 追加候选取 Append；被压下时记录原因码 + warn；不适用保持 no_bridge。
         if provider.is_some() {
+            return result;
+        }
+        // Key 的账号/路由组名单为白名单模式时，Hub 兜底（无账号归属 / 不属于任何
+        // 白名单组）不得绕过名单另起候选；黑名单模式则照常按既有决策放行。
+        let hub_allowed_by_scope = key_scope.is_none_or(|scope| {
+            scope.candidate_allowed("cloudflare", "", "", &policy.profiles.groups)
+        });
+        if !hub_allowed_by_scope {
+            if let Some(c) = capture.as_mut() {
+                c.push_filtered("hub:cloudflare", REASON_KEY_ACCOUNT_NOT_ALLOWED);
+            }
             return result;
         }
         match hub_fallback_decision(state, model, &routing_model, allowed_providers) {
@@ -2711,6 +2990,8 @@ pub(crate) fn build_channel_bridge_at_with_key(
     key: &str,
 ) -> Option<Arc<dyn Bridge>> {
     let client = &state.http_client;
+    let quirks =
+        crate::config::apply_cline_overrides_to_quirks(&ch.name, base_url, ch.quirks.clone());
     match ch.channel_type {
         crate::channel::ChannelType::OpenaiCompatible => Some(Arc::new(
             crate::bridge::openai::OpenaiCompatibleBridge::with_client(
@@ -2718,7 +2999,7 @@ pub(crate) fn build_channel_bridge_at_with_key(
                 key,
                 client.as_ref().clone(),
             )
-            .with_quirks(ch.quirks.clone())
+            .with_quirks(quirks.clone())
             .with_request_only(ch.request_only_failures()),
         )),
         crate::channel::ChannelType::Anthropic => {
@@ -2726,22 +3007,17 @@ pub(crate) fn build_channel_bridge_at_with_key(
                 base_url,
                 key,
                 client,
-                ch.quirks.clone(),
+                quirks.clone(),
             ))
         }
-        crate::channel::ChannelType::Gemini => {
-            Some(crate::bridge::gemini::make_bridge_with_quirks(
-                base_url,
-                key,
-                client,
-                ch.quirks.clone(),
-            ))
-        }
+        crate::channel::ChannelType::Gemini => Some(
+            crate::bridge::gemini::make_bridge_with_quirks(base_url, key, client, quirks.clone()),
+        ),
         crate::channel::ChannelType::Zai => Some(crate::bridge::zai::make_bridge_with_quirks(
             base_url,
             key,
             client,
-            ch.quirks.clone(),
+            quirks.clone(),
         )),
         // Vertex：服务账号 JSON 存在 api_key；项目/区域在 quirks。
         // 解析失败返回 None（渠道不进入候选，管理面保存时已做同样校验）。
@@ -2752,7 +3028,7 @@ pub(crate) fn build_channel_bridge_at_with_key(
                 &ch.quirks.vertex_location,
                 key,
                 client,
-                ch.quirks.clone(),
+                quirks.clone(),
             )
             .ok()
         }
@@ -3070,6 +3346,8 @@ mod resolve_alias_binding_tests;
 
 #[cfg(test)]
 mod tests {
+    use crate::api::openai::KeyScopeFilter;
+
     #[test]
     fn dispatch_guard_returns_actual_previous_failure_and_endpoint() {
         use crate::bridge::BridgeError;
@@ -3676,6 +3954,7 @@ mod tests {
             Some(ChannelType::OpenaiCompatible),
             "sample",
             &[],
+            None,
         );
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].0.id, "declared");
@@ -3692,6 +3971,7 @@ mod tests {
             Some(ChannelType::OpenaiCompatible),
             "sample",
             &[],
+            None,
         );
         assert!(not_allowed.is_empty());
     }
@@ -3775,7 +4055,7 @@ mod tests {
             |name: &str, providers: Option<&[String]>, bindings: &[super::RoutingBinding]| {
                 super::select_target_candidates(
                     &store, &rules, &pricing, &policy, &profile, &targets, providers, None, name,
-                    bindings,
+                    bindings, None,
                 )
                 .0
             };
@@ -3937,6 +4217,211 @@ mod tests {
     /// 优先、渠道 id 去重；首个 target 被模型规则关闭时回退第二个 target。
     /// 定价目录为空（target 未定价）不影响选路——target 不再强制定价。
     #[test]
+    fn key_scope_filter_account_modes_and_empty_default() {
+        let unrestricted = KeyScopeFilter::default();
+        assert!(unrestricted.allows_account_id("acct-a"));
+        assert!(unrestricted.allows_account_id(""));
+        assert!(unrestricted.routing_group_allows_candidate("openai_compatible", "m1", &[]));
+
+        let allow_scope = KeyScopeFilter {
+            allowed_accounts: vec![" acct-a ".to_string(), "ACCT-A".into(), "".into()],
+            account_list_mode: "allow".into(),
+            ..Default::default()
+        };
+        assert!(allow_scope.allows_account_id("acct-a"));
+        assert!(allow_scope.allows_account_id("ACCT-A"));
+        assert!(!allow_scope.allows_account_id("acct-b"));
+        assert!(!allow_scope.allows_account_id(""));
+
+        let deny_scope = KeyScopeFilter {
+            allowed_accounts: vec!["acct-deny".into()],
+            account_list_mode: "deny".into(),
+            ..Default::default()
+        };
+        assert!(!deny_scope.allows_account_id("ACCT-DENY"));
+        assert!(deny_scope.allows_account_id("acct-a"));
+        assert!(deny_scope.allows_account_id(""));
+    }
+
+    #[test]
+    fn key_scope_filter_provider_modes() {
+        let deny = KeyScopeFilter {
+            allowed_providers: vec!["anthropic".into()],
+            provider_list_mode: "deny".into(),
+            ..Default::default()
+        };
+        assert!(!deny.allows_provider_id("anthropic"));
+        assert!(!deny.candidate_allowed("anthropic", "acct-1", "m1", &[]));
+        assert!(deny.allows_provider_id("openai_compatible"));
+        assert!(deny.candidate_allowed("cloudflare", "", "", &[]));
+
+        let allow = KeyScopeFilter {
+            allowed_providers: vec!["anthropic".into()],
+            provider_list_mode: "allow".into(),
+            ..Default::default()
+        };
+        assert!(allow.allows_provider_id("ANTHROPIC"));
+        assert!(!allow.allows_provider_id("openai_compatible"));
+
+        // 空名单即使 mode=deny 也不限制
+        let empty_deny = KeyScopeFilter {
+            allowed_providers: Vec::new(),
+            provider_list_mode: "deny".into(),
+            ..Default::default()
+        };
+        assert!(empty_deny.allows_provider_id("anthropic"));
+    }
+
+    #[test]
+    fn key_scope_filter_routing_group_modes_and_members() {
+        let group_a = crate::channel::routing_policy::RoutingGroup {
+            id: "rg-a".into(),
+            name: "A".into(),
+            model: "model-a".into(),
+            strategy: None,
+            sticky: None,
+            priority: None,
+            description: String::new(),
+            members: vec![crate::channel::routing_policy::RoutingMember {
+                provider: "openai_compatible".into(),
+                model: "upstream-a".into(),
+                included: true,
+                accounts: Vec::new(),
+                account_order_mode: None,
+                account_scope: None,
+                excluded_accounts: Vec::new(),
+            }],
+        };
+        let groups = vec![group_a];
+
+        let deny = KeyScopeFilter {
+            allowed_routing_groups: vec!["rg-a".into()],
+            routing_group_list_mode: "deny".into(),
+            ..Default::default()
+        };
+        assert!(!deny.routing_group_allows_candidate("openai_compatible", "upstream-a", &groups));
+        assert!(deny.routing_group_allows_candidate("anthropic", "upstream-b", &groups));
+
+        let allow = KeyScopeFilter {
+            allowed_routing_groups: vec!["rg-a".into()],
+            routing_group_list_mode: "allow".into(),
+            ..Default::default()
+        };
+        assert!(allow.routing_group_allows_candidate("OpenAI_Compatible", "UPSTREAM-A", &groups));
+        assert!(!allow.routing_group_allows_candidate("anthropic", "upstream-b", &groups));
+        let mut inactive_group = groups[0].clone();
+        inactive_group.members[0].included = false;
+        assert!(!allow.routing_group_allows_candidate(
+            "openai_compatible",
+            "upstream-a",
+            &[inactive_group]
+        ));
+    }
+
+    #[test]
+    fn select_target_candidates_scoped_enforces_account_and_group_scope() {
+        let store = crate::channel::ChannelStore::new(temp_store("sel-scope-store"));
+        let mut ch_a = channel_with("ch-a", 1, &["model-a"]);
+        ch_a.account_id = "acct-a".to_string();
+        store.add(ch_a).unwrap();
+        let mut ch_b = channel_with("ch-b", 2, &["model-a"]);
+        ch_b.account_id = "acct-b".to_string();
+        store.add(ch_b).unwrap();
+
+        let rules = crate::model::manage::ModelRules::new(temp_store("sel-scope-rules"));
+        let pricing = crate::pricing::PricingStore::new(temp_store("sel-scope-pricing"));
+        let policy = crate::channel::routing_policy::RoutingPolicy::default();
+        let mapper = test_mapper("sel-scope-mapper");
+        let profile =
+            crate::channel::routing_policy::resolve_profile(&policy, "model-a", &mapper, None);
+        let targets = vec!["model-a".to_string()];
+
+        // 空配置默认放行
+        let (all, _) = super::select_target_candidates(
+            &store,
+            &rules,
+            &pricing,
+            &policy,
+            &profile,
+            &targets,
+            None,
+            None,
+            "model-a",
+            &[],
+            Some(&KeyScopeFilter::default()),
+        );
+        assert_eq!(all.len(), 2);
+
+        // 账号白名单：只留 acct-a
+        let acct_allow = KeyScopeFilter {
+            allowed_accounts: vec!["acct-a".into()],
+            account_list_mode: "allow".into(),
+            ..Default::default()
+        };
+        let (only_a, filtered) = super::select_target_candidates(
+            &store,
+            &rules,
+            &pricing,
+            &policy,
+            &profile,
+            &targets,
+            None,
+            None,
+            "model-a",
+            &[],
+            Some(&acct_allow),
+        );
+        assert_eq!(only_a.len(), 1);
+        assert_eq!(only_a[0].0.id, "ch-a");
+        assert!(filtered
+            .iter()
+            .any(|(id, r)| id == "ch-b" && *r == super::REASON_KEY_ACCOUNT_NOT_ALLOWED));
+
+        // 账号黑名单：排除 acct-a 后 ch-a 不参选
+        let acct_deny = KeyScopeFilter {
+            allowed_accounts: vec!["acct-a".into()],
+            account_list_mode: "deny".into(),
+            ..Default::default()
+        };
+        let (not_a, _) = super::select_target_candidates(
+            &store,
+            &rules,
+            &pricing,
+            &policy,
+            &profile,
+            &targets,
+            None,
+            None,
+            "model-a",
+            &[],
+            Some(&acct_deny),
+        );
+        assert_eq!(not_a.len(), 1);
+        assert_eq!(not_a[0].0.id, "ch-b");
+
+        // 白名单无匹配 → 候选为空（上层返回 no_bridge 明确拒绝）
+        let acct_none = KeyScopeFilter {
+            allowed_accounts: vec!["acct-missing".into()],
+            account_list_mode: "allow".into(),
+            ..Default::default()
+        };
+        let (empty, _) = super::select_target_candidates(
+            &store,
+            &rules,
+            &pricing,
+            &policy,
+            &profile,
+            &targets,
+            None,
+            None,
+            "model-a",
+            &[],
+            Some(&acct_none),
+        );
+        assert!(empty.is_empty(), "白名单无匹配渠道时候选必须为空");
+    }
+
+    #[test]
     fn select_target_candidates_merges_multiple_targets_dedups_and_falls_back() {
         let store = crate::channel::ChannelStore::new(temp_store("sel-store"));
         store
@@ -3964,6 +4449,7 @@ mod tests {
             None,
             "alias-a",
             &[],
+            None,
         );
         let got: Vec<(&str, &str)> = selected
             .iter()
@@ -3998,6 +4484,7 @@ mod tests {
             None,
             "alias-a",
             &[],
+            None,
         );
         let got: Vec<(&str, &str)> = selected
             .iter()
@@ -4658,6 +5145,7 @@ mod tests {
             model: "m".to_string(),
             strategy: None,
             sticky: None,
+            description: String::new(),
             priority: None,
             members: vec![
                 RoutingMember {

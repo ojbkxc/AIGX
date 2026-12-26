@@ -68,8 +68,10 @@ export default function ToolInstallDialog({
   const [outcomes, setOutcomes] = useState<ToolInstallOutcome[] | null>(null);
 
   /** 图片生成支持本地桥接（需要输出目录）；视觉也支持桥接。 */
-  const supportsBridge = service.id === 'vision' || service.id === 'image-generation';
+  const supportsBridge = !service.custom && (service.id === 'vision' || service.id === 'image-generation');
   const imageBridge = service.id === 'image-generation' && mode === 'mcp' && mcpMode === 'bridge';
+  /** 自定义 MCP / 自定义 Skill / plugin-builder 独立 Skill 免 Key 免运行时变体。 */
+  const noApiKeyNeeded = Boolean(service.custom) || service.standalone === true || service.requires_api_key === false;
 
   useEffect(() => {
     let alive = true;
@@ -81,7 +83,7 @@ export default function ToolInstallDialog({
       try {
         const [targetRes, keyRes] = await Promise.all([
           api.getToolInstallTargets(serviceIdOf(service), mode),
-          uninstall ? Promise.resolve(null) : api.listToolApiKeys().catch(() => { if (alive) setKeysFailed(true); return null; }),
+          uninstall || noApiKeyNeeded ? Promise.resolve(null) : api.listToolApiKeys().catch(() => { if (alive) setKeysFailed(true); return null; }),
         ]);
         if (!alive) return;
         const list = parseToolInstallTargets(targetRes);
@@ -99,7 +101,7 @@ export default function ToolInstallDialog({
         const variants = service.variants ?? [];
         setVariant(service.recommended_variant || variants.find((v) => v.recommended)?.id || variants[0]?.id || '');
         // 视觉 / 图片生成默认本地桥接（上游同款）；其余 MCP 默认远程 HTTP
-        setMcpMode(supportsBridge ? 'bridge' : 'http');
+        setMcpMode(!service.custom && supportsBridge ? 'bridge' : 'http');
         setError('');
       } catch (err) {
         if (alive) setError(err instanceof Error ? err.message : String(err));
@@ -110,7 +112,7 @@ export default function ToolInstallDialog({
     return () => {
       alive = false;
     };
-  }, [service, mode, uninstall, supportsBridge, t]);
+  }, [service, mode, uninstall, supportsBridge, noApiKeyNeeded, t]);
 
   const selectableTargets = useMemo(
     () => targets.filter(canSelectToolTarget),
@@ -121,11 +123,11 @@ export default function ToolInstallDialog({
   const canSubmit = useMemo(() => {
     if (loading || selected.size === 0 || [...selected].some((key) => !selectableTargets.some((target) => target.key === key))) return false;
     if (uninstall) return true;
-    if (!apiKeyId) return false;
-    if (mode === 'skill' && !variant) return false;
+    if (!noApiKeyNeeded && !apiKeyId) return false;
+    if (mode === 'skill' && !noApiKeyNeeded && !variant) return false;
     if (imageBridge && !outputDirectory.trim()) return false;
     return true;
-  }, [loading, selected, selectableTargets, uninstall, apiKeyId, mode, variant, imageBridge, outputDirectory]);
+  }, [loading, selected, selectableTargets, uninstall, noApiKeyNeeded, apiKeyId, mode, variant, imageBridge, outputDirectory]);
 
   const toggle = (key: string): void => {
     setSelected((prev) => {
@@ -155,7 +157,7 @@ export default function ToolInstallDialog({
       setError(t('请至少选择一个目标'));
       return;
     }
-    if (!uninstall && !apiKeyId) {
+    if (!uninstall && !noApiKeyNeeded && !apiKeyId) {
       setError(t('请先选择 API Key'));
       return;
     }
@@ -163,7 +165,7 @@ export default function ToolInstallDialog({
     setError('');
     try {
       if (uninstall) {
-        const body = { service_id: serviceIdOf(service), clients: [...selected] };
+        const body = { service_id: serviceIdOf(service), package_name: service.package_name, clients: [...selected] };
         const res =
           mode === 'mcp' ? await api.uninstallToolMcp(body) : await api.uninstallToolSkill(body);
         const results = toolPayload<{ results: ToolInstallOutcome[] }>(res)?.results ?? [];
@@ -185,8 +187,8 @@ export default function ToolInstallDialog({
         }
         const res = await api.installToolMcp({
           service_id: serviceIdOf(service),
-          mode: mcpMode,
-          api_key_id: apiKeyId,
+          mode: service.custom ? undefined : mcpMode,
+          api_key_id: noApiKeyNeeded ? undefined : apiKeyId,
           clients: [...selected],
           ...(imageBridge
             ? {
@@ -212,8 +214,10 @@ export default function ToolInstallDialog({
         }
       } else {
         const res = await api.installToolSkill({
-          variant,
-          api_key_id: apiKeyId,
+          service_id: serviceIdOf(service),
+          package_name: service.package_name,
+          variant: noApiKeyNeeded ? undefined : variant,
+          api_key_id: noApiKeyNeeded ? undefined : apiKeyId,
           clients: [...selected],
         });
         const results = toolPayload<{ results: ToolInstallOutcome[] }>(res)?.results ?? [];
@@ -238,7 +242,7 @@ export default function ToolInstallDialog({
     }
   };
 
-  const label = serviceName(t, service.id);
+  const label = service.custom ? (service.name || service.package_name || service.id) : serviceName(t, service.id);
   const title = uninstall
     ? t('移除 {{name}} 配置', { name: label })
     : mode === 'skill'
@@ -266,9 +270,13 @@ export default function ToolInstallDialog({
               <p className="tid-note">
                 {uninstall
                   ? t('选择要从中移除的客户端，未勾选的客户端保持不变。')
-                  : mode === 'skill'
-                    ? t('选择安装目标、运行时与调用用的 API Key。Skill 包与密钥只写入所选客户端的本机目录。')
-                    : t('选择要写入 MCP 配置的客户端。配置只动本服务那一项，客户端原有的其它 MCP 服务保持不变。')}
+                  : noApiKeyNeeded
+                    ? mode === 'skill'
+                      ? t('该独立 Skill 包无需运行时变体或 API Key，直接写入客户端技能目录（目标为网关主机）。')
+                      : t('自定义 MCP 直接写入客户端配置，无需网关 API Key；地址与密钥头按服务端加密存储的原值写入。')
+                    : mode === 'skill'
+                      ? t('选择安装目标、运行时与调用用的 API Key。Skill 包与密钥只写入所选客户端的本机目录。')
+                      : t('选择要写入 MCP 配置的客户端。配置只动本服务那一项，客户端原有的其它 MCP 服务保持不变。')}
               </p>
 
               {error && (
@@ -329,7 +337,7 @@ export default function ToolInstallDialog({
                 </div>
               ) : null}
 
-              {!uninstall && mode === 'skill' && (
+              {!uninstall && mode === 'skill' && !noApiKeyNeeded && (
                 <label className="tid-block">
                   <span className="tid-label">{t('运行时变体')}</span>
                   <Select value={variant} onChange={(e) => setVariant(e.target.value)} aria-label={t('运行时变体')}>
@@ -402,7 +410,7 @@ export default function ToolInstallDialog({
                 })}
               </div>
 
-              {!uninstall && (
+              {!uninstall && !noApiKeyNeeded && (
                 <label className="tid-block">
                   <span className="tid-label">{t('网关 Key（写入客户端配置，用于调用本工具）')}</span>
                   <Select value={apiKeyId} onChange={(e) => setApiKeyId(e.target.value)} aria-label={t('网关 Key')}>

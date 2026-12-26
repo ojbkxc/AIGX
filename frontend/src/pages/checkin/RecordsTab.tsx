@@ -11,7 +11,7 @@ import { clearCheckinRecords } from '../../components/PluginAccountCheckin';
  * POST /api/plugins/checkins/records/clear（只清历史台账，保留签到计划与当日台账）。
  * onChanged 让父级刷新索引（history_count 归零）。
  */
-export default function RecordsTab({ plugins, accounts = [], visible = true, pluginContext = '', onChanged }: {
+export default function RecordsTab({ plugins, accounts = [], visible = true, pluginContext = '', onChanged, initialFilters }: {
   plugins: string[];
   accounts?: ReadonlyArray<{account_id: string; plugin_id: string}>;
   visible?: boolean;
@@ -19,6 +19,7 @@ export default function RecordsTab({ plugins, accounts = [], visible = true, plu
   pluginContext?: string;
   /** 清空后刷新索引。 */
   onChanged?: () => void;
+  initialFilters?: import('../../components/CheckinRetainedHistory').CheckinHistoryInitialFilters;
 }) {
   const { t } = useTranslation();
   const [clearing, setClearing] = useState(false);
@@ -60,6 +61,6 @@ export default function RecordsTab({ plugins, accounts = [], visible = true, plu
     </header>
     <p className="ck-task-lead">{t('跨账号签到记录（受保留策略限制，可按插件、来源、结果和时间范围筛选）。结果待核对不会自动补签。')}</p>
     {notice && <p role="status" className="ck-account-time">{notice}</p>}
-    <CheckinRetainedHistory key={plugins.join('|') + ':' + resetToken} plugins={plugins} accounts={accounts} visible={visible} pluginContext={pluginContext} />
+    <CheckinRetainedHistory key={plugins.join('|') + ':' + resetToken} plugins={plugins} accounts={accounts} visible={visible} pluginContext={pluginContext} initialFilters={initialFilters} />
   </section>;
 }

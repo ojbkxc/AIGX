@@ -35,3 +35,11 @@
 
 - `frontend/src/pages/checkin/a2a-parity-contract.test.tsx`（源码标记 + 渲染 MakeupTab + 全 `t()` 键 zh/en 覆盖）。
 - 既有：`CheckinCenterPage.test.tsx`、`ScheduleTab.test.tsx`。
+
+
+## A2A v3.7.4 缺口复核与补齐（2026-12-26，routing-checkin）
+
+- 「今日已签」按本地日判定：`AccountCheckinView` 新增 `today_day` / `done_today`（按排程时区计算本地日），前端 `lib/checkinAccountStatus.ts` 与后端平台汇总 `platform_summary` 统一按今日口径统计，昨日已确认不再冒充今日已签。
+- 批量与单账号反馈：批量回执透出真实 `reason`，支持「重选未成功账号重跑（不含人机验证）」（仍走预演→确认链）与「前往账号处理」；`Async c heckinProgress` 新增 `onSettled` 终态回调，完成后自动刷新列表且不丢当前提示；单账号内联结果复用 `runMessage` 并展示真实原因、账号标签与失败跳转链接。
+- 记录与深链：保留历史接口新增 `keyword`（服务端匹配 detail/outcome，≤128 字符）与 `total` 匹配总数；前端展示 `detail` 说明与总数、支持 `initialFilters` 深链自动查询（无深链不自动请求）；账号/计划/记录筛选同步 URL（`q/cstatus/coutcome/cf`、`outcome/from/to/kw`），未命中 `accountId` 显示诚实提示。
+- 其余：页面可见时 15s 静默轮询索引；统计卡展示下一窗口时间与保留事件数诚实口径；计划行展示时间窗口文本并附「查看签到记录」深链；待核对支持「逐一核对全部（不补签）」串行真实 `/verify`。完整证据见共享目录 `reports/gap-routing-checkin.md`。

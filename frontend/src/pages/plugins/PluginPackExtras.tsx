@@ -85,9 +85,17 @@ export function ClineHeadersSection({ disabled }: { disabled?: boolean }): JSX.E
       <div className="plugins-extra-head">
         <div className="plugins-badges">
           <strong>{t('Cline 伪装头')}</strong>
-          <Badge tone={state === 'ready' ? 'success' : state === 'error' ? 'danger' : 'neutral'}>
-            {state === 'ready' ? t('已生效') : state === 'error' ? t('不可用') : t('加载中…')}
-          </Badge>
+          {state === 'ready' ? (
+            <Badge tone={(data.matchedChannels ?? 0) > 0 ? 'success' : 'info'}>
+              {(data.matchedChannels ?? 0) > 0
+                ? t('已生效（{{count}} 个 Cline 渠道）', { count: data.matchedChannels ?? 0 })
+                : t('已保存快照（当前无匹配 Cline 出站渠道）')}
+            </Badge>
+          ) : (
+            <Badge tone={state === 'error' ? 'danger' : 'neutral'}>
+              {state === 'error' ? t('不可用') : t('加载中…')}
+            </Badge>
+          )}
         </div>
         <Button size="xs" variant="ghost" disabled={busy} onClick={load}>{t('刷新')}</Button>
       </div>
@@ -204,8 +212,8 @@ export function ZCodeCaptchaPoolSection({ disabled }: { disabled?: boolean }): J
       <div className="plugins-extra-head">
         <div className="plugins-badges">
           <strong>{t('验证码令牌池')}</strong>
-          <Badge tone={state === 'ready' ? 'success' : state === 'error' ? 'danger' : 'neutral'}>
-            {state === 'ready' ? t('已生效') : state === 'error' ? t('不可用') : t('加载中…')}
+          <Badge tone={state === 'ready' ? 'info' : state === 'error' ? 'danger' : 'neutral'}>
+            {state === 'ready' ? t('已保存配置 · 未接入令牌池') : state === 'error' ? t('不可用') : t('加载中…')}
           </Badge>
         </div>
         <Button size="xs" variant="ghost" disabled={busy} onClick={load}>{t('刷新')}</Button>
@@ -253,7 +261,7 @@ export function ZCodeCaptchaPoolSection({ disabled }: { disabled?: boolean }): J
             />
           </div>
           <p className="form-hint" style={{ margin: 0 }}>
-            {t('验证码库存的参考目标，默认 3 个，可填 1–10。仅影响库存状态展示，不会自动生成令牌或弹出验证码。')}
+            {t('验证码库存节奏偏好（默认 3 个，可填 1–10）仅保存到本地配置；当前网关未接入 ZCode 令牌铸造池，不会自动生成或铸造令牌。')}
           </p>
           <div className="plugins-badges">
             <Button size="xs" variant="primary" loading={saving} disabled={busy} onClick={handleSave}>

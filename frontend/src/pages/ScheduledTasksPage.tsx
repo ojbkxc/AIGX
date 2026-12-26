@@ -3,14 +3,14 @@
  *
  * 布局与交互照 A2A：
  * - 顶部 SegmentedControl 双 tab：定时任务（count）/ 任务插件（count）；右侧工具栏随 tab 切换
- *   （任务：搜索 + 插件筛选 + 新建任务；插件：搜索 + 安装任务插件 + 编写脚本任务[禁用+原因]）。
+ *   （任务：搜索 + 插件筛选 + 新建任务；插件：搜索 + 安装任务插件 + 编写脚本任务）。
  * - 定时任务 tab：6 列表格（任务与状态 / 执行计划 / 网络代理 / 最近执行 / 启用 / 操作），
  *   行动作：运行/停止、配置、记录、复制、删除；运行中任务每 2s 轮询刷新。
  * - 任务插件 tab：状态分段（全部/已安装/官方商店/可更新）+ 插件卡片（新建任务/插件页查看）。
  * - 弹窗：配置与操作任务（双栏 + TaskDynamicForm + 按钮动作/结果）、运行记录（最近 50 条）、删除确认。
- * - 数据全部来自真实 `/api/task-plugins`、`/api/task-jobs*`；AIGX 没有的能力（任务代理、远端商店、
- *   在线编写脚本、系统通知通道）禁用并说明原因，不伪造数据。脚本编辑器三页签
- *   （可视化 / 信息与权限 / 脚本代码）与沙箱试跑在 `ScheduledScriptDialog` 内完成。
+ * - 数据全部来自真实 `/api/task-plugins`、`/api/task-jobs*`；AIGX 没有的能力（任务网络代理池、远端商店、
+ *   未审批脚本试跑、脚本内 ctx.notify 通知桥与交互式验证码桥）禁用并说明具体缺哪一环，不伪造数据。
+ *   脚本编辑器三页签（可视化 / 信息与权限 / 脚本代码）在 `ScheduledScriptDialog` 内完成。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -62,8 +62,8 @@ import ScheduledJobDeleteDialog from './scheduled/ScheduledJobDeleteDialog';
 import ScheduledJobHistoryDialog from './scheduled/ScheduledJobHistoryDialog';
 import ScheduledJobsTable from './scheduled/ScheduledJobsTable';
 import ScheduledPluginsTab from './scheduled/ScheduledPluginsTab';
-import { serializeTaskPluginFile, templateLoginCheckin } from './scheduled/scheduledScriptTemplates';
 import ScheduledScriptDialog, { type ScriptEditorState } from './scheduled/ScheduledScriptDialog';
+import { serializeTaskPluginFile, templateLoginCheckin } from './scheduled/scheduledScriptTemplates';
 import {
   availabilityReason,
   createDraftFromJob,
@@ -401,8 +401,8 @@ export function ScheduledTasksPage(): JSX.Element {
     setScriptEditor({ mode: 'import', id: null, revision: null, script: '' });
   };
 
-  // 对齐 A2A「编写脚本任务」：打开脚本编辑器并预填可编辑的登录签到种子模板（仍只是停用草稿）
-  const openWriteScript = () => {
+  // 对齐 A2A `openNewEditor`：用登录签到模板预填编辑器，仍只保存为停用草稿。
+  const openNewScriptEditor = () => {
     setScriptParsed(null);
     setScriptParseError(null);
     setScriptParsing(false);
@@ -414,25 +414,47 @@ export function ScheduledTasksPage(): JSX.Element {
     });
   };
 
-  const openEditDraft = (draft: TaskPluginDraft) => void (async () => {
-    setBusyDraftId(draft.id);
-    try {
-      const detail = await getTaskPluginDraft(draft.id);
-      setScriptParsed(null);
-      setScriptParseError(null);
-      setScriptParsing(false);
-      setScriptEditor({
-        mode: 'edit',
-        id: detail.id,
-        revision: detail.revision,
-        script: detail.rawScript ?? '',
-      });
-    } catch (cause) {
-      toast(formatError(cause), 'error');
-    } finally {
-      setBusyDraftId('');
+  const openEditDraft = useCallback((target: TaskPluginDraft): void => {
+    setBusyDraftId(target.id);
+    void (async () => {
+      try {
+        const detail = await getTaskPluginDraft(target.id);
+        setScriptParsed(null);
+        setScriptParseError(null);
+        setScriptParsing(false);
+        setScriptEditor({
+          mode: 'edit',
+          id: detail.id,
+          revision: detail.revision,
+          script: detail.rawScript ?? '',
+        });
+      } catch (cause) {
+        toast(formatError(cause), 'error');
+      } finally {
+        setBusyDraftId('');
+      }
+    })();
+  }, [formatError, toast]);
+
+  // 插件页草稿「查看详情」深链：`/scheduled-tasks?tab=plugins&draft=<id>` 直接打开草稿编辑器。
+  const draftParam = params.get('draft');
+  const handledDraftRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!loaded || !draftParam || handledDraftRef.current === draftParam) return;
+    handledDraftRef.current = draftParam;
+    const target = draftList.find((item) => item.id === draftParam);
+    if (target) {
+      setActiveTab('plugins');
+      openEditDraft(target);
+    } else {
+      toast(tRef.current('未找到草稿记录'), 'warning');
     }
-  })();
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('draft');
+      return next;
+    }, { replace: true });
+  }, [loaded, draftParam, draftList, openEditDraft, setActiveTab, setParams, toast]);
 
   const handlePickScriptFile = (file: File) => {
     void readFileText(file).then((text) => {
@@ -953,6 +975,7 @@ export function ScheduledTasksPage(): JSX.Element {
                     <Button size="sm" onClick={() => setActiveTab('plugins')}>{t('查看任务插件')}</Button>
                   )}
                   <Link className="btn btn-outline btn-sm" to="/plugins?rail=scheduled">{t('安装任务插件')}</Link>
+                  <Button size="sm" variant="outline" onClick={openNewScriptEditor}>{t('编写脚本任务')}</Button>
                 </>
               ) : (
                 <Button
@@ -1001,7 +1024,7 @@ export function ScheduledTasksPage(): JSX.Element {
           }}
           onRefresh={() => void load()}
           onImportScript={openImportScript}
-          onCreateScript={openWriteScript}
+          onNewScript={openNewScriptEditor}
           onInstallPlugin={() => {
             navigate('/plugins?rail=scheduled');
           }}

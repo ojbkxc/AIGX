@@ -198,8 +198,8 @@ type NormalizedEntry = {
   name: string;
   family: PluginFamily;
   enabled: boolean;
-  /** release 级可用性：{ version, enabled, prerelease, notes, page }。 */
-  releases: Array<{ version: string; enabled: boolean; prerelease?: boolean; notes?: string | null; page?: string | null }>;
+  /** release 级可用性：{ version, enabled, prerelease, notes, page, publishedAt }。 */
+  releases: Array<{ version: string; enabled: boolean; prerelease?: boolean; notes?: string | null; page?: string | null; publishedAt?: string | null }>;
   description?: string | null;
   repository?: string | null;
   homepage?: string | null;
@@ -234,6 +234,11 @@ export function snapshotEntries(snapshot: PluginSnapshot): NormalizedEntry[] {
         family: normalizeFamily(entry.category),
         enabled: entry.enabled,
         releases: entry.releases.map((r) => ({ version: r.version, enabled: r.enabled, prerelease: r.prerelease })),
+        description: entry.description ?? null,
+        repository: entry.repository ?? null,
+        homepage: entry.homepage ?? null,
+        downloads: entry.downloads ?? null,
+        stars: entry.stars ?? null,
       });
     }
     return out;
@@ -263,6 +268,7 @@ export function snapshotEntries(snapshot: PluginSnapshot): NormalizedEntry[] {
           prerelease: r.prerelease === true,
           notes: strOrNull(r.notes),
           page: strOrNull(r.page),
+          publishedAt: strOrNull(r.published_at) ?? strOrNull(r.publishedAt),
         });
       }
     }
@@ -318,6 +324,12 @@ function isInstallErrored(install: PluginInstall | undefined): boolean {
  * 覆盖全部 family：providers（agent/web/provider）+ scheduled_task + local_collector；
  * 行集合的 rail 归属由调用方（PluginsPage）按 family 分区。
  */
+function parsePublishedMs(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
 function nativeRowsFromSource(source: PluginSource, installs: readonly PluginInstall[] | null): PluginRow[] {
   const snapshot = source.snapshot;
   if (!snapshot) return [];
@@ -325,10 +337,6 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
   const bucket = bucketOfNative(snapshot, feedKind);
   const installsKnown = installs !== null;
   const installById = new Map((installs ?? []).map((i) => [i.plugin_id, i]));
-  const fetchedAt = typeof snapshot.fetched_at_utc_ms === 'number' && snapshot.fetched_at_utc_ms > 0
-    ? snapshot.fetched_at_utc_ms
-    : 0;
-  const publishedAt = fetchedAt > 0 ? new Date(fetchedAt).toISOString() : null;
   const rows: PluginRow[] = [];
 
   for (const entry of snapshotEntries(snapshot)) {
@@ -338,6 +346,9 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
     const versions = entry.releases.map((release) => release.version);
     const version = activeMatch?.active_version ?? versions[versions.length - 1] ?? versions[0];
     const matchedRelease = entry.releases.find((r) => r.version === version) ?? entry.releases[entry.releases.length - 1];
+    // 只使用真实发行发布时间（published_at），绝不用本地抓取时间冒充「最近更新」。
+    const publishedMs = parsePublishedMs(matchedRelease?.publishedAt)
+      || Math.max(0, ...entry.releases.map((r) => parsePublishedMs(r.publishedAt)));
     const activeVerRec = activeMatch?.active_version
       ? activeMatch.versions[activeMatch.active_version]
       : (activeMatch ? Object.values(activeMatch.versions).find((v) => v.installed) : undefined);
@@ -378,11 +389,12 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
       versions,
       stars: entry.stars ?? null,
       downloads: entry.downloads ?? null,
-      publishedAt,
-      publishedAtMs: fetchedAt,
+      publishedAt: publishedMs > 0 ? new Date(publishedMs).toISOString() : null,
+      publishedAtMs: publishedMs,
       searchText: lowerJoin([
-        entry.id, entry.name, entry.description, entry.repository, source.id, version, ...versions,
-        ...(providers ? providers.map((p) => p.id) : []),
+        entry.id, entry.name, entry.description, entry.repository, source.id, source.display_name, version, ...versions,
+        ...(providers ? providers.map((p) => `${p.id} ${p.label}`) : []),
+        matchedRelease?.notes ?? '',
       ]),
       sourceName: source.id,
       trust: feedKind === 'official' ? 'verified' : 'unverified',

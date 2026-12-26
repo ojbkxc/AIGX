@@ -101,6 +101,8 @@ pub struct AppState {
     pub(crate) plugin_transport: Arc<dyn crate::bridge::plugin::PluginTransport>,
     /// 全局 IP 白名单/黑名单过滤（批次3 IP 管理）
     pub ip_filter: Arc<IpFilterStore>,
+    /// IP 防爆破与限时/手动黑名单（持久化 KV，对齐 A2A v3.7.5 ip-blacklist）
+    pub ip_ban_store: Arc<crate::ip::ban::IpBanStore>,
     /// 价格同步服务（批次3 多源定价同步；tokio Mutex 以便跨 await 持锁）
     pub price_sync: Arc<tokio::sync::Mutex<PriceSyncService>>,
     /// 汇率服务（批次4 多币种转换）

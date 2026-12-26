@@ -6,6 +6,7 @@ import AsyncCheckinProgress from '../../components/AsyncCheckinProgress';
 import PluginAccountCheckin from '../../components/PluginAccountCheckin';
 import { readCheckinSchedule } from '../../components/PluginAccountCheckin';
 import { deriveDailyCheckinStatus } from '../../lib/checkinAccountStatus';
+import CheckinVoucherCard from '../../components/CheckinVoucherCard';
 import { ProviderRail } from './ProviderRail';
 import CenterTab from './CenterTab';
 import RegistryCheckinDirectory from './RegistryCheckinDirectory';
@@ -13,8 +14,21 @@ import { matchesRegistryTarget, registryAccountFromQuery } from '../../lib/regis
 import ScheduleTab from './ScheduleTab';
 import MakeupTab from './MakeupTab';
 import RecordsTab from './RecordsTab';
-import { CHECKIN_TABS, groupAccounts, readMasterEnabled, useCheckinIndex, type CheckinAccount, type CheckinIndex, type CheckinTabKey } from './types';
-import { accountIsDone, needsCheckinReconcile } from './shared';
+import { CHECKIN_TABS, groupAccounts, participates, readMasterEnabled, useCheckinIndex, type CheckinAccount, type CheckinIndex, type CheckinTabKey } from './types';
+import { accountIsDone, formatShort, needsCheckinReconcile } from './shared';
+
+function nextWindowRunMs(accounts: CheckinAccount[]): number | null {
+  let best: number | null = null;
+  for (const row of accounts) {
+    const cal = row.calendar_window && typeof row.calendar_window === 'object'
+      ? row.calendar_window as Record<string, unknown> : null;
+    if (!cal || cal.enabled !== true) continue;
+    const next = cal.next && typeof cal.next === 'object' ? cal.next as Record<string, unknown> : null;
+    const at = next && typeof next.at_utc_ms === 'number' && Number.isFinite(next.at_utc_ms) ? next.at_utc_ms : null;
+    if (at !== null && (best === null || at < best)) best = at;
+  }
+  return best;
+}
 import { checkinBatchMonitor } from '../../api/checkinBatchMonitor';
 import './CheckinCenterPage.css';
 
@@ -33,12 +47,16 @@ function Stats({ index, accounts, onTab }: { index: CheckinIndex; accounts: Chec
       <span className="ck-metric-foot">{foot}</span>
     </button>;
   const masterOn = readMasterEnabled(index);
+  const nextRun = nextWindowRunMs(accounts);
+  const outOfScope = accounts.filter(row => !row.account_active || row.capability.state !== 'supported' || !participates(row)).length;
   return <div className="ck-metrics">
-    {cell(t('今日签到'), done, t('共 {{n}} 个账号', { n: accounts.length }), 'center')}
+    {cell(t('今日签到'), done, outOfScope > 0 ? t('共 {{n}} 个账号 · 不参与 {{m}} 个', { n: accounts.length, m: outOfScope }) : t('共 {{n}} 个账号', { n: accounts.length }), 'center')}
     {cell(t('定时签到'), scheduled,
-      masterOn ? t('已开启计划的账号数') : t('总开关已关闭 · {{n}} 个账号已开启计划', { n: scheduled }), 'schedule')}
+      masterOn
+        ? (nextRun !== null ? t('下次窗口 {{time}}', { time: formatShort(nextRun) }) : t('已开启计划的账号数'))
+        : t('总开关已关闭 · {{n}} 个账号已开启计划', { n: scheduled }), 'schedule')}
     {cell(t('待核对'), manual, t('结果待核对，不会自动补签'), 'makeup')}
-    {cell(t('签到记录'), index.accounts.length === 0 ? 0 : accounts.reduce((sum, row) => sum + row.history_count, 0), t('每账号一条明细'), 'records')}
+    {cell(t('签到记录'), index.accounts.length === 0 ? 0 : accounts.reduce((sum, row) => sum + row.history_count, 0), t('保留事件数（含核对与配置变更）'), 'records')}
   </div>;
 }
 
@@ -167,6 +185,7 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
             hint={t('签到能力由插件提供。请先到「插件」页安装提供商插件，并在「账号」页添加并启用账号，这里会自动出现。')}
             footer={<Link className="ck-empty-link" to="/channels?tab=provider-accounts">{t('前往账号页')}</Link>} />
           : <div className="ck-split">
+            {accountId && !selected && <div className="ck-task-panel-wrap"><p role="alert">{t('未找到该账号（可能已删除或链接参数有误）。')}</p></div>}
             <ProviderRail groups={groups} total={railTotal} selected={activePlugin} onSelect={selectPlugin} />
             <div className="ck-panel-stack">
               {tab === 'center' && !accountId && !!registry?.length && <RegistryCheckinDirectory key={activePlugin}
@@ -187,7 +206,13 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
                 hidden={tab !== 'records' || Boolean(selected)}>
                 <Card className="ck-task-panel-wrap">
                   <RecordsTab accounts={accounts} plugins={[...new Set(accounts.map(row => row.plugin_id))].sort()} visible={!selected}
-                    pluginContext={activePlugin} onChanged={reloadIndexOnly} />
+                    pluginContext={activePlugin} onChanged={reloadIndexOnly}
+                    initialFilters={{
+                      outcome: params.get('outcome') ?? '',
+                      from: params.get('from') ?? '',
+                      to: params.get('to') ?? '',
+                      keyword: params.get('kw') ?? '',
+                    }} />
                 </Card>
               </div>
               <div role="tabpanel" id="ck-tab-panel-center" aria-labelledby="ck-tab-tab-center"
@@ -210,6 +235,9 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
               </div>
             </div>
           </div>}
+
+    {/* 福利兑换码浮卡（A2A v3.7.5 checkin-voucher-card）：无有效活动/离线时自行隐藏，不占布局 */}
+    <CheckinVoucherCard />
 
     {/* 降级口径（蓝图 §6/§10）：A2A 有、AIGX provider 未提供的能力不渲染，页面级一处说明。 */}
     <p className="ck-degrade-note">{t('说明：新手福利、活动福利、成长任务、保活与旅行等能力由提供商插件申报，AIGX 当前部署未提供，故此处不显示。')}</p>

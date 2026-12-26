@@ -11,7 +11,7 @@ import { ensureSettingsI18n, translateWithVars } from './settingsI18n';
 
 type UserAgentPreset = { id: string; name: string; ua: string };
 
-/** 后端 `/api/client-identification` 不可用时仍提供常用客户端预置（真实 UA 字符串，可直接发送）。 */
+/** 后端 `/api/client-id` 未下发预置 UA 时仍提供常用客户端预置（真实 UA 字符串，可直接发送）。 */
 export const COMMON_UA_PRESETS: UserAgentPreset[] = [
   { id: 'claude-code', name: 'Claude Code', ua: 'claude-cli/2.0.0 (external, cli)' },
   { id: 'codex-cli', name: 'Codex CLI', ua: 'codex_cli_rs/0.40.0' },
@@ -26,7 +26,7 @@ function useUserAgentPresets(): UserAgentPreset[] {
   useEffect(() => {
     let alive = true;
     const controller = new AbortController();
-    fetch('/api/client-identification', {
+    fetch('/api/client-id', {
       headers: { ...authHeaders(), Accept: 'application/json' },
       signal: controller.signal,
     }).then(
@@ -91,7 +91,7 @@ export default function BasicSettingsPane({
           <input
             className="pa-input"
             value={draft.label}
-            maxLength={100}
+            maxLength={64}
             disabled={disabled || account.status === 'revoked'}
             onChange={event => onChange({ label: event.target.value })}
           />
@@ -103,7 +103,7 @@ export default function BasicSettingsPane({
           <input
             className="pa-input"
             value={draft.group}
-            maxLength={100}
+            maxLength={64}
             list={groupListId}
             disabled={disabled || account.status === 'revoked'}
             placeholder={t('例如：主力 / 备用')}
@@ -200,7 +200,7 @@ export default function BasicSettingsPane({
           <input
             className="pa-input"
             type="text"
-            maxLength={1024}
+            maxLength={512}
             spellCheck={false}
             autoComplete="off"
             value={draft.userAgent}

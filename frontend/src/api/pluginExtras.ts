@@ -26,6 +26,7 @@ export type PluginDiagnostics = {
     ready: boolean;
     runnerCount: number;
     activeRunners: number;
+    failedRunners?: number;
     lastError: string | null;
   };
   runtime: {
@@ -84,12 +85,14 @@ export type ClineHeadersPayload = {
   overrides: Record<string, string>;
   defaults: Record<string, string>;
   effective: Record<string, string>;
+  matchedChannels?: number;
 };
 
 export type ZcodeCaptchaPoolPayload = {
   zcodeCaptchaPoolTarget: number;
   zcodeCaptchaPoolPollMs: number;
   zcodeCaptchaPoolMaxPerRound: number;
+  poolIntegrated?: boolean;
 };
 
 function asObj(value: unknown): Record<string, unknown> {
@@ -166,6 +169,7 @@ export async function getPluginDiagnostics(signal?: AbortSignal): Promise<Plugin
       ready: host.ready === true,
       runnerCount: typeof host.runnerCount === 'number' ? host.runnerCount : 0,
       activeRunners: typeof host.activeRunners === 'number' ? host.activeRunners : 0,
+      failedRunners: typeof host.failedRunners === 'number' ? host.failedRunners : 0,
       lastError: typeof host.lastError === 'string' && host.lastError ? host.lastError : null,
     },
     runtime: {
@@ -355,6 +359,7 @@ export async function getClineHeaders(signal?: AbortSignal): Promise<ClineHeader
     overrides: asStrMap(d.overrides),
     defaults: asStrMap(d.defaults),
     effective: asStrMap(d.effective),
+    matchedChannels: typeof d.matchedChannels === 'number' ? d.matchedChannels : 0,
   };
 }
 
@@ -367,6 +372,7 @@ export async function putClineHeaders(
     overrides: asStrMap(d.overrides),
     defaults: asStrMap(d.defaults),
     effective: asStrMap(d.effective),
+    matchedChannels: typeof d.matchedChannels === 'number' ? d.matchedChannels : 0,
   };
 }
 
@@ -376,6 +382,7 @@ export async function getZcodeCaptchaPool(signal?: AbortSignal): Promise<ZcodeCa
     zcodeCaptchaPoolTarget: typeof d.zcodeCaptchaPoolTarget === 'number' ? d.zcodeCaptchaPoolTarget : 3,
     zcodeCaptchaPoolPollMs: typeof d.zcodeCaptchaPoolPollMs === 'number' ? d.zcodeCaptchaPoolPollMs : 2500,
     zcodeCaptchaPoolMaxPerRound: typeof d.zcodeCaptchaPoolMaxPerRound === 'number' ? d.zcodeCaptchaPoolMaxPerRound : 1,
+    poolIntegrated: d.poolIntegrated === true,
   };
 }
 
@@ -388,5 +395,6 @@ export async function putZcodeCaptchaPool(
     zcodeCaptchaPoolTarget: typeof d.zcodeCaptchaPoolTarget === 'number' ? d.zcodeCaptchaPoolTarget : 3,
     zcodeCaptchaPoolPollMs: typeof d.zcodeCaptchaPoolPollMs === 'number' ? d.zcodeCaptchaPoolPollMs : 2500,
     zcodeCaptchaPoolMaxPerRound: typeof d.zcodeCaptchaPoolMaxPerRound === 'number' ? d.zcodeCaptchaPoolMaxPerRound : 1,
+    poolIntegrated: d.poolIntegrated === true,
   };
 }

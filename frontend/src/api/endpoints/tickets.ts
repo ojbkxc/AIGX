@@ -107,6 +107,9 @@ function flattenPreview(raw: unknown): RoutingPreviewItem {
     ordered: (body.ordered as RoutingPreviewItem['ordered']) ?? [],
     blocked: (body.blocked as RoutingPreviewItem['blocked']) ?? [],
     skipped: (body.skipped as RoutingPreviewItem['skipped']) ?? undefined,
+    simulatedFailFirst: body.simulatedFailFirst === true,
+    simulatedFirstId: (body.simulatedFirstId as string | null | undefined) ?? null,
+    draftApplied: body.draftApplied === true,
   };
 }
 
@@ -240,6 +243,13 @@ export const endpoints = {
    *  返回最新池列表 + `changes`（本次变更条数）+ `syncError`（Clash 没装/解析失败的说明，null = 成功）。 */
   syncClashProxyPool: (): Promise<ProxyPoolResult & { changes?: number; syncError?: string | null }> =>
     request<ProxyPoolResult & { changes?: number; syncError?: string | null }>('POST', `${API_BASE}/proxy-pool/sync-clash`),
+  /** 批量导入代理（POST /api/proxy-pool/import，对齐 A2A ProxyBatchEditor）。
+   *  逐条校验：返回整份池 + `report.added/duplicates/errors`（下标指请求体 items）。 */
+  importProxyPool: (items: Array<Record<string, unknown>>): Promise<ProxyPoolResult & { report?: { added: Array<{ index: number; id: string }>; duplicates: number[]; errors: Array<{ index: number; error: string }> } }> =>
+    request<ProxyPoolResult & { report?: { added: Array<{ index: number; id: string }>; duplicates: number[]; errors: Array<{ index: number; error: string }> } }>('POST', `${API_BASE}/proxy-pool/import`, { items }),
+  /** 表单内测试未保存的代理草稿（POST /api/proxies/test，对齐 A2A testProxy）。 */
+  testProxyDraft: (proxy: Record<string, unknown>): Promise<ApiResponse<ProxyTestResult>> =>
+    request<ApiResponse<ProxyTestResult>>('POST', `${API_BASE}/proxies/test`, { proxy }),
   testAccountProxy: (data: { account_id?: string; proxy?: string | null }): Promise<ProxyTestResult> =>
     request<ProxyTestResult>('POST', `${API_BASE}/proxy-pool/test-account`, data),
   /** 代理连通性测试设置（A2A `/api/proxies/settings`） */

@@ -200,12 +200,31 @@ function SettingsDialogBody(props: AccountSettingsDialogProps & { account: Accou
     if (!isDirty && !Object.keys(configPatch).length) return;
 
     const updateConfigFn = apiExport('updateAccountConfig');
-    const onlyBasicMeta = Object.keys(configPatch).every(key => key === 'label' || key === 'group');
+    const metaKeys = Object.keys(configPatch);
+    const onlyBasicMeta = metaKeys.length > 0 && metaKeys.every(key => key === 'label' || key === 'group');
     if (onlyBasicMeta && onSaveSettings) {
       onSaveSettings(saved, draft.label.trim(), draft.group.trim(), draft.enabled);
       setSaved(current => ({ ...current, label: draft.label.trim() || null, group: draft.group.trim() || null, status: draft.enabled ? 'active' : 'disabled' }));
       setStatus({ ok: true, text: t('账号元数据已提交保存。') });
       onClose();
+      return;
+    }
+    if (Object.keys(configPatch).length === 0 && enabledChanged && onSaveEnabled) {
+      setErrors({});
+      setSaving(true);
+      try {
+        await onSaveEnabled(saved, draft.enabled);
+        if (saveAbort.current && saveAbort.current.signal.aborted) return;
+        const nextSaved: Account = { ...saved, status: draft.enabled ? 'active' : 'disabled' };
+        setSaved(nextSaved);
+        setStatus({ ok: true, text: t('账号设置已保存') });
+        onSaved?.(nextSaved);
+        onClose();
+      } catch (error) {
+        setStatus({ ok: false, text: error instanceof Error ? error.message : String(error) });
+      } finally {
+        setSaving(false);
+      }
       return;
     }
     if (Object.keys(configPatch).length === 0 && !enabledChanged) {

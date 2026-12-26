@@ -83,15 +83,26 @@ function boundRoutingModel(raw?: string): string | undefined {
   return out || undefined;
 }
 
+const workspaceInflight = new Map<string, Promise<ApiResponse<RoutingWorkspaceView>>>();
+
 export const endpoints = {
   // ── 路由工作台（be-routing）：workspace 覆盖对比 / flow 请求流向 / trace 跟踪 ──
   // 契约形状见 types/routing-workspace.ts；端点未就绪时 404，调用方按空态降级。
+  // 在途请求去重（A2A v3.7.5 routing-types.ts bridge() 同口径）：同一 model 的并发拉取共享
+  // 同一个在途 Promise，落定后立即清除（不缓存已完成结果，后续刷新仍拿最新快照）。
   getRoutingWorkspace: (model?: string): Promise<ApiResponse<RoutingWorkspaceView>> => {
     const bounded = boundRoutingModel(model);
-    return request<ApiResponse<RoutingWorkspaceView>>(
+    const key = bounded ?? '';
+    const existing = workspaceInflight.get(key);
+    if (existing) return existing;
+    const pending = request<ApiResponse<RoutingWorkspaceView>>(
       'GET',
       `${API_BASE}/routing/workspace${bounded ? `?model=${encodeURIComponent(bounded)}` : ''}`,
-    );
+    ).finally(() => {
+      if (workspaceInflight.get(key) === pending) workspaceInflight.delete(key);
+    });
+    workspaceInflight.set(key, pending);
+    return pending;
   },
   getRoutingFlow: <D extends RoutingFlowQuery['detail'] = undefined>(
     query: RoutingFlowQuery & { detail?: D },
@@ -478,6 +489,9 @@ export const endpoints = {
     request<ApiResponse<TokenItem>>('POST', `${API_BASE}/tokens/${id}/reset_usage`),
   rotateToken: (id: string | number): Promise<ApiResponse<TokenKeyResult>> =>
     request<ApiResponse<TokenKeyResult>>('POST', `${API_BASE}/tokens/${id}/rotate`),
+  // 克隆令牌（对齐 A2A v3.7.4 POST /api/keys/{id}/clone：继承全部配置、新 id 新密钥）
+  cloneToken: (id: string | number): Promise<ApiResponse<TokenItem>> =>
+    request<ApiResponse<TokenItem>>('POST', `${API_BASE}/tokens/${id}/clone`),
 
   // 模型定价目录
   upsertPrice: (data: Record<string, unknown>): Promise<ApiResponse<PriceEntry>> =>
@@ -547,6 +561,25 @@ export const endpoints = {
     request<ApiResponse<{ daily_pruned?: number } | null>>('PUT', `${API_BASE}/logs/retention`, data),
   cleanupLogs: (): Promise<ApiResponse<{ removed?: number; requests?: number; audits?: number }>> =>
     request<ApiResponse<{ removed?: number; requests?: number; audits?: number }>>('POST', `${API_BASE}/logs/cleanup`, {}),
+
+  // 运行日志（环形缓冲；A2A 运行日志页对应物）
+  /** 运行日志快照（since_id 未读水位 + level/category 过滤 + limit 截断） */
+  listRuntimeLogs: (params: { since_id?: number; level?: string; category?: string; limit?: number } = {}, signal?: AbortSignal): Promise<ApiResponse<{
+    entries: Array<{
+      id: number;
+      ts: number;
+      level: string;
+      category: string;
+      message: string;
+      data?: Record<string, unknown> | null;
+    }>;
+    maxEntries: number;
+    latestId: number;
+  }>> =>
+    request('GET', `${API_BASE}/logs/runtime?${buildQuery(params)}`, null, { signal }),
+  /** 清空运行日志环形缓冲（只清内存运行日志） */
+  clearRuntimeLogs: (): Promise<ApiResponse<{ removed?: number }>> =>
+    request<ApiResponse<{ removed?: number }>>('POST', `${API_BASE}/logs/runtime/clear`),
 
   // 兑换码
   batchRedemptions: (data: Record<string, unknown>): Promise<ApiResponse<{ count?: number; data?: RedemptionItem[] }>> =>

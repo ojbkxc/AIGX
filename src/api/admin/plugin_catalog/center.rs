@@ -44,7 +44,7 @@ static WORK: LazyLock<Arc<tokio::sync::Semaphore>> =
 static SOURCE_FETCH: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(1)));
 #[cfg(feature = "sqlite-kv")]
-static PACKAGE_VERIFY: LazyLock<Arc<tokio::sync::Semaphore>> =
+pub(super) static PACKAGE_VERIFY: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(1)));
 /// Source ids with a default-source bootstrap refresh already spawned in this
 /// process, so repeated `list_sources` calls collapse to one background fetch.
@@ -131,7 +131,7 @@ async fn read_json<T: serde::de::DeserializeOwned>(
 }
 
 #[cfg(feature = "sqlite-kv")]
-fn acquire(
+pub(super) fn acquire(
     semaphore: &LazyLock<Arc<tokio::sync::Semaphore>>,
     message: &'static str,
 ) -> Result<tokio::sync::OwnedSemaphorePermit, ReplyError> {
@@ -366,7 +366,10 @@ fn center_error(error: &anyhow::Error) -> ReplyError {
 }
 
 #[cfg(feature = "sqlite-kv")]
-async fn sync_plugin_runner(state: &AppState, plugin_id: String) -> Result<(), ReplyError> {
+pub(super) async fn sync_plugin_runner(
+    state: &AppState,
+    plugin_id: String,
+) -> Result<(), ReplyError> {
     let store = state.alert_store.clone();
     let data_dir = state.data_dir.clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -389,7 +392,7 @@ async fn sync_plugin_runner(state: &AppState, plugin_id: String) -> Result<(), R
 /// Snapshot the install record before a lifecycle mutation so a failed runner
 /// synchronization can restore the exact prior metadata state.
 #[cfg(feature = "sqlite-kv")]
-async fn lookup_install_record(
+pub(super) async fn lookup_install_record(
     state: &AppState,
     plugin_id: String,
 ) -> Result<Option<crate::plugin_package::center::InstallRecord>, ReplyError> {
@@ -411,7 +414,7 @@ async fn lookup_install_record(
 /// registry with the restored state. Errors are logged: the caller still
 /// returns the original synchronization failure.
 #[cfg(feature = "sqlite-kv")]
-async fn restore_after_runner_sync_failure(
+pub(super) async fn restore_after_runner_sync_failure(
     state: &AppState,
     plugin_id: String,
     prior: Option<crate::plugin_package::center::InstallRecord>,
@@ -478,6 +481,7 @@ fn runtime_authorized_for_version(plugin_id: &str, version: &str) -> bool {
     )
 }
 
+#[cfg(any(test, feature = "sqlite-kv"))]
 fn plugin_client() -> &'static reqwest::Client {
     static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         reqwest::Client::builder()
@@ -496,6 +500,7 @@ fn plugin_client() -> &'static reqwest::Client {
 /// It is only used after `classify_fetch_url` accepts `http://127.0.0.1:<port>`
 /// or `http://localhost:<port>` under the debug + env gate; production paths
 /// always use the strict HTTPS client above.
+#[cfg(any(test, feature = "sqlite-kv"))]
 fn plugin_loopback_client() -> &'static reqwest::Client {
     static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         reqwest::Client::builder()
@@ -513,6 +518,7 @@ fn plugin_loopback_client() -> &'static reqwest::Client {
 /// Classify a source URL as strict HTTPS-domain (`Some(false)`) or the
 /// test-only loopback HTTP override (`Some(true)`). Everything else stays
 /// rejected with the same fixed error message so no host detail leaks.
+#[cfg(any(test, feature = "sqlite-kv"))]
 fn classify_fetch_url(parsed: &url::Url, allow_loopback: bool) -> Option<bool> {
     if allow_loopback && crate::plugin_package::is_e2e_loopback_http_url(parsed) {
         return Some(true);
@@ -529,6 +535,7 @@ fn classify_fetch_url(parsed: &url::Url, allow_loopback: bool) -> Option<bool> {
     }
 }
 
+#[cfg(any(test, feature = "sqlite-kv"))]
 async fn fetch_https_bounded(
     url: String,
     max_bytes: usize,
@@ -543,11 +550,115 @@ async fn fetch_https_bounded(
     .await
 }
 
+#[cfg(any(test, feature = "sqlite-kv"))]
 async fn fetch_https_bounded_mode(
     url: String,
     max_bytes: usize,
     timeout: Duration,
     allow_loopback: bool,
+) -> Result<Vec<u8>, ReplyError> {
+    fetch_https_bounded_inner(url, max_bytes, timeout, allow_loopback, None).await
+}
+
+/// Fetch an HTTPS URL honoring the administrator's plugin proxy setting
+/// (`GET/PATCH /api/plugins/settings`): system proxy, direct connection, or a
+/// resolved proxy-pool node. Pool resolution failures fail closed (never fall
+/// back to direct silently).
+#[cfg(feature = "sqlite-kv")]
+pub(super) async fn fetch_https_bounded_for_state(
+    state: &AppState,
+    url: String,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, ReplyError> {
+    use super::a2a_extras::PluginProxyChoice;
+    let choice = super::a2a_extras::outbound_proxy_choice(state.alert_store.as_ref())
+        .map_err(|message| error_response(&message, StatusCode::BAD_GATEWAY))?;
+    let parsed_host_is_loopback = url::Url::parse(&url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host == "127.0.0.1" || host == "localhost" || host == "::1");
+    if crate::plugin_package::e2e_loopback_source_enabled() && parsed_host_is_loopback {
+        return fetch_https_bounded(url, max_bytes, timeout).await;
+    }
+    match choice {
+        PluginProxyChoice::System => fetch_https_bounded(url, max_bytes, timeout).await,
+        PluginProxyChoice::Direct => {
+            fetch_https_bounded_inner(
+                url,
+                max_bytes,
+                timeout,
+                crate::plugin_package::e2e_loopback_source_enabled(),
+                Some(direct_plugin_client()),
+            )
+            .await
+        }
+        PluginProxyChoice::Pool(proxy_url) => {
+            let client = pooled_plugin_client(&proxy_url)?;
+            fetch_https_bounded_inner(
+                url,
+                max_bytes,
+                timeout,
+                crate::plugin_package::e2e_loopback_source_enabled(),
+                Some(client),
+            )
+            .await
+        }
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn direct_plugin_client() -> reqwest::Client {
+    static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .https_only(true)
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30))
+            .user_agent("AIGX-PluginCenter/1.0")
+            .build()
+            .expect("direct plugin HTTPS client")
+    });
+    LazyLock::force(&CLIENT).clone()
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn pooled_plugin_client(proxy_url: &str) -> Result<reqwest::Client, ReplyError> {
+    static CLIENTS: LazyLock<std::sync::Mutex<std::collections::HashMap<String, reqwest::Client>>> =
+        LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = CLIENTS.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(existing) = guard.get(proxy_url) {
+        return Ok(existing.clone());
+    }
+    let proxy = reqwest::Proxy::all(proxy_url)
+        .map_err(|_| error_response("Proxy pool URL is not supported", StatusCode::BAD_GATEWAY))?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(true)
+        .no_proxy()
+        .proxy(proxy)
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
+        .user_agent("AIGX-PluginCenter/1.0")
+        .build()
+        .map_err(|_| {
+            error_response("Could not build proxy HTTP client", StatusCode::BAD_GATEWAY)
+        })?;
+    if guard.len() >= 16 {
+        guard.clear();
+    }
+    guard.insert(proxy_url.to_owned(), client.clone());
+    Ok(client)
+}
+
+#[cfg(any(test, feature = "sqlite-kv"))]
+async fn fetch_https_bounded_inner(
+    url: String,
+    max_bytes: usize,
+    timeout: Duration,
+    allow_loopback: bool,
+    client_override: Option<reqwest::Client>,
 ) -> Result<Vec<u8>, ReplyError> {
     let parsed = url::Url::parse(&url)
         .map_err(|_| error_response("Plugin source URL is invalid", StatusCode::BAD_REQUEST))?;
@@ -571,7 +682,9 @@ async fn fetch_https_bounded_mode(
             )
         })?;
     }
-    let client = if loopback {
+    let client = if let Some(custom) = client_override.as_ref() {
+        custom
+    } else if loopback {
         plugin_loopback_client()
     } else {
         plugin_client()
@@ -633,6 +746,24 @@ async fn fetch_https_bounded_mode(
     })?
 }
 
+#[cfg(feature = "sqlite-kv")]
+fn source_row_value(
+    source: &crate::plugin_package::center::SourceView,
+    meta: Option<&super::a2a_extras::SourceMeta>,
+) -> Value {
+    let mut value = serde_json::to_value(source).unwrap_or(Value::Null);
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "enabled".to_owned(),
+            Value::Bool(meta.map(|m| m.enabled).unwrap_or(true)),
+        );
+        if let Some(name) = meta.and_then(|m| m.display_name.as_ref()) {
+            obj.insert("display_name".to_owned(), json!(name));
+        }
+    }
+    value
+}
+
 pub(crate) async fn list_sources(State(state): State<AppState>, headers: HeaderMap) -> Reply {
     authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
@@ -644,15 +775,25 @@ pub(crate) async fn list_sources(State(state): State<AppState>, headers: HeaderM
             registry.list_sources()
         })
         .await?;
+        let meta_map = super::a2a_extras::load_source_meta_map(state.alert_store.as_ref());
         if default_sources_enabled() {
-            schedule_default_source_refresh(&state, &sources);
+            let enabled_sources: Vec<crate::plugin_package::center::SourceView> = sources
+                .iter()
+                .filter(|s| meta_map.get(&s.id).map(|m| m.enabled).unwrap_or(true))
+                .cloned()
+                .collect();
+            schedule_default_source_refresh(&state, &enabled_sources);
         }
+        let rows: Vec<Value> = sources
+            .iter()
+            .map(|source| source_row_value(source, meta_map.get(&source.id)))
+            .collect();
         let (_, runtime_authorized) = global_runner_flags();
         Ok(reply(json!({
             "mode": "plugin_source_configuration",
             "install_approved": false,
             "runtime_authorized": runtime_authorized,
-            "sources": sources,
+            "sources": rows,
         })))
     }
     #[cfg(not(feature = "sqlite-kv"))]
@@ -735,11 +876,13 @@ pub(crate) async fn save_source(
         })
         .await?;
         let (_, runtime_authorized) = global_runner_flags();
+        let meta_map = super::a2a_extras::load_source_meta_map(state.alert_store.as_ref());
+        let source_value = source_row_value(&source, meta_map.get(&source.id));
         Ok(reply(json!({
             "mode": "plugin_source_configuration",
             "install_approved": false,
             "runtime_authorized": runtime_authorized,
-            "source": source,
+            "source": source_value,
         })))
     }
     #[cfg(not(feature = "sqlite-kv"))]
@@ -810,7 +953,8 @@ pub(crate) async fn refresh_source_now(
         .await
     } else {
         let url = target.source_url().to_owned();
-        let bytes = fetch_https_bounded(
+        let bytes = fetch_https_bounded_for_state(
+            state,
             url,
             crate::plugin_package::center::MAX_CATALOG_BYTES,
             CATALOG_FETCH_TIMEOUT,
@@ -833,6 +977,15 @@ pub(crate) async fn refresh_source(
     {
         let input: crate::plugin_package::center::RefreshInput =
             read_json(request, JSON_LIMIT).await?;
+        if super::a2a_extras::load_source_meta_map(state.alert_store.as_ref())
+            .get(&id)
+            .is_some_and(|meta| !meta.enabled)
+        {
+            return Err(error_response(
+                "Plugin source is disabled; enable it before refreshing",
+                StatusCode::CONFLICT,
+            ));
+        }
         let source = refresh_source_now(&state, id, input, actor).await?;
         let (_, runtime_authorized) = global_runner_flags();
         Ok(reply(json!({
@@ -1188,7 +1341,8 @@ pub(crate) async fn verify_release(
         .await?;
         let url = target.asset_url().to_owned();
         let max_bytes = target.max_download_bytes();
-        let bytes = fetch_https_bounded(url, max_bytes, PACKAGE_FETCH_TIMEOUT).await?;
+        let bytes =
+            fetch_https_bounded_for_state(&state, url, max_bytes, PACKAGE_FETCH_TIMEOUT).await?;
         let preview = call_registry(&state, Some(permit), move |registry| {
             registry.record_verify(target, &bytes, actor)
         })
@@ -1372,9 +1526,19 @@ pub(crate) async fn refresh_all_sources(
             registry.list_sources()
         })
         .await?;
+        let meta_map = super::a2a_extras::load_source_meta_map(state.alert_store.as_ref());
         let mut results = Vec::with_capacity(sources.len());
         for source in sources {
             let id = source.id.clone();
+            if meta_map.get(&id).is_some_and(|meta| !meta.enabled) {
+                results.push(json!({
+                    "id": id,
+                    "ok": true,
+                    "skipped": true,
+                    "reason": "source_disabled",
+                }));
+                continue;
+            }
             let input = crate::plugin_package::center::RefreshInput {
                 expected_revision: source.revision,
             };
@@ -1382,13 +1546,18 @@ pub(crate) async fn refresh_all_sources(
             results.push(refresh_outcome_row(&id, outcome));
         }
         let failed = count_refresh_failures(&results);
+        let skipped = results
+            .iter()
+            .filter(|row| row.get("skipped").and_then(Value::as_bool) == Some(true))
+            .count();
         let (_, runtime_authorized) = global_runner_flags();
         Ok(reply(json!({
             "mode": "plugin_source_catalog_snapshot",
             "install_approved": false,
             "runtime_authorized": runtime_authorized,
-            "refreshed": results.len() - failed,
+            "refreshed": results.len() - failed - skipped,
             "failed": failed,
+            "skipped": skipped,
             "results": results,
         })))
     }

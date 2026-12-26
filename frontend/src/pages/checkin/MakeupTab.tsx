@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, EmptyState, Modal } from '../../components/ui';
@@ -91,17 +91,73 @@ export default function MakeupTab({ scoped, activePlugin = '', onChanged }: {
   const { t, i18n } = useTranslation();
   const [verifyTarget, setVerifyTarget] = useState<CheckinAccount | null>(null);
   const pending = scoped.filter(needsCheckinReconcile);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
+  const [batchSummary, setBatchSummary] = useState('');
+  const batchCtrl = useRef<AbortController | null>(null);
+  useEffect(() => () => batchCtrl.current?.abort(), []);
+
+  // 逐一调真实只读 verify（间隔 250ms 避免瞬时打满上游），不重新派发签到、不自动补签。
+  const verifyAll = async (): Promise<void> => {
+    if (batchBusy || pending.length === 0) return;
+    const ctrl = new AbortController();
+    batchCtrl.current?.abort();
+    batchCtrl.current = ctrl;
+    const targets = [...pending];
+    setBatchBusy(true);
+    setBatchSummary('');
+    let checkedIn = 0;
+    let failed = 0;
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        if (ctrl.signal.aborted) return;
+        const row = targets[i];
+        setBatchProgress({ done: i, total: targets.length });
+        try {
+          const data = await requestCheckin(ctrl.signal, `/api/plugins/checkins/accounts/${encodeURIComponent(row.account_id)}/verify`, {
+            expected_account_revision: row.account_revision,
+            occurrence_day: row.latest?.occurrence_day ?? null,
+          });
+          if (ctrl.signal.aborted) return;
+          const rawV: unknown = data.verification;
+          const vOutcome = typeof rawV === 'string'
+            ? rawV
+            : (rawV && typeof rawV === 'object' && 'outcome' in rawV ? String((rawV as { outcome: unknown }).outcome) : '');
+          if (vOutcome === 'checked_in') checkedIn += 1;
+          else failed += 1;
+        } catch {
+          if (ctrl.signal.aborted) return;
+          failed += 1;
+        }
+        setBatchProgress({ done: i + 1, total: targets.length });
+        if (i + 1 < targets.length) await new Promise(resolve => setTimeout(resolve, 250));
+      }
+      onChanged?.();
+      setBatchSummary(t('逐一核对完成：上游已显示已签 {{ok}} 个，仍需人工核对 {{fail}} 个（未补签）。', {
+        ok: checkedIn, fail: failed,
+      }));
+    } finally {
+      if (!ctrl.signal.aborted) setBatchBusy(false);
+    }
+  };
   return <section className="ck-task-panel" aria-label={t('定时补签')}>
     <header className="ck-task-head">
       <div>
         <h2>{t('定时补签')}</h2>
         <span className="ck-task-summary">{t('{{n}} 个账号待核对', { n: pending.length })}</span>
       </div>
-      {pending.length > 0 && <Button size="sm" variant="outline" onClick={() => setVerifyTarget(pending[0])}>
-        {t('核对第一个账号（不补签）')}
-      </Button>}
+      {pending.length > 0 && <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" disabled={batchBusy} onClick={() => void verifyAll()} loading={batchBusy}>
+          {t('逐一核对全部（不补签）')}
+        </Button>
+        <Button size="sm" variant="ghost" disabled={batchBusy} onClick={() => setVerifyTarget(pending[0])}>
+          {t('核对第一个账号（不补签）')}
+        </Button>
+      </div>}
     </header>
     <p className="ck-task-lead">{t('AIGX 不会自动补签：结果待核对时请到账号详情核对上游状态，再决定是否手动签到。')}</p>
+    {batchProgress && <p role="status">{t('核对进度：{{done}} / {{total}}', batchProgress)}</p>}
+    {batchSummary && <p role="status">{batchSummary}</p>}
     {pending.length === 0
       ? <EmptyState message={t('没有需要核对的账号。')} />
       : <ul className="ck-schedule-list">{pending.map(row => {

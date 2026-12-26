@@ -57,6 +57,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
 
   // 网关
   { id: 'settings-sec-gateway', tab: 'gateway', titleKey: '网关' },
+  { id: 'settings-sec-usage-schedule', tab: 'gateway', titleKey: '余额查询调度', descKey: '全局控制各账号余额自动查询的节奏：活跃补查、空闲降频、禁用策略与同出口错峰。' },
   { id: 'settings-sec-network', tab: 'gateway', titleKey: '网络层' },
   { id: 'settings-sec-sanitize', tab: 'gateway', titleKey: '指纹脱敏' },
   { id: 'settings-sec-clientid', tab: 'gateway', titleKey: '客户端识别' },
@@ -77,8 +78,11 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
 
   // 安全
   { id: 'settings-sec-security-policy', tab: 'security', titleKey: '安全策略' },
+  { id: 'settings-sec-admin-account', tab: 'security', titleKey: '管理员账号', descKey: '查看或修改管理员账号名；修改账号名需校验当前密码，成功后其他设备会话失效、当前会话保留' },
+  { id: 'settings-sec-ip-blacklist', tab: 'security', titleKey: 'IP 黑名单与防爆破', descKey: '连续登录失败自动封禁来源 IP（支持递增封禁、拦截范围与手动封禁/解封）' },
   { id: 'settings-sec-security-monitor', tab: 'security', titleKey: '安全监控' },
   { id: 'settings-sec-ip', tab: 'security', titleKey: 'IP 管理' },
+  { id: 'settings-sec-quota-api', tab: 'security', titleKey: '额度快照只读接口', descKey: '允许持有有效网关 API Key 的外部客户端只读查询本地缓存的提供商剩余额度（GET /v1/quota）' },
 
   // OAuth / 易支付
   { id: 'settings-sec-oauth', tab: 'security', titleKey: 'OAuth 登录' },
@@ -115,6 +119,9 @@ const FIELD_TERMS: Record<string, readonly string[]> = {
   'settings-sec-limit': ['RPM', 'TPM', '每分钟请求', '并发数', '速率限制', 'rate limit'],
   'settings-sec-timeout': ['响应头超时', '首包超时', 'TTFT', 'stream timeout', '首字等待'],
   'settings-sec-security-policy': ['验证码', '人机校验', 'ALTCHA', '登录尝试', 'CAPTCHA', '两步验证', '2FA', 'TOTP', '二次验证', '双因素', '两因素'],
+  'settings-sec-admin-account': ['改账号', '修改账号', '修改用户名', '用户名', 'username', 'rename', 'account name'],
+  'settings-sec-ip-blacklist': ['ip', '黑名单', '防爆破', '封禁', '解封', 'ban', 'unban', 'fail2ban', 'blacklist'],
+  'settings-sec-quota-api': ['额度', '配额', 'quota', '/v1/quota', '余额', '只读', 'quota api'],
   'settings-sec-oauth': ['Client ID', 'Client Secret', 'OAuth 回调地址', 'redirect uri', 'redirect URL', 'google', 'github', '第三方登录'],
   'settings-sec-logretention': ['日志清理', '日志天数', '保留天数', 'retention days', '日志保留', 'retention'],
   'settings-sec-cloudsync': ['备份同步', '同步配置', '远程备份', 'WebDAV', 'cloud sync'],

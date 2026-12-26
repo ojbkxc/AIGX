@@ -21,6 +21,7 @@ const reasonLabels: Readonly<Record<string, string>> = {
   capability_unavailable: '渠道不满足能力要求',
   provider_disabled: '提供商被当前规则排除',
   provider_not_allowed: '提供商不在当前规则名单',
+  simulated_fail_first: '模拟首选失败（仅预演推演）',
 };
 
 export function PreviewEmpty({ state }: { state?: RoutingPreviewState }) {

@@ -1040,4 +1040,26 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard });
     }
   });
+
+  it('opens the draft script editor from /scheduled-tasks?tab=plugins&draft=<id> deep link', async () => {
+    mocks.getTaskPluginsPayload.mockResolvedValue(
+      payload([plugin({ id: 'signin', name: '每日签到' })], [draft({ id: 'draft-a', name: '草稿 A' })]),
+    );
+    renderPage('/scheduled-tasks?tab=plugins&draft=draft-a');
+    await waitFor(() => expect(mocks.getTaskPluginDraft).toHaveBeenCalledWith('draft-a'));
+    expect(await screen.findByDisplayValue('old-script')).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toBe('/scheduled-tasks?tab=plugins');
+    });
+  });
+
+  it('opens script editor prefilled with template from 编写脚本任务 button in empty jobs state', async () => {
+    renderPage('/scheduled-tasks');
+    await screen.findByTestId('scheduled-jobs-empty');
+    fireEvent.click(screen.getByRole('button', { name: '编写脚本任务' }));
+    await waitFor(() => expect(mocks.parseTaskPluginScript).toHaveBeenCalled(), { timeout: 3000 });
+    const scriptArg = mocks.parseTaskPluginScript.mock.calls[0]?.[0] as string;
+    expect(scriptArg).toContain('@agent2api-task-plugin');
+    expect(scriptArg).toContain('login-checkin');
+  });
 });

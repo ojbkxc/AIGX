@@ -50,7 +50,7 @@ import { useMagpieCatalog } from '../../components/plugins/useMagpieCatalog';
 import type { MagpieCatalog } from '../../api/magpieCatalog';
 import {
   PLUGIN_VIEW_MODE_STORAGE_KEY,
-  isPluginRailKey,
+  normalizePluginRailKey,
   type PluginRailKey,
   type PluginSortKey,
   type PluginViewMode,
@@ -76,6 +76,7 @@ import type { PluginNotesValue } from './PluginNotesDialog';
 import type { PluginSettingsPaneId } from './PluginSettingsDialog';
 import type { UnifiedInstallTab } from './UnifiedInstallDialog';
 import type { BatchActionKind, BatchQueueItem } from './PluginBatchDialog';
+import { updateOnePluginInstall } from './batchUpdate';
 import { ScheduledPane, CollectorsPane } from './panes';
 import './PluginsPage.css';
 
@@ -149,17 +150,31 @@ function matchesOverviewType(row: PluginRow, type: OverviewType): boolean {
   }
 }
 
-function sortRows(rows: readonly PluginRow[], sort: PluginSortKey): PluginRow[] {
+const SORT_COLLATOR = new Intl.Collator(['zh-CN', 'zh', 'en'], { numeric: true, sensitivity: 'base' });
+
+/** A2A plugins-rows.ts 排序链：名称用 Collator；默认链优先异常→可更新→已安装，再比名称。 */
+export function sortPluginRows(rows: readonly PluginRow[], sort: PluginSortKey): PluginRow[] {
   const list = [...rows];
-  const byName = (a: PluginRow, b: PluginRow) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.key < b.key ? -1 : 1);
+  const byName = (a: PluginRow, b: PluginRow) => SORT_COLLATOR.compare(a.name, b.name) || a.key.localeCompare(b.key);
   switch (sort) {
     case 'name': return list.sort(byName);
-    case 'installed-first': return list.sort((a, b) => Number(b.installed === true) - Number(a.installed === true) || byName(a, b));
-    case 'downloads': return list.sort((a, b) => (b.downloads ?? -1) - (a.downloads ?? -1) || byName(a, b));
-    case 'stars': return list.sort((a, b) => (b.stars ?? -1) - (a.stars ?? -1) || byName(a, b));
-    case 'updated': return list.sort((a, b) => b.publishedAtMs - a.publishedAtMs || byName(a, b));
+    case 'installed-first':
+      return list.sort((a, b) => Number(b.installed === true) - Number(a.installed === true) || byName(a, b));
+    case 'downloads':
+      return list.sort((a, b) => (b.downloads ?? -1) - (a.downloads ?? -1)
+        || (b.stars ?? -1) - (a.stars ?? -1) || byName(a, b));
+    case 'stars':
+      return list.sort((a, b) => (b.stars ?? -1) - (a.stars ?? -1)
+        || (b.downloads ?? -1) - (a.downloads ?? -1) || byName(a, b));
+    case 'updated':
+      return list.sort((a, b) => b.publishedAtMs - a.publishedAtMs
+        || (b.downloads ?? -1) - (a.downloads ?? -1) || byName(a, b));
     case 'default':
-    default: return list.sort(byName);
+    default:
+      return list.sort((a, b) => Number(b.errored) - Number(a.errored)
+        || Number(b.updatable) - Number(a.updatable)
+        || Number(b.installed === true) - Number(a.installed === true)
+        || byName(a, b));
   }
 }
 
@@ -168,7 +183,7 @@ export function PluginsPage(): JSX.Element {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const railParam = params.get('rail');
-  const rail: PluginRailKey = isPluginRailKey(railParam) ? railParam : 'installed';
+  const rail: PluginRailKey = railParam ? normalizePluginRailKey(railParam) : 'installed';
 
   const [data, setData] = useState<NativeData>(INITIAL);
   const [taskPlugins, setTaskPlugins] = useState<TaskPlugin[]>([]);
@@ -298,17 +313,40 @@ export function PluginsPage(): JSX.Element {
     }
   }, [data.sources.kind, data.installs.kind, rail, counts.error, params, setParams]);
 
-  // Support `?provider=` / `?entry=` deep-links to open the matching pack detail modal once.
+  // Support `?provider=` / `?entry=` deep-links: open matching pack detail; on miss
+  // switch rail and seed the search box (A2A openProvider fallback semantics).
+  const loadingData = data.sources.kind === 'loading' || data.installs.kind === 'loading';
   useEffect(() => {
     const targetId = params.get('entry') || params.get('provider');
     if (!targetId || rows.length === 0 || deepLinkHandledRef.current === targetId) return;
     const match = rows.find(
       (r) => r.entryId === targetId || (r.providerIds?.includes(targetId) ?? false),
     );
-    if (!match) return;
     deepLinkHandledRef.current = targetId;
-    setDialog({ kind: 'detail', row: match });
-  }, [params, rows]);
+    if (match) {
+      setDialog({ kind: 'detail', row: match });
+      return;
+    }
+    if (!loadingData) {
+      const nextParams = new URLSearchParams(params);
+      nextParams.delete('entry');
+      nextParams.delete('provider');
+      nextParams.set('rail', 'installed');
+      setParams(nextParams, { replace: true });
+      setQuery(targetId);
+    }
+  }, [params, rows, loadingData, setParams]);
+
+  // 回到可见页时重读本地安装/源状态，保证跨标签操作后显示不陈旧。
+  useEffect(() => {
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        setReload((n) => n + 1);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
 
   const railCount = (key: PluginRailKey): number | null => {
     switch (key) {
@@ -385,7 +423,7 @@ export function PluginsPage(): JSX.Element {
       list = list.filter((r) => matchesOverviewType(r, overviewType));
     }
     if (keyword && rail !== 'providers') list = list.filter((r) => r.searchText.includes(keyword));
-    return sortRows(list, sort);
+    return sortPluginRows(list, sort);
   }, [rows, rail, filter, overviewType, query, sort]);
 
   const changeRail = (next: PluginRailKey) => {
@@ -416,6 +454,32 @@ export function PluginsPage(): JSX.Element {
     setReload((n) => n + 1);
     setChildReload((n) => n + 1);
     magpie.reload();
+    // 同步触发一次远端源刷新（停用源由后端跳过）；本地重读已完成，失败时如实提示不冒充成功。
+    const controller = new AbortController();
+    refreshAllPluginSources(controller.signal).then(
+      (summary) => {
+        if (summary.failed > 0) {
+          setNotice({
+            tone: 'alert',
+            text: t('源目录刷新完成：{{ok}} 个成功，{{failed}} 个失败（详见逐源结果）。', {
+              ok: summary.refreshed,
+              failed: summary.failed,
+            }),
+          });
+        } else if ((summary.skipped ?? 0) > 0) {
+          setNotice({
+            tone: 'status',
+            text: t('已刷新 {{ok}} 个插件源，跳过 {{skipped}} 个已停用源。', {
+              ok: summary.refreshed,
+              skipped: summary.skipped ?? 0,
+            }),
+          });
+        }
+      },
+      () => {
+        setNotice({ tone: 'alert', text: t('远端源刷新未能执行（已重读本地快照）。') });
+      },
+    );
   };
 
   /**
@@ -555,6 +619,10 @@ export function PluginsPage(): JSX.Element {
     () => selectedRows.filter((r) => r.installState === 'enabled'),
     [selectedRows],
   );
+  const updateTargets = useMemo(
+    () => selectedRows.filter((r) => r.updatable),
+    [selectedRows],
+  );
 
   const toggleSelect = (entryId: string, checked: boolean) => {
     setSelectedIds((prev) => {
@@ -572,6 +640,24 @@ export function PluginsPage(): JSX.Element {
     let conflict = 0;
     let failedCount = 0;
     const working = [...initialItems];
+    let freshInstallsById: Map<string, PluginInstall> | null = null;
+    let freshSources: PluginSource[] = [];
+    if (action === 'update') {
+      try {
+        const [freshInstalls, sources] = await Promise.all([
+          listPluginInstalls(new AbortController().signal),
+          listPluginSources(new AbortController().signal),
+        ]);
+        if (!mountedRef.current) return;
+        freshInstallsById = new Map(freshInstalls.map((item) => [item.plugin_id, item]));
+        freshSources = sources;
+      } catch {
+        if (!mountedRef.current) return;
+        setBatchBusy(false);
+        setNotice({ tone: 'alert', text: t('读取最新安装状态失败，批量更新未执行。') });
+        return;
+      }
+    }
     for (let i = 0; i < working.length; i += 1) {
       const entry = working[i];
       if (entry.status !== 'pending') continue;
@@ -587,14 +673,20 @@ export function PluginsPage(): JSX.Element {
       if (mountedRef.current) setBatchItems([...working]);
       const controller = startActionController();
       try {
-        await pluginInstallAction(
-          row.entryId,
-          action,
-          action === 'enable'
-            ? { expected_revision: row.installRevision, version }
-            : { expected_revision: row.installRevision },
-          controller.signal,
-        );
+        if (action === 'update') {
+          const freshInstall = freshInstallsById?.get(row.entryId);
+          if (!freshInstall) throw new Error(t('安装记录不存在或已卸载'));
+          await updateOnePluginInstall(freshInstall, freshSources, controller.signal);
+        } else {
+          await pluginInstallAction(
+            row.entryId,
+            action,
+            action === 'enable'
+              ? { expected_revision: row.installRevision, version }
+              : { expected_revision: row.installRevision },
+            controller.signal,
+          );
+        }
         if (!mountedRef.current || controller.signal.aborted) return;
         ok += 1;
         working[i] = { ...entry, status: 'done', error: undefined };
@@ -605,7 +697,8 @@ export function PluginsPage(): JSX.Element {
           working[i] = { ...entry, status: 'failed', error: t('修订号冲突（409），请刷新后重试') };
         } else {
           failedCount += 1;
-          working[i] = { ...entry, status: 'failed', error: t('操作失败') };
+          const detail = action === 'update' && error instanceof Error && error.message ? error.message : t('操作失败');
+          working[i] = { ...entry, status: 'failed', error: detail };
         }
       } finally {
         actionControllersRef.current.delete(controller);
@@ -633,13 +726,31 @@ export function PluginsPage(): JSX.Element {
         ? r.installState === 'disabled' || r.installState === 'approved'
         : action === 'disable'
           ? r.installState === 'enabled'
-          : r.installRevision != null
+          : action === 'update'
+            ? r.updatable
+            : r.installRevision != null
     ));
     if (targets.length === 0 || batchBusy) return;
     if (action === 'uninstall') {
       setBatchAction('uninstall');
       setBatchItems(targets.map((row) => ({ row, status: 'pending' })));
       setBatchOpen(true);
+      return;
+    }
+    if (action === 'update') {
+      setConfirm({
+        title: t('批量更新插件'),
+        message: t('将校验并升级选中的 {{count}} 个可更新插件（含社区/自定义目录源）。未签名包将按包摘要钉住确认安装；权限有变化的项不会自动批准，将标为失败供单独确认。', { count: targets.length }),
+        confirmText: t('批量更新'),
+        danger: false,
+        onConfirm: async () => {
+          const queued: BatchQueueItem[] = targets.map((row) => ({ row, status: 'pending' }));
+          setBatchAction('update');
+          setBatchItems(queued);
+          setBatchOpen(true);
+          await executeBatchQueue('update', queued);
+        },
+      });
       return;
     }
     setConfirm({
@@ -674,11 +785,12 @@ export function PluginsPage(): JSX.Element {
     }
   };
 
-  const hasDownloads = useMemo(() => visible.some((r) => r.downloads !== null), [visible]);
-  const hasStars = useMemo(() => visible.some((r) => r.stars !== null), [visible]);
+  const railSortRows = useMemo(() => rowsForRail(rows, rail), [rows, rail]);
+  const hasDownloads = useMemo(() => railSortRows.some((r) => r.downloads !== null), [railSortRows]);
+  const hasStars = useMemo(() => railSortRows.some((r) => r.stars !== null), [railSortRows]);
   const hasDistinctUpdated = useMemo(
-    () => new Set(visible.map((r) => r.publishedAtMs).filter((v) => v > 0)).size >= 2,
-    [visible],
+    () => new Set(railSortRows.map((r) => r.publishedAtMs).filter((v) => v > 0)).size >= 2,
+    [railSortRows],
   );
   // Keep sort & view hidden on scheduled/collectors rails to honor existing rail contract tests.
   const showSortAndView = rail !== 'scheduled' && rail !== 'collectors';
@@ -686,7 +798,7 @@ export function PluginsPage(): JSX.Element {
   const isFiltered = rail === 'providers'
     ? query.trim() !== '' || filter.ecosystem !== 'all' || filter.tier !== 'all' || filter.installed !== 'all' || filter.officialOnly
     : query.trim() !== '' || overviewType !== 'all';
-  const resetKey = `${rail}:${overviewType}:${filter.ecosystem}:${filter.tier}:${filter.installed}:${filter.officialOnly}:${query.trim()}`;
+  const resetKey = `${rail}:${overviewType}:${filter.ecosystem}:${filter.tier}:${filter.installed}:${filter.officialOnly}:${query.trim()}:${sort}`;
   const handleResetFilters = () => {
     setQuery('');
     setOverviewType('all');
@@ -778,6 +890,10 @@ export function PluginsPage(): JSX.Element {
                 >
                   {t('批量检查更新')}
                 </Button>
+                <Button size="xs" variant="outline" loading={batchBusy && batchAction === 'update'} disabled={updateTargets.length === 0 || batchBusy} onClick={() => runBatchAction('update')}>
+                  {t('批量更新')}
+                  {updateTargets.length > 0 && <span className="plugins-seg-count" aria-hidden="true">{updateTargets.length}</span>}
+                </Button>
                 <Button size="xs" variant="outline" loading={batchBusy} disabled={enableTargets.length === 0} onClick={() => runBatchAction('enable')}>
                   {t('批量启用')}
                   {enableTargets.length > 0 && <span className="plugins-seg-count" aria-hidden="true">{enableTargets.length}</span>}
@@ -854,7 +970,16 @@ export function PluginsPage(): JSX.Element {
 
       <PluginsDialogs
         state={activeDialog}
-        onClose={() => setDialog(null)}
+        onClose={() => {
+          setDialog(null);
+          if (params.get('entry') || params.get('provider')) {
+            deepLinkHandledRef.current = null;
+            const nextParams = new URLSearchParams(params);
+            nextParams.delete('entry');
+            nextParams.delete('provider');
+            setParams(nextParams, { replace: true });
+          }
+        }}
         sources={data.sources}
         installs={data.installs}
         sourceMeta={sourceMeta}

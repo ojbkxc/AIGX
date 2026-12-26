@@ -80,6 +80,6 @@ describe('Wave 3 routing fixes', () => {
     expect(src).toContain('!railQuery || visibleGroups.length > 0');
     expect(src).toContain("t('新增路由组')");
     expect(src).toContain('open={stickyModalOpen}');
-    expect(src).toContain('<RouteSticky />');
+    expect(src).toMatch(/<RouteSticky(\s|\s*\/>)/);
   });
 });

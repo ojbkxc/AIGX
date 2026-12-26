@@ -36,6 +36,13 @@ export function isPluginRailKey(value: unknown): value is PluginRailKey {
   return typeof value === 'string' && (PLUGIN_RAIL_KEYS as readonly string[]).includes(value);
 }
 
+/** 对齐 A2A normalizePluginRailKey：兼容 local-collectors / client-collectors 别名；未知值回退 providers。 */
+export function normalizePluginRailKey(raw: string): PluginRailKey {
+  if (raw === 'local-collectors' || raw === 'client-collectors') return 'collectors';
+  if (isPluginRailKey(raw)) return raw;
+  return 'providers';
+}
+
 /** 最近更新 / 默认排序 / 已安装优先 / 按下载量 / 按热门度 / 按名称（照 A2A plugins-toolbar.tsx）。 */
 export const PLUGIN_SORT_KEYS = ['updated', 'default', 'installed-first', 'downloads', 'stars', 'name'] as const;
 export type PluginSortKey = (typeof PLUGIN_SORT_KEYS)[number];

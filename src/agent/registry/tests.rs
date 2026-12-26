@@ -658,6 +658,34 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
 /// `gap_ledger_has_no_stale_entries` 红。欠债有归属，才不会像旧 `REQUIRED_DOMAINS`
 /// 那样半年后没人记得某条为什么被豁免。
 const KNOWN_GAPS: &[(&str, &[&str])] = &[
+    (
+        "A2A 全菜单对齐新增管理面路由（账号凭据/安全封禁/本地包审批等高敏操作，仅管理员 UI 操作，不向 AI 运维面开放）",
+        &[
+            "/api/panel/change-username",
+            "/api/panel/ip-blacklist",
+            "/api/panel/ip-blacklist/ban",
+            "/api/panel/ip-blacklist/clear",
+            "/api/panel/ip-blacklist/settings",
+            "/api/panel/ip-blacklist/unban",
+            "/api/logs/runtime/clear",
+            "/api/plugins/local-packages/approve",
+            "/api/plugins/local-packages/preview",
+            "/api/plugins/local-packages/preview-url",
+        ],
+    ),
+    (
+        "A2A 全菜单对齐新增模型/工具/配额/密钥管理路由（AI 运维工具尚未接入，先记入缺口台账）",
+        &[
+            "/api/assistant/tools/{name}/execute",
+            "/api/models/auto-enable",
+            "/api/models/state/batch",
+            "/api/plugins/compatibility",
+            "/api/proxies/pool/import",
+            "/api/proxy-pool/import",
+            "/api/quota",
+            "/api/tokens/{id}/clone",
+        ],
+    ),
         (
             "v1.0.161 余额调度批：usageQuerySchedule 全局调度策略（调度参数的写入工具尚未规划，留待统批）",
             &["/api/usage-schedule"],

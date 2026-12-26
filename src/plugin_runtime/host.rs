@@ -572,10 +572,25 @@ impl ProviderHost {
         )
         .map_err(|_| HostFailure::bad_params("http.open method is invalid"))?;
         let mut client_builder = reqwest::Client::builder()
-            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15).min(timeout))
             .timeout(timeout);
+        if params.get("account_direct").and_then(Value::as_bool) == Some(true) {
+            client_builder = client_builder.no_proxy();
+        } else if let Some(proxy_url) = params
+            .get("account_proxy_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let normalized = proxy_url
+                .strip_prefix("socks5://")
+                .map(|rest| format!("socks5h://{rest}"))
+                .unwrap_or_else(|| proxy_url.to_owned());
+            let proxy = reqwest::Proxy::all(&normalized)
+                .map_err(|_| HostFailure::failed("account proxy configuration is invalid"))?;
+            client_builder = client_builder.proxy(proxy);
+        }
         if !pinned_addrs.is_empty() {
             client_builder = client_builder.resolve_to_addrs(&pinned_host, &pinned_addrs);
         }

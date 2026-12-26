@@ -25,20 +25,23 @@
 //! `modelsDevEnabled` 是 A2A 的键名（`PUT` 两种写法都收）。
 //!
 //! `POST /api/models/refresh`：返回 `{results, refreshed, skipped, failed,
-//! models, mappings, reasoningLevels, modelsDev}` —— AIGX 没有「逐家上游目录」，
-//! `results` 恒空数组；`models` 是聚合清单（A2A 的 `session_models` 形状），
-//! `mappings` 是全量映射条目，`reasoningLevels` 是候选档位表，
-//! `modelsDev` 是元数据状态。
+//! models, mappings, reasoningLevels, modelsDev}` —— 未指定 `providers`/`accounts` 时
+//! 只刷 models.dev（`results` 为空数组）；显式给出非空 `providers`/`accounts` 时
+//! 按匹配到的渠道真实拉取上游模型并落 `discovered_models`，逐家写入 `results`，
+//! `models` 是聚合清单（A2A 的 `session_models` 形状），
+//! `mappings` 是全量映射条目，`reasoningLevels` 是候选档位表，`modelsDev` 是元数据状态。
 
 use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
     response::Json,
 };
+use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::super::openai::AppState;
+use super::channels::handlers::{handle_fetch_channel_models, FetchModelsRequest};
 use super::common::error_response;
 use super::common::verify_admin;
 use super::model_manage::REASONING_LEVELS;
@@ -128,35 +131,276 @@ pub async fn handle_refresh_model_metadata(
     })))
 }
 
+/// `/models/refresh` 单渠道上游拉取的超时上限（秒）。
+const CHANNEL_FETCH_TIMEOUT_SECS: u64 = 25;
+/// 并行拉取上游模型的并发上限（防无界并发打爆上游）。
+const CHANNEL_FETCH_CONCURRENCY: usize = 3;
+
+const CHANNEL_MATCH_KEYS: &[&str] = &["channelId", "channel_id", "id", "name", "provider"];
+
+/// 按单个字符串匹配存储渠道：id 精确（忽略大小写）优先，其次 name，再其次 provider / 类型名。
+fn match_channels_by_token(
+    channels: &[crate::channel::Channel],
+    token: &str,
+) -> Vec<crate::channel::Channel> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Vec::new();
+    }
+    let by_id: Vec<_> = channels
+        .iter()
+        .filter(|ch| ch.id.eq_ignore_ascii_case(token))
+        .cloned()
+        .collect();
+    if !by_id.is_empty() {
+        return by_id;
+    }
+    let by_name: Vec<_> = channels
+        .iter()
+        .filter(|ch| ch.name.eq_ignore_ascii_case(token))
+        .cloned()
+        .collect();
+    if !by_name.is_empty() {
+        return by_name;
+    }
+    channels
+        .iter()
+        .filter(|ch| {
+            ch.channel_type.as_str().eq_ignore_ascii_case(token)
+                || (!ch.plugin_provider.is_empty()
+                    && ch.plugin_provider.eq_ignore_ascii_case(token))
+        })
+        .cloned()
+        .collect()
+}
+
+/// 单个 `providers` / `accounts` 条目（字符串或对象）匹配的存储渠道集合。
+fn match_channels_for_entry(
+    channels: &[crate::channel::Channel],
+    entry: &Value,
+) -> Vec<crate::channel::Channel> {
+    match entry {
+        Value::String(s) => match_channels_by_token(channels, s),
+        Value::Object(_) => {
+            for key in CHANNEL_MATCH_KEYS {
+                if let Some(s) = entry.get(*key).and_then(|v| v.as_str()) {
+                    let matched = match_channels_by_token(channels, s);
+                    if !matched.is_empty() {
+                        return matched;
+                    }
+                }
+            }
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn entry_label(entry: &Value) -> String {
+    match entry {
+        Value::String(s) => s.trim().to_string(),
+        Value::Object(_) => CHANNEL_MATCH_KEYS
+            .iter()
+            .filter_map(|k| entry.get(*k).and_then(|v| v.as_str()))
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or("unknown")
+            .to_string(),
+        _ => "unknown".to_string(),
+    }
+}
+
+fn channel_provider_name(ch: &crate::channel::Channel) -> String {
+    if ch.channel_type == crate::channel::ChannelType::Plugin && !ch.plugin_provider.is_empty() {
+        ch.plugin_provider.clone()
+    } else {
+        ch.channel_type.as_str().to_string()
+    }
+}
+
+/// 复用 `/api/channels/fetch_models` 既有拉取链（落 `discovered_models`、登记模型规则，
+/// `cleanup: false` 不清理映射），单渠道带超时上限，结果汇入 `results`。
+async fn refresh_one_channel_models(
+    state: AppState,
+    headers: HeaderMap,
+    channel: crate::channel::Channel,
+) -> Value {
+    let provider = channel_provider_name(&channel);
+    let channel_id = channel.id.clone();
+    let channel_name = channel.name.clone();
+    let req = FetchModelsRequest {
+        channel_type: String::new(),
+        base_url: String::new(),
+        api_key: String::new(),
+        channel_id: channel_id.clone(),
+        cleanup: false,
+        quirks: None,
+        no_auth: None,
+    };
+    let fut = handle_fetch_channel_models(State(state), headers, Json(req));
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(CHANNEL_FETCH_TIMEOUT_SECS),
+        fut,
+    )
+    .await;
+    match outcome {
+        Ok(Ok(Json(resp))) => {
+            let models = resp
+                .get("data")
+                .and_then(|d| d.get("models"))
+                .and_then(|m| m.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let count = resp
+                .get("data")
+                .and_then(|d| d.get("count"))
+                .and_then(|c| c.as_u64())
+                .unwrap_or(models.len() as u64);
+            json!({
+                "provider": provider,
+                "providerLabel": channel_name,
+                "channelId": channel_id,
+                "channelName": channel.name,
+                "ok": true,
+                "count": count,
+                "models": models,
+            })
+        }
+        Ok(Err((status, Json(err)))) => {
+            let message = err
+                .get("error")
+                .and_then(|e| e.as_str())
+                .or_else(|| err.get("message").and_then(|e| e.as_str()))
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+            json!({
+                "provider": provider,
+                "providerLabel": channel_name,
+                "channelId": channel_id,
+                "channelName": channel.name,
+                "ok": false,
+                "count": 0,
+                "error": message,
+            })
+        }
+        Err(_) => {
+            json!({
+                "provider": provider,
+                "providerLabel": channel_name,
+                "channelId": channel_id,
+                "channelName": channel.name,
+                "ok": false,
+                "count": 0,
+                "error": format!("拉取上游模型超时（{CHANNEL_FETCH_TIMEOUT_SECS}s）"),
+            })
+        }
+    }
+}
+
 /// POST /api/models/refresh —— 手动全量刷新模型清单（A2A 形状）。
 ///
-/// AIGX 没有「逐家上游目录」的刷新入口（各家目录在账号页各自同步），
-/// 这里刷新的是 models.dev 统一目录，然后把**聚合视图的三块**一起返回：
-/// - `models`：聚合清单（与 `/v1/models` 同源的 `list_item` 形状，
-///   前端「刷新后就地重绘」不必再拉一次）；
-/// - `mappings`：全量映射条目（含 provider / reasoning / enabled）；
-/// - `reasoningLevels`：候选档位表；
-/// - `modelsDev`：元数据状态（来源 / 时刻 / 条数）。
-///
-/// `results` 恒为空数组（AIGX 无逐家结果）；`refreshed/skipped/failed`
-/// 是单次刷新的汇总计数（0/1），与 A2A 的行语义兼容。
+/// 两种模式：
+/// 1. 未给非空 `providers` / `accounts`（普通手动刷新）：只刷新 models.dev 目录，
+///    返回聚合视图四块 + `results: []` 与原 0/1 汇总计数（保持旧语义不变）；
+/// 2. 显式给出非空 `providers`（或 `accounts`）：除 models.dev 外，按 id / name /
+///    provider 匹配 `channel_store` 中的渠道，有界并发（3 路）+ 单渠道 25s 超时
+///    真实拉取上游模型（落 `discovered_models`），逐家写入 `results`（含
+///    `provider`/`channelId`/`ok`/`count`/`error?`），并把渠道成败并入
+///    `refreshed`/`failed` 让 ModelManage toast 显示真实数字。
 pub async fn handle_refresh_models(
     State(state): State<AppState>,
     headers: HeaderMap,
+    body: Option<Json<Value>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    let (refreshed, skipped, failed, count, message) = if !crate::config::models_dev_enabled() {
-        (0, 0, 0, 0, Some("models.dev 元数据已关闭".to_string()))
-    } else {
-        let (status, message, count) =
-            crate::model::models_dev::manual_refresh(&state.http_client, &state.alert_store).await;
-        let (refreshed, skipped, failed) = match status.as_str() {
-            "refreshed" => (1, 0, 0),
-            "skipped" => (0, 1, 0),
-            "disabled" => (0, 0, 0),
-            _ => (0, 0, 1),
+    let body_value = body.map(|Json(v)| v).unwrap_or(Value::Null);
+    let provider_entries: Vec<&Value> = ["providers", "accounts"]
+        .into_iter()
+        .flat_map(|key| body_value.get(key).and_then(|v| v.as_array()))
+        .flat_map(|arr| arr.iter())
+        .collect();
+
+    let mut results: Vec<Value> = Vec::new();
+    if !provider_entries.is_empty() {
+        let all_channels = state.channel_store.list();
+        let mut targets: Vec<crate::channel::Channel> = Vec::new();
+        let mut target_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut unmatched: Vec<String> = Vec::new();
+        for entry in &provider_entries {
+            let matched = match_channels_for_entry(&all_channels, entry);
+            if matched.is_empty() {
+                let label = entry_label(entry);
+                if !label.is_empty() && !unmatched.contains(&label) {
+                    unmatched.push(label);
+                }
+            } else {
+                for ch in matched {
+                    if target_ids.insert(ch.id.clone()) {
+                        targets.push(ch);
+                    }
+                }
+            }
+        }
+
+        let tasks: Vec<_> = targets
+            .into_iter()
+            .enumerate()
+            .map(|(index, ch)| {
+                let state = state.clone();
+                let headers = headers.clone();
+                async move { (index, refresh_one_channel_models(state, headers, ch).await) }
+            })
+            .collect();
+        let mut ordered: Vec<(usize, Value)> = futures::stream::iter(tasks)
+            .buffer_unordered(CHANNEL_FETCH_CONCURRENCY)
+            .collect()
+            .await;
+        ordered.sort_by_key(|(index, _)| *index);
+        results = ordered.into_iter().map(|(_, item)| item).collect();
+        for label in &unmatched {
+            results.push(json!({
+                "provider": label,
+                "providerLabel": label,
+                "channelId": "",
+                "ok": false,
+                "count": 0,
+                "error": "未找到匹配的渠道或 provider",
+            }));
+        }
+    }
+
+    let (dev_refreshed, skipped, dev_failed, count, dev_message): (u64, u64, u64, _, _) =
+        if !crate::config::models_dev_enabled() {
+            (0, 0, 0, 0, Some("models.dev 元数据已关闭".to_string()))
+        } else {
+            let (status, message, count) =
+                crate::model::models_dev::manual_refresh(&state.http_client, &state.alert_store)
+                    .await;
+            let (refreshed, skipped, failed) = match status.as_str() {
+                "refreshed" => (1, 0, 0),
+                "skipped" => (0, 1, 0),
+                "disabled" => (0, 0, 0),
+                _ => (0, 0, 1),
+            };
+            (refreshed, skipped, failed, count, message)
         };
-        (refreshed, skipped, failed, count, message)
+    let (refreshed, failed, message) = if results.is_empty() {
+        (dev_refreshed, dev_failed, dev_message)
+    } else {
+        let ok_channels = results
+            .iter()
+            .filter(|r| r.get("ok").and_then(|v| v.as_bool()) == Some(true))
+            .count() as u64;
+        let failed_channels = (results.len() as u64).saturating_sub(ok_channels);
+        let msg = format!(
+            "渠道模型目录刷新完成：成功 {ok_channels} 家、失败 {failed_channels} 家（models.dev：{}）",
+            dev_message.unwrap_or_else(|| "skipped".to_string())
+        );
+        (
+            dev_refreshed + ok_channels,
+            dev_failed + failed_channels,
+            Some(msg),
+        )
     };
     let enabled = crate::config::models_dev_enabled();
     // 刷新之后取清单：此时数据源已是新内容（A2A「为什么响应里带清单」同理由）
@@ -182,7 +426,7 @@ pub async fn handle_refresh_models(
     Ok(Json(json!({
         "success": true,
         "data": {
-            "results": [],
+            "results": results,
             "refreshed": refreshed,
             "skipped": skipped,
             "failed": failed,

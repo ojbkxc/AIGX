@@ -48,6 +48,7 @@ function ScheduleLine({ row, activePlugin = '' }: { row: CheckinAccount; activeP
     </Link>
     <Badge tone={enabled ? 'success' : 'neutral'}>{stateLabel(schedule.state, t)}</Badge>
     <Badge>{checkinCapabilityStateLabel(row.capability.state, t)}</Badge>
+    {schedule.windowText && <span className="ck-schedule-tz">{t('窗口 {{w}}', { w: schedule.windowText })}</span>}
     {schedule.cron && <code className="ck-schedule-cron">{schedule.cron}</code>}
     {schedule.timezone && <span className="ck-schedule-tz">{schedule.timezone}</span>}
     {row.plan.updated_utc_ms && <span className="ck-schedule-updated">{t('更新于 {{time}}', { time: formatTime(row.plan.updated_utc_ms, i18n?.language) })}</span>}
@@ -317,6 +318,7 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
           <Button size="xs" variant="ghost" disabled={busy}
             aria-expanded={detail?.plugin_id === schedule.plugin_id}
             onClick={() => toggleResults(schedule.plugin_id)}>{t('结果明细')}</Button>
+          <Link className="underline" to={`/channels/checkins?tab=records&plugin=${encodeURIComponent(schedule.plugin_id)}`}>{t('查看签到记录')}</Link>
           <Button size="xs" variant="ghost" disabled={busy} className="btn-danger-text"
             onClick={() => remove(schedule)}>{t('删除')}</Button>
         </div>

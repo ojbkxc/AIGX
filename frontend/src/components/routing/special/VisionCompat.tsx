@@ -13,9 +13,10 @@
  * 另一组字段照样随规则保存（切回该方式时之前填的还在）——与后端同构。
  *
  * 后端契约（be-vision）：
- *   GET /api/vision-compatibility  → { config, revision, models[{provider,providerLabel,model,name,capabilities}], sharedTarget, maxTargets, maxModels }
+ *   GET /api/vision-compatibility  → { config, revision, models[{provider,providerLabel,model,name,capabilities}], publicModels?, sharedTarget, maxTargets, maxModels }
  *   PUT /api/vision-compatibility  ← { config, revision }
- * 视觉模型按 provider+model 引用（同名模型跨提供商时靠 provider 区分）。
+ * 规则名单与目标默认按对外公开模型 ID 绑定（`provider: ''`，A2A v3.7.5 同口径）；
+ * 旧版按 provider+model 绑定的规则仍可识别显示、清理与保存（provider 非空）。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -27,7 +28,8 @@ import {
   normalizeVisionConfig,
   visionModelChoices,
   type VisionCompatView,
-  type VisionModelChoice,
+  type VisionModelRef,
+  type VisionPublicModel,
   type VisionRule,
   type VisionSettingsConfig,
   type VisionTarget,
@@ -41,15 +43,85 @@ interface Editing {
   index: number;
 }
 
-/** provider+model 组合键（同一模型 ID 可能来自多家） */
+/** provider+model 组合键（`provider` 为空即公开模型 ID 引用） */
 const refKey = (ref: { provider: string; model: string }): string =>
   `${ref.provider.toLowerCase()}\u0000${ref.model.toLowerCase()}`;
 
-const refLabel = (models: VisionModelChoice[], ref: { provider: string; model: string } | null): string => {
-  if (!ref) return '';
-  const found = models.find((m) => refKey(m) === refKey(ref));
-  return found ? `${found.providerLabel || found.provider} · ${found.model}` : `${ref.provider} · ${ref.model}`;
-};
+const modelKey = (model: string): string => model.trim().toLowerCase();
+
+/**
+ * 优先用后端 `publicModels`；旧后端缺省时从通道级 `models` 按模型名聚合去重
+ * （A2A v3.7.5 `visionPublicModels` 同口径）。
+ */
+export function visionPublicModels(
+  view: Pick<VisionCompatView, 'models' | 'publicModels'> | null | undefined,
+): VisionPublicModel[] {
+  if (!view) return [];
+  if (Array.isArray(view.publicModels)) return view.publicModels;
+  const models = visionModelChoices(view.models);
+  const grouped = new Map<string, {
+    item: VisionPublicModel;
+    allVision: boolean;
+    anyFalse: boolean;
+    anyVision: boolean;
+    providers: Set<string>;
+  }>();
+  for (const model of models) {
+    const key = modelKey(model.model);
+    if (!key) continue;
+    const supports = model.supportsImages ?? null;
+    const existing = grouped.get(key);
+    if (!existing) {
+      const providers = new Set<string>([model.provider]);
+      grouped.set(key, {
+        item: {
+          id: model.model,
+          name: model.name || undefined,
+          provider: model.provider,
+          providerLabel: model.providerLabel || undefined,
+          providers: Array.from(providers),
+          capabilities: { supportsImages: supports },
+          supportsVision: supports === true,
+        },
+        allVision: supports === true,
+        anyFalse: supports === false,
+        anyVision: supports === true,
+        providers,
+      });
+      continue;
+    }
+    if (!existing.item.name && model.name) existing.item.name = model.name;
+    if (model.provider) existing.providers.add(model.provider);
+    existing.item.providers = Array.from(existing.providers);
+    existing.allVision = existing.allVision && supports === true;
+    existing.anyFalse = existing.anyFalse || supports === false;
+    existing.anyVision = existing.anyVision || supports === true;
+    existing.item.capabilities = {
+      supportsImages: existing.allVision ? true : (existing.anyFalse ? false : null),
+    };
+    existing.item.supportsVision = existing.anyVision;
+  }
+  return Array.from(grouped.values(), (entry) => entry.item);
+}
+
+/** 对外模型 ID 直接显示；旧版带提供商的规则保留「提供商 · 上游模型」以便识别与清理。 */
+export function visionLabel(
+  view: Pick<VisionCompatView, 'models' | 'publicModels'> | null | undefined,
+  ref: { provider?: string; model: string } | null | undefined,
+): string {
+  if (!ref || !ref.model) return '';
+  const provider = ref.provider ?? '';
+  if (!provider) {
+    const found = view?.publicModels?.find((item) => modelKey(item.id) === modelKey(ref.model))
+      ?? visionPublicModels(view).find((item) => modelKey(item.id) === modelKey(ref.model));
+    return found?.id || ref.model;
+  }
+  const models = visionModelChoices(view?.models);
+  const found = models.find(
+    (m) => m.provider.toLowerCase() === provider.toLowerCase() && m.model.toLowerCase() === ref.model.toLowerCase(),
+  );
+  return `${found?.providerLabel || provider} · ${found?.model || ref.model}`;
+}
 
 export default function VisionCompat({ active, onDirtyChange }: { active: boolean; onDirtyChange?: (dirty: boolean) => void }): JSX.Element {
   const { t } = useTranslation();
@@ -78,7 +150,9 @@ export default function VisionCompat({ active, onDirtyChange }: { active: boolea
    */
   const submitRef = useRef<(() => void) | null>(null);
 
-  const models = useMemo(() => visionModelChoices(view?.models), [view]);
+  const publicModels = useMemo(() => visionPublicModels(view), [view]);
+  const labelOf = (ref: { provider?: string; model: string } | null | undefined): string =>
+    visionLabel(view, ref);
   const sharedTarget = view?.sharedTarget ?? null;
   const rules = draft?.rules ?? [];
   const maxTargets = Number.isFinite(view?.maxTargets) ? Number(view?.maxTargets) : 8;
@@ -101,9 +175,9 @@ export default function VisionCompat({ active, onDirtyChange }: { active: boolea
       const reader =
         rule.source === 'shared'
           ? sharedTarget
-            ? `${t('MCP & Skills 的视觉模型')}（${refLabel(models, sharedTarget) || `${sharedTarget.provider} · ${sharedTarget.model}`}）`
+            ? `${t('MCP & Skills 的视觉模型')}（${labelOf(sharedTarget) || `${sharedTarget.provider} · ${sharedTarget.model}`}）`
             : t('MCP & Skills 的视觉模型')
-          : refLabel(models, rule.target) || t('还没选视觉模型');
+          : labelOf(rule.target) || t('还没选视觉模型');
       return (
         <>
           <span>{t('先读图再交回')}</span>
@@ -118,7 +192,7 @@ export default function VisionCompat({ active, onDirtyChange }: { active: boolea
     // 无需再改本组件 —— 保留为真分支而非写死 targets，是为「一比一搬运」的口径。
     const taker = rule.preferCurrentRoute
       ? t('当前路由内的视觉模型')
-      : refLabel(models, primary) || t('还没选视觉模型');
+      : labelOf(primary) || t('还没选视觉模型');
     const backups =
       !rule.preferCurrentRoute && rule.targets.length > 1
         ? t('· {{n}} 个备选', { n: rule.targets.length - 1 })
@@ -156,7 +230,7 @@ export default function VisionCompat({ active, onDirtyChange }: { active: boolea
               {t('每规则最多 {{n}} 个接管目标', { n: maxTargets })}
             </span>
             <AddRuleButton
-              disabled={saving || !models.length}
+              disabled={saving || !publicModels.length}
               onClick={() => setEditing({ rule: blankRule(), index: -1 })}
             />
           </>
@@ -176,7 +250,7 @@ export default function VisionCompat({ active, onDirtyChange }: { active: boolea
             rule.models.length
               ? t('{{models}} 看不了图时', {
                   models: rule.models
-                    .map((m) => refLabel(models, m) || `${m.provider} · ${m.model}`)
+                    .map((m) => labelOf(m) || m.model)
                     .join('、'),
                 })
               : t('未选择模型')
@@ -194,9 +268,9 @@ export default function VisionCompat({ active, onDirtyChange }: { active: boolea
         />
       ))}
 
-      {!models.length ? (
+      {publicModels.length === 0 ? (
         <div className="rt-notice rt-notice-warn">
-          {t('还没有提供视觉能力信息的模型，请先启用模型和对应账号。')}
+          {t('还没有可用的模型，请先启用模型和对应账号。')}
         </div>
       ) : null}
 
@@ -221,7 +295,8 @@ export default function VisionCompat({ active, onDirtyChange }: { active: boolea
         >
           <RuleEditor
             rule={editing.rule}
-            models={models}
+            view={view}
+            publicModels={publicModels}
             sharedTarget={sharedTarget}
             maxTargets={maxTargets}
             saving={saving}
@@ -247,41 +322,44 @@ export default function VisionCompat({ active, onDirtyChange }: { active: boolea
   );
 }
 
-/** 「哪些模型」多选（按 provider+model 引用，勾选保留提供商区分） */
+type ModelRefOption = { ref: VisionModelRef; label: string };
+type TargetOption = { target: VisionTarget; label: string };
+
+/** 「哪些模型」多选：新选默认写公开模型 ID（provider=''），旧版提供商绑定引用原样保留与展示。 */
 function ModelRefPicker({
   value,
   options,
+  labelOf,
   disabled,
   onChange,
 }: {
-  value: Array<{ provider: string; model: string }>;
-  options: VisionModelChoice[];
+  value: VisionModelRef[];
+  options: ModelRefOption[];
+  labelOf: (ref: VisionModelRef) => string;
   disabled?: boolean;
-  onChange: (next: Array<{ provider: string; model: string }>) => void;
+  onChange: (next: VisionModelRef[]) => void;
 }): JSX.Element {
   const { t } = useTranslation();
   const [candidate, setCandidate] = useState('');
   const selected = new Set(value.map((v) => refKey(v)));
+  const remaining = options.filter((o) => !selected.has(refKey(o.ref)));
   const add = (key: string): void => {
-    const found = options.find((m) => refKey(m) === key);
+    const found = options.find((o) => refKey(o.ref) === key);
     if (!found) return;
-    const next = [...value, { provider: found.provider, model: found.model }];
+    const next = [...value, { provider: found.ref.provider, model: found.ref.model }];
     onChange(next.filter((v, i, arr) => arr.findIndex((x) => refKey(x) === refKey(v)) === i));
     setCandidate('');
   };
-  if (!options.length) {
-    return <span className="form-hint">{t('没有候选模型。')}</span>;
-  }
   return (
     <div className="rt-subfield">
       <div className="rt-special-checks">
         {value.map((ref) => (
           <span key={refKey(ref)} className="rt-chip rt-chip-model rt-chip-md">
-            <span>{refLabel(options, ref)}</span>
+            <span>{labelOf(ref)}</span>
             <button
               type="button"
               className="rt-chip-x"
-              aria-label={t('移除 {{name}}', { name: refLabel(options, ref) })}
+              aria-label={t('移除 {{name}}', { name: labelOf(ref) })}
               disabled={disabled}
               onClick={() => onChange(value.filter((v) => refKey(v) !== refKey(ref)))}
             >
@@ -290,34 +368,37 @@ function ModelRefPicker({
           </span>
         ))}
       </div>
-      <div className="rt-special-add-row">
-        <select
-          className="form-input"
-          aria-label={t('选择一个或多个模型')}
-          value={candidate}
-          disabled={disabled}
-          onChange={(e) => {
-            setCandidate(e.target.value);
-            if (e.target.value) add(e.target.value);
-          }}
-        >
-          <option value="">{t('选择一个或多个模型')}</option>
-          {options
-            .filter((m) => !selected.has(refKey(m)))
-            .map((m) => (
-              <option key={refKey(m)} value={refKey(m)}>
-                {refLabel(options, m)}
+      {remaining.length > 0 ? (
+        <div className="rt-special-add-row">
+          <select
+            className="form-input"
+            aria-label={t('选择一个或多个模型')}
+            value={candidate}
+            disabled={disabled}
+            onChange={(e) => {
+              setCandidate(e.target.value);
+              if (e.target.value) add(e.target.value);
+            }}
+          >
+            <option value="">{t('选择一个或多个模型')}</option>
+            {remaining.map((o) => (
+              <option key={refKey(o.ref)} value={refKey(o.ref)}>
+                {o.label}
               </option>
             ))}
-        </select>
-      </div>
+          </select>
+        </div>
+      ) : value.length === 0 ? (
+        <span className="form-hint">{t('没有候选模型。')}</span>
+      ) : null}
     </div>
   );
 }
 
 function RuleEditor({
   rule,
-  models,
+  view,
+  publicModels,
   sharedTarget,
   maxTargets,
   saving,
@@ -326,7 +407,8 @@ function RuleEditor({
   onSave,
 }: {
   rule: VisionRule;
-  models: VisionModelChoice[];
+  view: VisionCompatView | null;
+  publicModels: VisionPublicModel[];
   sharedTarget?: VisionTarget | null;
   maxTargets: number;
   saving: boolean;
@@ -358,36 +440,59 @@ function RuleEditor({
   }, [draft, onSave, onValidationChange, registerSubmit, saving, t]);
 
   /**
-   * 两个候选面（照 A2A `VisionRuleDialog` 的取法，刻意不对称）：
-   *   · 「哪些模型用这种方式」= 看不了图 / 能力位未声明的模型（`supportsImages !== true`）；
-   *   · 「用哪只模型识图 / 接管回答」= 只有明确声明能看图的模型（`supportsImages === true`）。
-   * 不对称是对的：能力位缺失时不能拿来当视觉目标（那会把图片丢给一只看不了图的模型），
-   * 但它仍然该出现在「需要兼容」的名单里。
+   * 两个候选面（A2A v3.7.5 `VisionRuleDialog` 同口径，基于对外公开模型 ID）：
+   *   · 「哪些模型用这种方式」= `supportsImages !== true` 的公开模型；已选中的旧引用保留在选项与标签里；
+   *   · 视觉目标 = `supportsVision` 或 `supportsImages === true` 的公开模型（存为 `provider: ''`）；
+   *     当前已选但不在候选中的旧目标（如旧 provider 绑定或能力变更）也补入对应下拉框以便识别/改选。
    */
-  const [listModels, targetModels] = useMemo(
-    () => [
-      models.filter((m) => m.supportsImages !== true),
-      models.filter((m) => m.supportsImages === true),
-    ],
-    [models],
-  );
+  const listOptions = useMemo<ModelRefOption[]>(() => {
+    const items: ModelRefOption[] = publicModels
+      .filter((m) => m.capabilities?.supportsImages !== true)
+      .map((m) => ({ ref: { provider: '', model: m.id }, label: m.id }));
+    const seen = new Set(items.map((o) => refKey(o.ref)));
+    for (const ref of draft.models) {
+      if (!ref.model) continue;
+      const key = refKey(ref);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({ ref, label: visionLabel(view, ref) || ref.model });
+    }
+    return items;
+  }, [publicModels, draft.models, view]);
 
-  const targetKey = (target: VisionTarget): string =>
-    `${target.provider.toLowerCase()}\u0000${target.model.toLowerCase()}`;
-  const pickTarget = (key: string, template?: VisionTarget): VisionTarget | null => {
-    const found = targetModels.find((m) => refKey(m) === key);
+  const baseTargets = useMemo<TargetOption[]>(
+    () =>
+      publicModels
+        .filter((m) => m.supportsVision === true || m.capabilities?.supportsImages === true)
+        .map((m) => ({
+          target: { provider: '', model: m.id, reasoning: '' },
+          label: m.id,
+        })),
+    [publicModels],
+  );
+  const withSelectedTarget = (current: VisionTarget | null | undefined): TargetOption[] => {
+    if (!current?.model) return baseTargets;
+    if (baseTargets.some((o) => refKey(o.target) === refKey(current))) return baseTargets;
+    return [...baseTargets, { target: current, label: visionLabel(view, current) || current.model }];
+  };
+  const sourceTargets = withSelectedTarget(draft.source === 'shared' ? null : draft.target);
+  const primaryTargets = withSelectedTarget(draft.targets[0] ?? null);
+
+  const pickTarget = (key: string, pool: TargetOption[], template?: VisionTarget): VisionTarget | null => {
+    const found = pool.find((o) => refKey(o.target) === key);
     return found
-      ? { provider: found.provider, model: found.model, reasoning: template?.reasoning ?? '' }
+      ? { provider: found.target.provider, model: found.target.model, reasoning: template?.reasoning ?? '' }
       : null;
   };
 
+  const primary = draft.targets[0] ?? null;
   const setPrimary = (key: string): void => {
-    const t0 = pickTarget(key, draft.targets[0]);
+    const t0 = pickTarget(key, primaryTargets, primary ?? undefined);
     if (!t0) return;
     patch({ targets: [t0, ...draft.targets.slice(1)], fallback: 'designated' });
   };
   const addBackup = (key: string): void => {
-    const t0 = pickTarget(key);
+    const t0 = pickTarget(key, baseTargets);
     if (!t0 || draft.targets.length >= maxTargets) return;
     patch({ targets: [...draft.targets, t0], fallback: 'designated' });
   };
@@ -400,7 +505,6 @@ function RuleEditor({
   };
 
   const [backupChoice, setBackupChoice] = useState('');
-  const primary = draft.targets[0] ?? null;
 
   const sourceValue =
     draft.source === 'shared' ? '__shared' : (draft.target ? refKey(draft.target) : '');
@@ -409,7 +513,7 @@ function RuleEditor({
       patch({ source: 'shared' });
       return;
     }
-    const found = pickTarget(key, draft.target ?? undefined);
+    const found = pickTarget(key, sourceTargets, draft.target ?? undefined);
     if (found) patch({ source: 'custom', target: found });
   };
 
@@ -424,7 +528,8 @@ function RuleEditor({
         <label>{t('哪些模型用这种方式')}</label>
         <ModelRefPicker
           value={draft.models}
-          options={listModels}
+          options={listOptions}
+          labelOf={(ref) => visionLabel(view, ref) || ref.model}
           disabled={saving}
           onChange={(next) => patch({ models: next })}
         />
@@ -457,14 +562,11 @@ function RuleEditor({
                 onChange={(e) => setSource(e.target.value)}
               >
                 <option value="__shared">{t('沿用 MCP & Skills 的视觉模型')}</option>
-                {targetModels.map((m) => {
-                  const key = refKey(m);
-                  return (
-                    <option key={key} value={key}>
-                      {refLabel(targetModels, { provider: m.provider, model: m.model })}
-                    </option>
-                  );
-                })}
+                {sourceTargets.map((o) => (
+                  <option key={refKey(o.target)} value={refKey(o.target)}>
+                    {o.label}
+                  </option>
+                ))}
               </select>
               <span className="form-hint">{t('沿用 MCP & Skills = 使用该页配置里已有的视觉模型。')}</span>
             </div>
@@ -519,14 +621,14 @@ function RuleEditor({
               <select
                 className="form-input"
                 aria-label={t('接管回答的模型')}
-                value={primary ? targetKey(primary) : ''}
+                value={primary ? refKey(primary) : ''}
                 disabled={saving}
                 onChange={(e) => setPrimary(e.target.value)}
               >
                 <option value="">{t('请选择模型')}</option>
-                {targetModels.map((m) => (
-                  <option key={refKey(m)} value={refKey(m)}>
-                    {refLabel(targetModels, { provider: m.provider, model: m.model })}
+                {primaryTargets.map((o) => (
+                  <option key={refKey(o.target)} value={refKey(o.target)}>
+                    {o.label}
                   </option>
                 ))}
               </select>
@@ -542,11 +644,11 @@ function RuleEditor({
                   onChange={(e) => setBackupChoice(e.target.value)}
                 >
                   <option value="">{t('请选择模型')}</option>
-                  {targetModels
-                    .filter((m) => !draft.targets.some((t0) => targetKey(t0) === refKey(m)))
-                    .map((m) => (
-                      <option key={refKey(m)} value={refKey(m)}>
-                        {refLabel(targetModels, { provider: m.provider, model: m.model })}
+                  {baseTargets
+                    .filter((o) => !draft.targets.some((t0) => refKey(t0) === refKey(o.target)))
+                    .map((o) => (
+                      <option key={refKey(o.target)} value={refKey(o.target)}>
+                        {o.label}
                       </option>
                     ))}
                 </select>
@@ -564,8 +666,8 @@ function RuleEditor({
                 </Button>
               </div>
               {draft.targets.slice(1).map((backup, index) => (
-                <div key={targetKey(backup)} className="rt-special-backup-row">
-                  <span>{refLabel(targetModels, backup)}</span>
+                <div key={refKey(backup)} className="rt-special-backup-row">
+                  <span>{visionLabel(view, backup) || backup.model}</span>
                   <Button
                     variant="outline"
                     size="sm"
@@ -608,7 +710,7 @@ function RuleEditor({
           {sharedTarget ? (
             <div className="form-hint">
               {t('当前共享视觉模型：{{model}}', {
-                model: refLabel(models, sharedTarget) || `${sharedTarget.provider} · ${sharedTarget.model}`,
+                model: visionLabel(view, sharedTarget) || `${sharedTarget.provider} · ${sharedTarget.model}`,
               })}
             </div>
           ) : (

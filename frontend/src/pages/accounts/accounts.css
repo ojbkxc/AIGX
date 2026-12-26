@@ -585,3 +585,27 @@
 .pa-provider-presentation-dot[data-color="amber"] { background: #f59e0b; }
 .pa-provider-presentation-dot[data-color="violet"] { background: #8b5cf6; }
 .pa-provider-presentation-dot[data-color="rose"] { background: #f43f5e; }
+
+/* A2A v3.7.5：桌面端操作列冻结在右侧（不设 overflow:hidden，避免裁掉 ⋯ 下拉面板） */
+@media (min-width: 768px) {
+  .pa-table thead th[data-col="actions"] {
+    position: sticky;
+    top: 0;
+    right: 0;
+    z-index: 6;
+    min-width: 104px;
+    background: var(--surface-2);
+    box-shadow: -1px 0 0 var(--border-color, rgb(0 0 0 / 12%));
+  }
+  .pa-table tbody td.cell-actions {
+    position: sticky;
+    right: 0;
+    z-index: 2;
+    min-width: 104px;
+    background: var(--card-bg);
+    box-shadow: -1px 0 0 var(--border-color, rgb(0 0 0 / 12%));
+  }
+  .pa-table tbody tr.pa-row:hover td.cell-actions {
+    background: var(--hover-bg);
+  }
+}

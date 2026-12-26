@@ -84,3 +84,22 @@ it('uses a real HTTP monitor to hydrate, poll progress and detach without stop',
  expect(calls.every(call=>call.method==='GET')).toBe(true);
  expect(calls.some(call=>call.url.endsWith('/stop'))).toBe(false);
 });
+it('notifies onSettled once when the terminal state is first observed (hydration or transition)', async()=>{
+ const receipt:BatchReceipt={id:'batch-to',revision:1,phase:'running',total:1,done:0,failed:0,remainingSeconds:5,manualAccountIds:[]};
+ const done:BatchReceipt={id:'batch-to',revision:2,phase:'completed',total:1,done:1,failed:0,remainingSeconds:0,manualAccountIds:[]};
+ const emitted=done;
+ const onSettled=vi.fn();
+ const monitor:BatchMonitor={subscribe:cb=>{cb(receipt);cb(emitted);return ()=>{};},stop:vi.fn()};
+ render(<MemoryRouter><AsyncCheckinProgress monitor={monitor} onSettled={onSettled}/></MemoryRouter>);
+ await waitFor(()=>expect(onSettled).toHaveBeenCalledTimes(1));
+ expect(onSettled).toHaveBeenCalledWith();
+});
+it('never notifies onSettled while the batch is still running', async()=>{
+ const receipt:BatchReceipt={id:'batch-live',revision:1,phase:'running',total:2,done:1,failed:0,remainingSeconds:30,manualAccountIds:[]};
+ const onSettled=vi.fn();
+ const monitor:BatchMonitor={subscribe:cb=>{cb(receipt);return ()=>{};},stop:vi.fn()};
+ const v=render(<MemoryRouter><AsyncCheckinProgress monitor={monitor} onSettled={onSettled}/></MemoryRouter>);
+ await new Promise(resolve=>setTimeout(resolve,20));
+ expect(onSettled).not.toHaveBeenCalled();
+ v.unmount();
+});

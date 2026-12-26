@@ -2,6 +2,7 @@ import FilterDisclosure from '../components/ui/FilterDisclosure';
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, memo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import AliasPricingImpact, { aliasPricingCatalogKey, type AliasImpactBinding } from '../components/AliasPricingImpact';
+import RatioPanel from '../components/RatioPanel';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import ChannelSetupGuide from '../components/channels/ChannelSetupGuide';
@@ -617,6 +618,8 @@ export default function ModelManage(): JSX.Element {
   const [savingMeta, setSavingMeta] = useState(false);
   // 覆盖项管理弹窗（原「元信息覆盖」Tab 并入目录后，列表 + 删除入口收在这里）
   const [overridesModal, setOverridesModal] = useState(false);
+  // 定价倍率弹窗（对齐 Agent2API models-page 标题栏「计价倍率」按钮：选中某家时打开倍率配置）
+  const [ratiosModal, setRatiosModal] = useState(false);
   // 以下两个 label 与弹窗内 h3 标题保持一致（覆盖管理弹窗标题仍是「元信息覆盖」）
 
   // Esc 关闭 7 个弹窗（键盘可达性）。提交中与遮罩点击口径一致，不响应 Esc。
@@ -2540,6 +2543,19 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                   <SlidersHorizontal size={13} />
                   {t('覆盖管理')}
                 </Button>
+                {/* 定价倍率（对齐 Agent2API 标题栏「计价倍率」按钮：选中某家时可配该家的倍率） */}
+                {navKey !== 'all' && !linkedModelId && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setRatiosModal(true)}
+                    style={{ gap: 6 }}
+                    title={t('查看 / 修改该供应商的模型与分组定价倍率')}
+                  >
+                    <Tag size={13} />
+                    {t('定价倍率')}
+                  </Button>
+                )}
                 <div className="mm-colset" ref={colPanelRef}>
                   <Button
                     variant="outline"
@@ -3554,6 +3570,18 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                   </div>
                 </>
               )}
+      </Modal>
+
+      {/* ── 定价倍率弹窗（对齐 Agent2API 标题栏「计价倍率」→ ProviderPricingDialog；
+          AIGX 的等价物是全局/分组倍率配置 RatioPanel，走真实 GET/POST /api/ratios 接口）── */}
+      <Modal
+        open={ratiosModal}
+        onClose={() => setRatiosModal(false)}
+        closeOnOverlayClick
+        title={t('定价倍率')}
+        footer={<Button variant="outline" onClick={() => setRatiosModal(false)}>{t('关闭')}</Button>}
+      >
+        <RatioPanel />
       </Modal>
 
       {/* ── 添加自定义模型弹窗 ── */}

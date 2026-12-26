@@ -51,6 +51,14 @@ export interface AsstMessagesProps {
    * 「已思考」无秒数（向后兼容，不阻塞旧调用方）。Chat.tsx 归 fixer-composer。
    */
   reasoningMsOf?: (message: DebugMessage) => number | undefined;
+  /**
+   * 助手工具回路（对齐 A2A 确认卡）：待确认的助手消息 id。为该消息渲染
+   * 「确认执行/取消」卡（仅当消息带 toolCalls 且还没有结果时）。
+   */
+  pendingConfirmId?: string | null;
+  /** 确认后正在执行（按钮禁用） */
+  confirmExecuting?: boolean;
+  onConfirmTool?: (run: boolean) => void;
 }
 
 /** R2：流式占位符 `…` 不是正文（Chat.tsx 建占位时写入，别处均按空处理）。 */
@@ -94,6 +102,11 @@ interface MessageRowProps {
   onFork: (index: number) => void;
   /** R4：思考用时（ms），由父级 `reasoningMsOf` 计算后透传给 MessageViewer */
   reasoningMs?: number;
+  /** 助手工具回路：这条消息待工具确认（渲染确认卡） */
+  pendingConfirm?: boolean;
+  /** 确认后正在执行（按钮禁用） */
+  confirmExecuting?: boolean;
+  onConfirmTool?: (run: boolean) => void;
 }
 
 function MessageRowImpl({
@@ -109,6 +122,9 @@ function MessageRowImpl({
   onRegenerate,
   onFork,
   reasoningMs,
+  pendingConfirm,
+  confirmExecuting,
+  onConfirmTool,
 }: MessageRowProps): JSX.Element {
   const { t } = useTranslation();
   const isUser = message.role === 'user';
@@ -222,6 +238,49 @@ function MessageRowImpl({
           <ToolCallCard calls={message.toolCalls} state={toolState} usage={hasUsageNumbers(message.usage) ? message.usage : undefined} />
         ) : null}
 
+        {pendingConfirm && message.toolCalls?.length && !message.toolResults?.length ? (
+          <div className="asst-confirm-card" data-testid="tool-confirm-card">
+            <div className="asst-confirm-head">
+              <span className="asst-confirm-title">{t('待确认 · 工具执行')}</span>
+              <span className="asst-confirm-count">{message.toolCalls.length} {t('次调用')}</span>
+            </div>
+            <div className="asst-confirm-body">
+              <div className="asst-confirm-lead">
+                {t('模型想调用下列工具。确认后立即执行并把结果回灌给模型继续回答；取消则不做任何改动。')}
+              </div>
+              <div className="asst-confirm-list">
+                {message.toolCalls.map((call) => (
+                  <div className="asst-confirm-row" key={call.index}>
+                    <span className="asst-confirm-name">{call.name || t('未命名工具')}</span>
+                    <code className="asst-confirm-args">{call.arguments || '{}'}</code>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="asst-confirm-foot">
+              <span className="asst-confirm-hint">{t('确认后立即生效，执行结果会记录在这条消息里')}</span>
+              <span className="asst-confirm-actions">
+                <button
+                  type="button"
+                  className="asst-confirm-btn asst-confirm-cancel"
+                  disabled={confirmExecuting}
+                  onClick={() => onConfirmTool?.(false)}
+                >
+                  {t('取消')}
+                </button>
+                <button
+                  type="button"
+                  className="asst-confirm-btn asst-confirm-run"
+                  disabled={confirmExecuting}
+                  onClick={() => onConfirmTool?.(true)}
+                >
+                  {confirmExecuting ? t('执行中…') : t('确认执行')}
+                </button>
+              </span>
+            </div>
+          </div>
+        ) : null}
+
         {/* R1/R5：**无工具调用**时的用量才独立成行（此前的 bug 正是用空 calls 的
             工具卡兜底承载用量，导致每条普通回答都显示「工具调用 0 完成」）。
             空 usage `{}` 经 hasUsageNumbers 过滤，不渲染空区。 */}
@@ -293,6 +352,9 @@ export default function AsstMessages({
   onRegenerate,
   onFork,
   reasoningMsOf,
+  pendingConfirmId,
+  confirmExecuting,
+  onConfirmTool,
 }: AsstMessagesProps): JSX.Element {
   const { t } = useTranslation();
   const [visibleCount, setVisibleCount] = useState(MESSAGE_WINDOW);
@@ -348,6 +410,9 @@ export default function AsstMessages({
             onRegenerate={onRegenerate}
             onFork={onFork}
             reasoningMs={reasoningMsOf?.(message)}
+            pendingConfirm={pendingConfirmId != null && message.id === pendingConfirmId}
+            confirmExecuting={confirmExecuting}
+            onConfirmTool={onConfirmTool}
           />
         );
       })}

@@ -40,6 +40,9 @@ const MAX_USER_LENGTH: usize = 200;
 /// 密码长度上限。
 const MAX_PASSWORD_LENGTH: usize = 200;
 
+/// 批量导入单次上限（对齐 A2A `PROXY_IMPORT_LIMIT = 500`）。
+pub const MAX_IMPORT_BATCH: usize = 500;
+
 /// 进程级存储句柄（main.rs 启动时 install 一次；测试里也用它）。
 static STORE: OnceLock<std::sync::Arc<FileStore>> = OnceLock::new();
 
@@ -119,6 +122,26 @@ pub struct LastTest {
     #[serde(default)]
     pub error: Option<String>,
     pub tested_at: i64,
+}
+
+/// 批量导入的单条输入（对齐 A2A `ProxyImportDraft`）：前端解析后逐条提交，
+/// 后端再做校验与去重。
+#[derive(Debug, Clone, Deserialize)]
+pub struct ImportEntryInput {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub protocol: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 /// 新建 / 编辑请求体（管理 API 的写入口形状）。
@@ -257,6 +280,8 @@ fn public(entry: &ProxyEntry) -> serde_json::Value {
         "port": entry.port,
         "username": entry.username,
         "has_password": !entry.password.trim().is_empty(),
+        // 对齐 A2A `canRemoveItem`：clash 镜像条目只读，只能在 Clash 里删
+        "deletable": entry.source != "clash",
         "createdAt": entry.created_at,
         "updatedAt": entry.updated_at,
         "lastTest": entry.last_test,
@@ -372,6 +397,102 @@ fn invalidate_egress_urls(urls: &[String]) {
         // 显式 as_str：`Option<&String>` 不经 deref 强转自动变 `Option<&str>`
         egress.invalidate(Some(url.as_str()));
     }
+}
+
+/// 批量导入结果报告（对齐 A2A `ProxyImportReport`）。
+///
+/// - `added`：成功落库的条目（index 为请求体下标，id 为新条目 id）；
+/// - `duplicates`：与池内既有条目或本批内重复的下标（按协议+主机+端口+认证
+///   判重，与 A2A `proxyIdentity` 同口径）；
+/// - `errors`：校验失败的下标与原因（单条失败不阻塞其余条目）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ImportReport {
+    pub added: Vec<serde_json::Value>,
+    pub duplicates: Vec<usize>,
+    pub errors: Vec<serde_json::Value>,
+}
+
+/// 批量导入（上限 [`MAX_IMPORT_BATCH`] 条，对齐 A2A PROXY_IMPORT_LIMIT=500）。
+///
+/// 与 [`create`] 同校验口径（名称/协议/主机/端口/认证长度），但**逐条**
+/// 校验：一条非法只记入 `errors`，不阻塞其余条目。新条目排最前（顺序与
+/// 请求体一致），并按新 URL 失效 egress 缓存。
+pub fn import_entries(items: &[ImportEntryInput]) -> Result<ImportReport, String> {
+    if items.is_empty() {
+        return Err("请至少提供一条代理".to_string());
+    }
+    if items.len() > MAX_IMPORT_BATCH {
+        return Err(format!("每次最多添加 {MAX_IMPORT_BATCH} 条代理"));
+    }
+    let identity = |e: &ProxyEntry| {
+        format!(
+            "{}|{}|{}|{}|{}",
+            e.protocol.to_lowercase(),
+            e.host.to_lowercase(),
+            e.port,
+            e.username,
+            e.password
+        )
+    };
+    let existing = read_entries();
+    let mut seen: std::collections::HashSet<String> = existing.iter().map(identity).collect();
+    let mut report = ImportReport {
+        added: Vec::new(),
+        duplicates: Vec::new(),
+        errors: Vec::new(),
+    };
+    let mut to_add: Vec<ProxyEntry> = Vec::new();
+    let mut added_pairs: Vec<(usize, String)> = Vec::new();
+    let mut new_urls: Vec<String> = Vec::new();
+    for (index, input) in items.iter().enumerate() {
+        let normalized = EntryInput {
+            id: String::new(),
+            name: input.name.clone(),
+            enabled: input.enabled,
+            protocol: input.protocol.clone(),
+            host: input.host.clone(),
+            port: input.port,
+            username: input.username.clone(),
+            password: input.password.clone(),
+        };
+        match normalize(&normalized, None) {
+            Ok(entry) => {
+                if seen.contains(&identity(&entry)) {
+                    report.duplicates.push(index);
+                    continue;
+                }
+                seen.insert(identity(&entry));
+                added_pairs.push((index, entry.id.clone()));
+                new_urls.push(entry_url(&entry));
+                to_add.push(entry);
+            }
+            Err(message) => report.errors.push(serde_json::json!({
+                "index": index,
+                "error": message,
+            })),
+        }
+    }
+    if to_add.is_empty() {
+        return Ok(report);
+    }
+    let added_count = to_add.len();
+    let mut entries = read_entries();
+    for entry in to_add {
+        entries.insert(0, entry);
+    }
+    write_entries(&entries)?;
+    invalidate_egress_urls(&new_urls);
+    report.added = added_pairs
+        .into_iter()
+        .map(|(index, id)| serde_json::json!({ "index": index, "id": id }))
+        .collect();
+    tracing::info!(
+        "[ProxyPool] 批量导入代理：新增 {} 条、重复 {} 条、失败 {} 条",
+        added_count,
+        report.duplicates.len(),
+        report.errors.len()
+    );
+    Ok(report)
 }
 
 /// 新建（新条目排最前——「新加的看得见」）。
@@ -956,5 +1077,58 @@ mod tests {
         let mut upper = sample("大写", 1081);
         upper.protocol = "SOCKS5H".to_string();
         assert!(create(&upper).is_ok());
+    }
+
+    #[test]
+    fn batch_import_dedups_and_isolates_errors() {
+        let _guard = TEST_LOCK.lock();
+        let _ = STORE.set(install_temp().clone());
+        let base_port = 53011u16;
+        // 先放一条既有条目，验证跨批与批内去重
+        let mut seed = sample("导入种子", base_port);
+        seed.username = "u".to_string();
+        seed.password = "p".to_string();
+        let created = create(&seed).expect("seed create");
+        let seed_id = created["id"].as_str().unwrap().to_string();
+
+        let mk = |port: u16, name: &str| ImportEntryInput {
+            name: name.to_string(),
+            protocol: "http".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: Some(port),
+            username: "u".to_string(),
+            password: "p".to_string(),
+            enabled: true,
+        };
+        let items = vec![
+            mk(base_port + 1, "新增一"),
+            mk(base_port, "重复既有"),     // index 1: 与种子重复
+            mk(base_port + 1, "重复本批"), // index 2: 与本批 index 0 重复
+            ImportEntryInput {
+                port: Some(0),
+                name: "坏端口".into(),
+                ..mk(base_port + 9, "")
+            }, // index 3: 非法
+        ];
+        let report = import_entries(&items).expect("import_entries");
+        assert_eq!(report.added.len(), 1);
+        assert_eq!(report.added[0]["index"].as_u64(), Some(0));
+        let new_id = report.added[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(report.duplicates, vec![1, 2]);
+        assert_eq!(report.errors.len(), 1);
+        assert_eq!(report.errors[0]["index"].as_u64(), Some(3));
+
+        // 新条目真正落库且可删；deletable 字段为 true
+        let list = list_public();
+        let new_item = list
+            .iter()
+            .find(|it| it["id"] == new_id)
+            .expect("new item present");
+        assert_eq!(new_item["deletable"].as_bool(), Some(true));
+        assert!(remove(&new_id).is_ok());
+        assert!(remove(&seed_id).is_ok());
+
+        // 上限保护：空列表 / 超上限直接 Err
+        assert!(import_entries(&[]).is_err());
     }
 }

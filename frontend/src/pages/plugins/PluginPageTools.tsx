@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MoreHorizontal } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { Button } from '../../components/ui';
 
 export interface PluginPageToolsProps {
@@ -32,6 +33,7 @@ export function PluginPageTools({
   onOpenCollectorSync,
 }: PluginPageToolsProps): JSX.Element {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -62,6 +64,10 @@ export function PluginPageTools({
     { label: t('安装插件'), disabled, action: onOpenInstall },
     ...(onOpenMissing ? [{ label: t('补全缺失插件'), disabled, action: onOpenMissing }] : []),
     { label: t('诊断信息'), disabled: false, action: onOpenDiagnostics },
+    { label: t('前往安装管理'), disabled: false, action: () => navigate('/plugin-installations') },
+    { label: t('插件总览'), disabled: false, action: () => navigate('/plugin-center') },
+    { label: t('兼容矩阵'), disabled: false, action: () => navigate('/plugin-compatibility') },
+    { label: t('A2A 插件系统'), disabled: false, action: () => navigate('/plugin-system') },
   ];
 
   return (

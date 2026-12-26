@@ -6,6 +6,39 @@ import { authHeaders, handleUnauthorized } from './auth-session';
 // POST /api/plugins/checkins/batch/start | stop, GET /api/plugins/checkins/batch/status[/:id].
 const BASE = '/api/plugins/checkins/batch';
 export const CHECKIN_BATCH_POLL_MS = 1000;
+export const CHECKIN_JOB_EVENT = 'wb:checkin-job';
+
+export type CheckinJobEventDetail = {
+  running: boolean;
+  phase: BatchReceipt['phase'];
+  batchId: string;
+  done: number;
+  total: number;
+  failed: number;
+  remaining: number;
+};
+
+/** 把真实批次进度广播为 window CustomEvent（A2A v3.7.5 checkin-store.ts wb:checkin-job 同口径），
+ * 供同页其它浮层/徽标无需额外轮询即可同步进度；监听器异常不影响批次订阅。 */
+function emitCheckinJob(receipt: BatchReceipt | null): void {
+  if (!receipt) return;
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  if (typeof CustomEvent !== 'function') return;
+  const detail: CheckinJobEventDetail = {
+    running: active(receipt),
+    phase: receipt.phase,
+    batchId: receipt.id,
+    done: receipt.done,
+    total: receipt.total,
+    failed: receipt.failed,
+    remaining: Math.max(0, receipt.total - receipt.done),
+  };
+  try {
+    window.dispatchEvent(new CustomEvent<CheckinJobEventDetail>(CHECKIN_JOB_EVENT, { detail }));
+  } catch {
+    // ignore broken event consumers
+  }
+}
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -67,6 +100,7 @@ export function createCheckinBatchMonitor(options: {
     // Ignore out-of-order receipts for the same job; a new job replaces the old one.
     if (next && current && next.id === current.id && next.revision < current.revision) return;
     current = next;
+    emitCheckinJob(next);
     emit();
     schedule();
   };

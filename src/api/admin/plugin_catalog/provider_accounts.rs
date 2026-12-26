@@ -28,9 +28,8 @@ use crate::api::openai::AppState;
 use crate::channel::ChannelType;
 #[cfg(feature = "sqlite-kv")]
 use crate::plugin_package::provider_accounts::{
-    self, AccountLimiterRule, AccountProxyConfig, AccountUsageQueryConfig, ActionInput,
-    BatchAction, ConfigInput, FlowError, FlowOptions, ImportSource, LoginAction, LoginFlowResult,
-    LoginStartOptions, ProviderAccounts, StepInput, FLOW_DRIVER_TIMEOUT,
+    self, ActionInput, BatchAction, FlowError, FlowOptions, ImportSource, LoginAction,
+    LoginFlowResult, LoginStartOptions, ProviderAccounts, StepInput, FLOW_DRIVER_TIMEOUT,
 };
 
 type Reply =
@@ -102,10 +101,6 @@ pub(crate) fn summary_view(
     })
 }
 
-/// Account fields the plugin runner still cannot honour through `PATCH /:id`.
-#[cfg(feature = "sqlite-kv")]
-pub(crate) const UNSUPPORTED_PATCH_FIELDS: &[&str] = &["enabled"];
-
 #[cfg(feature = "sqlite-kv")]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -113,78 +108,99 @@ struct RevisionRequest {
     expected_revision: u64,
 }
 
+/// PATCH `/provider-accounts/:id` request. All supported fields are applied in
+/// one atomic `Book` transaction with a single `revision` bump. camelCase and
+/// snake_case spellings are accepted for every setting field.
 #[cfg(feature = "sqlite-kv")]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateRequest {
     expected_revision: u64,
     /// Omitted preserves; null/blank explicitly clears the respective field.
-    #[serde(default, deserialize_with = "metadata_patch_field")]
-    label: Option<String>,
-    #[serde(default, deserialize_with = "metadata_patch_field")]
-    group: Option<String>,
-    /// Lifecycle transitions still go through the dedicated enable/disable endpoints.
+    #[serde(
+        default,
+        deserialize_with = "crate::plugin_package::provider_accounts::settings::present_value"
+    )]
+    label: Option<Value>,
+    #[serde(
+        default,
+        deserialize_with = "crate::plugin_package::provider_accounts::settings::present_value"
+    )]
+    group: Option<Value>,
+    #[serde(
+        default,
+        deserialize_with = "crate::plugin_package::provider_accounts::settings::present_value"
+    )]
+    proxy: Option<Value>,
     #[serde(default)]
     enabled: Option<Value>,
-    #[serde(default, deserialize_with = "double_option_field")]
-    proxy: Option<Option<AccountProxyConfig>>,
-    #[serde(
-        default,
-        rename = "maxConcurrent",
-        alias = "max_concurrent",
-        deserialize_with = "double_option_field"
-    )]
-    max_concurrent: Option<Option<u64>>,
-    #[serde(
-        default,
-        rename = "maxRpm",
-        alias = "max_rpm",
-        deserialize_with = "double_option_field"
-    )]
-    max_rpm: Option<Option<u64>>,
-    #[serde(
-        default,
-        rename = "rpmWaitSeconds",
-        alias = "rpm_wait_seconds",
-        deserialize_with = "double_option_field"
-    )]
-    rpm_wait_seconds: Option<Option<u64>>,
-    #[serde(
-        default,
-        rename = "userAgent",
-        alias = "user_agent",
-        deserialize_with = "double_option_field"
-    )]
-    user_agent: Option<Option<String>>,
-    #[serde(
-        default,
-        rename = "usageQuery",
-        alias = "usage_query",
-        deserialize_with = "double_option_field"
-    )]
-    usage_query: Option<Option<AccountUsageQueryConfig>>,
-    #[serde(default, deserialize_with = "double_option_field")]
-    priority: Option<Option<i64>>,
-    #[serde(default, deserialize_with = "double_option_field")]
-    limiters: Option<Option<Vec<AccountLimiterRule>>>,
+    #[serde(default, rename = "maxConcurrent", alias = "max_concurrent")]
+    max_concurrent: Option<Value>,
+    #[serde(default, rename = "maxRpm", alias = "max_rpm")]
+    max_rpm: Option<Value>,
+    #[serde(default, rename = "rpmWaitSeconds", alias = "rpm_wait_seconds")]
+    rpm_wait_seconds: Option<Value>,
+    #[serde(default, rename = "userAgent", alias = "user_agent")]
+    user_agent: Option<Value>,
+    #[serde(default, rename = "allowRouteSkip", alias = "allow_route_skip")]
+    allow_route_skip: Option<Value>,
+    #[serde(default)]
+    priority: Option<Value>,
+    #[serde(default, rename = "usageQuery", alias = "usage_query")]
+    usage_query: Option<Value>,
+    #[serde(default, rename = "balanceQuery", alias = "balance_query")]
+    balance_query: Option<Value>,
+    #[serde(default, rename = "limiterGroups", alias = "limiter_groups")]
+    limiter_groups: Option<Value>,
+    /// Legacy flat limiter rules (`[{id,enabled,kind,threshold,window_seconds,condition?}]`).
+    #[serde(default)]
+    limiters: Option<Value>,
+    #[serde(default, rename = "lowBalance", alias = "low_balance")]
+    low_balance: Option<Value>,
 }
 
 #[cfg(feature = "sqlite-kv")]
-fn metadata_patch_field<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    // Only called for a present key; default (missing) stays None.
-    Option::<String>::deserialize(deserializer).map(|value| Some(value.unwrap_or_default()))
-}
+type MetadataPatch = (Option<String>, Option<String>);
 
 #[cfg(feature = "sqlite-kv")]
-fn double_option_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    T: serde::de::Deserialize<'de>,
-    D: serde::Deserializer<'de>,
-{
-    // Missing key -> outer None via `#[serde(default)]`; present `null` -> `Some(None)`.
-    Option::<T>::deserialize(deserializer).map(Some)
+impl UpdateRequest {
+    fn settings_patch(&self) -> crate::plugin_package::provider_accounts::settings::SettingsPatch {
+        crate::plugin_package::provider_accounts::settings::SettingsPatch {
+            proxy: self.proxy.clone(),
+            enabled: self.enabled.clone(),
+            max_concurrent: self.max_concurrent.clone(),
+            max_rpm: self.max_rpm.clone(),
+            rpm_wait_seconds: self.rpm_wait_seconds.clone(),
+            user_agent: self.user_agent.clone(),
+            allow_route_skip: self.allow_route_skip.clone(),
+            priority: self.priority.clone(),
+            usage_query: self.usage_query.clone(),
+            balance_query: self.balance_query.clone(),
+            limiter_groups: self.limiter_groups.clone(),
+            limiters: self.limiters.clone(),
+            low_balance: self.low_balance.clone(),
+        }
+    }
+
+    /// 账号元数据（label/group）的 PATCH 投影：缺省 = 保留；`null` = 清空；
+    /// 字符串 = 设定值。非字符串/非 null 直接 400，绝不静默忽略。
+    fn metadata_patch(&self) -> Result<MetadataPatch, (StatusCode, Json<Value>)> {
+        fn one(
+            value: &Option<Value>,
+            field: &str,
+        ) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+            match value {
+                None => Ok(None),
+                Some(Value::Null) => Ok(Some(String::new())),
+                Some(Value::String(s)) => Ok(Some(s.clone())),
+                Some(_) => Err(error_response(
+                    &format!("{field} must be a string or null"),
+                    StatusCode::BAD_REQUEST,
+                )),
+            }
+        }
+        Ok((one(&self.label, "label")?, one(&self.group, "group")?))
+    }
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -703,6 +719,15 @@ pub(crate) async fn create_options(State(state): State<AppState>, headers: Heade
         ok_data(serde_json::json!({
             "providers": providers,
             "provider_flags": flags,
+            "capabilities": {
+                "proxy_pool": true,
+                "proxy_pool_endpoint": "/api/proxies/pool",
+                "system_proxy_endpoint": "/api/proxies/system",
+                "proxy_test_endpoint": "/api/proxies/test",
+                "pool_test_endpoint": "/api/proxies/pool/test",
+                "batch_import_endpoint": "/api/plugins/provider-accounts/import-batch",
+                "custom_channel_endpoint": "/api/channels",
+            },
         }))
     }
     #[cfg(not(feature = "sqlite-kv"))]
@@ -733,6 +758,18 @@ fn provider_option_flags(
                     "credential_file_import": true,
                     "proxy": true,
                     "user_agent": true,
+                    "max_concurrency": true,
+                    "limiter_groups": true,
+                    "usage_query": true,
+                    "supports_usage": true,
+                    "balance_query": true,
+                    "initial_settings": true,
+                    "file_import": {
+                        "accept": ".json,.info,.txt,application/json",
+                        "binary": false,
+                        "format": "aigx-provider-accounts/v1",
+                    },
+                    "proxy_modes": ["system", "direct", "pool", "rotate", "custom"],
                 }),
             )
         })
@@ -750,7 +787,7 @@ pub(crate) async fn login_method_schema(
     let schema = serde_json::json!({
         "method": {
             "method_index": "integer (0..=9_007_199_254_740_991)",
-            "kind": ["oauth", "form", "sms", "desktop", "qr"],
+            "kind": ["oauth", "api", "sms", "desktop"],
             "label": "string (1..=256)",
             "instructions": "string? (≤1024)",
             "unavailable_reason": "string?",
@@ -783,10 +820,31 @@ pub(crate) async fn login_method_schema(
         "notes": [
             "prompts 的 when 条件只能引用同名此前出现、非 secret、带 options 的 prompt",
             "secret=true 的 prompt 只在登录值里使用，不回显",
-            "credentials 文件导入与出口代理由 AIGX 运行器决定，当前不支持"
+            "账号级出口代理/自定义 UA/并发/限流与余额查询设置已支持：创建时可平铺或放 settings 提交，之后可 PATCH 修改",
+            "批量文件导入使用 POST /api/plugins/provider-accounts/import-batch（兼容 AIGX 导出 JSON、单账号 JSON 与 .info 文本）"
         ],
-        "supported_keys": ["oauth", "form", "sms", "desktop", "qr"],
-        "applied": false
+        "supported_keys": ["oauth", "api", "sms", "desktop"],
+        "file_import": {
+            "accept": ".json,.info,.txt,application/json",
+            "binary": false,
+            "format": "aigx-provider-accounts/v1",
+            "single_endpoint": "/api/plugins/provider-accounts/{id}/import",
+            "batch_endpoint": "/api/plugins/provider-accounts/import-batch",
+            "requires_runner": true,
+        },
+        "initial_settings": {
+            "submit": "create body top-level fields or settings object (no post-create PATCH required)",
+            "panes": {
+                "forwarding": ["enabled", "allowRouteSkip", "maxConcurrent", "maxRpm", "rpmWaitSeconds", "priority"],
+                "query": ["usageQuery", "balanceQuery"],
+                "limiter": ["limiterGroups", "lowBalance"],
+                "network": ["proxy", "userAgent"],
+                "basic": ["label", "group"],
+            },
+            "proxy_sources": ["system", "direct", "pool", "rotate", "custom"],
+            "limiter_actions": ["skip", "deprioritize", "disable"],
+        },
+        "applied": true
     });
     ok_data(schema)
 }
@@ -1316,10 +1374,12 @@ impl UsageReceipt {
 
 #[cfg(feature = "sqlite-kv")]
 async fn query_single_account_usage(
+    store: &crate::storage::FileStore,
     account: &crate::plugin_package::provider_accounts::AccountView,
 ) -> Value {
     use std::time::Duration;
 
+    use crate::plugin_package::provider_accounts::runtime_stats;
     use crate::plugin_package::provider_accounts::Status;
     use crate::plugin_runtime::auth::METHOD_USAGE_QUERY;
     use crate::plugin_runtime::{
@@ -1354,53 +1414,117 @@ async fn query_single_account_usage(
             "reason": "runner_unavailable",
         });
     }
-    let binding = ProviderAuthBinding {
-        tenant_id: account.tenant_id().to_owned(),
-        account_id: account.id().to_owned(),
-        account_generation: account.generation(),
-        plugin_id: lock.id().to_owned(),
-        plugin_version: lock.version().to_owned(),
-        package_sha256: Some(lock.archive_sha256().to_owned()),
-        source_lock: None,
-    };
-    let started = now_ms();
-    let call = ProviderAuthCall::new(
-        binding,
-        METHOD_USAGE_QUERY,
-        serde_json::json!({ "account": account.id() }),
-        Duration::from_secs(15),
-    );
-    match invoke_provider_checkin_readonly(&lease, call).await {
-        Ok(outcome) => {
-            let mut row = serde_json::json!({"account_id":account.id(),"provider":account.provider(),"supported":true,"usage":outcome.result});
-            let summary = UsageReceipt::project(account.generation(), started, now_ms(), &row);
-            if let Some(daily) = window_readings::daily_usage(
-                &row["usage"],
-                account.id(),
-                account.tenant_id(),
-                account.provider(),
-                &summary,
-            ) {
-                row["daily_usage"] = daily;
-            }
-            row
+    let q = account.usage_query_settings();
+    let timeout = Duration::from_secs(q.timeout_seconds.clamp(5, 120));
+    let max_attempts = u64::from(q.retries.min(10)) + 1;
+    let mut params = serde_json::json!({ "account": account.id() });
+    if let Some(dst) = params.as_object_mut() {
+        let bq = account.balance_query_settings();
+        if let Some(scheme) = bq.scheme.as_deref().filter(|s| !s.is_empty()) {
+            dst.insert("scheme".to_owned(), Value::String(scheme.to_owned()));
         }
-        Err(failure) => {
-            let reason = match failure.code.as_str() {
-                "unsupported" | "no_method" | "method_not_found" => {
-                    "provider_usage_query_unsupported"
-                }
-                other => other,
-            };
-            serde_json::json!({
-                "account_id": account.id(),
-                "provider": account.provider(),
-                "supported": false,
-                "reason": reason,
-                "message": failure.message,
-            })
+        if let Some(uid) = bq.user_id.as_deref().filter(|s| !s.is_empty()) {
+            dst.insert("userId".to_owned(), Value::String(uid.to_owned()));
+        }
+        if let Some(uname) = bq.username.as_deref().filter(|s| !s.is_empty()) {
+            dst.insert("username".to_owned(), Value::String(uname.to_owned()));
         }
     }
+    let data_dir = crate::crypto::secret::data_dir();
+    if let Some(secrets) = crate::plugin_package::provider_accounts::settings::balance_secret_values(
+        store,
+        &data_dir,
+        account.id(),
+        account.tenant_id(),
+    ) {
+        if let (Some(dst), Some(src)) = (params.as_object_mut(), secrets.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+    }
+
+    let mut last_value: Option<Value> = None;
+    for attempt in 0..max_attempts {
+        let attempt_start_ms = now_ms();
+        let binding = ProviderAuthBinding {
+            tenant_id: account.tenant_id().to_owned(),
+            account_id: account.id().to_owned(),
+            account_generation: account.generation(),
+            plugin_id: lock.id().to_owned(),
+            plugin_version: lock.version().to_owned(),
+            package_sha256: Some(lock.archive_sha256().to_owned()),
+            source_lock: None,
+        };
+        let call = ProviderAuthCall::new(binding, METHOD_USAGE_QUERY, params.clone(), timeout);
+        match invoke_provider_checkin_readonly(&lease, call).await {
+            Ok(outcome) => {
+                let usage = &outcome.result["usage"];
+                let balance = usage["available"]
+                    .as_f64()
+                    .or_else(|| usage["balance"].as_f64());
+                if let Some(b) = balance.filter(|v| v.is_finite()) {
+                    let unit = usage["unit"].as_str().unwrap_or("");
+                    let _ = runtime_stats::record_balance_sample(
+                        store,
+                        account.id(),
+                        now_ms(),
+                        b,
+                        unit,
+                    );
+                }
+                let mut row = serde_json::json!({
+                    "account_id": account.id(),
+                    "provider": account.provider(),
+                    "supported": true,
+                    "usage": outcome.result,
+                    "attempt": attempt + 1,
+                });
+                let summary =
+                    UsageReceipt::project(account.generation(), attempt_start_ms, now_ms(), &row);
+                if let Some(daily) = window_readings::daily_usage(
+                    &row["usage"],
+                    account.id(),
+                    account.tenant_id(),
+                    account.provider(),
+                    &summary,
+                ) {
+                    row["daily_usage"] = daily;
+                }
+                return row;
+            }
+            Err(failure) => {
+                let reason = match failure.code.as_str() {
+                    "unsupported" | "no_method" | "method_not_found" => {
+                        "provider_usage_query_unsupported"
+                    }
+                    other => other,
+                };
+                last_value = Some(serde_json::json!({
+                    "account_id": account.id(),
+                    "provider": account.provider(),
+                    "supported": false,
+                    "reason": reason,
+                    "message": failure.message,
+                    "attempt": attempt + 1,
+                }));
+                if reason == "provider_usage_query_unsupported" {
+                    break;
+                }
+                if attempt + 1 < max_attempts {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            }
+        }
+    }
+    last_value.unwrap_or_else(|| {
+        serde_json::json!({
+            "account_id": account.id(),
+            "provider": account.provider(),
+            "supported": false,
+            "reason": "query_failed",
+        })
+    })
 }
 
 /// Provider-account balance/usage query (batch form).
@@ -1424,6 +1548,7 @@ pub(crate) async fn usage(State(state): State<AppState>, headers: HeaderMap) -> 
         .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?
         .map_err(|error| registry_error(&error))?;
         let account_count = rows.len();
+        let receipt_store = state.alert_store.clone();
         let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
         let mut results_by_id: std::collections::HashMap<String, Value> =
             std::collections::HashMap::with_capacity(account_count);
@@ -1432,15 +1557,25 @@ pub(crate) async fn usage(State(state): State<AppState>, headers: HeaderMap) -> 
             .map(|a| (a.id().to_owned(), a.provider().to_owned()))
             .collect();
         let mut tasks = futures::stream::FuturesUnordered::new();
+        // 同一轮批量查询共享一个开始时刻：快照按 `started_at_ms` 分组，这一
+        // 组就是「最近一轮」，各账号的 `checked_at_ms` 各自不同。
+        let round_started_ms = now_ms();
         for account in rows {
             let semaphore = semaphore.clone();
+            let receipt_store = receipt_store.clone();
+            let outer_timeout = {
+                let q = account.usage_query_settings();
+                Duration::from_secs(
+                    (q.timeout_seconds * (u64::from(q.retries.min(10)) + 1) + 5).min(150),
+                )
+            };
             tasks.push(async move {
                 let _permit = semaphore.acquire_owned().await.ok();
                 let id = account.id().to_owned();
                 let provider = account.provider().to_owned();
                 let value = match tokio::time::timeout(
-                    Duration::from_secs(20),
-                    query_single_account_usage(&account),
+                    outer_timeout,
+                    query_single_account_usage(&receipt_store, &account),
                 )
                 .await
                 {
@@ -1452,6 +1587,8 @@ pub(crate) async fn usage(State(state): State<AppState>, headers: HeaderMap) -> 
                         "reason": "timeout",
                     }),
                 };
+                // 落盘本轮读数，使快照/今日消耗/余额列看到同一次真实查询。
+                save_usage_receipt(&receipt_store, &account, round_started_ms, now_ms(), &value);
                 (id, value)
             });
         }
@@ -1628,7 +1765,7 @@ pub(crate) async fn account_usage(
         .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?
         .map_err(|error| registry_error(&error))?;
         let started = now_ms();
-        let mut result = query_single_account_usage(&account).await;
+        let mut result = query_single_account_usage(state.alert_store.as_ref(), &account).await;
         let receipt = UsageReceipt::project(account.generation(), started, now_ms(), &result);
         let store = state.alert_store.clone();
         let generation = account.generation();
@@ -1642,17 +1779,18 @@ pub(crate) async fn account_usage(
             &receipt,
         );
         result["window_readings"] = serde_json::json!(&windows);
+        let persist_id = account_id.clone();
         // Never retry the upstream request on a persistence failure. A newer
         // generation or later-started query always wins the receipt slot.
-        let saved = run_value(state, move |accounts| {
-            let current = accounts.get(&account_id, now_ms())?;
+        let saved = run_value(state.clone(), move |accounts| {
+            let current = accounts.get(&persist_id, now_ms())?;
             if current.status() != provider_accounts::Status::Active
                 || !current.credential_present()
                 || current.generation() != generation
             {
                 return Ok(Value::Null);
             }
-            let winner = daily_history::save(&store, &account_id, receipt, windows, daily)?;
+            let winner = daily_history::save(&store, &persist_id, receipt, windows, daily)?;
             Ok(serde_json::to_value(winner)?)
         })
         .await;
@@ -1665,6 +1803,13 @@ pub(crate) async fn account_usage(
                 .is_some_and(|row| row["started_at_ms"].as_u64() == Some(started)),
         );
         result["usage_snapshot"] = snapshot.unwrap_or(Value::Null);
+        let burn = crate::plugin_package::provider_accounts::runtime_stats::daily_burn_summary(
+            state.alert_store.as_ref(),
+            &account_id,
+            now_ms(),
+        );
+        result["dailyBurn"] = burn.clone().unwrap_or(Value::Null);
+        result["daily_burn"] = burn.unwrap_or(Value::Null);
         ok_data(result)
     }
     #[cfg(not(feature = "sqlite-kv"))]
@@ -1779,13 +1924,105 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
+        use crate::plugin_package::provider_accounts::settings::{
+            AccountSettings, SettingsPatch, SETTINGS_KEYS,
+        };
         use crate::plugin_package::provider_accounts::{
             CreateInput, CreateRequest, InitialDisplay,
         };
-        let request: CreateRequest = read_json(request, 8 * 1024).await?;
+
+        let raw: Value = read_json(request, 64 * 1024).await?;
+        let Some(raw_map) = raw.as_object() else {
+            return Err(error_response(
+                "Expected JSON object",
+                StatusCode::BAD_REQUEST,
+            ));
+        };
+        let mut label_value: Option<String> = match raw_map.get("label") {
+            None => None,
+            Some(Value::Null) => Some(String::new()),
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => {
+                return Err(error_response(
+                    "label must be a string or null",
+                    StatusCode::BAD_REQUEST,
+                ))
+            }
+        };
+        let mut group_value: Option<String> = match raw_map.get("group") {
+            None => None,
+            Some(Value::Null) => Some(String::new()),
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => {
+                return Err(error_response(
+                    "group must be a string or null",
+                    StatusCode::BAD_REQUEST,
+                ))
+            }
+        };
+
+        let mut base_map = raw_map.clone();
+        let mut merged_settings = serde_json::Map::new();
+        if let Some(settings_val) = raw_map.get("settings") {
+            if !settings_val.is_null() {
+                let Some(sm) = settings_val.as_object() else {
+                    return Err(error_response(
+                        "settings must be an object",
+                        StatusCode::BAD_REQUEST,
+                    ));
+                };
+                SettingsPatch::from_json_map(sm, false).map_err(|e| registry_error(&e))?;
+                for (k, v) in sm {
+                    if k == "label" && label_value.is_none() {
+                        if let Some(ls) = v.as_str() {
+                            label_value = Some(String::from(ls));
+                        } else if v.is_null() {
+                            label_value = Some(String::new());
+                        }
+                        continue;
+                    }
+                    if k == "group" && group_value.is_none() {
+                        if let Some(gs) = v.as_str() {
+                            group_value = Some(String::from(gs));
+                        } else if v.is_null() {
+                            group_value = Some(String::new());
+                        }
+                        continue;
+                    }
+                    merged_settings.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        for key in SETTINGS_KEYS {
+            if let Some(v) = raw_map.get(*key) {
+                merged_settings.insert(key.to_string(), v.clone());
+            }
+            base_map.remove(*key);
+        }
+        base_map.remove("settings");
+        base_map.remove("label");
+        base_map.remove("group");
+        for (name, val) in [("label", &label_value), ("group", &group_value)] {
+            if let Some(v) = val.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                if v.chars().count() > 64 || v.chars().any(char::is_control) {
+                    return Err(error_response(
+                        &format!("{name} is too long or contains control characters"),
+                        StatusCode::BAD_REQUEST,
+                    ));
+                }
+            }
+        }
+        let settings_patch = SettingsPatch::from_json_map(&merged_settings, false)
+            .map_err(|e| registry_error(&e))?;
+        let request: CreateRequest =
+            serde_json::from_value(Value::Object(base_map)).map_err(|_| {
+                error_response(
+                    "Invalid plugin provider account input",
+                    StatusCode::BAD_REQUEST,
+                )
+            })?;
         let channel_id = request.channel_id.unwrap_or_default();
         let (provider, direct_plugin_binding) = if channel_id.is_empty() {
-            // A2A parity: bind directly to an installed provider plugin.
             let provider = request
                 .provider
                 .as_deref()
@@ -1818,8 +2055,6 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
             }
             (provider, true)
         } else {
-            // Legacy plugin supply channel binding stays supported and still
-            // requires a locally recorded KV source lock.
             let provider = channel_provider(&state, &channel_id)?;
             if let Some(explicit) = request.provider.as_deref().map(str::trim) {
                 if !explicit.is_empty() && explicit != provider {
@@ -1840,17 +2075,38 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
             pre_enroll_account_id: request.pre_enroll_account_id,
         };
         run(state, move |accounts| {
-            let account = accounts.create_gated(
+            // Validate initial settings BEFORE creating so invalid proxy or
+            // field values never leave a half-configured account behind.
+            if !settings_patch.is_empty() {
+                accounts.prepare_settings_patch(&AccountSettings::default(), &settings_patch)?;
+            }
+            // Write label/group atomically inside the initial revision instead of
+            // a follow-up PATCH that would bump revision from 1 to 2.
+            let created = accounts.create_gated(
                 input,
                 expected_pre_enroll_revision,
-                actor,
+                actor.clone(),
                 now_ms(),
                 direct_plugin_binding,
                 InitialDisplay {
-                    label: request.label,
-                    group: request.group,
+                    label: label_value,
+                    group: group_value,
                 },
             )?;
+            let account = if !settings_patch.is_empty() {
+                accounts.apply_account_patch(
+                    created.tenant_id(),
+                    created.id(),
+                    created.usage_revision(),
+                    actor,
+                    None,
+                    None,
+                    settings_patch,
+                    now_ms(),
+                )?
+            } else {
+                created
+            };
             Ok(serde_json::json!({ "account": account }))
         })
         .await
@@ -2652,23 +2908,14 @@ pub(crate) async fn import_records_batch(
                 let label_opt = (!record_name.trim().is_empty()).then(|| record_name.clone());
                 if label_opt.is_some() || group_opt.is_some() {
                     if let Ok(accounts) = ProviderAccounts::new(&store, data_dir.clone()) {
-                        let _ = accounts.set_config(
+                        let _ = accounts.apply_account_patch(
                             &tenant,
                             &account_id,
-                            ConfigInput {
-                                expected_revision: authed.usage_revision(),
-                                actor: actor.to_owned(),
-                                label: label_opt,
-                                group: group_opt,
-                                proxy: None,
-                                max_concurrent: None,
-                                max_rpm: None,
-                                rpm_wait_seconds: None,
-                                user_agent: None,
-                                usage_query: None,
-                                priority: None,
-                                limiters: None,
-                            },
+                            authed.usage_revision(),
+                            actor.to_owned(),
+                            label_opt,
+                            group_opt,
+                            crate::plugin_package::provider_accounts::settings::SettingsPatch::default(),
                             now_ms(),
                         );
                     }
@@ -2802,6 +3049,7 @@ pub(crate) async fn import_credential(
                 method_index: input.method_index,
                 content_b64: b64,
                 file_name: input.auth_file_name,
+                bundle_password: input.bundle_password,
                 inputs: inputs_value,
             }
         } else if let Some(content) = input.auth_file_content.filter(|s| !s.trim().is_empty()) {
@@ -3086,41 +3334,19 @@ pub(crate) async fn update(
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        let input: UpdateRequest = read_json(request, 64 * 1024).await?;
-        if input.enabled.is_some() {
-            return Err((
-                StatusCode::NOT_IMPLEMENTED,
-                Json(serde_json::json!({
-                    "success": false,
-                    "error": "Field 'enabled' is not supported on PATCH; use the enable/disable endpoints",
-                    "unsupported": ["enabled"],
-                    "unsupported_fields": UNSUPPORTED_PATCH_FIELDS,
-                    "supported": [
-                        "label", "group", "proxy", "maxConcurrent", "maxRpm",
-                        "rpmWaitSeconds", "userAgent", "usageQuery", "priority", "limiters"
-                    ],
-                })),
-            ));
-        }
+        let input: UpdateRequest = read_json(request, 128 * 1024).await?;
+        let (label, group) = input.metadata_patch()?;
         run(state, move |accounts| {
             let tenant = accounts.tenant_of(&id)?;
-            let account = accounts.set_config(
+            let settings_patch = input.settings_patch();
+            let account = accounts.apply_account_patch(
                 &tenant,
                 &id,
-                ConfigInput {
-                    expected_revision: input.expected_revision,
-                    actor,
-                    label: input.label,
-                    group: input.group,
-                    proxy: input.proxy,
-                    max_concurrent: input.max_concurrent,
-                    max_rpm: input.max_rpm,
-                    rpm_wait_seconds: input.rpm_wait_seconds,
-                    user_agent: input.user_agent,
-                    usage_query: input.usage_query,
-                    priority: input.priority,
-                    limiters: input.limiters,
-                },
+                input.expected_revision,
+                actor,
+                label,
+                group,
+                settings_patch,
                 now_ms(),
             )?;
             Ok(serde_json::json!({ "account": account }))
@@ -3500,7 +3726,9 @@ async fn run_value_with(
         let _permit = permit;
         let accounts =
             ProviderAccounts::new(&state.alert_store, crate::crypto::secret::data_dir())?;
-        operation(accounts)
+        let mut value = operation(accounts)?;
+        enrich_accounts_value(&state, &mut value);
+        Ok(value)
     })
     .await
     .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?;
@@ -3508,8 +3736,963 @@ async fn run_value_with(
 }
 
 #[cfg(feature = "sqlite-kv")]
+pub(super) fn cached_account_balance(
+    store: &crate::storage::FileStore,
+    account_id: &str,
+    generation: u64,
+) -> Option<f64> {
+    let receipt = store
+        .get::<UsageReceipt>(&usage_receipt_key(account_id))
+        .ok()
+        .flatten()?;
+    if receipt.generation != generation || !receipt.supported {
+        return None;
+    }
+    receipt
+        .balance
+        .as_ref()
+        .and_then(serde_json::Number::as_f64)
+}
+
+/// Persist one `UsageReceipt` for a query result, letting a newer generation or
+/// later-started query win the slot (same `newer_than` guard the single-account
+/// read path uses). Best-effort: a persistence failure is swallowed so a batch
+/// query never fails because one account's receipt could not be written.
+///
+/// Used by the batch `usage()` endpoint and the scheduled `usage_jobs` worker so
+/// that the snapshot, `dailyBurn` and the cached balance column all see the same
+/// real read the dialog just displayed.
+#[cfg(feature = "sqlite-kv")]
+fn save_usage_receipt(
+    store: &crate::storage::FileStore,
+    account: &crate::plugin_package::provider_accounts::AccountView,
+    started_at_ms: u64,
+    checked_at_ms: u64,
+    value: &Value,
+) {
+    let key = usage_receipt_key(account.id());
+    let receipt = UsageReceipt::project(account.generation(), started_at_ms, checked_at_ms, value);
+    let _ = store.mutate::<UsageReceipt, _>(&key, move |previous| {
+        Ok(match previous {
+            Some(previous) if !receipt.newer_than(&previous) => previous,
+            _ => receipt,
+        })
+    });
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn enrich_accounts_value(state: &AppState, value: &mut Value) {
+    use crate::plugin_package::provider_accounts::{runtime_stats, settings};
+    let now = now_ms();
+    let store = state.alert_store.as_ref();
+    let conn_map: std::collections::BTreeMap<String, u64> = state
+        .inflight
+        .active_by_account()
+        .into_iter()
+        .filter(|(_, active)| *active > 0)
+        .map(|(id, active)| (id, active as u64))
+        .collect();
+    let breaker_snaps = state.channel_store.circuit_breaker().snapshot_all();
+
+    let apply_row = |row: &mut Value| {
+        let Some(obj) = row.as_object_mut() else {
+            return;
+        };
+        let Some(id) = obj.get("id").and_then(Value::as_str).map(str::to_owned) else {
+            return;
+        };
+        let generation = obj.get("generation").and_then(Value::as_u64).unwrap_or(0);
+        let status_active = obj.get("status").and_then(Value::as_str) == Some("active");
+
+        let mut limits = runtime_stats::rate_limits_map(store, &id, now);
+        for snap in &breaker_snaps {
+            if crate::api::openai::resolve::plugin_account_id_of_channel(&snap.channel_id)
+                != Some(id.as_str())
+            {
+                continue;
+            }
+            if snap.rate_limit_remaining_secs > 0 {
+                let reset = now.saturating_add(snap.rate_limit_remaining_secs.saturating_mul(1000));
+                limits
+                    .entry("__gateway_rate_limit__".to_owned())
+                    .or_insert_with(|| {
+                        serde_json::json!({
+                            "status": 429, "resetAt": reset, "reset_at_ms": reset,
+                            "at": now, "message": "gateway rate-limit window active",
+                            "timeSource": "circuit_breaker", "kind": "rate_limit",
+                        })
+                    });
+            }
+            if snap.state == "open" && snap.cooldown_remaining_secs > 0 {
+                let reset = now.saturating_add(snap.cooldown_remaining_secs.saturating_mul(1000));
+                limits
+                    .entry("__gateway_cooldown__".to_owned())
+                    .or_insert_with(|| {
+                        serde_json::json!({
+                            "status": 503, "resetAt": reset, "reset_at_ms": reset,
+                            "at": now, "message": "gateway channel cooldown open",
+                            "timeSource": "circuit_breaker", "kind": "cooldown",
+                        })
+                    });
+            }
+        }
+        let cooldown_until = limits
+            .values()
+            .filter_map(|v| v.get("resetAt").and_then(Value::as_u64))
+            .max();
+
+        let receipt = store
+            .get::<UsageReceipt>(&usage_receipt_key(&id))
+            .ok()
+            .flatten()
+            .filter(|r| r.generation == generation && r.supported);
+        let balance = receipt
+            .as_ref()
+            .and_then(|r| r.balance.as_ref())
+            .and_then(serde_json::Number::as_f64);
+        let groups = obj
+            .get("limiterGroups")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let (states, blocked) = settings::evaluate_limiter_groups(&groups, balance, now);
+        let limited = !limits.is_empty() || blocked;
+        let daily = runtime_stats::daily_burn_summary(store, &id, now);
+        let active_conn = conn_map.get(&id).copied().unwrap_or(0);
+
+        obj.insert("rateLimits".to_owned(), Value::Object(limits.clone()));
+        obj.insert("rate_limits".to_owned(), Value::Object(limits));
+        obj.insert(
+            "cooldownUntil".to_owned(),
+            cooldown_until.map(Value::from).unwrap_or(Value::Null),
+        );
+        obj.insert(
+            "cooldown_until".to_owned(),
+            cooldown_until.map(Value::from).unwrap_or(Value::Null),
+        );
+        obj.insert(
+            "upstreamCooldownUntil".to_owned(),
+            cooldown_until.map(Value::from).unwrap_or(Value::Null),
+        );
+        obj.insert("listLimited".to_owned(), Value::Bool(limited));
+        obj.insert("limited".to_owned(), Value::Bool(limited));
+        obj.insert("limiterStates".to_owned(), Value::Array(states.clone()));
+        obj.insert("limiter_states".to_owned(), Value::Array(states));
+        obj.insert("dailyBurn".to_owned(), daily.clone().unwrap_or(Value::Null));
+        obj.insert(
+            "daily_burn".to_owned(),
+            daily.clone().unwrap_or(Value::Null),
+        );
+        obj.insert(
+            "dailyBurnSupported".to_owned(),
+            Value::Bool(daily.is_some()),
+        );
+        obj.insert(
+            "daily_burn_supported".to_owned(),
+            Value::Bool(daily.is_some()),
+        );
+        let burn_reason = if daily.is_some() {
+            Value::Null
+        } else {
+            Value::String("no_balance_samples_today".to_owned())
+        };
+        obj.insert("dailyBurnReason".to_owned(), burn_reason.clone());
+        obj.insert("daily_burn_reason".to_owned(), burn_reason);
+        obj.insert("activeConnections".to_owned(), Value::from(active_conn));
+        obj.insert("active_connections".to_owned(), Value::from(active_conn));
+        let snap_json = if status_active {
+            receipt
+                .as_ref()
+                .and_then(|r| serde_json::to_value(r).ok())
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        obj.insert("usageSnapshot".to_owned(), snap_json.clone());
+        obj.insert("usage_snapshot".to_owned(), snap_json);
+    };
+
+    if let Some(row) = value.get_mut("account") {
+        apply_row(row);
+    }
+    if let Some(rows) = value.get_mut("accounts").and_then(Value::as_array_mut) {
+        for row in rows.iter_mut() {
+            apply_row(row);
+        }
+    }
+    if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items.iter_mut() {
+            if let Some(acc) = item.get_mut("account") {
+                apply_row(acc);
+            }
+        }
+    }
+    if value.get("summary").is_some() {
+        if let Some(map) = value.as_object_mut() {
+            let conn_json: serde_json::Map<String, Value> = conn_map
+                .iter()
+                .map(|(k, v)| (k.clone(), Value::from(*v)))
+                .collect();
+            map.insert("connections".to_owned(), Value::Object(conn_json));
+        }
+    }
+}
+
+// ─── POST /api/plugins/provider-accounts/:id/rate-limits/clear ────────────────
+
+#[cfg(feature = "sqlite-kv")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClearRateLimitsRequest {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default, rename = "includeProvider", alias = "include_provider")]
+    include_provider: Option<bool>,
+    #[serde(default, alias = "expectedRevision")]
+    expected_revision: Option<u64>,
+}
+
+pub(crate) async fn rate_limits_clear(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let _ = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let input: ClearRateLimitsRequest = read_json(request, 4 * 1024).await?;
+        if let Some(m) = &input.model {
+            if m.chars().count() > 128 {
+                return Err(error_response("model is too long", StatusCode::BAD_REQUEST));
+            }
+        }
+        let include_provider = input.include_provider.unwrap_or(false);
+        let _expected = input.expected_revision;
+        let store = state.alert_store.clone();
+        let clear_state = state.clone();
+        run(state, move |accounts| {
+            use crate::plugin_package::provider_accounts::runtime_stats;
+            let _exists = accounts.get(&id, now_ms())?;
+            let model_ref = input
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let mut cleared = runtime_stats::clear_rate_limits(&store, &id, model_ref)?;
+            if model_ref.is_none() || include_provider {
+                let clear_model = if include_provider { None } else { model_ref };
+                cleared += clear_state
+                    .channel_store
+                    .clear_plugin_account_cooldowns(&id, clear_model);
+            }
+            let account = accounts.get(&id, now_ms())?;
+            Ok(serde_json::json!({ "cleared": cleared, "account": account }))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (id, request);
+        Err(unavailable())
+    }
+}
+
+// ─── GET /api/plugins/provider-accounts/metrics ───────────────────────────────
+
+pub(crate) async fn metrics(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    let _ = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::provider_accounts::runtime_stats;
+        let state_for_job = state.clone();
+        run(state, move |accounts| {
+            let now = now_ms();
+            let store = state_for_job.alert_store.as_ref();
+            let mut connections = serde_json::Map::new();
+            for (cid, active) in state_for_job.inflight.active_by_account() {
+                if active > 0 {
+                    connections.insert(cid, Value::from(active as u64));
+                }
+            }
+            let mut rate_limits = serde_json::Map::new();
+            let mut daily_burn = serde_json::Map::new();
+            let mut usage_snapshots = serde_json::Map::new();
+            let snaps = state_for_job.channel_store.circuit_breaker().snapshot_all();
+            for a in accounts.list(now)? {
+                let id = a.id();
+                let mut limits = runtime_stats::rate_limits_map(store, id, now);
+                let mut list_limited = !limits.is_empty();
+                for snap in &snaps {
+                    if crate::api::openai::resolve::plugin_account_id_of_channel(&snap.channel_id) != Some(id) {
+                        continue;
+                    }
+                    if snap.rate_limit_remaining_secs > 0 {
+                        let reset = now.saturating_add(snap.rate_limit_remaining_secs * 1000);
+                        limits.insert("__gateway_rate_limit__".to_owned(), serde_json::json!({
+                            "status": 429, "resetAt": reset, "reset_at_ms": reset,
+                            "at": now, "message": "gateway rate-limit window active",
+                            "timeSource": "circuit_breaker", "kind": "rate_limit",
+                        }));
+                        list_limited = true;
+                    }
+                }
+                let cooldown_until = limits
+                    .values()
+                    .filter_map(|v| v.get("resetAt").and_then(Value::as_u64))
+                    .max();
+                rate_limits.insert(
+                    id.to_owned(),
+                    serde_json::json!({
+                        "rateLimits": limits,
+                        "cooldownUntil": cooldown_until,
+                        "listLimited": list_limited,
+                    }),
+                );
+                let burn = runtime_stats::daily_burn_summary(store, id, now);
+                let has_burn = burn.is_some();
+                daily_burn.insert(
+                    id.to_owned(),
+                    serde_json::json!({
+                        "dailyBurn": burn,
+                        "supported": has_burn,
+                        "reason": if has_burn { Value::Null } else { Value::String("no_balance_samples_today".to_owned()) },
+                    }),
+                );
+                if let Ok(Some(receipt)) = store.get::<UsageReceipt>(&usage_receipt_key(id)) {
+                    if receipt.generation == a.generation() && a.status() == crate::plugin_package::provider_accounts::Status::Active {
+                        if let Ok(v) = serde_json::to_value(&receipt) {
+                            usage_snapshots.insert(id.to_owned(), v);
+                        }
+                    }
+                }
+            }
+            Ok(serde_json::json!({
+                "at_ms": now,
+                "connections": connections,
+                "rate_limits": rate_limits,
+                "daily_burn": daily_burn,
+                "usage_snapshots": usage_snapshots,
+            }))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    Err(unavailable())
+}
+
+// ─── POST /api/plugins/provider-accounts/import-batch ─────────────────────────
+
+#[cfg(feature = "sqlite-kv")]
+struct BatchImportPlan {
+    items: Vec<serde_json::Map<String, Value>>,
+    default_provider: String,
+    common_lock: Option<PluginLock>,
+    common_method: Option<u64>,
+    desktop: bool,
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn import_item_from_text(text: &str) -> anyhow::Result<Value> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow::anyhow!("empty credential content"));
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        if let Some(arr) = v.as_array() {
+            return Ok(serde_json::json!({ "__expanded": arr }));
+        }
+        if let Some(obj) = v.as_object() {
+            if let Some(accounts) = obj.get("accounts").and_then(Value::as_array) {
+                return Ok(serde_json::json!({ "__expanded": accounts }));
+            }
+            return Ok(v);
+        }
+    }
+    Ok(serde_json::json!({ "credential": trimmed }))
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn append_expanded(
+    raw_val: &Value,
+    out: &mut Vec<serde_json::Map<String, Value>>,
+) -> anyhow::Result<()> {
+    let obj = raw_val
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("each import item must be an object"))?;
+    if let Some(arr) = obj.get("__expanded").and_then(Value::as_array) {
+        for sub in arr {
+            out.push(sub.as_object().cloned().unwrap_or_default());
+        }
+        return Ok(());
+    }
+    let m = obj.clone();
+    if m.get("credential").is_none() && m.get("inputs").is_none() {
+        if let Some(content) = m.get("content").and_then(Value::as_str) {
+            if content.trim_start().starts_with('{') || content.trim_start().starts_with('[') {
+                if let Ok(parsed) = import_item_from_text(content) {
+                    if let Some(arr) = parsed.get("__expanded").and_then(Value::as_array) {
+                        for sub in arr {
+                            if let Some(sm) = sub.as_object() {
+                                out.push(sm.clone());
+                            }
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+    out.push(m);
+    Ok(())
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn parse_import_plan(raw: &Value) -> anyhow::Result<BatchImportPlan> {
+    let (raw_items, default_provider, common_lock, common_method, desktop) = match raw {
+        Value::Array(arr) => (arr.clone(), String::new(), None, None, false),
+        Value::Object(obj) => {
+            let dp = obj
+                .get("default_provider")
+                .or_else(|| obj.get("provider"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("")
+                .to_owned();
+            let lock = obj
+                .get("source_lock")
+                .cloned()
+                .map(serde_json::from_value::<PluginLock>)
+                .transpose()
+                .map_err(|_| anyhow::anyhow!("invalid common source_lock"))?;
+            let method = obj.get("method_index").and_then(Value::as_u64);
+            let desktop = obj.get("source").and_then(Value::as_str) == Some("desktop");
+            let raw_items = if let Some(items) = obj.get("items").and_then(Value::as_array) {
+                items.clone()
+            } else if let Some(accounts) = obj.get("accounts").and_then(Value::as_array) {
+                accounts.clone()
+            } else if let Some(files) = obj.get("files").and_then(Value::as_array) {
+                let mut expanded = Vec::new();
+                for file in files {
+                    let text = if let Some(s) = file.get("content").and_then(Value::as_str) {
+                        s.to_owned()
+                    } else if let Some(b64) = file.get("authFileB64").and_then(Value::as_str) {
+                        use base64::Engine;
+                        let bytes = base64::engine::general_purpose::STANDARD
+                            .decode(b64)
+                            .map_err(|_| anyhow::anyhow!("invalid authFileB64"))?;
+                        String::from_utf8(bytes)
+                            .map_err(|_| anyhow::anyhow!("authFileB64 not UTF-8"))?
+                    } else {
+                        return Err(anyhow::anyhow!(
+                            "file entry requires content or authFileB64"
+                        ));
+                    };
+                    expanded.push(import_item_from_text(&text)?);
+                }
+                expanded
+            } else if obj.contains_key("provider")
+                || obj.contains_key("credential")
+                || obj.contains_key("inputs")
+            {
+                vec![Value::Object(obj.clone())]
+            } else {
+                Vec::new()
+            };
+            (raw_items, dp, lock, method, desktop)
+        }
+        _ => return Err(anyhow::anyhow!("import body must be an object or array")),
+    };
+    let mut items = Vec::new();
+    for v in &raw_items {
+        append_expanded(v, &mut items)?;
+    }
+    if items.is_empty() {
+        return Err(anyhow::anyhow!("import batch is empty"));
+    }
+    if items.len() > 64 {
+        return Err(anyhow::anyhow!("import batch exceeds 64 items"));
+    }
+    Ok(BatchImportPlan {
+        items,
+        default_provider,
+        common_lock,
+        common_method,
+        desktop,
+    })
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn flow_error_text(e: &crate::plugin_package::provider_accounts::FlowError) -> String {
+    e.to_string()
+}
+
+#[cfg(feature = "sqlite-kv")]
+async fn import_batch_item(
+    state: &AppState,
+    actor: &str,
+    raw_item: serde_json::Map<String, Value>,
+    default_provider: &str,
+    common_lock: Option<&PluginLock>,
+    common_method: Option<u64>,
+    desktop: bool,
+) -> Value {
+    use crate::plugin_package::provider_accounts::{
+        settings::{AccountSettings, SettingsPatch},
+        ActionInput, CreateInput, FlowOptions, ImportSource, LoginFlowResult, ProviderAccounts,
+        FLOW_DRIVER_TIMEOUT,
+    };
+    use std::time::Duration;
+
+    let provider = raw_item
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_provider)
+        .to_owned();
+    if provider.is_empty() {
+        return serde_json::json!({ "ok": false, "error": "provider is required" });
+    }
+
+    let mut merged_settings = serde_json::Map::new();
+    let mut settings_label: Option<String> = None;
+    let mut settings_group: Option<String> = None;
+    if let Some(sm) = raw_item.get("settings").and_then(Value::as_object) {
+        for (k, v) in sm {
+            if k == "label" {
+                settings_label = v.as_str().map(str::to_owned);
+                continue;
+            }
+            if k == "group" {
+                settings_group = v.as_str().map(str::to_owned);
+                continue;
+            }
+            merged_settings.insert(k.clone(), v.clone());
+        }
+    }
+    for key in crate::plugin_package::provider_accounts::settings::SETTINGS_KEYS {
+        if let Some(v) = raw_item.get(*key) {
+            merged_settings.insert(key.to_string(), v.clone());
+        }
+    }
+    let patch = match SettingsPatch::from_json_map(&merged_settings, false) {
+        Ok(p) => p,
+        Err(e) => return serde_json::json!({ "ok": false, "error": format!("{e}") }),
+    };
+    let label = match raw_item.get("label") {
+        None | Some(Value::Null) => settings_label,
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => return serde_json::json!({ "ok": false, "error": "label must be string" }),
+    };
+    let group = match raw_item.get("group") {
+        None | Some(Value::Null) => settings_group,
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => return serde_json::json!({ "ok": false, "error": "group must be string" }),
+    };
+
+    let lock: PluginLock = if let Some(lk) = raw_item.get("source_lock") {
+        match serde_json::from_value::<PluginLock>(lk.clone()) {
+            Ok(l) => l,
+            Err(_) => return serde_json::json!({ "ok": false, "error": "invalid source_lock" }),
+        }
+    } else if let Some(lk) = common_lock {
+        lk.clone()
+    } else {
+        match installed_locks_for(state, &provider).await {
+            Ok(locks) => match locks.into_iter().next() {
+                Some(first) => first,
+                None => {
+                    return serde_json::json!({ "ok": false, "error": format!("provider '{provider}' is not installed") })
+                }
+            },
+            Err(_) => {
+                return serde_json::json!({ "ok": false, "error": "failed to load installed source locks" })
+            }
+        }
+    };
+
+    let store = state.alert_store.clone();
+    let data_dir = crate::crypto::secret::data_dir();
+    // Pre-validate settings so a bad field never leaves a stray account.
+    let check_store = store.clone();
+    let check_dir = data_dir.clone();
+    let check_patch = patch.clone();
+    let check = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let accounts = ProviderAccounts::new(&check_store, check_dir)?;
+        accounts.prepare_settings_patch(&AccountSettings::default(), &check_patch)?;
+        Ok(())
+    })
+    .await;
+    match check {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return serde_json::json!({ "ok": false, "error": format!("{e}") }),
+        Err(_) => return serde_json::json!({ "ok": false, "error": "settings validation failed" }),
+    }
+
+    let pre_enroll = raw_item
+        .get("pre_enroll_account_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let expected_pre_rev = raw_item
+        .get("expected_pre_enroll_revision")
+        .and_then(Value::as_u64);
+    if pre_enroll.is_some() && expected_pre_rev.is_none() {
+        return serde_json::json!({ "ok": false, "error": "expected_pre_enroll_revision required with pre_enroll_account_id" });
+    }
+    let tenant_opt = raw_item
+        .get("tenant_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let provider_create = provider.clone();
+    let actor_create = actor.to_owned();
+    let create_out = run_value(state.clone(), move |accounts| {
+        let view = accounts.create_plugin_bound(
+            CreateInput {
+                tenant_id: tenant_opt,
+                channel_id: String::new(),
+                provider: provider_create,
+                source_lock: lock,
+                pre_enroll_account_id: pre_enroll,
+            },
+            expected_pre_rev,
+            actor_create,
+            now_ms(),
+        )?;
+        Ok(serde_json::json!({ "account": view }))
+    })
+    .await;
+    let created_account = match create_out {
+        Ok(v) => v["account"].clone(),
+        Err((_, body)) => {
+            return serde_json::json!({
+                "ok": false,
+                "error": format!("create failed: {}", body["error"].as_str().unwrap_or("unknown")),
+            });
+        }
+    };
+    let account_id = created_account
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let tenant = created_account
+        .get("tenant_id")
+        .and_then(Value::as_str)
+        .unwrap_or("default")
+        .to_owned();
+
+    // Apply label/group/settings now (keeps label on the row even if import fails).
+    let rev_after_create = created_account
+        .get("revision")
+        .and_then(Value::as_u64)
+        .unwrap_or(1);
+    let id_for_settings = account_id.clone();
+    let tenant_for_settings = tenant.clone();
+    let patch_for_settings = patch.clone();
+    let label_for_settings = label.clone();
+    let group_for_settings = group.clone();
+    let actor_settings = actor.to_owned();
+    let _ = run(state.clone(), move |accounts| {
+        let acc = accounts.apply_account_patch(
+            &tenant_for_settings,
+            &id_for_settings,
+            rev_after_create,
+            actor_settings,
+            label_for_settings,
+            group_for_settings,
+            patch_for_settings,
+            now_ms(),
+        )?;
+        Ok(serde_json::json!({ "account": acc }))
+    })
+    .await;
+
+    let Some(driver) = provider_accounts::login_driver() else {
+        return serde_json::json!({
+            "ok": false,
+            "account_id": account_id,
+            "account": created_account,
+            "code": "runner_unavailable",
+            "error": "Plugin authorization runner is unavailable",
+        });
+    };
+
+    let options = FlowOptions {
+        now_ms: now_ms(),
+        timeout: FLOW_DRIVER_TIMEOUT.min(Duration::from_secs(60)),
+    };
+    let lookup_options = FlowOptions {
+        now_ms: options.now_ms,
+        timeout: options.timeout,
+    };
+    let mut method_index = raw_item
+        .get("method_index")
+        .and_then(Value::as_u64)
+        .or(common_method);
+    let explicit_inputs = raw_item.get("inputs").and_then(Value::as_object).cloned();
+    let mut inputs_obj = explicit_inputs;
+    let mut resolved_prompt_key: Option<String> = None;
+
+    let credential_text = raw_item
+        .get("credential")
+        .or_else(|| raw_item.get("authFileContent"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            raw_item
+                .get("authFileB64")
+                .and_then(Value::as_str)
+                .and_then(|b64| {
+                    use base64::Engine;
+                    base64::engine::general_purpose::STANDARD
+                        .decode(b64)
+                        .ok()
+                        .and_then(|b| String::from_utf8(b).ok())
+                })
+        });
+
+    if !desktop && (method_index.is_none() || inputs_obj.is_none()) {
+        let lookup_accounts = ProviderAccounts::new(&store, data_dir.clone());
+        if let Ok(acc) = lookup_accounts {
+            let fut =
+                acc.login_methods_for(&tenant, &account_id, None, driver.clone(), lookup_options);
+            if let Ok(Ok(methods)) = tokio::time::timeout(Duration::from_secs(20), fut).await {
+                if let Ok(Value::Array(mvals)) = serde_json::to_value(&methods) {
+                    if method_index.is_none() {
+                        let chosen = mvals
+                            .iter()
+                            .find(|m| m.get("kind").and_then(Value::as_str) == Some("api"))
+                            .or_else(|| {
+                                mvals.iter().find(|m| {
+                                    m.get("kind").and_then(Value::as_str) != Some("oauth")
+                                })
+                            })
+                            .or_else(|| mvals.first());
+                        if let Some(c) = chosen {
+                            method_index =
+                                c.get("method_index").and_then(Value::as_u64).or(Some(0));
+                        }
+                    }
+                    let chosen_method = mvals
+                        .iter()
+                        .find(|m| m.get("method_index").and_then(Value::as_u64) == method_index)
+                        .or_else(|| mvals.first());
+                    if let Some(prompts) = chosen_method
+                        .and_then(|m| m.get("prompts"))
+                        .and_then(Value::as_array)
+                    {
+                        for key in [
+                            "credential",
+                            "token",
+                            "authFileContent",
+                            "authFile",
+                            "apiKey",
+                            "api_key",
+                            "content",
+                        ] {
+                            if prompts
+                                .iter()
+                                .any(|p| p.get("key").and_then(Value::as_str) == Some(key))
+                            {
+                                resolved_prompt_key = Some(key.to_owned());
+                                break;
+                            }
+                        }
+                        if resolved_prompt_key.is_none() {
+                            resolved_prompt_key = prompts
+                                .iter()
+                                .find(|p| p.get("optional").and_then(Value::as_bool) != Some(true))
+                                .or_else(|| prompts.first())
+                                .and_then(|p| p.get("key").and_then(Value::as_str))
+                                .map(str::to_owned);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let import_source = if desktop {
+        Ok(ImportSource::Desktop)
+    } else {
+        if inputs_obj.is_none() {
+            let Some(cred) = credential_text.filter(|s| !s.trim().is_empty()) else {
+                return serde_json::json!({
+                    "ok": false, "account_id": account_id, "account": created_account,
+                    "code": "credential_required",
+                    "error": "item requires credential, authFileContent, or inputs",
+                });
+            };
+            let mut built = serde_json::Map::new();
+            let mut used_map = false;
+            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&cred) {
+                if !map.is_empty()
+                    && map.len() <= 32
+                    && map.values().all(|v| v.is_string())
+                    && map
+                        .keys()
+                        .all(|k| k.bytes().next().is_some_and(|b| b.is_ascii_alphabetic()))
+                {
+                    // Only adopt raw map directly when it matches an expected prompt key
+                    // or no prompt metadata was available to guide key choice.
+                    if resolved_prompt_key
+                        .as_deref()
+                        .is_none_or(|pk| map.contains_key(pk))
+                    {
+                        used_map = true;
+                        built = map;
+                    }
+                }
+            }
+            if !used_map {
+                built.insert(
+                    resolved_prompt_key.unwrap_or_else(|| "credential".to_owned()),
+                    Value::String(cred),
+                );
+            }
+            inputs_obj = Some(built);
+        }
+        Ok::<ImportSource, String>(ImportSource::Manual {
+            method_index: method_index.unwrap_or(0),
+            inputs: inputs_obj.map(Value::Object).unwrap_or(Value::Null),
+        })
+    };
+    let source = match import_source {
+        Ok(s) => s,
+        Err(e) => {
+            return serde_json::json!({ "ok": false, "account_id": account_id, "error": e });
+        }
+    };
+
+    let flow_res = async {
+        let accounts =
+            ProviderAccounts::new(&store, data_dir.clone()).map_err(|e| e.to_string())?;
+        let current = accounts
+            .get(&account_id, now_ms())
+            .map_err(|e| e.to_string())?;
+        accounts
+            .import_credential_flow(
+                &tenant,
+                &account_id,
+                ActionInput {
+                    expected_revision: current.usage_revision(),
+                    actor: actor.to_owned(),
+                },
+                source,
+                driver,
+                options,
+            )
+            .await
+            .map_err(|e| flow_error_text(&e))
+    };
+    let imported = match tokio::time::timeout(Duration::from_secs(70), flow_res).await {
+        Ok(Ok(LoginFlowResult::Authorized(view))) => Ok(view),
+        Ok(Ok(LoginFlowResult::Challenge(_))) => {
+            Err("import returned interactive challenge".to_owned())
+        }
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err("import timed out".to_owned()),
+    };
+
+    match imported {
+        Ok(final_view) => {
+            let serial = serde_json::to_value(&final_view).unwrap_or(Value::Null);
+            serde_json::json!({
+                "ok": true,
+                "account_id": account_id,
+                "account": serial,
+            })
+        }
+        Err(err) => {
+            let latest = run_value(state.clone(), {
+                let aid = account_id.clone();
+                move |accounts| {
+                    let v = accounts.get(&aid, now_ms())?;
+                    Ok(serde_json::json!(v))
+                }
+            })
+            .await
+            .ok()
+            .unwrap_or(Value::Null);
+            serde_json::json!({
+                "ok": false,
+                "account_id": account_id,
+                "account": latest,
+                "error": err,
+            })
+        }
+    }
+}
+
+pub(crate) async fn import_batch(State(state): State<AppState>, request: Request) -> Reply {
+    let actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        if provider_accounts::login_driver().is_none() {
+            return Err(runner_unavailable());
+        }
+        let raw: Value = read_json(request, 2 * 1024 * 1024).await?;
+        let plan = parse_import_plan(&raw).map_err(|e| {
+            error_response(
+                &format!("Invalid import batch: {e}"),
+                StatusCode::BAD_REQUEST,
+            )
+        })?;
+        let total = plan.items.len();
+        let mut results: Vec<Value> = Vec::with_capacity(total);
+        for (index, item) in plan.items.into_iter().enumerate() {
+            let mut outcome = import_batch_item(
+                &state,
+                &actor,
+                item,
+                &plan.default_provider,
+                plan.common_lock.as_ref(),
+                plan.common_method,
+                plan.desktop,
+            )
+            .await;
+            outcome["index"] = Value::from(index);
+            results.push(outcome);
+        }
+        let succeeded = results
+            .iter()
+            .filter(|r| r.get("ok").and_then(Value::as_bool) == Some(true))
+            .count();
+        ok_data(serde_json::json!({
+            "total": total,
+            "succeeded": succeeded,
+            "failed": total - succeeded,
+            "results": results,
+        }))
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (actor, request);
+        Err(unavailable())
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
 fn registry_error(error: &anyhow::Error) -> (StatusCode, Json<Value>) {
     use crate::plugin_package::provider_accounts::Refusal;
+    if let Some(se) =
+        error.downcast_ref::<crate::plugin_package::provider_accounts::settings::SettingsError>()
+    {
+        let status = if se.unprocessable {
+            StatusCode::UNPROCESSABLE_ENTITY
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return (
+            status,
+            Json(serde_json::json!({
+                "success": false,
+                "error": se.to_string(),
+                "field": se.field,
+            })),
+        );
+    }
     match error.downcast_ref::<Refusal>() {
         Some(refusal) => refusal_error(*refusal),
         None => (
@@ -3563,24 +4746,35 @@ mod tests {
     fn metadata_patch_distinguishes_omitted_null_and_text() {
         let parse = |value| serde_json::from_value::<UpdateRequest>(value).unwrap();
         let group = parse(serde_json::json!({"expected_revision":1, "group":null}));
-        assert!(group.label.is_none());
-        assert_eq!(group.group.as_deref(), Some(""));
+        let (g_label, g_group) = group.metadata_patch().unwrap();
+        assert!(g_label.is_none());
+        assert_eq!(g_group.as_deref(), Some(""));
         let label = parse(serde_json::json!({"expected_revision":1, "label":"alias"}));
-        assert_eq!(label.label.as_deref(), Some("alias"));
-        assert!(label.group.is_none());
-        assert!(serde_json::from_value::<UpdateRequest>(
-            serde_json::json!({"expected_revision":1,"group":42})
-        )
-        .is_err());
-        // Config fields distinguish omitted (None), null (Some(None)) and value.
+        let (l_label, l_group) = label.metadata_patch().unwrap();
+        assert_eq!(l_label.as_deref(), Some("alias"));
+        assert!(l_group.is_none());
+        // 非字符串/非 null 的元数据在 metadata_patch 处 400（而非静默忽略）。
+        let bad = parse(serde_json::json!({"expected_revision":1,"group":42}));
+        assert!(bad.metadata_patch().is_err());
+        // Routing/setting fields are now captured and applied instead of 501.
         let concurrency = parse(serde_json::json!({"expected_revision":1,"maxConcurrent":4}));
-        assert_eq!(concurrency.max_concurrent, Some(Some(4)));
-        let cleared = parse(serde_json::json!({"expected_revision":1,"max_concurrent":null}));
-        assert_eq!(cleared.max_concurrent, Some(None));
-        let omitted = parse(serde_json::json!({"expected_revision":1,"label":"x"}));
-        assert_eq!(omitted.max_concurrent, None);
+        assert_eq!(
+            concurrency.settings_patch().max_concurrent,
+            Some(serde_json::json!(4))
+        );
+        let plain = parse(serde_json::json!({"expected_revision":1,"label":"x"}));
+        assert!(plain.settings_patch().is_empty());
+        // snake_case aliases and explicit null proxy (reset to system) work.
+        let snake =
+            parse(serde_json::json!({"expected_revision":2,"max_concurrent":0,"proxy":null}));
+        assert_eq!(
+            snake.settings_patch().max_concurrent,
+            Some(serde_json::json!(0))
+        );
+        assert!(matches!(snake.settings_patch().proxy, Some(Value::Null)));
+        // Unknown fields remain rejected.
         assert!(serde_json::from_value::<UpdateRequest>(
-            serde_json::json!({"expected_revision":1,"proxy":{"mode":"invalid"}})
+            serde_json::json!({"expected_revision":1,"bogusField":1})
         )
         .is_err());
     }

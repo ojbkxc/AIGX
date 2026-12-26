@@ -487,6 +487,10 @@ pub(crate) struct AccountCheckinView {
     pub(crate) capability: CapabilityView,
     pub(crate) plan: PlanView,
     pub(crate) latest: Option<OccurrenceView>,
+    /// 账号计划时区下的当前本地日期（YYYY-MM-DD），供界面区分「今天已签」与「昨天签过」。
+    pub(crate) today_day: String,
+    /// 今日（账号本地日 `today_day`）是否已确认签到成功。
+    pub(crate) done_today: bool,
     pub(crate) today: Option<TodayView>,
     pub(crate) history_count: usize,
     #[cfg(feature = "sqlite-kv")]
@@ -2318,6 +2322,24 @@ pub(crate) fn set_capability(
     Ok(view_from(&updated, &auth, now_ms))
 }
 
+pub(crate) fn local_today_day(timezone: &str, now_ms: i64) -> String {
+    let tz = task_calendar::parse_timezone(timezone).unwrap_or(chrono_tz::Asia::Shanghai);
+    DateTime::<Utc>::from_timestamp_millis(now_ms)
+        .map(|dt| dt.with_timezone(&tz).format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
+pub(crate) fn is_done_on_day(occ: &OccurrenceView, day: &str) -> bool {
+    if day.is_empty() || occ.occurrence_day != day {
+        return false;
+    }
+    occ.status == OccStatus::Confirmed
+        || occ
+            .verification
+            .as_ref()
+            .is_some_and(|v| v.outcome == VerificationOutcome::CheckedIn)
+}
+
 fn today_view(ledger: &Ledger, authority: &AccountAuthority, now_ms: i64) -> Option<TodayView> {
     if ledger.account_id != authority.account_id
         || ledger.plugin_id != authority.plugin_id
@@ -2381,6 +2403,13 @@ fn view_from(ledger: &Ledger, authority: &AccountAuthority, now_ms: i64) -> Acco
         .values()
         .next_back()
         .map(OccurrenceView::from);
+    let plan = plan_view(ledger.plan.as_ref(), allowed);
+    let today = today_view(ledger, authority, now_ms);
+    let today_day = local_today_day(&plan.timezone, now_ms);
+    let done_today = today
+        .as_ref()
+        .and_then(|t| t.occurrence.as_ref())
+        .is_some_and(|occ| is_done_on_day(occ, &today_day));
     AccountCheckinView {
         account_id: authority.account_id.clone(),
         plugin_id: authority.plugin_id.clone(),
@@ -2390,9 +2419,11 @@ fn view_from(ledger: &Ledger, authority: &AccountAuthority, now_ms: i64) -> Acco
         account_active: authority.active,
         checkin_enabled: ledger.checkin_participation,
         capability,
-        plan: plan_view(ledger.plan.as_ref(), allowed),
+        plan,
         latest,
-        today: today_view(ledger, authority, now_ms),
+        today_day,
+        done_today,
+        today,
         history_count: ledger.history.len(),
         #[cfg(feature = "sqlite-kv")]
         calendar_window: None,
@@ -2847,6 +2878,36 @@ fn worker_authority(
     authority
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct WorkerLedgerOutcome {
+    processed: bool,
+    /// 本轮真实执行且失败的明细（`账号（原因码）`）；未执行/成功/去重跳过为 None。
+    failure: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct WorkerTickOutcome {
+    processed: usize,
+    failures: Vec<String>,
+}
+
+/// 定时签到失败明细判定（纯函数，对齐 A2A `failure_of` + `notify_checkin_failure` 口径）：
+/// - 只有真正消耗当日排期并落库的失败结果才计入：`rejected` / `captcha` / `unconfirmed`。
+///   这些结果在账本中按 `occurrence_day` 去重（下次轮询为 `already_claimed`），不会每 15s 重复告警；
+/// - `confirmed` / `already_claimed` / `ineligible` / `unsupported` 不是执行失败；
+/// - `runtime_unavailable` 在 `claim_occurrence` 之前返回、下轮会重试，若计入告警会造成每 15s
+///   重发同一未执行状态，因此不列入失败通知。
+fn scheduled_failure_line(account_id: &str, outcome: &str, reason: Option<&str>) -> Option<String> {
+    let default_code = match outcome {
+        "rejected" => "upstream_rejected",
+        "captcha" => CAPTCHA_REQUIRED_CODE,
+        "unconfirmed" => "checkin_unconfirmed",
+        _ => return None,
+    };
+    let code = reason.unwrap_or(default_code);
+    Some(format!("{account_id}（{code}）"))
+}
+
 async fn process_worker_ledger<F>(
     store: Arc<FileStore>,
     data_dir: &std::path::Path,
@@ -2854,16 +2915,16 @@ async fn process_worker_ledger<F>(
     key: &str,
     now_ms: i64,
     authority_for: &F,
-) -> anyhow::Result<bool>
+) -> anyhow::Result<WorkerLedgerOutcome>
 where
     F: Fn(&FileStore, &std::path::Path, &Ledger, i64) -> AccountAuthority + Send + Sync,
 {
     let Some(ledger) = store.get::<Ledger>(key)? else {
-        return Ok(false);
+        return Ok(WorkerLedgerOutcome::default());
     };
     ledger.validate()?;
     if !ledger.account_active || !ledger.checkin_enabled || !ledger.checkin_participation {
-        return Ok(false);
+        return Ok(WorkerLedgerOutcome::default());
     }
     let authority = authority_for(store.as_ref(), data_dir, &ledger, now_ms);
     let capability = capability_view(
@@ -2872,10 +2933,10 @@ where
         &authority.manifest_requires,
     );
     if capability.state != "supported" {
-        return Ok(false);
+        return Ok(WorkerLedgerOutcome::default());
     }
     let Some(plan) = ledger.plan.as_ref() else {
-        return Ok(false);
+        return Ok(WorkerLedgerOutcome::default());
     };
     #[cfg(feature = "sqlite-kv")]
     if !plan.auto_enabled {
@@ -2883,15 +2944,15 @@ where
             Ok(due) => due,
             Err(error) => {
                 tracing::warn!(account = %ledger.account_id, %error, "skipped unavailable calendar window");
-                return Ok(false);
+                return Ok(WorkerLedgerOutcome::default());
             }
         };
         let Some(slot) = due else {
-            return Ok(false);
+            return Ok(WorkerLedgerOutcome::default());
         };
         let fence = manual_fence(&ledger, &authority, now_ms)?;
         if fence.occurrence_day != slot.local_date {
-            return Ok(false);
+            return Ok(WorkerLedgerOutcome::default());
         }
         return match run_fenced_checkin(
             store,
@@ -2906,18 +2967,28 @@ where
         )
         .await
         {
-            Ok(run) => Ok(!matches!(run.outcome, "already_claimed" | "ineligible")),
+            Ok(run) => {
+                let failure = scheduled_failure_line(&run.account_id, run.outcome, run.reason);
+                Ok(WorkerLedgerOutcome {
+                    processed: !matches!(run.outcome, "already_claimed" | "ineligible"),
+                    failure,
+                })
+            }
             Err(error) if matches!(error.downcast_ref::<Refusal>(), Some(Refusal::Conflict)) => {
-                Ok(false)
+                Ok(WorkerLedgerOutcome::default())
             }
             Err(error) => Err(error),
         };
     }
     if !plan.auto_enabled || scheduled_occurrence(plan, now_ms)?.is_none() {
-        return Ok(false);
+        return Ok(WorkerLedgerOutcome::default());
     }
     let result = run_checkin(store, host, authority, Trigger::Scheduled, None, now_ms).await?;
-    Ok(!matches!(result.outcome, "already_claimed" | "ineligible"))
+    let failure = scheduled_failure_line(&result.account_id, result.outcome, result.reason);
+    Ok(WorkerLedgerOutcome {
+        processed: !matches!(result.outcome, "already_claimed" | "ineligible"),
+        failure,
+    })
 }
 
 async fn worker_tick_inner<F>(
@@ -2925,19 +2996,20 @@ async fn worker_tick_inner<F>(
     data_dir: std::path::PathBuf,
     host: Arc<dyn CheckinHost>,
     authority_for: F,
-) -> anyhow::Result<usize>
+) -> anyhow::Result<WorkerTickOutcome>
 where
     F: Fn(&FileStore, &std::path::Path, &Ledger, i64) -> AccountAuthority + Send + Sync,
 {
     if !host.available() {
-        return Ok(0);
+        return Ok(WorkerTickOutcome::default());
     }
     #[cfg(feature = "sqlite-kv")]
     if !crate::plugin_package::checkin_settings::auto_enabled(store.as_ref()) {
-        return Ok(0);
+        return Ok(WorkerTickOutcome::default());
     }
     let keys = store.list(KEY_PREFIX)?;
     let mut processed = 0usize;
+    let mut failures = Vec::new();
     for key in keys {
         let now_ms = Utc::now().timestamp_millis();
         match process_worker_ledger(
@@ -2950,8 +3022,14 @@ where
         )
         .await
         {
-            Ok(true) => processed += 1,
-            Ok(false) => {}
+            Ok(outcome) => {
+                if outcome.processed {
+                    processed += 1;
+                }
+                if let Some(line) = outcome.failure {
+                    failures.push(line);
+                }
+            }
             Err(error) => {
                 // One corrupt or failing account ledger must not stop the
                 // scheduler from processing other accounts in this tick.
@@ -2963,29 +3041,46 @@ where
             }
         }
     }
-    Ok(processed)
+    Ok(WorkerTickOutcome {
+        processed,
+        failures,
+    })
 }
 
 async fn worker_tick_with_host(
     store: Arc<FileStore>,
     data_dir: std::path::PathBuf,
     host: Arc<dyn CheckinHost>,
-) -> anyhow::Result<usize> {
+) -> anyhow::Result<WorkerTickOutcome> {
     worker_tick_inner(store, data_dir, host, worker_authority).await
 }
 
 pub(crate) fn spawn_worker(state: crate::api::openai::AppState) {
     let store = state.alert_store.clone();
     let data_dir = state.data_dir.clone();
+    let notify_service = state.notify_service.clone();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            if let Err(error) = worker_tick_with_host(store.clone(), data_dir.clone(), host()).await
-            {
-                tracing::warn!(error = %error, "plugin check-in scheduler tick failed");
+            match worker_tick_with_host(store.clone(), data_dir.clone(), host()).await {
+                Ok(tick) => {
+                    // 自动签到失败通知（对照 A2A `notify_checkin_failure`）：仅定时 worker
+                    // 失败汇总触发（source = "schedule"），手动签到路径从不调用此处；
+                    // 开关 `checkin_failure`（默认关闭）在 `NotifyService::notify` 内过滤。
+                    if !tick.failures.is_empty() {
+                        notify_service.notify_spawn(crate::notify::NotifyEvent::CheckinFailure {
+                            source: "schedule".to_string(),
+                            reason: "定时签到调度轮次".to_string(),
+                            failures: tick.failures,
+                        });
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "plugin check-in scheduler tick failed");
+                }
             }
         }
     });
@@ -3498,16 +3593,19 @@ mod tests {
         assert_eq!(result.outcome, "confirmed");
         assert!(result.checked_in);
         // The scheduled worker skips an opted-out account, so no second claim.
-        assert!(!process_worker_ledger(
-            store.clone(),
-            dir.path(),
-            host.clone(),
-            &ledger_key(&authority.account_id),
-            now + 2 * MINUTE_MS,
-            &|_, _, _, _| unreachable!("opted-out account must not reach authority"),
-        )
-        .await
-        .unwrap());
+        assert!(
+            !process_worker_ledger(
+                store.clone(),
+                dir.path(),
+                host.clone(),
+                &ledger_key(&authority.account_id),
+                now + 2 * MINUTE_MS,
+                &|_, _, _, _| unreachable!("opted-out account must not reach authority"),
+            )
+            .await
+            .unwrap()
+            .processed
+        );
         assert_eq!(host.claims.load(Ordering::SeqCst), 1);
     }
 
@@ -4329,12 +4427,105 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(processed, 1);
+        assert_eq!(processed.processed, 1);
         assert_eq!(host.claims.load(Ordering::SeqCst), 1);
         let view = account_view(store.as_ref(), &good).unwrap();
         assert_eq!(view.latest.unwrap().status, OccStatus::Confirmed);
         let stored: Ledger = store.get(&bad_key).unwrap().unwrap();
         assert_eq!(stored.schema, 2);
+    }
+
+    #[test]
+    fn scheduled_failure_line_only_counts_real_executed_failures() {
+        assert_eq!(
+            scheduled_failure_line("acc-a", "rejected", None),
+            Some("acc-a（upstream_rejected）".to_string())
+        );
+        assert_eq!(
+            scheduled_failure_line("acc-a", "captcha", Some(CAPTCHA_REQUIRED_CODE)),
+            Some(format!("acc-a（{CAPTCHA_REQUIRED_CODE}）"))
+        );
+        assert_eq!(
+            scheduled_failure_line("acc-a", "unconfirmed", Some("upstream_timeout")),
+            Some("acc-a（upstream_timeout）".to_string())
+        );
+        for outcome in [
+            "confirmed",
+            "already_claimed",
+            "ineligible",
+            "unsupported",
+            "runtime_unavailable",
+        ] {
+            assert_eq!(
+                scheduled_failure_line("acc-a", outcome, Some("x")),
+                None,
+                "{outcome} 不应进入自动签到失败通知"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduled_worker_reports_failure_once_per_occurrence_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileStore::open(dir.path().to_owned()).unwrap());
+        let account = authority();
+        let now = Utc::now().timestamp_millis();
+        set_capability(
+            store.as_ref(),
+            &account,
+            DeclaredCapability {
+                checkin: true,
+                claims: true,
+                tasks: false,
+            },
+            Some("admin".to_owned()),
+            now,
+        )
+        .unwrap();
+        set_schedule(
+            store.as_ref(),
+            &account,
+            ScheduleInput {
+                expected_plan_revision: 0,
+                cron: "* * * * *".to_owned(),
+                timezone: "UTC".to_owned(),
+                auto_enabled: true,
+            },
+            Some("admin".to_owned()),
+            now,
+        )
+        .unwrap();
+        let host = Arc::new(FakeHost::new(
+            UpstreamOutcome::Rejected,
+            VerificationOutcome::Unknown,
+        ));
+        let authority_for = |_: &FileStore, _: &std::path::Path, ledger: &Ledger, _: i64| {
+            authority_from_ledger(ledger)
+        };
+        let first = worker_tick_inner(
+            store.clone(),
+            dir.path().to_owned(),
+            host.clone(),
+            &authority_for,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.processed, 1);
+        assert_eq!(first.failures.len(), 1, "worker 失败轮次收集一条失败明细");
+        assert!(first.failures[0].starts_with(&account.account_id));
+        // 同一 occurrence_day 已落库为 Rejected，下一轮命中账本去重，不重复产生告警明细。
+        let second = worker_tick_inner(
+            store.clone(),
+            dir.path().to_owned(),
+            host.clone(),
+            &authority_for,
+        )
+        .await
+        .unwrap();
+        assert!(
+            second.failures.is_empty(),
+            "已落库的失败结果不会在后续轮次重复告警"
+        );
     }
 
     #[test]

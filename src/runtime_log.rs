@@ -155,19 +155,59 @@ impl<S: tracing::Subscriber> tracing_subscriber::layer::Layer<S> for RuntimeLogL
     }
 }
 
-/// 读取日志快照（最新在前）。`since_id` 用于未读水位筛选。
-pub fn snapshot(since_id: Option<u64>) -> Value {
+/// 读取日志快照（最新在前）。`since_id` 用于未读水位筛选；`level` /
+/// `category` 做不区分大小写的子串过滤（与 A2A 日志页级别/分类筛选同口径，
+/// 前端下拉给的是字典值，子串匹配对「error」「aigx::api::admin」都成立）；
+/// `limit` 夹在 1..=MAX_ENTRIES，缺省不截断。
+pub fn snapshot(
+    since_id: Option<u64>,
+    level: Option<&str>,
+    category: Option<&str>,
+    limit: Option<usize>,
+) -> Value {
     let buffer = BUFFER.lock();
-    let all: Vec<RuntimeLogEntry> = buffer.iter().cloned().collect();
-    let entries: Vec<RuntimeLogEntry> = match since_id {
-        Some(sid) => all.into_iter().rev().filter(|e| e.id > sid).collect(),
-        None => all.into_iter().rev().collect(),
-    };
+    let level = level
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let category = category
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let mut entries: Vec<RuntimeLogEntry> = buffer
+        .iter()
+        .rev()
+        .filter(|e| since_id.is_none_or(|sid| e.id > sid))
+        .filter(|e| {
+            level
+                .as_deref()
+                .is_none_or(|l| e.level.to_lowercase().contains(l))
+        })
+        .filter(|e| {
+            category
+                .as_deref()
+                .is_none_or(|c| e.category.to_lowercase().contains(c))
+        })
+        .cloned()
+        .collect();
+    if let Some(limit) = limit {
+        entries.truncate(limit.clamp(1, MAX_ENTRIES));
+    }
     serde_json::json!({
         "entries": entries,
         "maxEntries": MAX_ENTRIES,
         "latestId": NEXT_ID.load(Ordering::Relaxed) - 1,
     })
+}
+
+/// 清空运行日志环形缓冲。返回清空前的条数（供前端提示「已清空 N 条」）。
+///
+/// 只清内存环形缓冲（进程生命周期内的运行日志），不触碰落库的请求日志/
+/// 审计日志——与 A2A `clearLogs(query)` 的「清空运行日志」语义一致，不是
+/// 清空请求明细。清空后 `latestId` 归零，前端未读水位随之重置。
+pub fn clear() -> usize {
+    let mut buffer = BUFFER.lock();
+    let removed = buffer.len();
+    buffer.clear();
+    removed
 }
 
 /// 导出全部日志为 JSONL（每行一条）。

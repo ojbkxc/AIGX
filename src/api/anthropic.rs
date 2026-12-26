@@ -678,11 +678,13 @@ pub async fn handle_messages(
         }
     }
     let provider_filter = api_key.provider_filter();
-    let candidates = super::openai::resolve_bridges_with_affinity_needs(
+    let key_scope = super::openai::KeyScopeFilter::for_api_key(&api_key);
+    let candidates = super::openai::resolve_bridges_with_affinity_needs_scope(
         &state,
         &model,
         session_id.as_deref(),
         provider_filter.as_deref(),
+        key_scope.as_ref(),
         route_capture.as_mut(),
         body_needs,
     );
@@ -1021,6 +1023,7 @@ pub async fn handle_messages(
             &model,
             candidates,
             provider_filter.as_deref(),
+            key_scope.as_ref(),
             crate::api::openai::from_chat_body(&body),
             &purge_cfg,
         );
@@ -2298,6 +2301,7 @@ pub async fn handle_messages(
             &model,
             candidates,
             provider_filter.as_deref(),
+            key_scope.as_ref(),
             crate::api::openai::from_chat_body(&body),
             &purge_cfg,
         );

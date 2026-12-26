@@ -16,6 +16,7 @@ import {
 import { ResourceStatus, Segmented } from './ManageShared';
 import {
   exportTaskPlugin,
+  exportTaskPluginZip,
   getTaskPluginsPayload,
   listTaskJobRuns,
   patchTaskJob,
@@ -26,7 +27,7 @@ import {
   type TaskPlugin,
   type TaskPluginDraft,
 } from '../../../api/taskPlugins';
-import { downloadTextFile } from '../../../api/pluginExtras';
+import { downloadBase64Zip, downloadTextFile } from '../../../api/pluginExtras';
 import type { PluginSortKey, PluginViewMode } from '../docs';
 import { useScheduledData } from './useManageData';
 import './managePanes.css';
@@ -80,6 +81,7 @@ export default function ScheduledPane({
   const [enabled, setEnabled] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [jobBusy, setJobBusy] = useState<string | null>(null);
   const [exportingId, setExportingId] = useState<string | null>(null);
+  const [exportZipId, setExportZipId] = useState<string | null>(null);
   const [jobNotice, setJobNotice] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
   const [openRunsId, setOpenRunsId] = useState<string | null>(null);
   const [visibleRuns, setVisibleRuns] = useState<TaskJobRun[]>([]);
@@ -135,6 +137,24 @@ export default function ScheduledPane({
         setJobNotice({ tone: 'alert', text: t('导出任务脚本失败：{{id}}', { id: pluginId }) });
       },
     ).finally(() => { if (mountedRef.current) setExportingId(null); });
+  };
+
+  const handleExportPluginZip = (pluginId: string) => {
+    if (exportZipId || exportingId) return;
+    setExportZipId(pluginId);
+    setJobNotice(null);
+    exportTaskPluginZip(pluginId).then(
+      (exported) => {
+        if (!mountedRef.current) return;
+        downloadBase64Zip(exported.filename || `${pluginId}.zip`, exported.zipBase64);
+        setJobNotice({ tone: 'status', text: t('已导出插件包：{{filename}}', { filename: exported.filename || `${pluginId}.zip` }) });
+      },
+      (error: unknown) => {
+        if (!mountedRef.current) return;
+        const detail = error instanceof Error && error.message ? error.message : t('未知');
+        setJobNotice({ tone: 'alert', text: t('导出插件包失败：{{detail}}', { detail }) });
+      },
+    ).finally(() => { if (mountedRef.current) setExportZipId(null); });
   };
 
   const handleRunJob = (job: TaskJob) => {
@@ -386,10 +406,19 @@ export default function ScheduledPane({
                     size="xs"
                     variant="ghost"
                     loading={exportingId === row.id}
-                    disabled={exportingId !== null && exportingId !== row.id}
+                    disabled={exportZipId !== null || (exportingId !== null && exportingId !== row.id)}
                     onClick={() => handleExportPlugin(row.id)}
                   >
                     {t('导出 .js')}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    loading={exportZipId === row.id}
+                    disabled={exportingId !== null || (exportZipId !== null && exportZipId !== row.id)}
+                    onClick={() => handleExportPluginZip(row.id)}
+                  >
+                    {t('导出 ZIP')}
                   </Button>
                 </div>
               </li>
@@ -415,10 +444,19 @@ export default function ScheduledPane({
                     size="xs"
                     variant="ghost"
                     loading={exportingId === draft.id}
-                    disabled={exportingId !== null && exportingId !== draft.id}
+                    disabled={exportZipId !== null || (exportingId !== null && exportingId !== draft.id)}
                     onClick={() => handleExportPlugin(draft.id)}
                   >
                     {t('导出 .js')}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    loading={exportZipId === draft.id}
+                    disabled={exportingId !== null || (exportZipId !== null && exportZipId !== draft.id)}
+                    onClick={() => handleExportPluginZip(draft.id)}
+                  >
+                    {t('导出 ZIP')}
                   </Button>
                 </div>
               </li>

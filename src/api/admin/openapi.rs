@@ -281,8 +281,8 @@ fn plugin_provider_account_rpm_policy_op() -> Value {
 fn plugin_provider_account_update_op() -> Value {
     let mut endpoint = op_body(
         "插件",
-        "一次原子保存上游供应账号的备注/分组与路由塑形配置（label/group/proxy/maxConcurrent/maxRpm/rpmWaitSeconds/userAgent/usageQuery/priority/limiters），仅递增一次 revision；省略字段保持不变，proxy/maxConcurrent/maxRpm/rpmWaitSeconds/userAgent/usageQuery/priority/limiters 传 null 清空，label/group 传 null 或空串清空。proxy.mode 限 direct|pool|round-robin|custom，maxConcurrent 0..=999（0=不限），limiters 最多 64 条且 kind 限 token|request|low_balance。usageQuery.credential_value 仅服务端存储，响应以 credential_configured 布尔替代，不回显明文；不触碰凭据与派发资格。enabled 仍返回 501，请用 enable/disable 端点",
-        "expected_revision: integer, label?: string | null, group?: string | null, proxy?: {mode, url?, pool_id?, subscription_url?, use_system?} | null, maxConcurrent?: integer(0..999) | null, maxRpm?: integer | null, rpmWaitSeconds?: integer | null, userAgent?: string(≤512) | null, usageQuery?: {interval_seconds?, timeout_seconds?, retry_count?, credential_mode?, credential_value?, low_balance_threshold?} | null, priority?: integer | null, limiters?: [{id, enabled, kind, threshold, window_seconds, condition?}] | null",
+        "原子更新上游账号设置并持久化生效：label/group、enabled（映射 active/disabled）、proxy（null/direct/pool/rotate/custom，接数据面 http.open 出口）、maxConcurrent、maxRpm、rpmWaitSeconds、userAgent（接 http.open 请求头）、allowRouteSkip、priority、usageQuery（含 timeoutSeconds/retries 作用于余额查询）、balanceQuery（密钥加密存储不回显）、limiterGroups/lowBalance（计算 limiterStates 并参与跳过判定）；一次 PATCH revision 只 +1，返回最新 account",
+        "expected_revision: integer, label?, group?, enabled?: bool, proxy?: object|string|null, maxConcurrent?: 0..=999, maxRpm?: 0..=100000, rpmWaitSeconds?: 0..=300, userAgent?: string, allowRouteSkip?: bool, priority?: 0..=1000, usageQuery?: {enabled,interval,retries,timeoutSeconds,scheduleMode}, balanceQuery?: object, limiterGroups?: array, lowBalance?: object（camelCase 与 snake_case 均可）",
     );
     endpoint["parameters"] = json!([path_param("id")]);
     endpoint
@@ -631,6 +631,9 @@ fn paths_tokens() -> Value {
         "/api/tokens/{id}/reset_usage": {
             "post": op_params("令牌", "重置令牌用量限额台账（只清独立台账 api_key_usage_events，不动已用额度；回最新用量快照）", &[path_param("id")])
         },
+        "/api/tokens/{id}/clone": {
+            "post": op_params("令牌", "克隆令牌（继承分组/四维名单与名单模式/过期/额度/IP/最大并发/用量限额，新 id 新密钥，不继承已用额度与用量台账）", &[path_param("id")])
+        },
         "/api/tokens/today": { "get": op("令牌", "今日用量摘要（token 维度）") }
         // legacy /api/keys 系列已删除：前端全量收敛到 /api/tokens（处理函数
         // 保留，运维 Agent 工具面仍以库函数复用）
@@ -731,6 +734,12 @@ fn paths_model_manage() -> Value {
         },
         "/api/models/state": {
             "post": op_body("模型管理", "按 (provider, model) 启停模型", "provider: string, id: string, enabled: bool")
+        },
+        "/api/models/state/batch": {
+            "post": op_body("模型管理", "批量启停某 provider 下多个模型（单次落盘，返回完整视图）", "provider: string, items: [{id, enabled}]")
+        },
+        "/api/models/auto-enable": {
+            "post": op_body("模型管理", "设置刷新目录发现新模型是否自动启用；关闭后仅新发现模型默认停用，存量不变", "enabled: bool")
         },
         "/api/models/test": {
             "post": op_body("模型管理", "模型测试：钉 provider+model（可选 account_id/channel_id）走真实链路发最小对话，返回用时/首字/用量/回复/错误；protocol 选 chat_completions/responses/anthropic，proxy/node 临时指定出口，timeout_secs 10..=600 缺省 180；非对话协议返回可识别 400", "provider/model: string, account_id?/channel_id?/prompt?/system_prompt?/reasoning_effort?/stream?/protocol?/proxy?/node?/timeout_secs?")
@@ -901,6 +910,35 @@ fn paths_tools_maintenance() -> Value {
         "/api/tools/mcp-bridge/vision.js": {
             "get": op("工具服务", "视觉桥接脚本（供客户端 MCP 配置引用；纯文本 JS）")
         },
+        // ── 工具服务：自定义 MCP 与自定义 Skill ──────────────────
+        "/api/tools/custom-mcps": {
+            "post": op_body("工具服务", "新增自定义 MCP（headers/env 值 AES 加密落盘，只回掩码）",
+                "{ server_name: string, name?: string, transport: string, url?: string, command?: string, args?: string[], headers?: object[], env?: object[] }")
+        },
+        "/api/tools/custom-mcps/{id}": {
+            "get": op("工具服务", "自定义 MCP 详情（headers/env 只回 masked_value 与脱敏配置示例）"),
+            "put": op_body("工具服务", "更新自定义 MCP（keep=true 保留原密文）",
+                "{ name?: string, transport: string, url?: string, command?: string, args?: string[], headers?: object[], env?: object[] }"),
+            "delete": op_params("工具服务", "删除自定义 MCP（可选同时从已接入客户端移除）", &[
+                query_param("uninstall_clients", "string", "1 时同时卸载客户端条目"),
+            ])
+        },
+        "/api/tools/custom-skills/inspect": {
+            "post": op_body("工具服务", "预解析上传的 Skill 包（ZIP ≤10MB 或 SKILL.md ≤1MB，返回文件清单与 frontmatter）",
+                "{ format: string, filename?: string, content_base64?: string, content_text?: string }")
+        },
+        "/api/tools/custom-skills": {
+            "post": op_body("工具服务", "上传并保存自定义 Skill 包",
+                "{ slug: string, name?: string, description?: string, version?: string, format: string, filename?: string, content_base64?: string, content_text?: string }")
+        },
+        "/api/tools/custom-skills/{id}": {
+            "get": op("工具服务", "自定义 Skill 详情（含包内文件清单与 SKILL.md 内容）"),
+            "put": op_body("工具服务", "更新自定义 Skill 元数据 / SKILL.md / 替换包",
+                "{ name?: string, description?: string, version?: string, skill_md?: string, replace_package?: object }"),
+            "delete": op_params("工具服务", "删除自定义 Skill（可选同时从已接入客户端移除）", &[
+                query_param("uninstall_clients", "string", "1 时同时卸载客户端目录"),
+            ])
+        },
         // ── 工具服务：图片生成配置 ─────────────────────────────────
         "/api/tools/image-generation/config": {
             "get": op("工具服务", "图片生成服务配置（provider/模型目录/账号池校验视图）"),
@@ -919,10 +957,10 @@ fn paths_tools_maintenance() -> Value {
         "/api/tools/mcp-bridge/image-generation.cjs": {
             "get": op("工具服务", "图片生成 MCP 桥接脚本（供客户端 MCP 配置引用；纯文本 JS）")
         },
-        // ── 维护任务：模型目录刷新 / 软件版本检查 / 原生目录检查 / 喜鹊清单刷新 / 已安装脚本更新检查 ──
+        // ── 维护任务：凭证维护 / 模型目录刷新 / 软件版本检查 / 原生目录检查 / 喜鹊清单刷新 / 已安装脚本更新检查 ──
         "/api/maintenance": {
             "get": op_params("维护", "维护任务总览 + 执行记录（可按任务/来源/状态/关键词筛选、分页）", &[
-                query_param("taskId", "string", "modelRefresh | updateCheck | pluginCatalogCheck | magpiePluginCheck | installedScriptCheck"),
+                query_param("taskId", "string", "credentialMaintenance | modelRefresh | updateCheck | pluginCatalogCheck | magpiePluginCheck | installedScriptCheck"),
                 query_param("source", "string", "manual | automatic"),
                 query_param("status", "string", "执行状态过滤"),
                 query_param("keyword", "string", "关键词"),
@@ -934,10 +972,10 @@ fn paths_tools_maintenance() -> Value {
             "get": op("维护", "单次执行明细：逐账号/逐项结果 + 耗时 + 错误")
         },
         "/api/maintenance/run/{task}": {
-            "post": op("维护", "立即执行一次维护任务（modelRefresh | updateCheck | pluginCatalogCheck | magpiePluginCheck | installedScriptCheck；插件检查只检查/刷新，不自动升级）")
+            "post": op("维护", "立即执行一次维护任务（credentialMaintenance | modelRefresh | updateCheck | pluginCatalogCheck | magpiePluginCheck | installedScriptCheck；插件检查只检查/刷新，不自动升级）")
         },
         "/api/maintenance/records/{id}/retry": {
-            "post": op_body("维护", "重试一次执行（可只重试单条账号）", "{ itemId?: string }")
+            "post": op_body("维护", "重试一次执行（凭证维护按失败账号、模型目录按失败渠道点名重跑）", "{ itemId?: string }")
         },
     })
 }
@@ -1184,6 +1222,9 @@ fn paths_logs() -> Value {
         "/api/logs/runtime/export": {
             "get": op("日志", "导出运行日志 JSONL（Content-Disposition 附件）")
         },
+        "/api/logs/runtime/clear": {
+            "post": op("日志", "清空运行日志环形缓冲（写操作；只清内存运行日志，不触碰请求/审计日志）")
+        },
         "/api/logs/agg/rebuild": {
             "post": op("日志", "手动重建日聚合（逃生门：聚合数字可疑时重算历史，写操作）")
         },
@@ -1358,6 +1399,9 @@ fn paths_settings_ops() -> Value {
         },
         "/api/assistant/tools": {
             "get": op("助手", "聊天助手工具目录（管理员+开关开启→非 HighRisk 全集；否则空清单）")
+        },
+        "/api/assistant/tools/{name}/execute": {
+            "post": op_params("助手", "助手聊天页单工具执行（确认卡确认后调用；管理员走注册表 exec、普通用户走 user_exec；被禁用/高危拦截留审计）", &[path_param("name")])
         },
         "/api/assistant/chat": {
             "post": op_body("助手", "工具回路聊天（多轮 tool-call 循环，12 轮上限；计费走订阅池+钱包；一条请求日志归集全程）", "model/messages[{role,content}]/channel_id?/max_rounds?")
@@ -1597,6 +1641,28 @@ fn paths_settings_ops() -> Value {
         "/api/ip/blacklist/{pattern}": {
             "delete": op_params("安全", "删除 IP 黑名单条目（写操作）", &[path_param("pattern")])
         },
+        "/api/panel/change-username": {
+            "post": op_body("安全", "修改当前用户账号名（需当前密码，撤销其他会话保留本会话）", "currentPassword/newUsername")
+        },
+        "/api/panel/ip-blacklist": {
+            "get": op("安全", "查询 IP 黑名单防爆破配置与当前封禁列表")
+        },
+        "/api/panel/ip-blacklist/settings": {
+            "put": op_body("安全", "更新 IP 防爆破设置（写操作）", "enabled/maxFailures/banMinutes/progressive/scope/exemptLoopback")
+        },
+        "/api/panel/ip-blacklist/ban": {
+            "post": op_body("安全", "手动封禁指定 IP（写操作）", "ip: string, durationMinutes?: number|null（null/0=永久）, reason?: string")
+        },
+        "/api/panel/ip-blacklist/unban": {
+            "post": op_body("安全", "解封指定 IP（写操作）", "ip: string")
+        },
+        "/api/panel/ip-blacklist/clear": {
+            "post": op("安全", "清空全部 IP 封禁记录（写操作）")
+        },
+        "/api/quota": {
+            "get": op("安全", "查询额度快照只读接口开关"),
+            "put": op_body("安全", "更新额度快照只读接口开关（写操作）", "quotaApiEnabled: boolean")
+        },
         // ── beta.2 配置面新增（对照 real_admin_routes 同步登记）──────────
         "/api/routing/errors": {
             "get": op("路由", "查询统一错误处理策略（重试/换号判定）"),
@@ -1678,6 +1744,15 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/provider-accounts/connections": {
             "get": op("插件", "按上游账号统计网关数据面当前在途请求数（只列 active>0 的账号；无账号归属的渠道型在途请求不计入任何账号）")
+        },
+        "/api/plugins/provider-accounts/import-batch": {
+            "post": op_body("插件", "批量导入账号文件（兼容 aigx-provider-accounts/v1 导出 accounts 数组、A2A agent2api-account JSON 与 .info/token 文本），逐条独立 create+import+初始设置落库，返回逐条 ok/error 结果；runner 不可用整体返回 409", "items?: [{provider?, credential?, inputs?, label?, settings?}], files?: [{name?, content? 或 authFileB64}], accounts?: [...] 或直接 JSON 数组；可选 default_provider/provider、source_lock、method_index、source")
+        },
+        "/api/plugins/provider-accounts/metrics": {
+            "get": op("插件", "一次拉取列表动态列（不查上游）：connections 连接数、rate_limits（含网关熔断窗口）、daily_burn（无采样时 dailyBurn=null 附原因）、usage_snapshots")
+        },
+        "/api/plugins/provider-accounts/{id}/rate-limits/clear": {
+            "post": op_body("插件", "清除账号模型限流记录（model 省略/空串=全部；includeProvider=true 同时清网关冷却与熔断限流窗口），返回 cleared 数与最新 account", "model?: string|null, includeProvider?: boolean, expected_revision?: number")
         },
         "/api/plugins/provider-accounts/groups": {
             "get": op("插件", "列出自定义分组（按 order 升序，附成员数），不补登、不查上游"),
@@ -1837,6 +1912,12 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/checkins/batch/stop": {
             "post": op_body("插件", "请求停止运行中的异步批量签到作业（不匹配 expected_revision 或非 running 返回 409；停止后不再派发新账号）", "{id, expected_revision}")
         },
+        "/api/plugins/checkins/vouchers/active": {
+            "get": op("插件", "读取官网当前有效签到福利活动及本实例已领取兑换码（缓存 300s/失败 60s；离线回 active=false；Cache-Control: no-store）")
+        },
+        "/api/plugins/checkins/vouchers/claim": {
+            "post": op_body("插件", "向官网实时领取 1 个兑换码并扣减库存，成功后持久化到本地 KV 供回看（失败返回 400/502，绝不伪造兑换码）", "{campaignId}")
+        },
         "/api/plugins/checkins/accounts/{id}": {
             "get": op_params("插件", "读取上游账号签到能力、计划、最近状态与历史（不会派发）", &[path_param("id")])
         },
@@ -1863,6 +1944,7 @@ fn paths_settings_ops() -> Value {
             "get": op_params("插件", "只读分页查询上游账号保留的签到历史，新到旧；传回完整三元游标以继续", &[
                 query_param("account_id", "string", "精确账号 ID"), query_param("plugin_id", "string", "账号当前的插件 ID"),
                 query_param("source", "string", "manual / scheduled / configuration"), query_param("outcome", "string", "事件结果"),
+                query_param("keyword", "string", "按结果或说明模糊搜索（大小写不敏感，≤128 字）"),
                 query_param("from_utc_ms", "integer", "起始时间，包含"), query_param("through_utc_ms", "integer", "截止时间，包含"),
                 query_param("before_utc_ms", "integer", "游标时间"), query_param("before_account_id", "string", "游标账号"), query_param("before_seq", "integer", "游标序号"),
                 query_param("limit", "integer", "页大小，默认 25，最多 100")])
@@ -1889,6 +1971,9 @@ fn paths_settings_ops() -> Value {
         },
         "/api/task-plugins/{id}/export": {
             "get": op_params("插件", "导出单文件任务脚本（仅头部声明与脚本体，不含任务参数、密钥、运行结果）", &[path_param("id"), query_param("version", "string", "草稿版本；省略时用活动版本")])
+        },
+        "/api/task-plugins/{id}/export-zip": {
+            "get": op_params("插件", "导出可重新导入的任务插件 ZIP 包（pack.json + script.js + 可选图标，不含任务参数、密钥与运行记录）", &[path_param("id"), query_param("version", "string", "草稿版本；省略时用活动版本")])
         },
         "/api/task-plugins/{id}/versions/{version}/activate": {
             "post": op_params("插件", "把草稿的指定版本设为当前版本（草稿仍不可运行）", &[path_param("id"), path_param("version")])
@@ -2109,6 +2194,18 @@ fn paths_settings_ops() -> Value {
             "get": op("插件", "读取 ZCode 验证码令牌池节奏配置"),
             "put": op_body("插件", "更新 ZCode 验证码令牌池节奏配置", "zcodeCaptchaPoolTarget?, zcodeCaptchaPoolPollMs?, zcodeCaptchaPoolMaxPerRound?")
         },
+        "/api/plugins/local-packages/preview": {
+            "post": op_body("插件", "预览本地 ZIP 插件包（权限/布局/运行时策略校验并暂存，需确认后批准）", "ZIP 二进制体（application/zip）+ 可选 X-Plugin-Sha256")
+        },
+        "/api/plugins/local-packages/preview-url": {
+            "post": op_body("插件", "从 HTTPS ZIP URL、GitHub 仓库或 release 地址下载并预览插件包", "url, sha256?")
+        },
+        "/api/plugins/local-packages/approve": {
+            "post": op_body("插件", "批准已预览的本地/远程包安装（可选立即启用并同步运行器）", "pluginId, version, expectedPreviewRevision, expectedInstallRevision, acknowledgeUnsigned?, confirmPermissionChange?, enable?")
+        },
+        "/api/plugins/compatibility": {
+            "get": op("插件", "按当前网关沙箱策略、制品库与运行器状态实时评估已安装插件兼容性")
+        },
         "/api/plugins/capacity": {
             "get": op("插件", "查询运行容量设置（数据面准入并发限制）"),
             "patch": op_body("插件", "更新运行容量设置（热生效）", "capacity 配置字段")
@@ -2220,6 +2317,9 @@ fn paths_accounts_network() -> Value {
         "/api/proxies/pool/sync-clash": {
             "post": op("代理池", "从 Clash 端点同步代理池")
         },
+        "/api/proxies/pool/import": {
+            "post": op_body("代理池", "批量导入代理（逐条校验、重复去重、失败不阻塞）", "{ items:[{name,protocol,host,port,username,password,enabled}] }")
+        },
         "/api/admin/tickets": {
             "get": op_params("工单", "管理面工单列表", &[query_param("queue", "string", "manual / requested / processing / confirmation")])
         },
@@ -2262,6 +2362,9 @@ fn paths_accounts_network() -> Value {
         },
         "/api/proxy-pool/sync-clash": {
             "post": op_body("网络代理", "同步 Clash Verge 出口到代理池（镜像监听器）", "")
+        },
+        "/api/proxy-pool/import": {
+            "post": op_body("网络代理", "批量导入代理（逐条校验、重复去重、失败不阻塞，回 added/duplicates/errors 报告）", "{ items:[{name,protocol,host,port,username,password,enabled}] }")
         },
         "/api/proxy-pool/update": {
             "post": op_body("网络代理", "编辑代理池条目（密码留空=保留旧值）", "")
@@ -2584,6 +2687,12 @@ mod tests {
             &["get"],
         );
         add("/api/plugins/provider-accounts/connections", &["get"]);
+        add("/api/plugins/provider-accounts/import-batch", &["post"]);
+        add("/api/plugins/provider-accounts/metrics", &["get"]);
+        add(
+            "/api/plugins/provider-accounts/{id}/rate-limits/clear",
+            &["post"],
+        );
         add("/api/plugins/provider-accounts/groups", &["get", "post"]);
         add(
             "/api/plugins/provider-accounts/groups/{name}",
@@ -2664,6 +2773,8 @@ mod tests {
         add("/api/plugins/checkins/batch/status", &["get"]);
         add("/api/plugins/checkins/batch/status/{id}", &["get"]);
         add("/api/plugins/checkins/batch/stop", &["post"]);
+        add("/api/plugins/checkins/vouchers/active", &["get"]);
+        add("/api/plugins/checkins/vouchers/claim", &["post"]);
         add("/api/plugins/checkins/accounts/{id}", &["get"]);
         add("/api/plugins/checkins/accounts/{id}/run", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/schedule", &["put"]);
@@ -2689,6 +2800,7 @@ mod tests {
         add("/api/task-plugins/{id}", &["put", "delete"]);
         add("/api/task-plugins/{id}/draft", &["get"]);
         add("/api/task-plugins/{id}/export", &["get"]);
+        add("/api/task-plugins/{id}/export-zip", &["get"]);
         add(
             "/api/task-plugins/{id}/versions/{version}/activate",
             &["post"],
@@ -2777,6 +2889,10 @@ mod tests {
         add("/api/plugins/{id}/export", &["get"]);
         add("/api/cline/headers", &["get", "put"]);
         add("/api/zcode/captcha-pool", &["get", "put"]);
+        add("/api/plugins/local-packages/preview", &["post"]);
+        add("/api/plugins/local-packages/preview-url", &["post"]);
+        add("/api/plugins/local-packages/approve", &["post"]);
+        add("/api/plugins/compatibility", &["get"]);
         add("/api/web-tool-emulation", &["get", "put"]);
         add("/api/prompt/rules", &["get", "put"]);
         add("/api/prompt/rules/preview", &["post"]);
@@ -2805,6 +2921,11 @@ mod tests {
         add("/api/tools/uninstall-skill", &["post"]);
         add("/api/tools/uninstall-mcp", &["post"]);
         add("/api/tools/mcp-bridge/vision.js", &["get"]);
+        add("/api/tools/custom-mcps", &["post"]);
+        add("/api/tools/custom-mcps/{id}", &["delete", "get", "put"]);
+        add("/api/tools/custom-skills", &["post"]);
+        add("/api/tools/custom-skills/inspect", &["post"]);
+        add("/api/tools/custom-skills/{id}", &["delete", "get", "put"]);
         add(
             "/api/tools/image-generation/config",
             &["delete", "get", "put"],
@@ -2836,8 +2957,10 @@ mod tests {
         add("/api/proxy-pool/remove", &["post"]);
         add("/api/proxy-pool/test", &["post"]);
         add("/api/proxy-pool/sync-clash", &["post"]);
+        add("/api/proxy-pool/import", &["post"]);
         add("/api/proxy-pool/update", &["post"]);
         add("/api/tokens/{id}/reset_usage", &["post"]);
+        add("/api/tokens/{id}/clone", &["post"]);
         add("/api/public/geo-lang", &["get"]);
         add("/api/public/quota-rate", &["get"]);
         add("/api/tickets", &["get", "post"]);
@@ -2861,6 +2984,7 @@ mod tests {
         add("/api/proxies/pool/remove", &["post"]);
         add("/api/proxies/pool/test", &["post"]);
         add("/api/proxies/pool/sync-clash", &["post"]);
+        add("/api/proxies/pool/import", &["post"]);
         add("/api/aff", &["get"]);
         add("/api/aff_transfer", &["post"]);
         add("/api/alerts/active", &["get"]);
@@ -2961,6 +3085,13 @@ mod tests {
         add("/api/vision-compatibility", &["get", "put"]);
         add("/api/ip/blacklist", &["post"]);
         add("/api/ip/blacklist/{pattern}", &["delete"]);
+        add("/api/panel/change-username", &["post"]);
+        add("/api/panel/ip-blacklist", &["get"]);
+        add("/api/panel/ip-blacklist/settings", &["put"]);
+        add("/api/panel/ip-blacklist/ban", &["post"]);
+        add("/api/panel/ip-blacklist/unban", &["post"]);
+        add("/api/panel/ip-blacklist/clear", &["post"]);
+        add("/api/quota", &["get", "put"]);
         add("/api/ip/filter", &["get", "put"]);
         add("/api/ip/whitelist", &["post"]);
         add("/api/ip/whitelist/{pattern}", &["delete"]);
@@ -3010,6 +3141,7 @@ mod tests {
         add("/api/routing/replays", &["get"]);
         add("/api/update/cleanup-artifacts", &["post"]);
         add("/api/assistant/tools", &["get"]);
+        add("/api/assistant/tools/{name}/execute", &["post"]);
         add("/api/assistant/chat", &["post"]);
         // 助手历史会话（A2A 3.6.1 对齐；集合三条 + 单条两条，按用户隔离）
         add("/api/assistant/sessions", &["get", "post", "delete"]);
@@ -3053,6 +3185,7 @@ mod tests {
         add("/api/logs/retention", &["get", "put"]);
         add("/api/logs/runtime", &["get"]);
         add("/api/logs/runtime/export", &["get"]);
+        add("/api/logs/runtime/clear", &["post"]);
         add("/api/logs/inflight", &["get"]);
         add("/api/logs/inflight/{id}/terminate", &["post"]);
         add("/api/logs/requests/clear-preview", &["get"]);
@@ -3082,6 +3215,8 @@ mod tests {
         add("/api/models/price", &["post"]);
         add("/api/models/price/remove", &["post"]);
         add("/api/models/state", &["post"]);
+        add("/api/models/state/batch", &["post"]);
+        add("/api/models/auto-enable", &["post"]);
         add("/api/models/test", &["post"]);
         add("/api/models/test/batch", &["post"]);
         add("/api/models/test-jobs", &["get", "post"]);
@@ -3236,7 +3371,7 @@ mod tests {
             "破甲控制台改写试跑（dry-run：不落库、不计统计、不改数据面；接受 messages 数组旧形态，或图片单字符串 prompt + 可选 model/provider，后者按图片数据面同一治理链返回最终 prompt），属 /api/purge 配置页的保存前预演动作，不自描述",
         ),
         // ── 本机 Agent 接入（src/api/admin/agents.rs，v1.0.63）──────────
-        // 为什么整组豁免而不是文档化：这 10 条**以服务器本机的客户端配置文件为
+        // 为什么整组豁免而不是文档化：这 12 条**以服务器本机的客户端配置文件为
         // 操作对象**（读 Claude Code / Codex / OpenCode 的 settings.json、
         // config.toml，并在用户确认后写回），字段形状跟着各家客户端演进；
         // 更关键的是 apply 的响应里会带上**新签发的网关令牌**，写进公开自描述
@@ -3246,6 +3381,14 @@ mod tests {
         (
             "/api/agents",
             "本机 Agent 接入向导：探测**服务器本机**已装 CLI/桌面客户端并回读其配置，输出接线建议，随客户端形态演进，不自描述",
+        ),
+        (
+            "/api/agents/gateway-keys",
+            "客户端接入方案编辑器的网关 Key 下拉（只回 id/name/masked/allowedModels），属本机向导子资源，不自描述",
+        ),
+        (
+            "/api/agents/catalog",
+            "客户端接入方案编辑器用的启用模型目录投影（可按 Key 白名单过滤），随模型目录实时变动，不自描述",
         ),
         (
             "/api/agents/models",

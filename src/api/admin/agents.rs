@@ -39,14 +39,14 @@
 //! release 是 `panic=abort`：本文件零 unwrap / expect / panic / 索引越界。
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Json;
 use axum::routing::{get, post};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::common::{error_response, verify_admin};
@@ -54,19 +54,19 @@ use crate::api::openai::AppState;
 use crate::tool_services::config_files::{self, ConfigFormat, Target};
 
 /// 客户端接入标识（写进配置里的 provider 名）。
-const PROVIDER_ID: &str = "aigx";
+pub(super) const PROVIDER_ID: &str = "aigx";
 
-/// 预览/应用请求体上限：只含几个字符串，64 KiB 足够。
-const MAX_BODY_BYTES: usize = 64 * 1024;
+/// 预览/应用请求体上限：覆盖源文件模式（sourceText）与提示词编辑，2 MiB 足够。
+pub(super) const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 /// 方案库键前缀（单客户端一份数组：`agent:profiles:{clientId}`）。
-const PROFILE_KEY_PREFIX: &str = "agent:profiles:";
+pub(super) const PROFILE_KEY_PREFIX: &str = "agent:profiles:";
 
-/// 配置路径覆盖表（`clientId → 路径`）：只影响界面展示，**不参与写盘**。
-const PATH_OVERRIDE_KEY: &str = "agent:path-override";
+/// 配置路径覆盖表（`clientId → 绝对路径`）：真实参与快照/preview/apply/restore/import 的读写目标。
+pub(super) const PATH_OVERRIDE_KEY: &str = "agent:path-override";
 
 /// 「已写入」记录表（`clientId → [{profileId, path, appliedAt}]`）。
-const CONFIG_APPLIED_KEY: &str = "agent:config-applied";
+pub(super) const CONFIG_APPLIED_KEY: &str = "agent:config-applied";
 
 /// 方案库上限（与 A2A `save_profiles` 的 200 套一致）。
 const MAX_PROFILES: usize = 200;
@@ -79,6 +79,8 @@ pub fn router() -> axum::Router<AppState> {
     axum::Router::new()
         .route("/api/agents", get(list_agents))
         .route("/api/agents/models", get(list_models))
+        .route("/api/agents/gateway-keys", get(list_gateway_keys))
+        .route("/api/agents/catalog", get(list_catalog))
         .route("/api/agents/preview", post(preview))
         .route("/api/agents/apply", post(apply))
         .route("/api/agents/restore", post(restore))
@@ -93,22 +95,22 @@ pub fn router() -> axum::Router<AppState> {
 
 /// 客户端展示/检测元数据（形状对齐 Agent2API `ClientDef`，字段名用前端已有的
 /// `A2aClient` 契约：vendor/hue/letter/icon/configMode/protocols/binaries）。
-struct ClientMeta {
-    target: Target,
-    vendor: &'static str,
-    hue: u16,
-    letter: &'static str,
-    icon: &'static str,
-    icon_full: bool,
+pub(super) struct ClientMeta {
+    pub(super) target: Target,
+    pub(super) vendor: &'static str,
+    pub(super) hue: u16,
+    pub(super) letter: &'static str,
+    pub(super) icon: &'static str,
+    pub(super) icon_full: bool,
     /// `single` = 一份配置接一个网关；`providers` = provider 表可并存；
     /// `models` = 只往模型清单里加条目；`readonly` = 只检测
-    config_mode: &'static str,
-    protocols: &'static [&'static str],
-    binaries: &'static [&'static str],
+    pub(super) config_mode: &'static str,
+    pub(super) protocols: &'static [&'static str],
+    pub(super) binaries: &'static [&'static str],
 }
 
 /// 全部受支持客户端（顺序 = 界面展示顺序）。
-const CLIENTS: &[ClientMeta] = &[
+pub(super) const CLIENTS: &[ClientMeta] = &[
     ClientMeta {
         target: Target::ClaudeCode,
         vendor: "Anthropic",
@@ -222,7 +224,7 @@ const CLIENTS: &[ClientMeta] = &[
 ];
 
 /// 二进制是否在 PATH 上（Windows 额外试 `.exe` / `.cmd`）。
-fn binary_on_path(name: &str) -> bool {
+pub(super) fn binary_on_path(name: &str) -> bool {
     let path = match std::env::var_os("PATH") {
         Some(path) => path,
         None => return false,
@@ -243,7 +245,7 @@ fn binary_on_path(name: &str) -> bool {
 }
 
 /// 一家客户端能不能写、为什么（顺序与 [`CLIENTS`] 一致）。
-fn writable_of(target: Target) -> Option<&'static str> {
+pub(super) fn writable_of(target: Target) -> Option<&'static str> {
     match target {
         Target::ClaudeCode => Some("env.ANTHROPIC_BASE_URL + env.ANTHROPIC_AUTH_TOKEN"),
         Target::Codex => Some("model_providers.<id> + model_provider"),
@@ -258,7 +260,7 @@ fn writable_of(target: Target) -> Option<&'static str> {
 }
 
 /// 不能写入时的原因（界面直接展示，必须说清「缺什么」而不是「不支持」）。
-fn block_reason(target: Target) -> &'static str {
+pub(super) fn block_reason(target: Target) -> &'static str {
     match target {
         Target::GeminiCli => {
             "Gemini CLI 走原生 Gemini 协议，本网关没有对应的原生入口，写进去也连不通"
@@ -282,7 +284,7 @@ fn block_reason(target: Target) -> &'static str {
 /// 单端口部署时数据面与管理面同端口；`admin_bind` 设置后数据面仍在主端口，
 /// 所以这里一律用主端口的 `host:port`。`0.0.0.0` / `::` 对客户端不可用，
 /// 换成 `127.0.0.1`（本机客户端访问本机网关是最常见场景）。
-fn gateway_base(config: &crate::config::AppConfig) -> String {
+pub(super) fn gateway_base(config: &crate::config::AppConfig) -> String {
     let host = config.server.host.trim();
     let host = if host.is_empty() || host == "0.0.0.0" || host == "::" || host == "[::]" {
         "127.0.0.1"
@@ -293,14 +295,14 @@ fn gateway_base(config: &crate::config::AppConfig) -> String {
 }
 
 /// 备份目录：`{data_dir}/agents/backups`。
-fn backup_dir(config: &crate::config::AppConfig) -> PathBuf {
+pub(super) fn backup_dir(config: &crate::config::AppConfig) -> PathBuf {
     crate::config::expand_path(&config.server.data_dir)
         .join("agents")
         .join("backups")
 }
 
 /// 读文件（不存在 = 空串），返回 `(原文, 是否存在)`。
-fn read_text(path: &Path) -> (String, bool) {
+pub(super) fn read_text(path: &Path) -> (String, bool) {
     match std::fs::read_to_string(path) {
         Ok(text) => (text, true),
         Err(_) => (String::new(), false),
@@ -308,7 +310,7 @@ fn read_text(path: &Path) -> (String, bool) {
 }
 
 /// 原子写：同目录临时文件 + rename（不留下半截文件）。
-fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+pub(super) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
     }
@@ -325,7 +327,7 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// 内容指纹（令牌用）。
-fn fingerprint(parts: &[&str]) -> String {
+pub(super) fn fingerprint(parts: &[&str]) -> String {
     let mut hasher = Sha256::new();
     for part in parts {
         hasher.update(part.as_bytes());
@@ -338,7 +340,7 @@ fn fingerprint(parts: &[&str]) -> String {
 ///
 /// 比整段 unified diff 更适合界面：用户要看的是「哪几个键被改了」，而不是
 /// 几百行上下文。`null` 表示该侧没有这个键（新增/删除）。
-fn diff_values(before: &Value, after: &Value, prefix: &str, out: &mut Vec<Value>) {
+pub(super) fn diff_values(before: &Value, after: &Value, prefix: &str, out: &mut Vec<Value>) {
     match (before, after) {
         (Value::Object(left), Value::Object(right)) => {
             for (key, value) in left {
@@ -372,12 +374,89 @@ fn diff_values(before: &Value, after: &Value, prefix: &str, out: &mut Vec<Value>
 }
 
 /// JSON Pointer 转义（`~` → `~0`、`/` → `~1`）。
-fn escape_pointer(key: &str) -> String {
+pub(super) fn escape_pointer(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
 }
 
+/// 真实读写生效路径：覆盖表中的非空合法绝对路径优先，否则回退默认路径。
+pub(super) fn effective_config_path(target: Target, overrides: &Map<String, Value>) -> PathBuf {
+    if let Some(raw) = overrides.get(target.id()).and_then(Value::as_str) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !trimmed.contains(['\0', '\n', '\r']) {
+            let candidate = Path::new(trimmed);
+            if candidate.is_absolute() {
+                return candidate.to_path_buf();
+            }
+        }
+    }
+    target.config_path()
+}
+
+/// 从客户端配置中移除本网关接入键（保留其余用户设置）。
+pub(super) fn remove_gateway_patch_impl(target: Target, desired: &mut Value) -> Result<(), String> {
+    match target {
+        Target::ClaudeCode => {
+            if let Some(env) = desired.get_mut("env").and_then(Value::as_object_mut) {
+                env.remove("ANTHROPIC_BASE_URL");
+                env.remove("ANTHROPIC_AUTH_TOKEN");
+            }
+        }
+        Target::Codex => {
+            let root = desired.as_object_mut().ok_or("配置根不是对象")?;
+            if root.get("model_provider").and_then(Value::as_str) == Some(PROVIDER_ID) {
+                root.remove("model_provider");
+                root.remove("model");
+            }
+            let empty_providers = if let Some(providers) = root
+                .get_mut("model_providers")
+                .and_then(Value::as_object_mut)
+            {
+                providers.remove(PROVIDER_ID);
+                providers.is_empty()
+            } else {
+                false
+            };
+            if empty_providers {
+                root.remove("model_providers");
+            }
+        }
+        Target::OpenCode | Target::Zcode => {
+            let root = desired.as_object_mut().ok_or("配置根不是对象")?;
+            let empty_provider =
+                if let Some(providers) = root.get_mut("provider").and_then(Value::as_object_mut) {
+                    providers.remove(PROVIDER_ID);
+                    providers.is_empty()
+                } else {
+                    false
+                };
+            if empty_provider {
+                root.remove("provider");
+            }
+            let drop_model = root
+                .get("model")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.starts_with(&format!("{PROVIDER_ID}/")));
+            if drop_model {
+                root.remove("model");
+            }
+        }
+        Target::Workbuddy => {
+            if let Some(list) = desired.as_array_mut() {
+                list.retain(|item| item.get("id").and_then(Value::as_str) != Some(PROVIDER_ID));
+            } else if let Some(list) = desired.get_mut("models").and_then(Value::as_array_mut) {
+                list.retain(|item| item.get("id").and_then(Value::as_str) != Some(PROVIDER_ID));
+            }
+        }
+        _ => return Err(block_reason(target).to_string()),
+    }
+    Ok(())
+}
+
 /// 具体较深层的对象（缺就建）。
-fn object_at<'a>(root: &'a mut Value, path: &[&str]) -> Option<&'a mut Map<String, Value>> {
+pub(super) fn object_at<'a>(
+    root: &'a mut Value,
+    path: &[&str],
+) -> Option<&'a mut Map<String, Value>> {
     let mut current = root;
     for key in path {
         if !current.is_object() {
@@ -406,12 +485,10 @@ pub struct WireRequest {
     /// 默认模型（可选）
     #[serde(default)]
     pub model: String,
-    /// 预览令牌（应用/恢复时必填）
-    #[serde(default)]
-    pub token: String,
 }
 
 /// 解析请求 → 目标客户端。
+#[allow(dead_code)]
 fn target_of(request: &WireRequest) -> Result<Target, (StatusCode, Json<Value>)> {
     Target::parse(&request.client_id).ok_or_else(|| {
         error_response(
@@ -422,7 +499,7 @@ fn target_of(request: &WireRequest) -> Result<Target, (StatusCode, Json<Value>)>
 }
 
 /// 按客户端形状把「接上网关」的改动写进 `desired`。
-fn shape_patch(
+pub(super) fn shape_patch(
     target: Target,
     desired: &mut Value,
     base_url: &str,
@@ -512,6 +589,7 @@ struct Plan {
 }
 
 /// 计算计划：读现状 → 打补丁 → 渲染（渲染内部会重解析比对）。
+#[allow(dead_code)]
 fn build_plan(request: &WireRequest, config: &crate::config::AppConfig) -> Result<Plan, String> {
     let target = Target::parse(&request.client_id).ok_or_else(|| "未知客户端".to_string())?;
     if writable_of(target).is_none() {
@@ -585,6 +663,7 @@ fn ensure_token(plan: &Plan, token: &str) -> Result<(), (StatusCode, Json<Value>
 }
 
 /// 备份一份现状（应用前调用）。返回备份文件路径。
+#[allow(dead_code)]
 fn backup_plan(plan: &Plan, config: &crate::config::AppConfig) -> Result<Option<PathBuf>, String> {
     if !plan.existed {
         return Ok(None);
@@ -598,7 +677,7 @@ fn backup_plan(plan: &Plan, config: &crate::config::AppConfig) -> Result<Option<
 }
 
 /// 该客户端现有的备份（新的在前）。
-fn list_backups(target: Target, config: &crate::config::AppConfig) -> Vec<PathBuf> {
+pub(super) fn list_backups(target: Target, config: &crate::config::AppConfig) -> Vec<PathBuf> {
     let dir = backup_dir(config);
     let prefix = format!("{}.", target.id());
     let mut items: Vec<PathBuf> = match std::fs::read_dir(&dir) {
@@ -620,7 +699,7 @@ fn list_backups(target: Target, config: &crate::config::AppConfig) -> Vec<PathBu
 }
 
 /// 从现有配置里读出「是否已经接在本网关上」（只读判断，不猜测）。
-fn wired_state(target: Target, value: &Value) -> Value {
+pub(super) fn wired_state(target: Target, value: &Value) -> Value {
     let hit = |pointer: &str| value.pointer(pointer).and_then(Value::as_str);
     let base = match target {
         Target::ClaudeCode => hit("/env/ANTHROPIC_BASE_URL"),
@@ -651,17 +730,17 @@ fn wired_state(target: Target, value: &Value) -> Value {
 
 /// 通用 KV 句柄：`scheduled_task_store` 持有的是全局共享的 `FileStore`
 /// （同一份按键前缀分域的通用 KV），`agent:*` 键与其它域互不覆盖。
-fn kv_store(state: &AppState) -> std::sync::Arc<crate::storage::FileStore> {
+pub(super) fn kv_store(state: &AppState) -> std::sync::Arc<crate::storage::FileStore> {
     state.scheduled_task_store.clone()
 }
 
 /// 方案库键（`agent:profiles:{clientId}`）。
-fn profile_key(client_id: &str) -> String {
+pub(super) fn profile_key(client_id: &str) -> String {
     format!("{PROFILE_KEY_PREFIX}{client_id}")
 }
 
 /// 读全部方案库（快照用）：单个客户端读失败不影响其它客户端。
-fn load_all_profiles(store: &crate::storage::FileStore) -> Map<String, Value> {
+pub(super) fn load_all_profiles(store: &crate::storage::FileStore) -> Map<String, Value> {
     let mut out = Map::new();
     let Ok(keys) = store.list(PROFILE_KEY_PREFIX) else {
         return out;
@@ -678,7 +757,7 @@ fn load_all_profiles(store: &crate::storage::FileStore) -> Map<String, Value> {
 }
 
 /// 读路径覆盖表（`clientId → 用户填的展示路径`）。
-fn load_path_overrides(store: &crate::storage::FileStore) -> Map<String, Value> {
+pub(super) fn load_path_overrides(store: &crate::storage::FileStore) -> Map<String, Value> {
     store
         .get::<Value>(PATH_OVERRIDE_KEY)
         .ok()
@@ -688,7 +767,7 @@ fn load_path_overrides(store: &crate::storage::FileStore) -> Map<String, Value> 
 }
 
 /// 读「已写入」记录表（`clientId → 记录数组`）。
-fn load_applied(store: &crate::storage::FileStore) -> Map<String, Value> {
+pub(super) fn load_applied(store: &crate::storage::FileStore) -> Map<String, Value> {
     store
         .get::<Value>(CONFIG_APPLIED_KEY)
         .ok()
@@ -698,15 +777,14 @@ fn load_applied(store: &crate::storage::FileStore) -> Map<String, Value> {
 }
 
 /// 按客户端找到元数据（[`CLIENTS`] 覆盖 [`Target::ALL`]，正常不会落空）。
-fn meta_of(target: Target) -> Option<&'static ClientMeta> {
+pub(super) fn meta_of(target: Target) -> Option<&'static ClientMeta> {
     CLIENTS.iter().find(|meta| meta.target == target)
 }
 
 /// 单个客户端的检测快照（`GET /api/agents` 与 `POST /api/agents/import` 共用）。
 ///
-/// `configPath` / `resolvedPath` 永远来自 [`Target::config_path()`]；
-/// `pathOverride` 只是用户填的展示值，**不参与任何写盘路径解析**。
-fn client_snapshot(
+/// `configPath` 为默认路径；`resolvedPath` 为覆盖后真实生效路径（`pathOverride` 非空且为绝对路径时）。
+pub(super) fn client_snapshot(
     meta: &ClientMeta,
     config: &crate::config::AppConfig,
     overrides: &Map<String, Value>,
@@ -714,16 +792,15 @@ fn client_snapshot(
     applied: &Map<String, Value>,
 ) -> Value {
     let target = meta.target;
-    let path = target.config_path();
+    let path = effective_config_path(target, overrides);
+    let default_path = target.config_path();
     let (text, existed) = read_text(&path);
     let parsed = config_files::parse(target.format(), &text);
     let stat = std::fs::metadata(&path).ok();
     let parse_ok = parsed.is_ok();
-    // 先取错误字符串再消费解析结果：`err(self)` 会 move，之后再 unwrap 编译不过。
     let parse_error = parsed.as_ref().err().cloned();
     let parsed_value = parsed.unwrap_or(Value::Null);
     let installed = meta.binaries.iter().any(|name| binary_on_path(name));
-    // 检测状态：读不通 > 有配置文件 > 二进制在但没配置 > 都没发现。
     let detection = if !parse_ok {
         "read_error"
     } else if existed {
@@ -745,8 +822,9 @@ fn client_snapshot(
         .get(target.id())
         .cloned()
         .unwrap_or_else(|| json!([]));
-    let profile_count = saved.as_array().map(Vec::len).unwrap_or(0);
-    json!({
+    let saved_vec = saved.as_array().cloned().unwrap_or_default();
+    let profile_count = saved_vec.len();
+    let mut out = json!({
         "id": target.id(),
         "name": target.label(),
         "vendor": meta.vendor,
@@ -760,12 +838,13 @@ fn client_snapshot(
             ConfigFormat::Yaml => "yaml",
         },
         "configMode": meta.config_mode,
+        "protocol": meta.protocols.first().copied().unwrap_or(""),
         "protocols": meta.protocols,
         "binaries": meta.binaries,
         "installed": installed,
         "detected": existed,
         "detectionState": detection,
-        "configPath": path.to_string_lossy(),
+        "configPath": default_path.to_string_lossy(),
         "resolvedPath": path.to_string_lossy(),
         "pathOverride": path_override,
         "exists": existed,
@@ -786,14 +865,43 @@ fn client_snapshot(
         },
         "backups": list_backups(target, config)
             .into_iter()
-            .take(5)
+            .take(20)
+            .map(|p| p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string())
+            .collect::<Vec<_>>(),
+        "backupPaths": list_backups(target, config)
+            .into_iter()
+            .take(20)
             .map(|p| p.to_string_lossy().to_string())
             .collect::<Vec<_>>(),
-        // 方案库与「已写入」记录：界面刷新后不必再猜，直接跟着快照回来。
         "profiles": saved,
         "profileCount": profile_count,
         "applied": applied.get(target.id()).cloned().unwrap_or_else(|| json!([])),
-    })
+    });
+    let extras = crate::api::admin::agents_ext::client_extra_fields(
+        config,
+        target,
+        meta.protocols,
+        &text,
+        existed,
+        parse_ok,
+        &parsed_value,
+        &saved_vec,
+        overrides,
+        meta.binaries,
+    );
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "appliedRecords".into(),
+            applied
+                .get(target.id())
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        );
+        for (k, v) in extras {
+            obj.insert(k, v);
+        }
+    }
+    out
 }
 
 /// GET /api/agents —— 全部客户端的检测快照。
@@ -814,7 +922,15 @@ pub async fn list_agents(
     Ok(Json(json!({
         "success": true,
         "data": {
-            "gateway": { "baseUrl": gateway, "openaiBaseUrl": format!("{gateway}/v1"), "anthropicBaseUrl": format!("{gateway}/v1") },
+            "gateway": {
+                "baseUrl": gateway,
+                "openaiBaseUrl": format!("{gateway}/v1"),
+                "anthropicBaseUrl": format!("{gateway}/v1"),
+                "requiresKey": true,
+                "keys": crate::api::admin::agents_ext::gateway_keys_value(&state),
+            },
+            "detectedAt": chrono::Utc::now().timestamp_millis(),
+            "host": { "name": std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_else(|_| "网关主机".to_string()) },
             "clients": clients,
         }
     })))
@@ -840,113 +956,144 @@ pub async fn list_models(
     ))
 }
 
-/// POST /api/agents/preview —— 算改动、返回差异与令牌（**不写盘**）。
+/// GET /api/agents/gateway-keys —— 可选网关 Key（只回 id/name/masked/allowedModels）。
+pub async fn list_gateway_keys(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    Ok(Json(json!({
+        "success": true,
+        "data": { "keys": crate::api::admin::agents_ext::gateway_keys_value(&state) },
+    })))
+}
+
+/// GET /api/agents/catalog?gatewayKeyId= —— 已启用模型目录（可按 Key 白名单过滤）。
+pub async fn list_catalog(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let key_id = query
+        .get("gatewayKeyId")
+        .or_else(|| query.get("gateway_key_id"))
+        .map(String::as_str)
+        .unwrap_or("");
+    let models = crate::api::admin::agents_ext::catalog_value(&state, key_id);
+    Ok(Json(
+        json!({ "success": true, "data": { "models": models } }),
+    ))
+}
+
+fn parse_json_map(body: &Bytes) -> Result<Map<String, Value>, (StatusCode, Json<Value>)> {
+    let value: Value = parse_payload(body)?;
+    value
+        .as_object()
+        .cloned()
+        .ok_or_else(|| error_response("请求体必须是 JSON 对象", StatusCode::BAD_REQUEST))
+}
+
+fn body_target(object: &Map<String, Value>) -> Result<Target, (StatusCode, Json<Value>)> {
+    let id = object
+        .get("clientId")
+        .or_else(|| object.get("client_id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    Target::parse(id)
+        .ok_or_else(|| error_response(&format!("未知客户端：{id}"), StatusCode::BAD_REQUEST))
+}
+
+/// POST /api/agents/preview —— 差异预览 + CAS 令牌（不写盘，密钥脱敏回显）。
 pub async fn preview(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let config = verify_admin(&state, &headers).await?;
-    let request = parse_request(&body)?;
-    target_of(&request)?;
-    let plan = build_plan(&request, &config)
-        .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
-    if plan.changes.is_empty() {
-        return Ok(Json(json!({
-            "success": true,
-            "data": { "noop": true, "path": plan.path.to_string_lossy(), "changes": [] }
-        })));
-    }
+    let object = parse_json_map(&body)?;
+    let target = body_target(&object)?;
+    let plan = crate::api::admin::agents_ext::build_config_plan(&state, &config, target, &object)?;
     Ok(Json(json!({
         "success": true,
-        "data": {
-            "token": plan_token(&plan),
-            "clientId": plan.target.id(),
-            "path": plan.path.to_string_lossy(),
-            "exists": plan.existed,
-            "changes": plan.changes,
-            "after": plan.after_text,
-        }
+        "data": crate::api::admin::agents_ext::preview_data(&plan),
     })))
 }
 
-/// POST /api/agents/apply —— 校验令牌 → 备份 → 原子写 → 回读确认。
+/// POST /api/agents/apply —— CAS 校验 → 自动备份 → 原子写 → 回读校验。
 pub async fn apply(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let config = verify_admin(&state, &headers).await?;
-    let request = parse_request(&body)?;
-    target_of(&request)?;
-    let plan = build_plan(&request, &config)
-        .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
-    ensure_token(&plan, &request.token)?;
-    let backup = backup_plan(&plan, &config)
-        .map_err(|message| error_response(&message, StatusCode::INTERNAL_SERVER_ERROR))?;
-    write_atomic(&plan.path, &plan.after_text)
-        .map_err(|message| error_response(&message, StatusCode::INTERNAL_SERVER_ERROR))?;
-    // 回读确认：写进去的内容必须能被重新解析且与计划一致（防编码/换行问题）。
-    let (written, _) = read_text(&plan.path);
-    let reparsed = config_files::parse(plan.format, &written);
-    let verified = match reparsed {
-        Ok(value) => {
-            let mut changes = Vec::new();
-            diff_values(
-                &value,
-                &config_files::parse(plan.format, &plan.after_text).unwrap_or(Value::Null),
-                "",
-                &mut changes,
-            );
-            changes.is_empty()
-        }
-        Err(_) => false,
-    };
-    Ok(Json(json!({
-        "success": true,
-        "data": {
-            "applied": true,
-            "verified": verified,
-            "clientId": plan.target.id(),
-            "path": plan.path.to_string_lossy(),
-            "backup": backup.map(|p| p.to_string_lossy().to_string()),
-            "needsRestart": true,
-        }
-    })))
+    let object = parse_json_map(&body)?;
+    let target = body_target(&object)?;
+    let plan = crate::api::admin::agents_ext::build_config_plan(&state, &config, target, &object)?;
+    let data = crate::api::admin::agents_ext::apply_plan(&state, &config, &plan, &object)?;
+    Ok(Json(json!({ "success": true, "data": data })))
 }
 
-/// POST /api/agents/restore —— 从备份回滚（默认最新一份）。
+/// POST /api/agents/restore —— 从备份回滚（支持指定备份文件名；回滚前再备份当前文件以便反悔）。
 pub async fn restore(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let config = verify_admin(&state, &headers).await?;
-    let request = parse_request(&body)?;
-    let target = target_of(&request)?;
+    let object = parse_json_map(&body)?;
+    let target = body_target(&object)?;
+    let store = kv_store(&state);
+    let overrides = load_path_overrides(&store);
+    let path = effective_config_path(target, &overrides);
     let backups = list_backups(target, &config);
-    let chosen = if request.token.trim().is_empty() {
-        backups.into_iter().next()
-    } else {
-        // token 字段在恢复时复用为「备份文件名」：界面从快照里选一份。
-        let wanted = request.token.trim();
-        backups
+    let wanted = object
+        .get("backupFile")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            object
+                .get("token")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+    let chosen = match wanted {
+        Some(name) => backups
             .into_iter()
-            .find(|path| path.file_name().and_then(|n| n.to_str()) == Some(wanted))
+            .find(|p| p.file_name().and_then(|n| n.to_str()) == Some(name)),
+        None => backups.into_iter().next(),
     };
     let backup =
         chosen.ok_or_else(|| error_response("没有找到该客户端的备份", StatusCode::NOT_FOUND))?;
     let (text, _) = read_text(&backup);
-    let path = target.config_path();
+    let (current_text, current_exists) = read_text(&path);
+    let pre_backup = if current_exists {
+        crate::api::admin::agents_ext::pre_restore_backup(&config, target, &current_text)
+            .map(Some)
+            .map_err(|e| error_response(&e, StatusCode::INTERNAL_SERVER_ERROR))?
+    } else {
+        None
+    };
     write_atomic(&path, &text)
         .map_err(|message| error_response(&message, StatusCode::INTERNAL_SERVER_ERROR))?;
+    let (after_write, _) = read_text(&path);
+    if after_write != text {
+        return Err(error_response(
+            "恢复后回读不一致",
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ));
+    }
     Ok(Json(json!({
         "success": true,
         "data": {
             "restored": true,
+            "verified": true,
             "clientId": target.id(),
             "path": path.to_string_lossy(),
             "from": backup.to_string_lossy(),
+            "preRestoreBackup": pre_backup.map(|p| p.to_string_lossy().to_string()),
             "needsRestart": true,
         }
     })))
@@ -959,25 +1106,24 @@ pub async fn restore(
 struct ProfilesRequest {
     #[serde(default)]
     client_id: String,
-    /// `path` / `config-save` / `config-remove`；缺省 = 保存方案数组
     #[serde(default)]
     action: String,
-    /// 方案数组（`id` 必填且唯一）
     #[serde(default)]
     profiles: Vec<Value>,
-    /// `config-save` / `config-remove` 选中的方案 id
     #[serde(default)]
     profile_id: String,
-    /// `path` 动作的展示路径（仅写覆盖表，不参与写盘）
     #[serde(default)]
     config_path: String,
+    #[serde(default)]
+    revision: String,
+    #[serde(default)]
+    profile: Option<Value>,
+    #[serde(default)]
+    live_id: String,
 }
 
 /// 校验并规范化方案数组：`id` 必填、去空白、不重复，最多 [`MAX_PROFILES`] 套。
-///
-/// 只拒绝「明显坏的数据」：方案内容是给客户端看的草稿，这里不解释字段含义；
-/// 但 `id` 是主键（导入去重、已写入记录都按它索引），空/重复一律拒。
-fn normalize_profiles(items: &[Value]) -> Result<Vec<Value>, String> {
+pub(super) fn normalize_profiles(items: &[Value]) -> Result<Vec<Value>, String> {
     if items.len() > MAX_PROFILES {
         return Err(format!("最多保存 {MAX_PROFILES} 套方案"));
     }
@@ -1005,12 +1151,6 @@ fn normalize_profiles(items: &[Value]) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-/// POST /api/agents/profiles —— 方案库 / 路径覆盖 / 已写入记录。
-///
-/// 三种东西都只落 AIGX 自己的 KV（见模块头），**不写客户端配置文件**：
-/// - 缺省 action：保存方案数组（≤200 套，`id` 非空且不重复）；
-/// - `path`：保存配置路径覆盖（仅展示；写入目标仍由 `Target` 的路径表决定）；
-/// - `config-save` / `config-remove`：登记/撤销「这套方案已写进客户端」。
 pub async fn save_profiles(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1025,14 +1165,32 @@ pub async fn save_profiles(
         )
     })?;
     let store = kv_store(&state);
-    match request.action.trim() {
-        // 路径覆盖：只写覆盖表。真正写盘的目标永远来自 `Target` 的路径表，
-        // 请求里的路径不参与（A2A `paths::save_override` 同口径）。
+    let current_saved = store
+        .get::<Vec<Value>>(&profile_key(target.id()))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let current_rev = crate::api::admin::agents_ext::profiles_revision(&current_saved);
+    let action = request.action.trim();
+
+    if action != "path"
+        && !request.revision.trim().is_empty()
+        && request.revision.trim() != current_rev
+    {
+        return Err(error_response(
+            "方案库已被修改，请刷新后重试",
+            StatusCode::CONFLICT,
+        ));
+    }
+
+    match action {
         "path" => {
             let path = request.config_path.trim();
-            if !path.is_empty() && !Path::new(path).is_absolute() {
+            if !path.is_empty()
+                && (!Path::new(path).is_absolute() || path.contains(['\0', '\n', '\r']))
+            {
                 return Err(error_response(
-                    "配置路径必须是不带换行的绝对路径（仅作展示覆盖）",
+                    "配置路径必须是不含换行符的绝对路径",
                     StatusCode::BAD_REQUEST,
                 ));
             }
@@ -1050,57 +1208,120 @@ pub async fn save_profiles(
                         StatusCode::INTERNAL_SERVER_ERROR,
                     )
                 })?;
+            let resolved = effective_config_path(target, &load_path_overrides(&store));
             Ok(Json(json!({
                 "success": true,
                 "data": {
                     "clientId": target.id(),
                     "pathOverride": path,
+                    "resolvedPath": resolved.to_string_lossy(),
                     "stored": !path.is_empty(),
                 }
             })))
         }
-        "config-save" | "config-remove" => {
+        "config-save" => {
+            let mut obj = request
+                .profile
+                .clone()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            if obj.is_empty() && request.profile.is_some() {
+                return Err(error_response(
+                    "profile 必须是对象",
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            let mut id = request.profile_id.trim().to_string();
+            if id.is_empty() {
+                id = obj
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+            }
+            if id.is_empty() {
+                id = format!("p-{}", chrono::Utc::now().timestamp_millis());
+            }
+            obj.insert("id".into(), json!(id));
+            if !request.live_id.trim().is_empty() && !obj.contains_key("liveId") {
+                obj.insert("liveId".into(), json!(request.live_id.trim()));
+            }
+            let sanitized = crate::api::admin::agents_ext::sanitize_profile_for_storage(
+                &Value::Object(obj),
+                &current_saved,
+            )
+            .map_err(|e| error_response(&e, StatusCode::BAD_REQUEST))?;
+            let mut next = current_saved.clone();
+            next.retain(|item| item.get("id").and_then(Value::as_str) != Some(id.as_str()));
+            next.push(sanitized);
+            let normalized = normalize_profiles(&next)
+                .map_err(|e| error_response(&e, StatusCode::BAD_REQUEST))?;
+            store
+                .put(&profile_key(target.id()), &normalized)
+                .map_err(|e| {
+                    error_response(
+                        &format!("保存方案草稿失败：{e}"),
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                    )
+                })?;
+            let pub_profiles = crate::api::admin::agents_ext::public_profiles(&normalized);
+            Ok(Json(json!({
+                "success": true,
+                "data": {
+                    "clientId": target.id(),
+                    "profileId": id,
+                    "saved": true,
+                    "count": pub_profiles.len(),
+                    "profiles": pub_profiles,
+                    "revision": crate::api::admin::agents_ext::profiles_revision(&normalized),
+                }
+            })))
+        }
+        "config-remove" => {
             let profile_id = request.profile_id.trim();
             if profile_id.is_empty() {
                 return Err(error_response("缺少 profileId", StatusCode::BAD_REQUEST));
             }
-            let saving = request.action.trim() == "config-save";
-            let mut all = load_applied(&store);
-            let mut records: Vec<Value> = all
-                .get(target.id())
-                .and_then(Value::as_array)
+            let next: Vec<Value> = current_saved
+                .iter()
+                .filter(|item| item.get("id").and_then(Value::as_str) != Some(profile_id))
                 .cloned()
-                .unwrap_or_default();
-            records
-                .retain(|item| item.get("profileId").and_then(Value::as_str) != Some(profile_id));
-            if saving {
-                records.push(json!({
-                    "profileId": profile_id,
-                    "path": target.config_path().to_string_lossy(),
-                    "appliedAt": chrono::Utc::now().timestamp_millis(),
-                }));
-            }
-            all.insert(target.id().into(), Value::Array(records.clone()));
+                .collect();
+            let normalized = normalize_profiles(&next)
+                .map_err(|e| error_response(&e, StatusCode::BAD_REQUEST))?;
             store
-                .put(CONFIG_APPLIED_KEY, &Value::Object(all))
-                .map_err(|error| {
+                .put(&profile_key(target.id()), &normalized)
+                .map_err(|e| {
                     error_response(
-                        &format!("保存写入记录失败：{error}"),
+                        &format!("删除方案失败：{e}"),
                         StatusCode::INTERNAL_SERVER_ERROR,
                     )
                 })?;
+            let pub_profiles = crate::api::admin::agents_ext::public_profiles(&normalized);
             Ok(Json(json!({
                 "success": true,
                 "data": {
                     "clientId": target.id(),
                     "profileId": profile_id,
-                    "saved": saving,
-                    "applied": records,
+                    "removed": true,
+                    "count": pub_profiles.len(),
+                    "profiles": pub_profiles,
+                    "revision": crate::api::admin::agents_ext::profiles_revision(&normalized),
                 }
             })))
         }
         _ => {
-            let profiles = normalize_profiles(&request.profiles)
+            let mut sanitized_items = Vec::with_capacity(request.profiles.len());
+            for item in &request.profiles {
+                let sanitized = crate::api::admin::agents_ext::sanitize_profile_for_storage(
+                    item,
+                    &current_saved,
+                )
+                .map_err(|e| error_response(&e, StatusCode::BAD_REQUEST))?;
+                sanitized_items.push(sanitized);
+            }
+            let profiles = normalize_profiles(&sanitized_items)
                 .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
             store
                 .put(&profile_key(target.id()), &profiles)
@@ -1110,12 +1331,14 @@ pub async fn save_profiles(
                         StatusCode::INTERNAL_SERVER_ERROR,
                     )
                 })?;
+            let pub_profiles = crate::api::admin::agents_ext::public_profiles(&profiles);
             Ok(Json(json!({
                 "success": true,
                 "data": {
                     "clientId": target.id(),
-                    "count": profiles.len(),
-                    "profiles": profiles,
+                    "count": pub_profiles.len(),
+                    "profiles": pub_profiles,
+                    "revision": crate::api::admin::agents_ext::profiles_revision(&profiles),
                 }
             })))
         }
@@ -1174,7 +1397,12 @@ fn find_first_string(value: &Value, keys: &[&str], depth: usize) -> Option<Strin
 /// 先按各客户端**已验证**的键位取；取不到再做一次浅层兜底（只认
 /// `base_url` / `baseurl` / `api_base` / `model` 这类键名）。这里只做检测，
 /// 不推断写入形状；命中不了就老实返回 `matchesGateway=false`。
-fn detected_upstream(target: Target, gateway: &str, value: &Value, existed: bool) -> Value {
+pub(super) fn detected_upstream(
+    target: Target,
+    gateway: &str,
+    value: &Value,
+    existed: bool,
+) -> Value {
     let pointer = |candidates: &[&str]| -> Option<String> {
         candidates
             .iter()
@@ -1224,21 +1452,100 @@ pub async fn import_client(
     body: Bytes,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let config = verify_admin(&state, &headers).await?;
-    let request = parse_request(&body)?;
-    let target = target_of(&request)?;
+    let object = parse_json_map(&body)?;
+    let target = body_target(&object)?;
     let meta = meta_of(target)
         .ok_or_else(|| error_response("客户端元数据缺失", StatusCode::INTERNAL_SERVER_ERROR))?;
+    let adopt = object
+        .get("adopt")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let store = kv_store(&state);
     let overrides = load_path_overrides(&store);
-    let profiles = load_all_profiles(&store);
-    let applied = load_applied(&store);
-    let mut entry = client_snapshot(meta, &config, &overrides, &profiles, &applied);
-    let path = target.config_path();
+    let path = effective_config_path(target, &overrides);
     let (text, existed) = read_text(&path);
     let parsed = config_files::parse(target.format(), &text).unwrap_or(Value::Null);
     let detected = detected_upstream(target, &gateway_base(&config), &parsed, existed);
-    if let Some(object) = entry.as_object_mut() {
-        object.insert("imported".into(), detected);
+
+    let mut added_count = 0usize;
+    if adopt {
+        let rev_req = object
+            .get("revision")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !rev_req.is_empty() {
+            let saved_now = store
+                .get::<Vec<Value>>(&profile_key(target.id()))
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if crate::api::admin::agents_ext::profiles_revision(&saved_now) != rev_req {
+                return Err(error_response(
+                    "方案库已被修改，请刷新后重试",
+                    StatusCode::CONFLICT,
+                ));
+            }
+        }
+        let base = detected
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim_end_matches('/')
+            .to_string();
+        let model = detected
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if !base.is_empty() {
+            let mut saved = store
+                .get::<Vec<Value>>(&profile_key(target.id()))
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let exists_same = saved.iter().any(|item| {
+                let b = item
+                    .get("baseUrl")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim_end_matches('/');
+                let m = item.get("model").and_then(Value::as_str).unwrap_or("");
+                b == base && m == model
+            });
+            if !exists_same {
+                let raw = crate::api::admin::agents_ext::make_imported_profile(
+                    &detected,
+                    target,
+                    saved.len(),
+                );
+                let clean =
+                    crate::api::admin::agents_ext::sanitize_profile_for_storage(&raw, &saved)
+                        .map_err(|e| error_response(&e, StatusCode::BAD_REQUEST))?;
+                saved.push(clean);
+                let normalized = normalize_profiles(&saved)
+                    .map_err(|e| error_response(&e, StatusCode::BAD_REQUEST))?;
+                store
+                    .put(&profile_key(target.id()), &normalized)
+                    .map_err(|e| {
+                        error_response(
+                            &format!("保存导入方案失败：{e}"),
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                        )
+                    })?;
+                added_count = 1;
+            }
+        }
+    }
+
+    let profiles = load_all_profiles(&store);
+    let applied = load_applied(&store);
+    let mut entry = client_snapshot(meta, &config, &overrides, &profiles, &applied);
+    let mut imported_obj = detected.as_object().cloned().unwrap_or_default();
+    imported_obj.insert("count".into(), json!(added_count));
+    imported_obj.insert("adopted".into(), json!(adopt));
+    if let Some(obj) = entry.as_object_mut() {
+        obj.insert("imported".into(), Value::Object(imported_obj));
     }
     Ok(Json(json!({ "success": true, "data": entry })))
 }
@@ -1295,7 +1602,7 @@ fn server_row(name: &str, entry: &Value, path: &str) -> Value {
 }
 
 /// 取（必要时创建）MCP 容器；已存在但不是对象时拒绝覆盖（不把用户配置改坏）。
-fn ensure_container<'a>(
+pub(super) fn ensure_container<'a>(
     value: &'a mut Value,
     path: &[&str],
 ) -> Result<&'a mut Map<String, Value>, String> {
@@ -1315,7 +1622,7 @@ fn ensure_container<'a>(
 }
 
 /// MCP 条目快照：真实读一次客户端 MCP 配置文件（只读）。
-fn mcp_snapshot(target: Target) -> Value {
+pub(super) fn mcp_snapshot(target: Target) -> Value {
     let Some(path) = target.mcp_path() else {
         return json!({
             "supported": false,
@@ -1429,7 +1736,7 @@ fn marker_is_ours(path: &Path) -> bool {
 
 /// 扫描一个 Skill 根目录：目录形态（`<name>/SKILL.md`）与单文件形态
 /// （`<name>.md`）都收进 `out`；跳过隐藏项、跳过没有文档的目录。
-fn skill_items_in(root: &Path, root_index: usize, out: &mut Vec<Value>) {
+pub(super) fn skill_items_in(root: &Path, root_index: usize, out: &mut Vec<Value>) {
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
         // 根目录不存在 = 客户端还没装过 Skill，不是错误。
@@ -1481,7 +1788,7 @@ fn skill_items_in(root: &Path, root_index: usize, out: &mut Vec<Value>) {
 }
 
 /// Skill 快照：全部根目录的真实扫描结果（只读）。
-fn skill_snapshot(target: Target) -> Value {
+pub(super) fn skill_snapshot(target: Target) -> Value {
     let roots = target.skill_roots();
     let mut items = Vec::new();
     for (index, root) in roots.iter().enumerate() {
@@ -1510,10 +1817,23 @@ pub async fn list_resources(
     State(state): State<AppState>,
     headers: HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
     let target = Target::parse(&id)
         .ok_or_else(|| error_response(&format!("未知客户端：{id}"), StatusCode::BAD_REQUEST))?;
+    if let Some(kind) = query
+        .get("kind")
+        .map(String::as_str)
+        .filter(|k| !k.trim().is_empty())
+    {
+        let data = crate::api::admin::agents_ext::resource_payload(
+            target,
+            kind.trim(),
+            query.get("id").map(String::as_str).unwrap_or(""),
+        )?;
+        return Ok(Json(json!({ "success": true, "data": data })));
+    }
     let write_shape = writable_of(target);
     Ok(Json(json!({
         "success": true,
@@ -1639,7 +1959,7 @@ fn backup_resource(
     Ok(Some(path))
 }
 
-/// POST /api/agents/{id}/resources/preview —— MCP 变更差异 + 令牌（不写盘）。
+/// POST /api/agents/{id}/resources/preview —— 资源差异 + 令牌（不写盘）。
 pub async fn preview_resources(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1649,7 +1969,22 @@ pub async fn preview_resources(
     let config = verify_admin(&state, &headers).await?;
     let target = Target::parse(&id)
         .ok_or_else(|| error_response(&format!("未知客户端：{id}"), StatusCode::BAD_REQUEST))?;
-    let request: ResourceRequest = parse_payload(&body)?;
+    let raw: Value = parse_payload(&body)?;
+    if let Some(obj) = raw.as_object() {
+        if obj
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|k| !k.trim().is_empty())
+        {
+            let plan = crate::api::admin::agents_ext::build_resource_plan_ext(target, obj)?;
+            return Ok(Json(json!({
+                "success": true,
+                "data": crate::api::admin::agents_ext::preview_data(&plan),
+            })));
+        }
+    }
+    let request: ResourceRequest = serde_json::from_value(raw)
+        .map_err(|e| error_response(&format!("资源请求格式无效：{e}"), StatusCode::BAD_REQUEST))?;
     let plan = build_resource_plan(target, &request, &config)
         .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
     if plan.changes.is_empty() {
@@ -1658,16 +1993,33 @@ pub async fn preview_resources(
             "data": { "noop": true, "path": plan.path.to_string_lossy(), "changes": [] }
         })));
     }
+    let mut secrets: Vec<String> = Vec::new();
+    if request.api_key.trim().chars().count() >= 4 {
+        secrets.push(request.api_key.trim().to_string());
+    }
+    if let Ok(after_val) = config_files::parse(plan.format, &plan.after_text) {
+        crate::api::admin::agents_ext::collect_secret_strings(&after_val, &mut secrets);
+    }
+    let masked_after = crate::api::admin::agents_ext::mask_secrets(&plan.after_text, &secrets);
+    let token = plan_token(&plan);
+    let mut changes_val = Value::Array(plan.changes);
+    if let Ok(serialized) = serde_json::to_string(&changes_val) {
+        if let Ok(masked_parsed) = serde_json::from_str::<Value>(
+            &crate::api::admin::agents_ext::mask_secrets(&serialized, &secrets),
+        ) {
+            changes_val = masked_parsed;
+        }
+    }
     Ok(Json(json!({
         "success": true,
         "data": {
-            "token": plan_token(&plan),
+            "token": token,
             "clientId": target.id(),
             "kind": "mcp",
             "path": plan.path.to_string_lossy(),
             "exists": plan.existed,
-            "changes": plan.changes,
-            "after": plan.after_text,
+            "changes": changes_val,
+            "after": masked_after,
         }
     })))
 }
@@ -1682,7 +2034,20 @@ pub async fn apply_resources(
     let config = verify_admin(&state, &headers).await?;
     let target = Target::parse(&id)
         .ok_or_else(|| error_response(&format!("未知客户端：{id}"), StatusCode::BAD_REQUEST))?;
-    let request: ResourceRequest = parse_payload(&body)?;
+    let raw: Value = parse_payload(&body)?;
+    if let Some(obj) = raw.as_object() {
+        if obj
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|k| !k.trim().is_empty())
+        {
+            let plan = crate::api::admin::agents_ext::build_resource_plan_ext(target, obj)?;
+            let data = crate::api::admin::agents_ext::apply_plan(&state, &config, &plan, obj)?;
+            return Ok(Json(json!({ "success": true, "data": data })));
+        }
+    }
+    let request: ResourceRequest = serde_json::from_value(raw)
+        .map_err(|e| error_response(&format!("资源请求格式无效：{e}"), StatusCode::BAD_REQUEST))?;
     let plan = build_resource_plan(target, &request, &config)
         .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
     ensure_token(&plan, &request.token)?;
@@ -1690,7 +2055,6 @@ pub async fn apply_resources(
         .map_err(|message| error_response(&message, StatusCode::INTERNAL_SERVER_ERROR))?;
     write_atomic(&plan.path, &plan.after_text)
         .map_err(|message| error_response(&message, StatusCode::INTERNAL_SERVER_ERROR))?;
-    // 回读确认：写进去的条目必须能被重新解析且与计划一致。
     let (written, _) = read_text(&plan.path);
     let verified = match config_files::parse(plan.format, &written) {
         Ok(value) => {
@@ -1737,6 +2101,7 @@ fn parse_payload<T: serde::de::DeserializeOwned>(
 }
 
 /// 解析 `WireRequest`（预览/应用/恢复/导入共用）。
+#[allow(dead_code)]
 fn parse_request(body: &Bytes) -> Result<WireRequest, (StatusCode, Json<Value>)> {
     parse_payload(body)
 }
@@ -1744,6 +2109,51 @@ fn parse_request(body: &Bytes) -> Result<WireRequest, (StatusCode, Json<Value>)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effective_path_override_applies_absolute_only() {
+        let mut overrides = Map::new();
+        overrides.insert("claude-code".into(), json!("relative/path.json"));
+        assert_eq!(
+            effective_config_path(Target::ClaudeCode, &overrides),
+            Target::ClaudeCode.config_path()
+        );
+        let abs = if cfg!(windows) {
+            "C:\\custom\\settings.json"
+        } else {
+            "/tmp/custom-settings.json"
+        };
+        overrides.insert("claude-code".into(), json!(abs));
+        assert_eq!(
+            effective_config_path(Target::ClaudeCode, &overrides),
+            PathBuf::from(abs)
+        );
+        overrides.insert("claude-code".into(), json!(""));
+        assert_eq!(
+            effective_config_path(Target::ClaudeCode, &overrides),
+            Target::ClaudeCode.config_path()
+        );
+    }
+
+    #[test]
+    fn remove_gateway_patch_strips_gateway_keys() {
+        let mut v = json!({
+            "env": { "ANTHROPIC_BASE_URL": "http://127.0.0.1:9527", "ANTHROPIC_AUTH_TOKEN": "tok", "KEEP": "1" },
+            "model": "m"
+        });
+        remove_gateway_patch_impl(Target::ClaudeCode, &mut v).expect("patch");
+        assert_eq!(v["env"]["KEEP"], "1");
+        assert!(v["env"].get("ANTHROPIC_BASE_URL").is_none());
+
+        let mut codex = json!({
+            "model_provider": "aigx",
+            "model": "m",
+            "model_providers": { "aigx": { "base_url": "http://x" }, "other": { "base_url": "http://y" } }
+        });
+        remove_gateway_patch_impl(Target::Codex, &mut codex).expect("codex");
+        assert!(codex.get("model_provider").is_none());
+        assert_eq!(codex["model_providers"]["other"]["base_url"], "http://y");
+    }
 
     #[test]
     fn diff_reports_only_changed_keys() {
