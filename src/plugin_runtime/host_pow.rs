@@ -393,10 +393,8 @@ fn permutation(state: &mut [u64; 25]) {
 }
 
 fn absorb(state: &mut [u64; 25], block: &[u8]) {
-    for (index, lane) in block.chunks_exact(8).enumerate() {
-        let mut value = [0u8; 8];
-        value.copy_from_slice(lane);
-        state[index] ^= u64::from_le_bytes(value);
+    for (index, lane) in block.as_chunks::<8>().0.iter() {
+        state[index] ^= u64::from_le_bytes(*lane);
     }
     permutation(state);
 }
@@ -404,18 +402,17 @@ fn absorb(state: &mut [u64; 25], block: &[u8]) {
 fn keccak23_hash(data: &[u8]) -> [u8; 32] {
     const RATE: usize = 136;
     let mut state = [0u64; 25];
-    let mut blocks = data.chunks_exact(RATE);
-    for block in &mut blocks {
+    let (blocks, rest) = data.as_chunks::<RATE>();
+    for block in blocks {
         absorb(&mut state, block);
     }
-    let rest = blocks.remainder();
     let mut last = [0u8; RATE];
     last[..rest.len()].copy_from_slice(rest);
     last[rest.len()] = 0x06;
     last[RATE - 1] ^= 0x80;
     absorb(&mut state, &last);
     let mut output = [0u8; 32];
-    for (index, lane) in output.chunks_exact_mut(8).enumerate() {
+    for (index, lane) in output.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         lane.copy_from_slice(&state[index].to_le_bytes());
     }
     output
