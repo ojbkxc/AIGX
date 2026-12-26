@@ -76,6 +76,7 @@ import type { PluginNotesValue } from './PluginNotesDialog';
 import type { PluginSettingsPaneId } from './PluginSettingsDialog';
 import type { UnifiedInstallTab } from './UnifiedInstallDialog';
 import type { BatchActionKind, BatchQueueItem } from './PluginBatchDialog';
+import { updateOnePluginInstall } from './batchUpdate';
 import { ScheduledPane, CollectorsPane } from './panes';
 import './PluginsPage.css';
 
@@ -618,6 +619,10 @@ export function PluginsPage(): JSX.Element {
     () => selectedRows.filter((r) => r.installState === 'enabled'),
     [selectedRows],
   );
+  const updateTargets = useMemo(
+    () => selectedRows.filter((r) => r.updatable),
+    [selectedRows],
+  );
 
   const toggleSelect = (entryId: string, checked: boolean) => {
     setSelectedIds((prev) => {
@@ -635,6 +640,24 @@ export function PluginsPage(): JSX.Element {
     let conflict = 0;
     let failedCount = 0;
     const working = [...initialItems];
+    let freshInstallsById: Map<string, PluginInstall> | null = null;
+    let freshSources: PluginSource[] = [];
+    if (action === 'update') {
+      try {
+        const [freshInstalls, sources] = await Promise.all([
+          listPluginInstalls(new AbortController().signal),
+          listPluginSources(new AbortController().signal),
+        ]);
+        if (!mountedRef.current) return;
+        freshInstallsById = new Map(freshInstalls.map((item) => [item.plugin_id, item]));
+        freshSources = sources;
+      } catch {
+        if (!mountedRef.current) return;
+        setBatchBusy(false);
+        setNotice({ tone: 'alert', text: t('读取最新安装状态失败，批量更新未执行。') });
+        return;
+      }
+    }
     for (let i = 0; i < working.length; i += 1) {
       const entry = working[i];
       if (entry.status !== 'pending') continue;
@@ -650,14 +673,20 @@ export function PluginsPage(): JSX.Element {
       if (mountedRef.current) setBatchItems([...working]);
       const controller = startActionController();
       try {
-        await pluginInstallAction(
-          row.entryId,
-          action,
-          action === 'enable'
-            ? { expected_revision: row.installRevision, version }
-            : { expected_revision: row.installRevision },
-          controller.signal,
-        );
+        if (action === 'update') {
+          const freshInstall = freshInstallsById?.get(row.entryId);
+          if (!freshInstall) throw new Error(t('安装记录不存在或已卸载'));
+          await updateOnePluginInstall(freshInstall, freshSources, controller.signal);
+        } else {
+          await pluginInstallAction(
+            row.entryId,
+            action,
+            action === 'enable'
+              ? { expected_revision: row.installRevision, version }
+              : { expected_revision: row.installRevision },
+            controller.signal,
+          );
+        }
         if (!mountedRef.current || controller.signal.aborted) return;
         ok += 1;
         working[i] = { ...entry, status: 'done', error: undefined };
@@ -668,7 +697,8 @@ export function PluginsPage(): JSX.Element {
           working[i] = { ...entry, status: 'failed', error: t('修订号冲突（409），请刷新后重试') };
         } else {
           failedCount += 1;
-          working[i] = { ...entry, status: 'failed', error: t('操作失败') };
+          const detail = action === 'update' && error instanceof Error && error.message ? error.message : t('操作失败');
+          working[i] = { ...entry, status: 'failed', error: detail };
         }
       } finally {
         actionControllersRef.current.delete(controller);
@@ -696,13 +726,31 @@ export function PluginsPage(): JSX.Element {
         ? r.installState === 'disabled' || r.installState === 'approved'
         : action === 'disable'
           ? r.installState === 'enabled'
-          : r.installRevision != null
+          : action === 'update'
+            ? r.updatable
+            : r.installRevision != null
     ));
     if (targets.length === 0 || batchBusy) return;
     if (action === 'uninstall') {
       setBatchAction('uninstall');
       setBatchItems(targets.map((row) => ({ row, status: 'pending' })));
       setBatchOpen(true);
+      return;
+    }
+    if (action === 'update') {
+      setConfirm({
+        title: t('批量更新插件'),
+        message: t('将校验并升级选中的 {{count}} 个可更新插件（含社区/自定义目录源）。未签名包将按包摘要钉住确认安装；权限有变化的项不会自动批准，将标为失败供单独确认。', { count: targets.length }),
+        confirmText: t('批量更新'),
+        danger: false,
+        onConfirm: async () => {
+          const queued: BatchQueueItem[] = targets.map((row) => ({ row, status: 'pending' }));
+          setBatchAction('update');
+          setBatchItems(queued);
+          setBatchOpen(true);
+          await executeBatchQueue('update', queued);
+        },
+      });
       return;
     }
     setConfirm({
@@ -841,6 +889,10 @@ export function PluginsPage(): JSX.Element {
                   onClick={handleCheckUpdates}
                 >
                   {t('批量检查更新')}
+                </Button>
+                <Button size="xs" variant="outline" loading={batchBusy && batchAction === 'update'} disabled={updateTargets.length === 0 || batchBusy} onClick={() => runBatchAction('update')}>
+                  {t('批量更新')}
+                  {updateTargets.length > 0 && <span className="plugins-seg-count" aria-hidden="true">{updateTargets.length}</span>}
                 </Button>
                 <Button size="xs" variant="outline" loading={batchBusy} disabled={enableTargets.length === 0} onClick={() => runBatchAction('enable')}>
                   {t('批量启用')}
