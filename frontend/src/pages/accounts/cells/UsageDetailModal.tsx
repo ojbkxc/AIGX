@@ -6,6 +6,7 @@ import type { ProviderUsageItem } from '../api';
 import type { Account } from '../types';
 import { formatMinute, formatNumber, useCellsT, type CellsT } from './utils';
 import { unitLabel, parseCredits, parseModelQuotas, parseUsageWindows, type CreditItem } from './usageParsing';
+import { hasActiveWindowCountdown } from '../usageWindowCountdown';
 import './cells.css';
 
 export type UsageDetailModalProps = {
@@ -115,6 +116,11 @@ export default function UsageDetailModal({
   const now = Date.now();
 
   const usage = item?.usage;
+  const referenceNow = useMemo(() => {
+    const raw = (usage?.fetched_at_ms ?? usage?.updated_at_ms ?? usage?.updatedAt) as unknown;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : now;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usage, item]);
   const windows = useMemo(() => parseUsageWindows(usage, t), [usage, t]);
   const quotas = useMemo(() => parseModelQuotas(usage, t), [usage, t]);
   const allCredits = useMemo(() => parseCredits(usage, now), [usage, now]);
@@ -154,7 +160,17 @@ export default function UsageDetailModal({
 
       <section className="pa-section-block" aria-label={t('用量窗口')}>
         <h3>{t('用量窗口')}</h3>
-        {windows.length ? windows.map(row => (
+        {windows.length ? windows.map(row => {
+          const activeReset = hasActiveWindowCountdown({
+            unlimited: row.unlimited,
+            resetsAtMs: row.resetAtMs,
+            remainingPercent: row.remainingPercent,
+            windowSeconds: row.windowSeconds,
+            windowCode: row.windowCode,
+            countdownActive: row.countdownActive,
+          }, referenceNow);
+          const showFullHint = !activeReset && !row.unlimited && row.remainingPercent !== undefined && row.remainingPercent >= 100 && row.resetAtMs !== undefined;
+          return (
           <div key={row.id} className="pa-usage-card" data-window={row.windowCode || row.label}>
             <div className="pa-usage-card-head">
               <strong>{row.group ? `${row.group} · ` : ''}{row.label}</strong>
@@ -171,14 +187,17 @@ export default function UsageDetailModal({
               </div>
             ) : null}
             <div className="pa-usage-card-sub">
-              {row.resetAtMs !== undefined
+              {activeReset && row.resetAtMs !== undefined
                 ? t('重置时间：{{time}}', { time: formatMinute(row.resetAtMs) })
                 : row.expiresAtMs !== undefined
                   ? t('到期时间：{{time}}', { time: formatMinute(row.expiresAtMs) })
-                  : t('未返回重置时间')}
+                  : showFullHint
+                    ? t('当前满额，无需等待恢复')
+                    : t('未返回重置时间')}
             </div>
           </div>
-        )) : <p className="pa-cell-muted">{t('未返回该项读数')}</p>}
+          );
+        }) : <p className="pa-cell-muted">{t('未返回该项读数')}</p>}
         {windows.length > 0 ? <p className="pa-cell-muted">{t('各窗口独立限制请求，不相加为总余额。')}</p> : null}
       </section>
 

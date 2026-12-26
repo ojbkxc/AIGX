@@ -24,6 +24,10 @@ import {
 } from './mappers';
 import type { Account, AccountStatus } from './types';
 import { ACCOUNT_TABLE_DEFS, isAvailableColumn, unavailableReasonKey, type AccountColumnKey } from './AccountColumns';
+import {
+  accountColumnMinWidth, measuredActionsMinWidth, resolvedColumnWidths,
+  syncTableLayoutToDom, tableLayoutStyle,
+} from './accountTableLayout';
 import AccountProxyCell from './cells/AccountProxyCell';
 import AccountLimitsCell from './cells/AccountLimitsCell';
 import './accounts.css';
@@ -46,6 +50,25 @@ const STATUS_TONE: Record<AccountStatus, 'success' | 'warning' | 'neutral' | 'da
  * 余额列只在本次「查询余额」返回了该账号读数时显示读数，否则同样显示「—」。
  */
 export const ACCOUNT_TABLE_COLUMNS = ACCOUNT_TABLE_DEFS;
+
+const WIDTH_LOCKED_KEYS = new Set(['pick']);
+const DEFAULT_WIDTHS: Record<string, number | undefined> = Object.fromEntries(
+  ACCOUNT_TABLE_DEFS.map(def => [def.key, def.width]),
+);
+
+/** 缓存自检：把旧版本拖得过窄的列按列最小宽夹回并剔除等于默认值的冗余覆盖（A2A v3.7.5 缓存自愈）。 */
+export function sanitizeColumnItems(items: TableColumnItem[]): TableColumnItem[] {
+  return items.map(item => {
+    if (item.width == null) return item;
+    const defW = DEFAULT_WIDTHS[item.key];
+    const clamped = Math.max(accountColumnMinWidth(item.key), Math.round(item.width));
+    if (defW != null && clamped === defW) {
+      const { width: _drop, ...rest } = item;
+      return rest;
+    }
+    return clamped === item.width ? item : { ...item, width: clamped };
+  });
+}
 
 /** 表头悬停说明（照 A2A accounts-columns.ts 的 title；AIGX 缺的后端能力在这里写明原因）。 */
 export const ACCOUNT_TABLE_COLUMN_NOTES: Record<string, string> = {
@@ -561,7 +584,10 @@ export default function AccountTable({
     : t('暂无活跃连接数读数');
   const ranks = useMemo(() => new Map(orderedRows.flatMap(group => group.accounts.map((account, index) =>
     [account.id, { rank: index + 1, size: group.accounts.length, first: group.accounts[0]?.id }] as const))), [orderedRows]);
-  const [columnState, setColumnState] = useState(() => readTableColumns(columnKey, columnDefs));
+  const [columnState, setColumnState] = useState(() => {
+    const initial = readTableColumns(columnKey, columnDefs);
+    return { ...initial, items: sanitizeColumnItems(initial.items) };
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [namesHidden, setNamesHidden] = useState(() => {
     try { return localStorage.getItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES) === '1'; } catch { return false; }
@@ -603,10 +629,51 @@ export default function AccountTable({
     if (persist) writeTableColumns(columnKey, next);
   };
   /** A2A 列宽拖拽：表头把手拖动改列宽，双击还原；存进列设置（width 覆盖）。 */
+  const tableRef = useRef<HTMLTableElement | null>(null);
+  const scrollWrapRef = useRef<HTMLDivElement | null>(null);
+  const [tableContainerWidth, setTableContainerWidth] = useState(0);
+  const widthOverrides = useMemo(
+    () => Object.fromEntries(columnState.items.filter(item => item.width != null).map(item => [item.key, item.width as number])),
+    [columnState.items],
+  );
+  const visibleKeys = useMemo(() => columns.map(col => col.key), [columns]);
+  const visibleKeysRef = useRef(visibleKeys);
+  visibleKeysRef.current = visibleKeys;
+
+  // 容器宽变化（切页显隐 / 侧栏折叠 / 窗口缩放）时刷新表格铺满布局（A2A v3.7.5 ResizeObserver 增量）
+  useEffect(() => {
+    const host = scrollWrapRef.current;
+    if (!host || mobile) return;
+    const update = () => {
+      const next = Math.round(host.clientWidth || 0);
+      setTableContainerWidth(prev => (prev === next ? prev : next));
+    };
+    update();
+    if (typeof ResizeObserver === 'function') {
+      const observer = new ResizeObserver(update);
+      observer.observe(host);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [mobile]);
+
+  const minWidthOf = useMemo(() => {
+    return (key: string) => key === 'actions' ? measuredActionsMinWidth(tableRef.current) : accountColumnMinWidth(key);
+  }, []);
+  const lastDraggedKeyRef = useRef('');
+  const onLiveLayout = useMemo(() => {
+    return (table: HTMLTableElement | null, nextOverrides: Record<string, number>, lastDraggedKey: string) => {
+      lastDraggedKeyRef.current = lastDraggedKey;
+      const containerW = scrollWrapRef.current?.clientWidth ?? tableContainerWidth;
+      syncTableLayoutToDom(table, visibleKeysRef.current, nextOverrides, DEFAULT_WIDTHS, containerW, lastDraggedKey);
+    };
+  }, [tableContainerWidth]);
+
   const colResize = useColumnResize({
-    widths: Object.fromEntries(columnState.items.filter(item => item.width != null).map(item => [item.key, item.width as number])),
+    widths: widthOverrides,
     setWidths: next => {
-      changeColumns(columnState.items.map(item => {
+      changeColumns(sanitizeColumnItems(columnState.items.map(item => {
         const w = next[item.key];
         const defW = columnDefs.find(def => def.key === item.key)?.width;
         if (w == null || (defW != null && w === defW)) {
@@ -614,12 +681,17 @@ export default function AccountTable({
           return rest;
         }
         return { ...item, width: w };
-      }), true);
+      })), true);
     },
-    defaultWidths: Object.fromEntries(columnDefs.map(def => [def.key, def.width])),
-    lockedKeys: new Set(columnDefs.filter(def => def.locked).map(def => def.key)),
+    defaultWidths: DEFAULT_WIDTHS,
+    lockedKeys: WIDTH_LOCKED_KEYS,
+    minWidthOf,
+    onLiveLayout,
     onCommit: () => { /* 落盘已在 setWidths 内做 */ },
   });
+  const resolvedWidths = resolvedColumnWidths(
+    visibleKeys, widthOverrides, DEFAULT_WIDTHS, tableContainerWidth, lastDraggedKeyRef.current,
+  );
   return (
     <div className="pa-table-wrap">
       <p className="pa-counts" role="status">
@@ -649,23 +721,23 @@ export default function AccountTable({
           items={columnState.items} onChange={changeColumns} onReset={() => setColumnState(resetTableColumns(columnKey, columnDefs))}
           anchorRef={anchorRef} unavailable={unavailableMap} />
       </div>
-      <div className="pa-scroll">
-        <table className="pa-table" style={{
-          minWidth: columns.reduce((sum, col) => sum + (colResize.effectiveWidth(col.key) ?? col.width ?? 220), 0),
-        }}>
+      <div className="pa-scroll" ref={scrollWrapRef}>
+        <table ref={tableRef} className="pa-table" style={tableLayoutStyle(visibleKeys, widthOverrides, DEFAULT_WIDTHS, tableContainerWidth)}>
           <colgroup>
             {columns.map(column => <col data-col-key={column.key} data-col={column.key} key={column.key}
-              style={{ width: colResize.effectiveWidth(column.key) ?? column.width }} />)}
+              style={resolvedWidths[column.key] !== undefined ? { width: `${resolvedWidths[column.key]}px` } : undefined} />)}
           </colgroup>
           <thead>
             <tr>
-              {columns.map((column, index) => {
+              {columns.map(column => {
                 const def = columnDefs.find(item => item.key === column.key);
                 const reason = unavailableMap.get(column.key);
                 const note = ACCOUNT_TABLE_COLUMN_NOTES[column.key];
-                const grip = colResize.gripProps(column.key, {
-                  isLast: index === columns.length - 1, locked: def?.locked, defaultWidth: def?.width,
-                });
+                const resizable = column.key !== 'pick';
+                const minFloor = resizable ? accountColumnMinWidth(column.key) : (def?.width ?? 0);
+                const grip = resizable ? colResize.gripProps(column.key, {
+                  isLast: false, locked: false, defaultWidth: def?.width,
+                }) : {};
                 return (
                 <th key={column.key} data-col={column.key} scope="col"
                   title={note ? t(note) : (reason ? `${t('不可用')}：${t(reason)}` : undefined)}
@@ -681,17 +753,17 @@ export default function AccountTable({
                     }} />
                     : t(def?.label ?? column.key)}
                   {column.key === 'account' && maskToggle}
-                  {!def?.locked && def?.width != null && index < columns.length - 1 && (
+                  {resizable && (
                     <span className="pa-col-grip" role="separator" tabIndex={0} aria-orientation="vertical"
-                      aria-label={t(def.label)} aria-valuemin={Math.min(60, def.width)} aria-valuemax={4096}
-                      aria-valuenow={colResize.effectiveWidth(column.key) ?? def.width}
+                      aria-label={t(def?.label ?? column.key)} aria-valuemin={minFloor} aria-valuemax={4096}
+                      aria-valuenow={colResize.effectiveWidth(column.key) ?? def?.width}
                       onKeyDown={event => {
                         if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return;
                         event.preventDefault();
                         const next = { ...colResize.widths };
                         if (event.key === 'Home') delete next[column.key];
-                        else next[column.key] = Math.max(60, Math.min(4096,
-                          (colResize.effectiveWidth(column.key) ?? def.width ?? 60) + (event.key === 'ArrowRight' ? 8 : -8)));
+                        else next[column.key] = Math.max(minFloor, Math.min(4096,
+                          (colResize.effectiveWidth(column.key) ?? def?.width ?? 220) + (event.key === 'ArrowRight' ? 8 : -8)));
                         colResize.setWidths(next);
                       }} title={t('拖动调整列宽 · 双击还原')} {...grip} />
                   )}

@@ -594,3 +594,27 @@
 .pa-acct-name, .pa-acct-sub, .pa-row-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
 .pa-table .cell-order, .pa-table .cell-proxy, .pa-table .cell-connections, .pa-table .cell-status, .pa-table .cell-expiry, .pa-table .cell-catalog { vertical-align: middle; }
 .pa-status-cell { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
+
+/* A2A v3.7.5：桌面端操作列冻结在右侧（不设 overflow:hidden，避免裁掉 ⋯ 下拉面板） */
+@media (min-width: 768px) {
+  .pa-table thead th[data-col="actions"] {
+    position: sticky;
+    top: 0;
+    right: 0;
+    z-index: 6;
+    min-width: 104px;
+    background: var(--surface-2);
+    box-shadow: -1px 0 0 var(--border-color, rgb(0 0 0 / 12%));
+  }
+  .pa-table tbody td.cell-actions {
+    position: sticky;
+    right: 0;
+    z-index: 2;
+    min-width: 104px;
+    background: var(--card-bg);
+    box-shadow: -1px 0 0 var(--border-color, rgb(0 0 0 / 12%));
+  }
+  .pa-table tbody tr.pa-row:hover td.cell-actions {
+    background: var(--surface-2);
+  }
+}

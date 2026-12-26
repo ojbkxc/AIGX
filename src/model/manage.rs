@@ -327,6 +327,58 @@ impl ModelRules {
         Ok(changed)
     }
 
+    /// 批量设置同一 provider 下多个模型的启停：一次锁内应用、一次落盘。
+    /// 返回实际发生变更的条数（与 `set_enabled` 同为大小写不敏感语义）。
+    pub fn set_enabled_batch(
+        &self,
+        provider: &str,
+        items: &[(String, bool)],
+    ) -> anyhow::Result<usize> {
+        let provider = provider.trim();
+        if provider.is_empty() {
+            return Err(anyhow::anyhow!("provider must not be empty"));
+        }
+        let mut normalized: Vec<(String, bool)> = Vec::with_capacity(items.len());
+        for (id, enabled) in items {
+            let trimmed = id.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 256 {
+                return Err(anyhow::anyhow!("model id must be 1..=256 chars"));
+            }
+            normalized.push((trimmed.to_string(), *enabled));
+        }
+        let mut changed = 0usize;
+        {
+            let mut set = self.disabled.write();
+            for (id, enabled) in normalized {
+                if enabled {
+                    let before = set.len();
+                    set.retain(|e| {
+                        !(e.provider.eq_ignore_ascii_case(provider)
+                            && e.id.eq_ignore_ascii_case(&id))
+                    });
+                    if set.len() != before {
+                        changed += 1;
+                    }
+                } else {
+                    let exists = set.iter().any(|e| {
+                        e.provider.eq_ignore_ascii_case(provider) && e.id.eq_ignore_ascii_case(&id)
+                    });
+                    if !exists {
+                        set.insert(RuleEntry {
+                            provider: provider.to_string(),
+                            id,
+                        });
+                        changed += 1;
+                    }
+                }
+            }
+        }
+        if changed > 0 {
+            self.persist()?;
+        }
+        Ok(changed)
+    }
+
     /// 全部禁用项（管理面回读 / 调试用）。
     #[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
     pub fn all_disabled(&self) -> Vec<RuleEntry> {
@@ -1278,6 +1330,37 @@ mod tests {
         // 标签集同源：tools 被移除、vision 被加上
         assert!(!effective_tags.iter().any(|t| t == "tools"));
         assert!(effective_tags.iter().any(|t| t == "vision"));
+    }
+
+    #[test]
+    fn rules_batch_toggle_persists_once_and_ignores_duplicates_case_insensitively() {
+        let store = temp_store("batch");
+        let rules = ModelRules::new(store.clone());
+        let changed = rules
+            .set_enabled_batch(
+                "workbuddy",
+                &[
+                    ("gpt-4o".to_string(), false),
+                    ("GPT-4O".to_string(), false),
+                    ("claude-3.7-sonnet".to_string(), false),
+                ],
+            )
+            .unwrap();
+        assert_eq!(changed, 2);
+        assert!(rules.is_disabled("workbuddy", "gpt-4o"));
+
+        let changed2 = rules
+            .set_enabled_batch("workbuddy", &[("gpt-4o".to_string(), true)])
+            .unwrap();
+        assert_eq!(changed2, 1);
+
+        let reloaded = ModelRules::new(store);
+        reloaded.load().unwrap();
+        assert!(!reloaded.is_disabled("workbuddy", "gpt-4o"));
+        assert!(reloaded.is_disabled("workbuddy", "claude-3.7-sonnet"));
+        assert!(rules
+            .set_enabled_batch(" ", &[("a".to_string(), true)])
+            .is_err());
     }
 
     #[test]

@@ -45,7 +45,7 @@ export const ACCOUNT_TABLE_DEFS: TableColumnDef[] = [
   { key: 'catalog', label: '模型目录', align: 'center', width: 116 },
   { key: 'usage', label: '余额', align: 'center', width: 150 },
   { key: 'dailyburn', label: '今日消耗', align: 'center', width: 120, visible: false },
-  { key: 'actions', label: '操作', align: 'right', width: 160, locked: true },
+  { key: 'actions', label: '操作', align: 'right', width: 176, locked: true },
 ];
 
 export function isAvailableColumn(key: string): boolean {
