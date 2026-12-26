@@ -78,7 +78,7 @@ mod tests {
     use crate::plugin_package::{
         account_registry::Registry,
         provider_accounts::{ActionInput, CreateInput, InitialDisplay},
-        source_locks::Lock,
+        source_match::source_locks::Lock,
     };
     use serde_json::json;
 
