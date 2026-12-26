@@ -841,6 +841,25 @@ pub async fn handle_fetch_channel_models(
             }
         }
     }
+    // 新模型自动启用开关（v3.7.5）：关闭时把本次首次发现的模型登记进 disabled，
+    // 已见过的模型保持原启停；开启时仅登记 seen，不改启停。
+    if !models.is_empty() {
+        let seed_provider = if channel_type == crate::channel::ChannelType::Plugin {
+            stored_channel
+                .as_ref()
+                .map(|c| c.plugin_provider.as_str())
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| channel_type.as_str())
+        } else {
+            channel_type.as_str()
+        };
+        if let Err(e) = state
+            .model_rules
+            .seed_new_catalog_models(seed_provider, &models)
+        {
+            tracing::warn!("Failed to seed new catalog models for {seed_provider}: {e}");
+        }
+    }
 
     // ── 失效映射自动清理（与账号池目录同步同一条链，三重闸门）────────
     // 1. 请求方显式允许（cleanup，缺省 true）；

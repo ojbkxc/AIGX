@@ -99,6 +99,7 @@ fn ok_admin_snapshot(state: &AppState, view: &ManageView) -> Json<Value> {
     data["published_request_ids"] = json!(
         super::super::openai::saved_published_direct_request_ids(state)
     );
+    data["autoEnableNewModels"] = json!(state.model_rules.auto_enable_new_models());
     Json(json!({ "success": true, "data": data }))
 }
 
@@ -189,6 +190,105 @@ pub async fn handle_set_state(
     if let Err(e) = state.model_rules.set_enabled(provider, id, body.enabled) {
         return Err(error_response(
             &format!("保存模型状态失败：{e}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ));
+    }
+    Ok(ok_admin_view(&state))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StateBatchItem {
+    pub id: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StateBatchRequest {
+    pub provider: String,
+    pub items: Vec<StateBatchItem>,
+}
+
+/// POST /api/models/state/batch —— 批量启停某 provider 下多个模型（A2A setModelStatesBatch）。
+/// 单次落盘，返回最新完整视图；全部项校验通过才写入。
+pub async fn handle_set_model_states_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<StateBatchRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let provider = body.provider.trim();
+    if provider.is_empty() {
+        return Err(error_response("provider 不能为空", StatusCode::BAD_REQUEST));
+    }
+    if body.items.is_empty() || body.items.len() > 5000 {
+        return Err(error_response(
+            "items 数量必须在 1-5000 之间",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    if body.items.iter().any(|it| it.id.trim().is_empty()) {
+        return Err(error_response("模型 id 不能为空", StatusCode::BAD_REQUEST));
+    }
+    let items: Vec<(String, bool)> = body
+        .items
+        .iter()
+        .map(|it| (it.id.trim().to_string(), it.enabled))
+        .collect();
+    if let Err(e) = state.model_rules.set_states_batch(provider, &items) {
+        return Err(error_response(
+            &format!("批量保存模型状态失败：{e}"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ));
+    }
+    Ok(ok_admin_view(&state))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AutoEnableNewModelsBody {
+    #[serde(alias = "autoEnableNewModels")]
+    pub enabled: bool,
+}
+
+/// POST /api/models/auto-enable —— 设置「刷新目录发现新模型时是否自动启用」。
+/// 关闭时先把当前已存在的渠道模型标记为已见过：仅此后新发现的模型默认停用，
+/// 存量模型的启停保持原值不被连带修改。
+pub async fn handle_set_auto_enable_new_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AutoEnableNewModelsBody>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    if !body.enabled {
+        let mut known: Vec<(String, String)> = Vec::new();
+        for ch in state.channel_store.list() {
+            if !ch.is_enabled() {
+                continue;
+            }
+            let provider = if ch.channel_type == crate::channel::ChannelType::Plugin {
+                if ch.plugin_provider.is_empty() {
+                    ch.channel_type.as_str()
+                } else {
+                    ch.plugin_provider.as_str()
+                }
+            } else {
+                ch.channel_type.as_str()
+            };
+            for m in ch.effective_models() {
+                if !m.trim().is_empty() {
+                    known.push((provider.to_string(), m.clone()));
+                }
+            }
+        }
+        if let Err(e) = state.model_rules.mark_known_models_seen(&known) {
+            return Err(error_response(
+                &format!("登记已见模型失败：{e}"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ));
+        }
+    }
+    if let Err(e) = state.model_rules.set_auto_enable_new_models(body.enabled) {
+        return Err(error_response(
+            &format!("保存自动启用设置失败：{e}"),
             StatusCode::INTERNAL_SERVER_ERROR,
         ));
     }

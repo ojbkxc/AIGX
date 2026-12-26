@@ -396,6 +396,7 @@ pub(crate) async fn handle_images_generations(
     // #40 §1：generations 是文生图、请求无输入图 → 空需求（双短路放行；
     // 「images 位 = 图片输入」，置 true 只会误伤无 vision 标签的生图渠道）
     let provider_filter = api_key.provider_filter();
+    let key_scope = super::KeyScopeFilter::for_api_key(&api_key);
     if let Some(size) = studio_size {
         let configured = studio_size_channel(&state, &model_owned, provider_filter.is_some())
             .ok_or_else(studio_size_unavailable)?;
@@ -405,10 +406,11 @@ pub(crate) async fn handle_images_generations(
     }
     // 别名选路键（上游真名）：失败归因/过滤解释与 resolve 同口径
     let routing_model = routing_model_for(&state.model_mapper, &model_owned);
-    let candidates = resolve_bridges_needs(
+    let candidates = super::resolve_bridges_needs_with_key_scope(
         &state,
         &model_owned,
         provider_filter.as_deref(),
+        key_scope.as_ref(),
         None,
         image_generations(),
     );
@@ -1025,12 +1027,14 @@ pub(crate) async fn handle_images_edits(
     // #40 §1：edits 的输入图走 multipart（from_chat_body 读不到），端点级
     // 置 images（口径见 `needs::image_edits`）
     let provider_filter = api_key.provider_filter();
+    let key_scope = super::KeyScopeFilter::for_api_key(&api_key);
     // 别名选路键（上游真名）：失败归因/过滤解释与 resolve 同口径
     let routing_model = routing_model_for(&state.model_mapper, &model_owned);
-    let candidates = resolve_bridges_needs(
+    let candidates = super::resolve_bridges_needs_with_key_scope(
         &state,
         &model_owned,
         provider_filter.as_deref(),
+        key_scope.as_ref(),
         None,
         image_edits(),
     );
