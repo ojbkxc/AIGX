@@ -1,4 +1,10 @@
 {
+  "未关联签到记录": "No linked check-in record",
+  "无法确认签到关联": "Check-in association could not be verified",
+  "查看签到详情": "View check-in details",
+  "搜索插件账号": "Search plugin accounts",
+  "当前服务器未提供插件账号签到关联。": "This server does not provide plugin account check-in associations.",
+  "未找到匹配的插件账号，请返回账号页重新打开。": "No matching plugin account was found. Return to Accounts and open it again.",
   "每个 UTC 日期显示一条已保存的供应商读数。不含未保存的全量查询，不是完整日消耗或 AIGX 账单。读取历史不会请求上游。": "Shows one saved provider reading per UTC date, excluding unsaved whole-list queries. These are not complete daily totals or AIGX bills. Reading this history does not contact the provider.",
   "单账号读数最多覆盖最近 {{days}} 个 UTC 日期。你已保存的成功任务读数也会合并显示，但只在任务创建后的 24 小时内可查。缺失日期不补算。": "Single-account readings cover up to the latest {{days}} UTC dates. Saved readings from your successful job items are included only for 24 hours after the job was created. Missing dates are not estimated.",
   "此服务器仅显示单账号查询保存的读数，最多覆盖最近 {{days}} 个 UTC 日期。缺失日期不补算。": "This server only returns saved single-account readings for up to the latest {{days}} UTC dates. Missing dates are not estimated.",

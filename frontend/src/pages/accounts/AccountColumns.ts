@@ -34,7 +34,7 @@ export const UNAVAILABLE_COLUMNS: Partial<Record<AccountColumnKey, { reasonKey: 
  */
 export const ACCOUNT_TABLE_DEFS: TableColumnDef[] = [
   { key: 'pick', label: '选择', align: 'center', width: 40, locked: true },
-  { key: 'order', label: '顺序', align: 'center', width: 68, locked: true },
+  { key: 'order', label: '顺序', align: 'center', width: 108, locked: true },
   { key: 'account', label: '账号', align: 'left', locked: true },
   { key: 'proxy', label: '代理', align: 'center', width: 104 },
   { key: 'connections', label: '连接数', align: 'center', width: 72 },

@@ -2664,13 +2664,27 @@ pub(crate) fn resolve_provider_account(
     package_digest: &str,
     now_ms: u64,
 ) -> Option<ProviderAccountMapping> {
-    use crate::plugin_package::login_runtime::binding_source_lock;
-    use crate::plugin_package::provider_accounts::{ProviderAccounts, Status};
+    use crate::plugin_package::provider_accounts::ProviderAccounts;
 
     let accounts = ProviderAccounts::new(store, data_dir.to_owned()).ok()?;
     let view = accounts
         .find_by_pre_enrollment(pre_enroll_account_id, now_ms)
         .ok()?;
+    mapping_for_view(&view, plugin_id, plugin_version, package_digest)
+}
+
+/// Read with the same readiness conditions as the per-action authority refresh.
+/// Being in the account directory is not a grant to perform a check-in.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn mapping_for_view(
+    view: &crate::plugin_package::provider_accounts::AccountView,
+    plugin_id: &str,
+    plugin_version: &str,
+    package_digest: &str,
+) -> Option<ProviderAccountMapping> {
+    use crate::plugin_package::login_runtime::binding_source_lock;
+    use crate::plugin_package::provider_accounts::Status;
+
     let lock = view.source_lock();
     if view.status() != Status::Active
         || !view.credential_present()

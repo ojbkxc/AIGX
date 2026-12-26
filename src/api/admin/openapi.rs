@@ -1786,7 +1786,7 @@ fn paths_settings_ops() -> Value {
             "post": plugin_provider_account_step_op()
         },
         "/api/plugins/checkins": {
-            "get": op("插件", "列出管理员管理上游账号的签到状态与能力（与客户钱包签到分离）")
+            "get": op("插件", "列出管理员管理上游账号的签到状态与能力，以及只读插件账号登记簿和已核实的预登记关联（与客户钱包签到分离；不触发签到）")
         },
         "/api/plugins/checkins/schedules": {
             "get": op("插件", "列出平台级（按 provider 插件）签到计划及其账号结果摘要（与客户钱包签到分离）"),

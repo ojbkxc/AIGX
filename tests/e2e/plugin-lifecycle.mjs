@@ -777,6 +777,20 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(lifecycleAccount.dispatch?.eligible, false);
   assert.equal(lifecycleAccount.provider, FIXTURE_PROVIDER);
 
+  // Adding an account alone makes it visible in the read-only check-in
+  // directory, not an executable enrollment or a fabricated receipt.
+  const pendingCheckinCounts = fixture.state();
+  const pendingCheckinIndex = await data('GET', '/api/plugins/checkins');
+  const newlyVisible = pendingCheckinIndex.registry_accounts.filter(row => row.provider_account_id === lifecycleAccount.id);
+  assert.deepEqual(newlyVisible, [{
+    provider_account_id: lifecycleAccount.id, tenant_id: 'tenant-lifecycle', provider: FIXTURE_PROVIDER,
+    plugin_id: FIXTURE_ID, label: null, generation: lifecycleAccount.generation, revision: lifecycleAccount.revision,
+    status: 'pending_login', binding_state: 'unlinked', checkin_account_id: null,
+  }]);
+  assert.ok(!pendingCheckinIndex.accounts.some(row => row.account_id === lifecycleAccount.id));
+  assertNoSecretLeak(JSON.stringify(newlyVisible), 'new account check-in directory');
+  assert.deepEqual(fixture.state(), pendingCheckinCounts, 'directory read must not contact the fixture upstream');
+
   // Real registry + local toy WASM: an abandoned challenge must survive readback,
   // then disappear on cancellation. A late poll must not create a credential.
   const pendingPath = '/api/plugins/provider-accounts/' + lifecycleAccount.id;
@@ -979,6 +993,14 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(checkinList.mode, 'admin_upstream_checkin');
   assert.equal(checkinList.customer_checkin_separate, true);
   assert.equal(checkinList.auto_checkin_default, false);
+  assert.notEqual(mappedLoggedIn.id, mappedPre.id);
+  assert.deepEqual(checkinList.registry_accounts.filter(row => row.provider_account_id === mappedLoggedIn.id), [{
+    provider_account_id: mappedLoggedIn.id, tenant_id: 'tenant-mapped', provider: FIXTURE_PROVIDER,
+    plugin_id: FIXTURE_ID, label: null, generation: mappedLoggedIn.generation, revision: mappedLoggedIn.revision,
+    status: 'active', binding_state: 'linked', checkin_account_id: mappedPre.id,
+  }]);
+  assert.ok(!checkinList.accounts.some(row => row.account_id === mappedLoggedIn.id));
+  assertNoSecretLeak(JSON.stringify(checkinList.registry_accounts), 'active account check-in directory');
   const initialView = checkinList.accounts.find((row) => row.account_id === mappedPre.id);
   assert.ok(initialView, 'check-in list must include the pre-enrolled account');
   assert.equal(initialView.plugin_id, FIXTURE_ID);

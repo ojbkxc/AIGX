@@ -9,6 +9,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { registryCheckinHref } from '../../lib/registryCheckinNavigation';
 import { useTranslation } from 'react-i18next';
 import { Search } from 'lucide-react';
 import Modal from '../../components/ui/Modal';
@@ -863,6 +864,11 @@ export default function AddAccountDialog({
             {authorization.notice && <p role="status">{authorization.notice}</p>}
             {authorization.panel}
           </AddAccountConfigPanes>
+          {currentAccount && currentAccount.generation === activeReceipt?.generation && (
+            <Link className="pa-link" to={registryCheckinHref(currentAccount)} target="_blank" rel="noopener noreferrer">
+              {t('查看签到详情')}
+            </Link>
+          )}
         </div>
       )}
       {showPickerStep && options.kind !== 'ready' && nativeEntries}

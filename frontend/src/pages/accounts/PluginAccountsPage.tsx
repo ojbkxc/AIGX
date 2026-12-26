@@ -9,6 +9,7 @@ import { restoreHiddenQueueSlots, useAccountPluginAvailability } from './Account
 import { HiddenAccountsNotice, requeryPluginInstalls } from './HiddenAccountsDrawer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { matchesRegistryTarget, registryAccountFromQuery, type RegistryCheckinTarget } from '../../lib/registryCheckinNavigation';
 import { useTranslation } from 'react-i18next';
 import { Plus, RefreshCw, Search } from 'lucide-react';
 import Button from '../../components/ui/Button';
@@ -172,7 +173,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [login, setLogin] = useState<LoginPanelState>({ kind: 'idle' });
   const [smsReceipts, setSmsReceipts] = useState<Record<string, number>>({});
-  const [settingsFor, setSettingsFor] = useState<string | null>(null);
+  const [settingsFor, setSettingsFor] = useState<string | RegistryCheckinTarget | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const controller = useRef<AbortController | null>(null);
@@ -442,7 +443,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const selection = useMemo(() => selectionSummary(visible, selected), [visible, selected]);
   const hiddenSelected = useMemo(() => hiddenSelectionIds(visible, selected), [visible, selected]);
   const settingsAccount = useMemo(
-    () => accounts.find(account => account.id === settingsFor) ?? null,
+    () => accounts.find(account => typeof settingsFor === 'string' ? account.id === settingsFor
+      : settingsFor !== null && matchesRegistryTarget(account, settingsFor)) ?? null,
     [accounts, settingsFor],
   );
 
@@ -456,21 +458,28 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       handledDeepLinkRef.current = null;
       return;
     }
-    if (state.kind !== 'ready' || handledDeepLinkRef.current === targetId) return;
-    handledDeepLinkRef.current = targetId;
-    const matched = state.accounts.find(account => account.id === targetId);
+    const link = searchParams.toString();
+    if (state.kind !== 'ready' || state.stale || handledDeepLinkRef.current === link) return;
+    handledDeepLinkRef.current = link;
+    const scoped = ['tenant', 'provider', 'generation', 'registry_account'].some(key => searchParams.has(key));
+    const target = scoped ? registryAccountFromQuery(searchParams, 'account') : null;
+    const candidates = state.accounts.filter(account => account.id === targetId);
+    const matched = searchParams.getAll('account').length === 1 && candidates.length === 1
+      && (!scoped || (target && matchesRegistryTarget(candidates[0]!, target))) ? candidates[0] : null;
     if (matched) {
       setProviders(prev => (prev.length === 0 ? prev : []));
       setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false);
       setGroupFilter('');
       setPresentationGroup('');
       setQuery('');
-      setSettingsFor(matched.id);
+      setMobileFacets(noMobileFacets);
+      setSettingsFor(target ?? matched.id);
     } else {
+      setSettingsFor(null);
       toastRef.current(t('未找到目标账号：{{id}}', { id: targetId }), 'error');
     }
     const next = new URLSearchParams(searchParams);
-    next.delete('account');
+    for (const key of ['account', 'registry_account', 'tenant', 'provider', 'generation']) next.delete(key);
     setSearchParams(next, { replace: true });
   }, [state, searchParams, setSearchParams, t]);
 

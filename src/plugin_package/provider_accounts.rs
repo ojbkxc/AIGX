@@ -1375,6 +1375,14 @@ impl AccountView {
         &self.provider
     }
 
+    pub(crate) fn pre_enroll_account_id(&self) -> Option<&str> {
+        self.pre_enroll_account_id.as_deref()
+    }
+
+    pub(crate) fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
     pub(crate) fn source_lock(&self) -> &Lock {
         &self.source_lock
     }

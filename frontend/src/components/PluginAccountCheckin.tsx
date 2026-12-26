@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Input, SkeletonList, Switch } from './ui';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
+import { readRegistryCheckins } from '../api/checkinRegistry';
 import { readSettings, type CheckinSettings } from '../api/checkinSettings';
 import CheckinActionStatus from './CheckinActionStatus';
 import CheckinCalendarWindow from './CheckinCalendarWindow';
@@ -399,7 +400,8 @@ export async function fetchCheckinIndex(signal: AbortSignal) {
   // switch is on (the historical behaviour).
   const settings = data.settings === undefined ? { auto_enabled: true, updated_utc_ms: 0 } : readSettings(data.settings);
   if (!settings) throw new Error('Invalid upstream check-in settings');
-  return { accounts: data.accounts.map(readAccount), hostAvailable: data.host_available, settings };
+  return { accounts: data.accounts.map(readAccount), hostAvailable: data.host_available, settings,
+    ...(data.registry_accounts === undefined ? {} : { registryAccounts: readRegistryCheckins(data.registry_accounts) }) };
 }
 
 /** Toggle the scheduler master switch. Mirrors GET/PUT /api/plugins/checkins/settings. */

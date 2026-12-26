@@ -1,4 +1,7 @@
 import { useDailyTableView } from './useDailyTableView';
+import { registryCheckinHref } from '../../lib/registryCheckinNavigation';
+import AccountQuotaWindows from './AccountQuotaWindows';
+import { readQuotaWindows } from './readQuotaWindows';
 import AccountDailyUsage from './AccountDailyUsage';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
@@ -22,7 +25,7 @@ import { AccountMobileList, useAccountMobile } from './AccountMobileView';
 import { matchedUsage, usageSummary } from './safeUsageReadings';
 import { querySingleAccountUsage, type ProviderUsageItem } from './api';
 import {
-  credentialView, displayName, expiryState, formatDateTime, sourceLabel,
+  credentialView, expiryState, formatDateTime, sourceLabel,
   type AccountStatusCounts, type ExpiryState, type ProviderAccountRow,
 } from './mappers';
 import type { Account, AccountStatus } from './types';
@@ -284,7 +287,10 @@ function AccountTableRow({
   const { t } = useTranslation();
   const now = Date.now();
   // This display preference never changes the account behind row actions.
-  const rowName = namesHidden ? `•••• · #${rank}` : displayName(account);
+  // A package name is shared by every login for that plugin; it is not an account identity.
+  const label = account.label?.trim();
+  const rowName = namesHidden ? `•••• · #${rank}` : label || account.id;
+  const binding = [account.channel_id, account.provider, `${t('租户')} ${account.tenant_id}`].filter(Boolean).join(' · ');
   const view = credentialView(account.credential, now);
   const expiry = view.kind === 'present'
     ? view.expiry
@@ -315,6 +321,7 @@ function AccountTableRow({
   };
   const receipt = usageRow;
   const usageReading = receipt ? usageSummary(receipt, t) : null;
+  const windows = receipt?.supported ? readQuotaWindows(receipt.usage?.windows) : [];
   const usageEmptyTitle = usageQueried
     ? t('本次「查询余额」没有返回该账号的读数')
     : t('尚未查询余额，点击工具栏「查询余额」');
@@ -403,11 +410,12 @@ function AccountTableRow({
     </>,
     account: <>
           <div className="pa-acct">
-            <strong className="pa-acct-name">{rowName}</strong>
-            {!namesHidden && account.label ? <span className="pa-acct-sub">{sourceLabel(account.source_lock)}</span> : null}
-            {!namesHidden && <span className="pa-acct-sub">{[account.channel_id, account.provider].filter(Boolean).join(' · ')} · {t('租户')} {account.tenant_id}</span>}
+            <strong className="pa-acct-name" title={namesHidden ? undefined : rowName}>{rowName}</strong>
+            {!namesHidden && <span className="pa-acct-sub" title={sourceLabel(account.source_lock)}>{sourceLabel(account.source_lock)}</span>}
+            {!namesHidden && <span className="pa-acct-sub" title={binding}>{binding}</span>}
             {!namesHidden && account.group && <Badge tone="neutral">{t('分组')}：{account.group}</Badge>}
-            {!namesHidden && <code className="pa-row-id">{account.id}</code>}
+            {!namesHidden && label && <code className="pa-row-id" title={account.id}>{account.id}</code>}
+            <Link className="pa-link" to={registryCheckinHref(account)}>{t('查看签到详情')}</Link>
           </div>
     </>,
     status: <>
@@ -433,12 +441,14 @@ function AccountTableRow({
     </>,
     expiry: <>
           {view.kind === 'absent'
-            ? <span className="pa-muted" title={t('尚未保存服务端凭据')}>—</span>
+            ? <span className="pa-muted" title={t('尚未保存服务端凭据')}>{t('未保存凭据')}</span>
             : (
               <span title={account.credential.expires_at_ms
                 ? `${expiryText(t, expiry)}（${formatDateTime(account.credential.expires_at_ms, locale)}）`
                 : expiryText(t, expiry)}>
                 {expiryText(t, expiry)}
+                {expiry.kind !== 'none' && account.credential.expires_at_ms != null &&
+                  <small className="pa-acct-sub">{formatDateTime(account.credential.expires_at_ms, locale)}</small>}
               </span>
             )}
     </>,
@@ -456,7 +466,10 @@ function AccountTableRow({
     limits: <AccountLimitsCell account={account} disabled={pending} onClearLimits={on.onClearLimits ? async rules => { await on.onClearLimits?.(account, rules); } : undefined} />,
     dailyburn: <AccountDailyUsage account={account} row={receipt} />,
     usage: usageReading
-      ? <span className="pa-usage-reading" title={usageReading}>{usageReading}</span>
+      ? <><span className="pa-usage-reading" title={usageReading}>{usageReading}</span>
+        {windows.length > 0 && <details className="pa-row-quota-details"><summary>{t('明细')}</summary>
+          <AccountQuotaWindows rows={windows} />
+        </details>}</>
       : <span className="pa-muted" title={usageEmptyTitle}>{t('—')}</span>,
     actions: <>
           <div className="pa-row-actions">
@@ -492,15 +505,20 @@ function AccountTableRow({
             </dl>) : null;
   if (compact) return <article className="pa-row pa-mobile-card" data-account-id={account.id}
     data-provider={account.provider} aria-label={rowName}>
-    <div className="pa-mobile-card-head">{cells.pick}{cells.order}</div>
-    {cells.account}{cells.status}
-    <div>{t('有效期')}：{cells.expiry}</div>
-    <div>{t('代理')}：{cells.proxy}</div>
-    <div>{t('连接数')}：{cells.connections}</div>
-    <div>{t('限流')}：{cells.limits}</div>
-    <div>{t('余额')}：{cells.usage}</div>
-    <div>{t('今日消耗')}：{cells.dailyburn}</div>
-    <div>{t('模型目录')}：{cells.catalog}</div>
+    <div className="pa-mobile-card-head">
+      {cells.account}
+      <div className="pa-mobile-card-order">{cells.pick}{cells.order}</div>
+    </div>
+    {cells.status}
+    <dl className="pa-mobile-facts">
+      <div><dt>{t('有效期')}</dt><dd>{cells.expiry}</dd></div>
+      <div><dt>{t('连接数')}</dt><dd>{cells.connections}</dd></div>
+      <div><dt>{t('代理')}</dt><dd>{cells.proxy}</dd></div>
+      <div><dt>{t('限流')}</dt><dd>{cells.limits}</dd></div>
+      <div><dt>{t('余额')}</dt><dd>{cells.usage}</dd></div>
+      <div><dt>{t('今日消耗')}</dt><dd>{cells.dailyburn}</dd></div>
+      <div><dt>{t('模型目录')}</dt><dd>{cells.catalog}</dd></div>
+    </dl>
     {cells.actions}{loginPanel}{detail}
   </article>;
   return (

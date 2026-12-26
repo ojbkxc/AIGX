@@ -309,3 +309,64 @@ describe('A2A v3.7.4 parity: master switch, participation, clear records', () =>
     confirmSpy.mockRestore();
   });
 });
+
+describe('plugin registry accounts are not check-in enrollment IDs', () => {
+  const idC = '00000000-0000-4000-8000-000000000003';
+  const registry = (overrides: Record<string, unknown> = {}) => ({
+    provider_account_id:idA, tenant_id:'tenant-a', provider:'provider-a', plugin_id:'fixture',
+    label:'My account', generation:1, revision:5, status:'active', binding_state:'linked',
+    checkin_account_id:idB, ...overrides,
+  });
+  const focused = '/channels/checkins?registry_account='+idA+'&tenant=tenant-a&provider=provider-a&generation=1';
+  it('shows newly registered accounts without inventing an enrollment or an executable action', async () => {
+    const fetch = stub({...indexData([]), registry_accounts:[registry({binding_state:'unlinked',checkin_account_id:null,status:'pending_login'})]});
+    mount();
+    const region = await screen.findByRole('region',{name:'插件账号'});
+    expect(within(region).getByText('待登录')).toBeTruthy();
+    expect(within(region).getByText('未关联签到记录')).toBeTruthy();
+    expect(within(region).getByRole('link',{name:'My account'}).getAttribute('href')).toBe(focused);
+    expect(within(region).queryByRole('button',{name:'签到'})).toBeNull();
+    expect(screen.queryByText('还没有可签到的账号')).toBeNull();
+    expect(within(screen.getByRole('complementary')).getByRole('button',{name:/fixture/})).toBeTruthy();
+    expect(fetch.mock.calls.some(([url,options])=>url.includes('/run') || options?.method==='POST')).toBe(false);
+  });
+  it('drills down to the verified enrollment only, with no calls except the local index', async () => {
+    const fetch = stub({...indexData([account(idB,'fixture')]), registry_accounts:[registry(),registry({provider_account_id:idC,label:'Other',binding_state:'unlinked',checkin_account_id:null})]});
+    mount(focused);
+    const region = await screen.findByRole('region',{name:'插件账号'});
+    expect(within(region).getByRole('heading',{name:'My account'})).toBeTruthy();
+    expect(within(region).queryByText('Other')).toBeNull();
+    expect(within(region).getByText('暂无签到历史。')).toBeTruthy();
+    expect(within(region).getByRole('link',{name:'查看签到详情'}).getAttribute('href')).toBe('/channels/checkins?plugin=fixture&account='+idB);
+    expect(within(region).getByRole('link',{name:'前往账号页'}).getAttribute('href')).toBe('/channels?tab=provider-accounts&account='+idA+'&tenant=tenant-a&provider=provider-a&generation=1');
+    expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/plugins/checkins']);
+  });
+  it.each(['&generation=2','&provider=other','&tenant=other','&registry_account='+idC,'&account='+idB])('rejects ambiguous registry link %s', async extra=>{
+    const fetch = stub({...indexData([account(idB,'fixture')]), registry_accounts:[registry()]});
+    mount(focused+extra);
+    expect(await screen.findByText('未找到匹配的插件账号，请返回账号页重新打开。')).toBeTruthy();
+    expect(screen.getByRole('link', { name:'前往账号页' }).getAttribute('href')).toBe('/channels?tab=provider-accounts');
+    expect(screen.queryByRole('link',{name:'查看签到详情'})).toBeNull();
+    expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/plugins/checkins']);
+  });
+  it('does not transform ID-only legacy data into a registry record', async () => {
+    stub(indexData([account(idA,'fixture')]));
+    mount(focused);
+    expect(await screen.findByText('当前服务器未提供插件账号签到关联。')).toBeTruthy();
+    expect(screen.queryByRole('link',{name:'查看签到详情'})).toBeNull();
+  });
+  it('does not link an enrollment with a mismatched source plugin', async () => {
+    stub({...indexData([account(idB,'other')]),registry_accounts:[registry()]});
+    mount(focused);
+    expect(await screen.findByText('无法确认签到关联')).toBeTruthy();
+    expect(screen.queryByRole('link',{name:'查看签到详情'})).toBeNull();
+  });
+  it('fails closed when two registry accounts claim the same enrollment', async () => {
+    const fetch = stub({...indexData([account(idB,'fixture')]),registry_accounts:[registry(),registry({provider_account_id:idC})]});
+    mount(focused);
+    expect(await screen.findByText('无法读取上游签到状态。')).toBeTruthy();
+    expect(screen.queryByText('My account')).toBeNull();
+    expect(screen.queryByRole('link',{name:'查看签到详情'})).toBeNull();
+    expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/plugins/checkins']);
+  });
+});

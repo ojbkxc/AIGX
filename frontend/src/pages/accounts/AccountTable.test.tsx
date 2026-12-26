@@ -62,6 +62,36 @@ describe('AccountTable', () => {
     expect(screen.getByText('alice@internal')).toBeTruthy();
   });
 
+  it('keeps same-plugin accounts distinct and opens the registry row, not the catalog enrollment', () => {
+    const first = base({ id: '00000000-0000-4000-8000-000000000011', pre_enroll_account_id: '00000000-0000-4000-8000-000000000099' });
+    const second = base({ id: '00000000-0000-4000-8000-000000000012', status: 'pending_login',
+      credential: { present: false, version: null, updated_at_ms: null, expires_at_ms: null } });
+    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);
+    const { container } = render(<MemoryRouter><AccountTable rows={[{ provider: 'CodeArts', accounts: [first, second] }]}
+      counts={counts} pending={false} locale="zh" handlers={handlers()} loginPanelFor={() => null} unsupported={new Set()}
+      selected={new Set()} collapsed={new Set()} usageRows={[{ account_id:first.id,provider:first.provider,supported:true,
+        usage:{ windows:[{window:'weekly',remaining:0,unit:'credits',details:'do-not-display'}] } }]} /></MemoryRouter>);
+    for (const account of [first, second]) {
+      const row = container.querySelector<HTMLElement>(`tr[data-account-id="${account.id}"]`)!;
+      expect(row.querySelector('.pa-acct-name')?.textContent).toBe(account.id);
+      const link = within(row).getByRole('link', { name: '查看签到详情' }) as HTMLAnchorElement;
+      const url = new URL(link.href);
+      expect(url.pathname).toBe('/channels/checkins');
+      expect(url.searchParams.get('registry_account')).toBe(account.id);
+      expect(url.searchParams.has('account')).toBe(false);
+    }
+    const firstRow = container.querySelector<HTMLElement>(`tr[data-account-id="${first.id}"]`)!;
+    const details = firstRow.querySelector('details.pa-row-quota-details')!;
+    fireEvent.click(within(details as HTMLElement).getByText('明细'));
+    expect(within(details as HTMLElement).getByText('每周')).toBeTruthy();
+    expect(within(details as HTMLElement).getByText('0 credits')).toBeTruthy();
+    const pending = container.querySelector<HTMLElement>(`tr[data-account-id="${second.id}"]`)!;
+    expect(within(pending).getByText('未保存凭据')).toBeTruthy();
+    expect(pending.querySelector('details.pa-row-quota-details')).toBeNull();
+    expect(container.textContent).not.toContain('do-not-display');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('moves focus through enabled row-menu actions and returns to the trigger on Escape', () => {
     render(<MemoryRouter><AccountTable rows={[{ provider: 'CodeArts', accounts: [base({id:'a1'})] }]}
       counts={counts} pending={false} locale="zh" handlers={handlers()} loginPanelFor={() => null} unsupported={new Set()}
@@ -188,14 +218,14 @@ describe('AccountTable', () => {
     expect(band.querySelector('.pa-band-logo img')?.getAttribute('src')).toBe('/providers/codearts.png');
     fireEvent.click(band);
     expect(on.onToggleGroup).toHaveBeenCalledWith('CodeArts');
-    // 行首名称 = 来源标识（无备注名）；勾选列已选
+    // 来源仍然可见，未命名的账号以各自的登记 ID 区分。
     expect(screen.getAllByText('agent2api-wasm-codearts · 0.1.0').length).toBeGreaterThan(0);
     const pickBoxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
     expect(pickBoxes[0].checked).toBe(true);
     // 状态开关：active → 停用；disabled → 启用
-    fireEvent.click(screen.getByRole('switch', { name: '停用 agent2api-wasm-codearts · 0.1.0' }));
+    fireEvent.click(screen.getByRole('switch', { name: '停用 a1' }));
     expect(on.onToggleStatus).toHaveBeenCalledWith(active, false);
-    fireEvent.click(screen.getByRole('switch', { name: '启用 agent2api-wasm-codearts · 0.1.0' }));
+    fireEvent.click(screen.getByRole('switch', { name: '启用 a2' }));
     expect(on.onToggleStatus).toHaveBeenCalledWith(disabled, true);
     // 操作列对齐 A2A：行内平铺「余额 / 设置 / ⋯」，登录 / 续期 / 重查 / 详情 / 撤销 / 删除收进 ⋯ 菜单
     const firstRowMore = screen.getAllByRole('button', { name: '更多操作' })[0];

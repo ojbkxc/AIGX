@@ -190,6 +190,10 @@ pub(crate) async fn detail(
 }
 
 #[cfg(feature = "sqlite-kv")]
+#[path = "checkin_directory.rs"]
+mod directory;
+
+#[cfg(feature = "sqlite-kv")]
 #[path = "checkin_history.rs"]
 mod history_page;
 
@@ -600,25 +604,32 @@ mod enabled {
     /// (id/generation/source-lock evidence) come only from local approved
     /// metadata and the sealed account store; browser input never grants them.
     fn account_authority(state: &AppState, account: &Account, now_ms: i64) -> AccountAuthority {
+        let mapping = checkin::resolve_provider_account(
+            state.alert_store.as_ref(),
+            &state.data_dir,
+            &account.id,
+            account.source_lock.id(),
+            account.source_lock.version(),
+            account.source_lock.archive_sha256(),
+            u64::try_from(now_ms).unwrap_or(0),
+        );
+        authority_with_mapping(state, account, mapping)
+    }
+
+    fn authority_with_mapping(
+        state: &AppState,
+        account: &Account,
+        mapping: Option<checkin::ProviderAccountMapping>,
+    ) -> AccountAuthority {
         let plugin_id = account.source_lock.id().to_owned();
         let plugin_version = account.source_lock.version().to_owned();
         let package_digest = account.source_lock.archive_sha256().to_owned();
-        let store = state.alert_store.as_ref();
         let manifest_requires = checkin::manifest_requires_for(
-            store,
+            state.alert_store.as_ref(),
             &state.data_dir,
             &plugin_id,
             &plugin_version,
             &package_digest,
-        );
-        let mapping = checkin::resolve_provider_account(
-            store,
-            &state.data_dir,
-            &account.id,
-            &plugin_id,
-            &plugin_version,
-            &package_digest,
-            u64::try_from(now_ms).unwrap_or(0),
         );
         let (provider_account_id, tenant_id, account_generation, source_lock) = match mapping {
             Some(mapping) => (
@@ -725,9 +736,17 @@ mod enabled {
         let registry = Registry::new(store.as_ref()).map_err(|error| map_error(&error))?;
         let accounts = registry.list().map_err(|error| map_error(&error))?;
         let now_ms = chrono::Utc::now().timestamp_millis();
+        let (registry_accounts, mut mappings) = directory::snapshot(
+            store.as_ref(),
+            &state.data_dir,
+            &accounts,
+            u64::try_from(now_ms).unwrap_or(0),
+        )
+        .map_err(|error| map_error(&error))?;
         let mut views = Vec::with_capacity(accounts.len());
         for account in accounts {
-            let authority = account_authority(state, &account, now_ms);
+            let mapping = mappings.remove(&account.id);
+            let authority = authority_with_mapping(state, &account, mapping);
             let view = checkin::account_view(store.as_ref(), &authority)
                 .map_err(|error| map_error(&error))?;
             views.push(view);
@@ -741,6 +760,7 @@ mod enabled {
             "host_available": checkin::host().available(),
             "settings": settings,
             "accounts": views,
+            "registry_accounts": registry_accounts,
         })))
     }
 

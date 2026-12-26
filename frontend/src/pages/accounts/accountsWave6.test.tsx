@@ -3,6 +3,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from 'i18next';
 import { i18nReady } from '../../i18n';
+import { registryWorkbenchHref } from '../../lib/registryCheckinNavigation';
 import AccountSettingsDialog from './AccountSettingsDialog';
 import AccountProxyCell from './cells/AccountProxyCell';
 import PluginAccountsPage from './PluginAccountsPage';
@@ -172,6 +173,27 @@ describe('Wave 6 Accounts parity fixes', () => {
 
     expect(await screen.findByRole('dialog')).toBeTruthy();
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('?tab=provider-accounts'));
+  });
+
+  it.each([
+    ['matching', '', true],
+    ['other tenant', '&tenant=other', false],
+    ['other provider', '&provider=another', false],
+    ['rotated credentials', '&generation=2', false],
+    ['incomplete', '&generation=', false],
+    ['ambiguous namespace', '&registry_account=' + ACCOUNT_ID, false],
+  ])('opens only the matching registry row on return from check-in: %s', async (_name, override, allowed) => {
+    const row = baseAccount();
+    vi.mocked(api.listProviderAccounts).mockResolvedValueOnce({accounts:[row]});
+    const url = new URL(registryWorkbenchHref(row), 'https://local.invalid');
+    for (const [k, v] of new URLSearchParams(String(override))) url.searchParams.set(k, v);
+    render(<MemoryRouter initialEntries={[url.pathname + url.search]}>
+      <LocationProbe /><PluginAccountsPage />
+    </MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('?tab=provider-accounts'));
+    expect(Boolean(screen.queryByRole('dialog'))).toBe(allowed);
+    expect(api.runAccountAction).not.toHaveBeenCalled();
+    expect(api.startLogin).not.toHaveBeenCalled();
   });
 
   it('renders proxy pool nodes (both prop-provided and lazy fetched) and saves selected pool_id', async () => {
