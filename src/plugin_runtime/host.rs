@@ -2217,7 +2217,9 @@ impl HostBridge for ProviderHost {
             ))),
         }
     }
+}
 
+impl ProviderHost {
     /// 通用反机器人算力（`crypto.pow.v1` / `crypto.pow.solve`）。
     ///
     /// 对齐 A2A v3.7.6：求解在阻塞线程执行，受全局并发信号量、调用级截止时间
@@ -3981,7 +3983,7 @@ mod tests {
     #[tokio::test]
     async fn provider_host_crypto_pow_cancellation_aborts_solver() {
         let host = ProviderHost::new(host_policy("agent", &["crypto.pow.v1"], &[]));
-        let cancel = super::CancelHandle::new();
+        let cancel = crate::plugin_runtime::CancelHandle::new();
         cancel.cancel();
         let mut request = HostCallRequest::new(
             "crypto.pow.solve",
