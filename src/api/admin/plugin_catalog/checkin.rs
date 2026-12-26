@@ -194,6 +194,10 @@ pub(crate) async fn detail(
 mod directory;
 
 #[cfg(feature = "sqlite-kv")]
+#[path = "checkin_plan_overview.rs"]
+mod plan_overview;
+
+#[cfg(feature = "sqlite-kv")]
 #[path = "checkin_history.rs"]
 mod history_page;
 
@@ -339,6 +343,19 @@ pub(crate) async fn platform_schedules(State(state): State<AppState>, headers: H
     #[cfg(feature = "sqlite-kv")]
     {
         enabled::platform_schedules(&state)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    Err(unavailable())
+}
+
+pub(crate) async fn schedule_plan_overview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::schedule_plan_overview(&state)
     }
     #[cfg(not(feature = "sqlite-kv"))]
     Err(unavailable())
@@ -616,7 +633,7 @@ mod enabled {
         authority_with_mapping(state, account, mapping)
     }
 
-    fn authority_with_mapping(
+    pub(super) fn authority_with_mapping(
         state: &AppState,
         account: &Account,
         mapping: Option<checkin::ProviderAccountMapping>,
@@ -1527,7 +1544,7 @@ mod enabled {
 
     // There is no record of which platform revision wrote an account plan.
     // Equality is configuration evidence only, never ownership or eligibility.
-    fn coverage_state(
+    pub(super) fn coverage_state(
         schedule: &checkin_platform::PlatformSchedule,
         plan: Option<&checkin::PlanView>,
         active_window: bool,
@@ -1545,6 +1562,12 @@ mod enabled {
             }
             Some(_) => "differs",
         }
+    }
+
+    pub(super) fn schedule_plan_overview(state: &AppState) -> Reply {
+        plan_overview::load(state)
+            .map(no_store)
+            .map_err(|error| map_error(&error))
     }
 
     pub(super) fn platform_schedule_results(state: &AppState, plugin_id: &str) -> Reply {

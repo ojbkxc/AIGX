@@ -29,6 +29,14 @@
 - 插件子页：定时任务列表和详情历史、清空后回读，区分失败与确实为空；采集器详情显示明确回执与未知状态。Web 不具备原生桌面目录、系统通知和任意任务代理执行能力。
 - 验收入口：`BatchRpmPolicy.test.tsx`、`PlatformPlanCoverage.test.tsx`、`CheckinRetainedHistory.test.tsx`、`models-batch-test.spec.ts`、`ScheduledTasksPage.test.tsx`、`ScheduledPane.test.tsx`、`CollectorsPane.test.tsx`。真实隔离账本通过 `tests/e2e/plugin-lifecycle.mjs` 核验，不能由前端 fixture 测试替代。
 
+## 3.7.6 同基准：剩余操作的进一步落地
+
+- **模型管理 → 服务端连通性批测**：新增 `GET/POST /api/models/test-jobs` 与 `POST /api/models/test-jobs/:id/cancel`。SQLite 事务登记，单管理员可回读自己任务，仍是原管理端的连通性测试权限；显式确认固定模型目标，每项必须存在唯一可用原生渠道，未找到、多个候选或配置变化则跳过。原始渠道配置及管理员会话只在当次执行进程内，任务记录仅保留目标、渠道 ID、状态、有限数值/原因。每任务至多 12 项，按项串行，24h 之内全局至多 16 条任务，单活动任务，不自动换渠道、重试或重启续跑。停止只阻止后续派发，已发请求可能完成；失联到期限后结果区分未知与未发。服务端恢复入口读取真实回执；不支持 SQLite 的实例明确不可用。插件账号/指纹批测仍为原有页内模式；不是任意任务代理或调整上游限制。
+- **签到计划 → 按账号计划分组**：`GET /api/plugins/checkins/schedule-plan-overview` 投影已保存独立账号的真实 cron/时区/开关或日历时段、平台计划关系、当前登记关联与未知状态。可从实际账号入口逐个编辑独立计划；总览本身不创建、写入、继承或运行。上游独立平台计划 ID 的多对多 CRUD 未移植，因为 AIGX 现有平台级存储按插件为键、保存和删除影响整插件，扩展时须另建互斥所有权与旧计划迁移机制。
+- **签到历史**：服务端筛选后的保留历史事件总数、25/50/100 条加载尺寸、UTC 当月筛选、已知台账原因码；总数可能随保留/新增事件变化，不是完成签到次数或收益。旧后端未返回总数时仅显示已加载数量。
+- **账号 → 共享供应商配置**：明确渠道 ID/读取时间/渠道记录更新时间、同租户同提供商在册关联量、相邻可信读取的可见字段差异。非原子快照、并非 CAS 或全渠道影响范围；不把密钥或隐藏配置当作未变化。原有渠道更新接口整条替换且无配置 CAS，故仍只从核实的入口进入实际渠道管理，未新增共享写接口。
+- 新的验收入口包括 `PlanOverview.test.tsx`、`ModelManage.batchTest.test.tsx`、`models-batch-test.spec.ts`、`plugin-account-checkin-link.spec.ts`，以及真实隔离后端 `tests/e2e/{plugin-lifecycle,run-browser-e2e}.mjs`。证据以本次提交 CI 结果为准，真实商业供应商、桌面独占宿主和跨实例逻辑并发/多规则等待仍未验收。
+
 ## 每次跟进升级
 
 1. 在独立的只读 A2A 检出上选定新提交；记下完整 SHA、版本、上一基准和此次审查的 AIGX SHA。不要只看 tag、生成的压缩包或前端文件名。

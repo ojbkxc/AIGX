@@ -53,7 +53,7 @@ export default function RecordsTab({ plugins, accounts = [], visible = true, plu
     <header className="ck-task-head">
       <div>
         <h2>{t('签到记录')}</h2>
-        <span className="ck-task-summary">{t('每次执行、核对与配置变更均留存事件 · 结果以后端落账为准')}</span>
+        <span className="ck-task-summary">{t('签到与配置变更的保留事件 · 每次执行可能包含多条记录 · 结果以后端落账为准')}</span>
       </div>
       <Button size="sm" variant="danger" loading={clearing} disabled={clearing} onClick={() => void clearAll()}>
         {t('清空全部')}

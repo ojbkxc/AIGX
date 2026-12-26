@@ -227,11 +227,12 @@ it('reads only the exact bound channel on demand, hides URL secrets and rejects 
   const connection={origin:'https://example.invalid',declared_protocol:'responses',configured_headers:2,
     configured_body_fields:0,body_mode:'default'};
   const data={channel_id:'bound-channel',account_id:account.id,tenant_id:account.tenant_id,provider:account.provider,
-    revision:account.revision,generation:account.generation,tenant_bound_accounts:3,connection};
+    revision:account.revision,generation:account.generation,tenant_bound_accounts:3,checked_at_ms:10000,channel_updated_at_ms:9000,connection};
   vi.mocked(getSharedConnection).mockResolvedValueOnce(data);
   fireEvent.click(channel.getByRole('button',{name:'读取配置'}));
   expect(await channel.findByText('https://example.invalid')).toBeTruthy();
   expect(channel.getByText('OpenAI Responses')).toBeTruthy();
+  expect(channel.getByText('渠道记录更新时间').nextElementSibling?.querySelector('time')?.dateTime).toBe(new Date(9000).toISOString());
   expect(channel.getByText('已配置的附加请求头数').nextElementSibling?.textContent).toBe('2');
   expect(channel.getByText('已配置的附加请求体字段数').nextElementSibling?.textContent).toBe('0');
   expect(channel.queryByText('请求体合并方式')).toBeNull();
@@ -239,17 +240,22 @@ it('reads only the exact bound channel on demand, hides URL secrets and rejects 
   expect(link.getAttribute('href')).toBe('/channels?channel_id=bound-channel');
   expect(link.getAttribute('target')).toBe('_blank');
   expect(link.getAttribute('rel')).toContain('noopener');
-  vi.mocked(getSharedConnection).mockResolvedValueOnce({...data, connection:{...connection,origin:'https://updated.invalid',configured_body_fields:1,body_mode:'override'}});
+  vi.mocked(getSharedConnection).mockResolvedValueOnce({...data,checked_at_ms:12000,channel_updated_at_ms:11000, connection:{...connection,origin:'https://updated.invalid',configured_body_fields:1,body_mode:'override'}});
   fireEvent.click(channel.getByRole('button',{name:'读取配置'}));
   expect(await channel.findByText('https://updated.invalid')).toBeTruthy();
   expect(channel.queryByText('https://example.invalid')).toBeNull();
   expect(channel.getByText('覆盖同名字段')).toBeTruthy();
+  expect(channel.getByText('相较上次读取，此次可见配置或关联范围变化：')).toBeTruthy();
+  expect(channel.getByText('渠道记录更新时间变化（也可能由运行记录更新引起）。')).toBeTruthy();
+  expect(channel.getByRole('list').textContent).toContain('主机');
+  expect(channel.getByRole('list').textContent).toContain('已配置的附加请求体字段数');
   expect(channel.getByText('本租户绑定此渠道的在册账号数').nextElementSibling?.textContent).toBe('3');
   expect(getSharedConnection).toHaveBeenCalledWith(expect.any(AbortSignal),account.id);
   vi.mocked(getSharedConnection).mockResolvedValueOnce({...data,provider:'different'});
   fireEvent.click(channel.getByRole('button',{name:'读取配置'}));
   expect(await channel.findByText('加载失败')).toBeTruthy();
   expect(channel.queryByText('https://updated.invalid')).toBeNull();
+  expect(channel.queryByText('相较上次读取，此次可见配置或关联范围变化：')).toBeNull();
   expect(channel.queryByRole('link',{name:'管理供应商'})).toBeNull();
 });
 

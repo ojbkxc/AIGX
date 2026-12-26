@@ -805,6 +805,13 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     const sourceCounts = fixture.state();
     const checkins = await data('GET', '/api/plugins/checkins');
     const models = await data('GET', '/api/plugins/account-catalog');
+    const overview = await data('GET', '/api/plugins/checkins/schedule-plan-overview');
+    assert.equal(overview.mode, 'admin_upstream_checkin_schedule_plan_overview');
+    assert.equal(overview.customer_checkin_separate, true);
+    assert.equal(typeof overview.master_enabled, 'boolean');
+    const overviewPlugin = overview.plugins.find(row => row.plugin_id === FIXTURE_ID);
+    assert.ok(overviewPlugin, 'every registered plugin must appear in plan overview');
+    assertNoSecretLeak(JSON.stringify(overview), 'read-only plan overview');
     for (const current of [account, sibling]) {
       const enrollment = current.pre_enroll_account_id ?? null;
       const common = {
@@ -818,6 +825,15 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
         [{ ...common, catalog_account_id: enrollment }]);
       assert.ok(!checkins.accounts.some(row => row.account_id === current.id));
       assert.ok(!models.accounts.some(row => row.account_id === current.id));
+      const plannedRows = overviewPlugin.groups.flatMap(group => group.accounts
+        .filter(row => row.registry_account?.provider_account_id === current.id)
+        .map(row => ({ group, row })));
+      assert.equal(plannedRows.length, 1, 'each registry account must appear exactly once in the plan overview');
+      assert.equal(plannedRows[0].row.registry_account.tenant_id, current.tenant_id);
+      assert.equal(plannedRows[0].row.registry_account.generation, current.generation);
+      assert.equal(plannedRows[0].row.account_id, enrollment);
+      assert.equal(plannedRows[0].group.kind, enrollment ? 'not_configured' : 'not_linked');
+      assert.equal(plannedRows[0].row.plan_revision, enrollment ? 0 : null);
       const modelRows = models.accounts.filter(row => row.provider_account_id === current.id);
       if (enrollment) {
         assert.notEqual(enrollment, current.id);
@@ -1256,6 +1272,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   const historyFilter = { plugin_id: FIXTURE_ID, source: 'configuration', outcome: 'capability_recorded' };
   const readPage = (args) => data('GET', `${historyIndex}?${new URLSearchParams(args)}`);
   const unpaged = await readPage(historyFilter);
+  assert.equal(unpaged.matched_count, unpaged.events.length);
   const pageKeys = (rows) => rows.map(({ account_id, event }) => `${account_id}:${event.seq}`);
   assert.ok(unpaged.events.some(e => e.account_id === mappedPre.id));
   assert.ok(unpaged.events.some(e => e.account_id === unmappedPre.id));
@@ -1265,6 +1282,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   for (let i = 0; i <= unpaged.events.length; i++) {
     const page = await readPage({ ...historyFilter, limit: 1, ...cursor });
     assert.equal(page.events.length, 1);
+    assert.equal(page.matched_count, unpaged.matched_count, 'total is counted before cursor');
     traversed.push(...pageKeys(page.events));
     if (!page.next_cursor) break;
     cursor = page.next_cursor;
@@ -1276,6 +1294,7 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   const byId = await readPage({ ...historyFilter, keyword: olderId.toUpperCase(), limit: 1 });
   assert.equal(byId.events.length, 1);
   assert.equal(byId.events[0].account_id, olderId);
+  assert.equal(byId.matched_count, unpaged.events.filter(e=>e.account_id===olderId).length);
   const otherId = olderId === mappedPre.id ? unmappedPre.id : mappedPre.id;
   assert.equal((await readPage({ ...historyFilter, account_id: otherId, keyword: olderId })).events.length, 0);
   const localized = await readPage({ ...historyFilter, keyword: '能力声明', keyword_outcomes: 'capability_recorded', limit: 1 });
@@ -1290,6 +1309,10 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(manualOnly.events.length, 1);
   assert.equal(manualOnly.events[0].account_id, mappedPre.id);
   assert.equal(manualOnly.next_cursor, null);
+  assert.equal(manualOnly.matched_count, 1);
+  const duplicateHistory = await readPage({ account_id: mappedPre.id, outcome: 'already_claimed' });
+  assert.ok(duplicateHistory.events.length > 0);
+  assert.ok(duplicateHistory.events.every(e=>e.reason_code==='same_day_already_claimed'));
   assert.equal((await readPage({ account_id: unmappedPre.id, source: 'manual' })).events.length, 0);
   assert.equal((await request('GET', `${historyIndex}?before_seq=1`)).status, 400);
   assert.equal((await request('GET', `${historyIndex}?limit=101`)).status, 400);

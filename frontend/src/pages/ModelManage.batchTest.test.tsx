@@ -7,6 +7,7 @@ import i18n from 'i18next';
 import ModelManage from './ModelManage';
 import { ToastProvider } from '../components/Toast';
 import { api } from '../api';
+import * as jobsApi from '../api/modelTestJobs';
 import { i18nReady } from '../i18n';
 import type { ManageView, ManagedModel, ModelTestPayload } from '../types';
 
@@ -106,6 +107,7 @@ beforeEach(async () => {
   await i18nReady;
   await i18n.changeLanguage('zh');
   vi.restoreAllMocks();
+  vi.spyOn(jobsApi, 'listModelTestJobs').mockRejectedValue(new Error('unsupported'));
   vi.spyOn(api, 'listManageModels').mockResolvedValue({ success: true, data: makeView() } as never);
   vi.spyOn(api, 'listModelMeta').mockResolvedValue({ success: true, data: {} } as never);
 });
@@ -672,5 +674,83 @@ describe('ModelManage — 批量指纹检测', () => {
     expect(within(dialog).getByTestId('batch-stats')).toHaveTextContent('已中止 1');
     expect(within(dialog).getByTestId('batch-progress')).toHaveTextContent('1/2 (50%)');
     expect(within(dialog).queryByTestId('batch-abort')).toBeNull();
+  });
+});
+
+describe('ModelManage — server-side connectivity jobs', () => {
+  const running: jobsApi.ModelTestJob = {
+    id: 'srv-1', phase: 'running', created_at_ms: 1700000000000, deadline_at_ms: 1700000600000,
+    items: [{ provider: 'openai_compatible', model: 'alpha-model', status: 'running' }],
+  };
+
+  it('creates only after reviewing fixed targets and restores a real receipt after remount', async () => {
+    const list = vi.mocked(jobsApi.listModelTestJobs).mockResolvedValue([]);
+    const start = vi.spyOn(jobsApi, 'startModelTestJob').mockImplementation(async () => {
+      list.mockResolvedValue([running]);
+      return running;
+    });
+    const cancel = vi.spyOn(jobsApi, 'cancelModelTestJob').mockImplementation(async () => {
+      const stopped: jobsApi.ModelTestJob = { ...running, phase: 'stopping' };
+      list.mockResolvedValue([stopped]);
+      return stopped;
+    });
+    const page = renderPage();
+    await selectModel('alpha-model');
+    fireEvent.click(screen.getByRole('button', { name: '服务端批测任务' }));
+    let dialog = await screen.findByRole('dialog', { name: '服务端批测任务' });
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '确认所选模型批测' })).toBeEnabled());
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认所选模型批测' }));
+    expect(within(dialog).getByTestId('server-test-review')).toHaveTextContent('openai_compatible / alpha-model');
+    expect(start).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '启动服务端批测' }));
+    await within(dialog).findByTestId('server-test-job');
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledWith(expect.stringMatching(/^[0-9a-f-]{36}$/), [{ provider: 'openai_compatible', model: 'alpha-model' }]);
+    page.unmount();
+    renderPage();
+    const restored = await screen.findByRole('button', { name: '服务端批测任务' });
+    fireEvent.click(restored);
+    dialog = await screen.findByRole('dialog', { name: '服务端批测任务' });
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '停止后续测试' })).toBeEnabled());
+    expect(within(dialog).getByTestId('server-test-job')).toHaveTextContent('alpha-model');
+    expect(start).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole('button', { name: '停止后续测试' }));
+    await within(dialog).findByText('已请求停止后续测试，在途请求可能仍会完成。');
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledWith('srv-1');
+  });
+
+  it('does not misrepresent unavailable reads as empty or allow launching jobs', async () => {
+    const start = vi.spyOn(jobsApi, 'startModelTestJob');
+    renderPage();
+    await selectModel('alpha-model');
+    fireEvent.click(screen.getByRole('button', { name: '服务端批测任务' }));
+    const dialog = await screen.findByRole('dialog', { name: '服务端批测任务' });
+    await within(dialog).findByText('无法读取服务端批测任务；不代表没有任务。');
+    expect(within(dialog).queryByText('暂无服务端批测任务')).toBeNull();
+    expect(within(dialog).getByRole('button', { name: '确认所选模型批测' })).toBeDisabled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a failed start or start plugin/embedding models', async () => {
+    vi.mocked(jobsApi.listModelTestJobs).mockResolvedValue([]);
+    const start = vi.spyOn(jobsApi, 'startModelTestJob').mockRejectedValue(new Error('network uncertain'));
+    renderPage();
+    await selectModel('gamma-embed');
+    fireEvent.click(screen.getByRole('button', { name: '服务端批测任务' }));
+    let dialog = await screen.findByRole('dialog', { name: '服务端批测任务' });
+    expect(within(dialog).getByRole('button', { name: '确认所选模型批测' })).toBeDisabled();
+    const closeButtons = within(dialog).getAllByRole('button', { name: '关闭' });
+    fireEvent.click(closeButtons[closeButtons.length - 1]);
+    await selectModel('gamma-embed');
+    await selectModel('alpha-model');
+    fireEvent.click(screen.getByRole('button', { name: '服务端批测任务' }));
+    dialog = await screen.findByRole('dialog', { name: '服务端批测任务' });
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: '确认所选模型批测' })).toBeEnabled());
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认所选模型批测' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '启动服务端批测' }));
+    await within(dialog).findByText('提交结果未确认；请先刷新核对已有任务，系统不会自动重新提交。');
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(within(dialog).getByRole('button', { name: '确认所选模型批测' })).toBeDisabled();
   });
 });

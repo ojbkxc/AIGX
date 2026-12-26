@@ -912,6 +912,45 @@ suite: try {
   }
   const modelTestCount = await fetch(`http://127.0.0.1:${mockInfo.port}/test/model-test-429-count`);
   if (!modelTestCount.ok || (await modelTestCount.json()).count !== 2) die('模型测试 429 不应重发');
+  // Start a persistent job against the exact same isolated channel. Listing
+  // must recover the same receipts even when the original response is no longer
+  // in scope. Reusing its request ID must not call the fixture a second time.
+  {
+    const path = '/api/models/test-jobs';
+    const denied = await api(base, 'GET', path);
+    if (![401, 403].includes(denied.status)) die('模型后台批测任务未隔离无身份读取');
+    const body = {
+      request_id: crypto.randomUUID(),
+      items: modelTest429.map(model => ({ provider: 'openai_compatible', model })),
+      stream: false, timeout_secs: 10,
+    };
+    const created = await api(base, 'POST', path, body, adminToken);
+    const id = created.body?.data?.id;
+    if (!created.ok || !id) die(`模型后台批测创建失败 HTTP ${created.status}`);
+    const replay = await api(base, 'POST', path, body, adminToken);
+    if (!replay.ok || replay.body?.data?.id !== id) die('模型任务相同请求 ID 未返回原任务');
+    const conflict = await api(base, 'POST', path, { ...body, items: body.items.slice(0, 1) }, adminToken);
+    if (conflict.status !== 409) die('模型任务请求 ID 换目标未拒绝');
+    let job;
+    const deadline = Date.now() + 40_000;
+    do {
+      const listed = await api(base, 'GET', path, undefined, adminToken);
+      if (!listed.ok || !Array.isArray(listed.body?.data?.jobs)) die('模型后台批测持久读取失败');
+      job = listed.body.data.jobs.find(row => row.id === id);
+      if (!job) die('后台批测任务没有持久回读');
+      if (!['running', 'stopping'].includes(job.phase)) break;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    } while (Date.now() < deadline);
+    if (job.phase !== 'completed' || job.items.length !== body.items.length ||
+        job.items.some((item, i) => item.model !== body.items[i].model ||
+          item.channel_id !== modelTestChannelId || item.status !== 'fail' || item.http_status !== 429) ||
+        JSON.stringify(job).includes('sk-model-test-429-fixture')) {
+      die('后台模型批测没有精确持久保存真实 429 回执，或泄露凭据');
+    }
+    const count = await fetch(`http://127.0.0.1:${mockInfo.port}/test/model-test-429-count`);
+    if (!count.ok || (await count.json()).count !== 4) die('后台模型批测重复派发');
+    log('PASS — 持久模型批测固定渠道、同请求 ID 幂等、目标变化 409、真实 429 回执且不泄露凭据');
+  }
   const modelTestCleanup = await api(base, 'DELETE', `/api/channels/${modelTestChannelId}`, { password: E2E_PASS }, adminToken);
   if (!modelTestCleanup.ok) die('模型测试 429 夹具清理失败');
   log('PASS — 模型测试区分上游路由冷却与普通 429，不重试');
@@ -998,8 +1037,11 @@ suite: try {
       }
     };
 
+    // The same counter has already observed exactly two explicit individual
+    // connectivity tests and two persisted job targets above (each checked).
+    // Keep the absolute baseline so unexpected dispatch is still detected.
     const attemptsBefore = await upstreamAttempts();
-    if (attemptsBefore !== 2 || await revokedTargetAttempts() !== 0) {
+    if (attemptsBefore !== 4 || await revokedTargetAttempts() !== 0) {
       die('夹具调用前首选与待停用渠道不应收到额外请求');
     }
     // Hold the fixture response while disabling the stale route and editing

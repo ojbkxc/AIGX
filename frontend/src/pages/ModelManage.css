@@ -3528,3 +3528,8 @@ body.mm-colset-dragging {
   border: 1px solid var(--border-color);
   border-radius: .5rem;
 }
+
+/* Persistent connectivity tasks: wrap status/targets on narrow screens. */
+.mm-server-test-jobs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 12px; }
+.mm-server-job-card { border: 1px solid var(--border-color); border-radius: 8px; padding: 12px; min-width: 0; overflow-wrap: anywhere; }
+.mm-server-job-card ul { margin: 8px 0; padding-inline-start: 20px; }
