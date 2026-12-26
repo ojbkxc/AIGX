@@ -1439,7 +1439,8 @@ async fn query_single_account_usage(
                     "usage": outcome.result,
                     "attempt": attempt + 1,
                 });
-                let summary = UsageReceipt::project(account.generation(), attempt_start_ms, now_ms(), &row);
+                let summary =
+                    UsageReceipt::project(account.generation(), attempt_start_ms, now_ms(), &row);
                 if let Some(daily) = window_readings::daily_usage(
                     &row["usage"],
                     account.id(),

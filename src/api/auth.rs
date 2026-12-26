@@ -130,30 +130,60 @@ impl ApiKey {
 
     /// 是否允许使用指定模型。
     ///
-    /// `None` 与 `Some(vec![])` 均表示不限（对齐 new-api：空列表 = 全部放行）。
+    /// `None` 与 `Some(vec![])` 均表示不限（空列表在 allow/deny 下都放行，
+    /// 与 resolve.rs `KeyScopeFilter` 的 account/routing_group 口径一致）；
+    /// `model_list_mode == "deny"`（忽略大小写与首尾空白）时名单内拒绝、
+    /// 名单外放行，其余模式按白名单处理（名单匹配大小写不敏感）。
     pub fn allows_model(&self, model: &str) -> bool {
-        match &self.allowed_models {
-            None => true,
-            Some(list) => list.is_empty() || list.iter().any(|m| m.eq_ignore_ascii_case(model)),
+        let Some(list) = self.allowed_models.as_deref() else {
+            return true;
+        };
+        if list.is_empty() {
+            return true;
+        }
+        let hit = list.iter().any(|m| m.eq_ignore_ascii_case(model));
+        if normalize_list_mode(&self.model_list_mode) == "deny" {
+            !hit
+        } else {
+            hit
         }
     }
 
     /// 是否允许使用指定 provider 域的渠道/账号。
     ///
-    /// `None` 与 `Some(vec![])` 均表示不限（与 allows_model 同语义：空=全部放行）。
-    #[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
+    /// `None` 与 `Some(vec![])` 均表示不限（与 allows_model 同语义：空=全部放行）；
+    /// `provider_list_mode == "deny"` 时名单内拒绝、名单外放行，否则按白名单。
     pub fn allows_provider(&self, provider: &str) -> bool {
-        match &self.allowed_providers {
-            None => true,
-            Some(list) => list.is_empty() || list.iter().any(|p| p == provider),
+        let Some(list) = self.allowed_providers.as_deref() else {
+            return true;
+        };
+        if list.is_empty() {
+            return true;
+        }
+        let hit = list.iter().any(|p| p == provider);
+        if normalize_list_mode(&self.provider_list_mode) == "deny" {
+            !hit
+        } else {
+            hit
         }
     }
 
-    /// 数据面过滤视图：空名单归一为 `None`（不限），非空返回拷贝。
+    /// 是否配置了非空 provider 名单（不区分 allow/deny；供「受限 Key」判断用）。
+    pub fn has_provider_filter(&self) -> bool {
+        self.allowed_providers
+            .as_deref()
+            .is_some_and(|list| !list.is_empty())
+    }
+
+    /// 数据面**白名单视图**：仅 allow 模式返回非空名单（空名单归一为 `None`）。
     ///
-    /// resolve 层拿它做候选渠道过滤（渠道型按 channel_type、账号型传进
-    /// 渠道级 provider 过滤），避免每个调用点重复归一化。
+    /// deny（黑名单）模式无法用允许列表表达，这里返回 `None` 让允许列表层不做
+    /// 限制，避免把黑名单误当白名单；黑名单拒绝语义由 [`Self::allows_provider`]
+    /// 与数据面 `KeyScopeFilter`（`allowed_providers` / `provider_list_mode`）执行。
     pub fn provider_filter(&self) -> Option<Vec<String>> {
+        if normalize_list_mode(&self.provider_list_mode) == "deny" {
+            return None;
+        }
         normalize_model_list(self.allowed_providers.clone())
     }
 
@@ -1969,5 +1999,116 @@ mod session_registry_tests {
         assert_eq!(validated.id, cloned.id);
 
         assert!(s.clone_key("nonexistent-id").is_err());
+    }
+
+    /// `model_list_mode` allow/deny/空名单三态与 `normalize_list_mode` 归一口径。
+    #[test]
+    fn allows_model_respects_list_mode() {
+        let s = key_store();
+        let base = s.generate("model-mode").unwrap();
+        let listed = Some(vec!["GPT-4o".to_string()]);
+
+        for mode in ["", "allow", "ALLOW"] {
+            let k = ApiKey {
+                allowed_models: listed.clone(),
+                model_list_mode: mode.to_string(),
+                ..base.clone()
+            };
+            assert!(k.allows_model("gpt-4o"), "mode={mode:?} 白名单内放行");
+            assert!(!k.allows_model("claude-3"), "mode={mode:?} 白名单外拒绝");
+        }
+
+        for mode in ["deny", "Deny", " DENY "] {
+            let k = ApiKey {
+                allowed_models: listed.clone(),
+                model_list_mode: mode.to_string(),
+                ..base.clone()
+            };
+            assert!(!k.allows_model("gpt-4o"), "mode={mode:?} 黑名单内拒绝");
+            assert!(!k.allows_model("GPT-4O"), "黑名单匹配大小写不敏感");
+            assert!(k.allows_model("claude-3"), "mode={mode:?} 黑名单外放行");
+        }
+
+        // None / Some([]) 在 deny 下同样是「不限制」（与 account_list_mode 口径一致）
+        for list in [None, Some(vec![])] {
+            let k = ApiKey {
+                allowed_models: list,
+                model_list_mode: "deny".to_string(),
+                ..base.clone()
+            };
+            assert!(k.allows_model("gpt-4o"));
+            assert!(k.allows_model("claude-3"));
+        }
+
+        // 数据面鉴权入口 validate_request 端到端走修复后的 allows_model
+        let opts = CreateApiKeyOptions {
+            name: "deny-req".to_string(),
+            user_id: None,
+            group: "default".to_string(),
+            allowed_models: Some(vec!["banned-model".to_string()]),
+            allowed_providers: None,
+            allowed_accounts: None,
+            allowed_routing_groups: None,
+            expires_at: None,
+            quota_limit: None,
+            ip_limit: None,
+            max_concurrent: None,
+            provider_list_mode: String::new(),
+            account_list_mode: String::new(),
+            routing_group_list_mode: String::new(),
+            model_list_mode: "deny".to_string(),
+            custom_key: None,
+        };
+        let k = s.generate_with_options(opts).unwrap();
+        assert!(matches!(
+            s.validate_request(&k.key, "banned-model", None),
+            Err(ApiKeyError::ModelNotAllowed(_))
+        ));
+        assert!(s.validate_request(&k.key, "other-model", None).is_ok());
+    }
+
+    /// `provider_list_mode` allow/deny/空名单三态及白名单视图 `provider_filter`。
+    #[test]
+    fn provider_list_mode_allow_deny_and_filter_view() {
+        let s = key_store();
+        let base = s.generate("provider-mode").unwrap();
+
+        let allow = ApiKey {
+            allowed_providers: Some(vec!["anthropic".to_string()]),
+            provider_list_mode: "allow".to_string(),
+            ..base.clone()
+        };
+        assert!(allow.allows_provider("anthropic"));
+        assert!(!allow.allows_provider("gemini"));
+        assert!(allow.has_provider_filter());
+        assert_eq!(
+            allow.provider_filter().as_deref(),
+            Some(&["anthropic".to_string()][..])
+        );
+
+        let deny = ApiKey {
+            allowed_providers: Some(vec!["anthropic".to_string()]),
+            provider_list_mode: "DENY".to_string(),
+            ..base.clone()
+        };
+        assert!(!deny.allows_provider("anthropic"));
+        assert!(deny.allows_provider("gemini"));
+        assert!(deny.has_provider_filter());
+        assert!(
+            deny.provider_filter().is_none(),
+            "deny 模式不得把黑名单作为白名单视图返回"
+        );
+
+        // 空名单在 deny 下不限制，且 provider_filter 为 None
+        for list in [None, Some(vec![])] {
+            let k = ApiKey {
+                allowed_providers: list,
+                provider_list_mode: "deny".to_string(),
+                ..base.clone()
+            };
+            assert!(k.allows_provider("anthropic"));
+            assert!(!k.has_provider_filter());
+            assert!(k.provider_filter().is_none());
+        }
     }
 }

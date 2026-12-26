@@ -733,13 +733,15 @@ pub(crate) fn channel_matches_allowed_providers(
     }
 }
 
-/// Key 级「账号 / 路由组」数据面选路过滤范围（A2A v3.7.5 `KeyScope` 对应维度）。
+/// Key 级「provider / 账号 / 路由组」数据面选路过滤范围（A2A v3.7.5 `KeyScope` 对应维度）。
 ///
 /// - 名单为空（`None` / `Some([])`）= 该维度不限制（与存储层归一化口径一致）；
 /// - `*_list_mode` 为 `"deny"` 时按黑名单处理，其余一律按白名单（`allow`）处理；
-/// - 两维名单均空时 [`KeyScopeFilter::for_api_key`] 返回 `None`，热路径零额外开销。
+/// - 三维名单均空时 [`KeyScopeFilter::for_api_key`] 返回 `None`，热路径零额外开销。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct KeyScopeFilter {
+    pub allowed_providers: Vec<String>,
+    pub provider_list_mode: String,
     pub allowed_accounts: Vec<String>,
     pub account_list_mode: String,
     pub allowed_routing_groups: Vec<String>,
@@ -787,18 +789,41 @@ fn group_has_member(
 }
 
 impl KeyScopeFilter {
-    /// 由已鉴权的 ApiKey 构造过滤范围；两维名单均为空时返回 `None`。
+    /// 由已鉴权的 ApiKey 构造过滤范围；三维名单均为空时返回 `None`。
     pub(crate) fn for_api_key(key: &crate::api::auth::ApiKey) -> Option<Self> {
         let filter = Self {
+            allowed_providers: clean_scope_list(&key.allowed_providers),
+            provider_list_mode: scope_list_mode(&key.provider_list_mode).to_string(),
             allowed_accounts: clean_scope_list(&key.allowed_accounts),
             account_list_mode: scope_list_mode(&key.account_list_mode).to_string(),
             allowed_routing_groups: clean_scope_list(&key.allowed_routing_groups),
             routing_group_list_mode: scope_list_mode(&key.routing_group_list_mode).to_string(),
         };
-        if filter.allowed_accounts.is_empty() && filter.allowed_routing_groups.is_empty() {
+        if filter.allowed_providers.is_empty()
+            && filter.allowed_accounts.is_empty()
+            && filter.allowed_routing_groups.is_empty()
+        {
             None
         } else {
             Some(filter)
+        }
+    }
+
+    /// provider 维度判定：空名单放行；白名单模式只放行名单内 provider；黑名单模式排除名单内。
+    pub(crate) fn allows_provider_id(&self, provider: &str) -> bool {
+        if self.allowed_providers.is_empty() {
+            return true;
+        }
+        let p = provider.trim();
+        let hit = !p.is_empty()
+            && self
+                .allowed_providers
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(p));
+        if self.provider_list_mode == "deny" {
+            !hit
+        } else {
+            hit
         }
     }
 
@@ -868,7 +893,8 @@ impl KeyScopeFilter {
         target: &str,
         groups: &[crate::channel::routing_policy::RoutingGroup],
     ) -> bool {
-        self.allows_account_id(account_id)
+        self.allows_provider_id(provider)
+            && self.allows_account_id(account_id)
             && self.routing_group_allows_candidate(provider, target, groups)
     }
 }
@@ -1531,15 +1557,19 @@ pub(crate) fn select_target_candidates(
                 }
             }
             if let Some(scope) = key_scope {
-                if !scope.allows_account_id(&ch.account_id) {
-                    filtered.push((ch.id.clone(), REASON_KEY_ACCOUNT_NOT_ALLOWED));
-                    continue;
-                }
                 let prov = if ch.channel_type == crate::channel::ChannelType::Plugin {
                     ch.plugin_provider.as_str()
                 } else {
                     ch.channel_type.as_str()
                 };
+                if !scope.allows_provider_id(prov) {
+                    filtered.push((ch.id.clone(), REASON_KEY_PROVIDER_NOT_ALLOWED));
+                    continue;
+                }
+                if !scope.allows_account_id(&ch.account_id) {
+                    filtered.push((ch.id.clone(), REASON_KEY_ACCOUNT_NOT_ALLOWED));
+                    continue;
+                }
                 if !scope.routing_group_allows_candidate(prov, target, &policy.profiles.groups) {
                     filtered.push((ch.id.clone(), REASON_KEY_ROUTING_GROUP_NOT_ALLOWED));
                     continue;
@@ -4210,6 +4240,35 @@ mod tests {
         assert!(!deny_scope.allows_account_id("ACCT-DENY"));
         assert!(deny_scope.allows_account_id("acct-a"));
         assert!(deny_scope.allows_account_id(""));
+    }
+
+    #[test]
+    fn key_scope_filter_provider_modes() {
+        let deny = KeyScopeFilter {
+            allowed_providers: vec!["anthropic".into()],
+            provider_list_mode: "deny".into(),
+            ..Default::default()
+        };
+        assert!(!deny.allows_provider_id("anthropic"));
+        assert!(!deny.candidate_allowed("anthropic", "acct-1", "m1", &[]));
+        assert!(deny.allows_provider_id("openai_compatible"));
+        assert!(deny.candidate_allowed("cloudflare", "", "", &[]));
+
+        let allow = KeyScopeFilter {
+            allowed_providers: vec!["anthropic".into()],
+            provider_list_mode: "allow".into(),
+            ..Default::default()
+        };
+        assert!(allow.allows_provider_id("ANTHROPIC"));
+        assert!(!allow.allows_provider_id("openai_compatible"));
+
+        // 空名单即使 mode=deny 也不限制
+        let empty_deny = KeyScopeFilter {
+            allowed_providers: Vec::new(),
+            provider_list_mode: "deny".into(),
+            ..Default::default()
+        };
+        assert!(empty_deny.allows_provider_id("anthropic"));
     }
 
     #[test]

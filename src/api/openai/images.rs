@@ -398,7 +398,7 @@ pub(crate) async fn handle_images_generations(
     let provider_filter = api_key.provider_filter();
     let key_scope = super::KeyScopeFilter::for_api_key(&api_key);
     if let Some(size) = studio_size {
-        let configured = studio_size_channel(&state, &model_owned, provider_filter.is_some())
+        let configured = studio_size_channel(&state, &model_owned, api_key.has_provider_filter())
             .ok_or_else(studio_size_unavailable)?;
         if !declared_image_sizes(&configured, &model_owned).contains(&size) {
             return Err(studio_size_unavailable());
@@ -415,7 +415,7 @@ pub(crate) async fn handle_images_generations(
         image_generations(),
     );
     if let Some(size) = studio_size {
-        let current = studio_size_channel(&state, &model_owned, provider_filter.is_some())
+        let current = studio_size_channel(&state, &model_owned, api_key.has_provider_filter())
             .ok_or_else(studio_size_unavailable)?;
         let [(bridge, channel_id, Some(captured), hit_target)] = candidates.as_slice() else {
             return Err(studio_size_unavailable());
