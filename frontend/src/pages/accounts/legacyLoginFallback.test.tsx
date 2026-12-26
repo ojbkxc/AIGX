@@ -117,6 +117,25 @@ describe('AddAccountDialog discovery unwrapping & legacy fallback', () => {
     );
   });
 
+  it('retries failed preflight in place without creating a pending account', async () => {
+    vi.clearAllMocks();
+    vi.mocked(api.listCreateProviders).mockResolvedValue([provider({provider:'codearts',label:'Discovery retry fixture',sourceLocks:[lock('codearts')]})]);
+    vi.mocked(api.discoverProviderLoginMethods).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({
+      provider:'codearts',hasInstalledPlugin:true,methods:[
+        {method_index:5,kind:'oauth',label:'Workspace'}, {method_index:6,kind:'oauth',label:'Personal'}],
+    });
+    render(<MemoryRouter><AddAccountDialog open accounts={[]} onClose={vi.fn()} onCreated={vi.fn()}/></MemoryRouter>);
+    fireEvent.click(await screen.findByText('Discovery retry fixture'));
+    fireEvent.click(screen.getByText('按内置表单填写'));
+    const retry = await screen.findByText('重试');
+    await waitFor(() => expect((retry.closest('button') as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(retry);
+    await screen.findByText('Personal (#6)', {selector:'option'});
+    expect((screen.getByRole('button',{name:'打开 CodeArts 授权页'}) as HTMLButtonElement).disabled).toBe(true);
+    expect(api.createProviderAccount).not.toHaveBeenCalled();
+    expect(api.startLogin).not.toHaveBeenCalled();
+  });
+
   it('offers direct legacy web login when plugin returns legacy_login_fallback and calls startLogin without methodIndex', async () => {
     const created = account();
     vi.mocked(api.listCreateProviders).mockResolvedValue([provider()]);
@@ -201,6 +220,21 @@ describe('executeBuiltinSubmission legacy fallbacks', () => {
     expect(importCredential).not.toHaveBeenCalled();
   });
 
+  it.each([undefined, {method_index:1,kind:'oauth' as const,label:'Former label'}])(
+    'retains the pending account without guessing a matching method', async declaredMethod => {
+      const acct = account();
+      const startLogin = vi.fn();
+      const outcome = await executeBuiltinSubmission({
+        createAccount: vi.fn().mockResolvedValue(acct), updateLabel: vi.fn(), isLoginMethod,
+        discoverMethods: vi.fn().mockResolvedValue([
+          {method_index:1, kind:'oauth',label:'Team'}, {method_index:2,kind:'oauth',label:'Personal'}]),
+        startLogin, importCredential: vi.fn(),
+      }, { kind:'builtin',configProvider:'example',provider:'example',methodId:'web',fields:{},
+        name:'',userAgent:'',proxy:{mode:'direct'},browserMode:'external',lock:lock('example'), declaredMethod,
+      }, {id:'web',label:'Web',loginKind:'web'});
+      expect(outcome).toMatchObject({status:'created_needs_login',account:acct});
+      expect(startLogin).not.toHaveBeenCalled();
+    });
   it('falls back to startLogin without methodIndex when discoverMethods fails with unsupported', async () => {
     const acct = account();
     const startLogin = vi.fn().mockResolvedValue({ outcome: 'authorized', account: { ...acct, status: 'active' } });

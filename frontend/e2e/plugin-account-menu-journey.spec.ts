@@ -201,3 +201,58 @@ test('account menu: browse without writes, refresh expiry and confirm deletion o
   await expect(accounts.getByText('receipt-account-1', { exact: true })).toBeVisible();
   expect(writes).toEqual(['POST ' + root + '/refresh-expiring', 'DELETE ' + root + '/' + accountId]);
 });
+
+test('account menu: explicitly reads local RPM and retries only confirmed balance failures', async ({ page, isMobile }) => {
+  await loginAsAdmin(page);
+  const ids = [1,2,3].map(n => accountId.slice(0,-1)+n);
+  let bulk = 0; const rpm:string[] = []; const retry:string[] = []; const writes:string[] = [];
+  const rows=ids.map((id,i)=>({ id,provider,tenant_id:'default',source_lock:lock,revision:1,generation:1,
+    pre_enroll_account_id:accountId.slice(0,-2)+'4'+i, label:'usage-account-'+i,status:'active',
+    credential:{present:true,version:1,updated_at_ms:1,expires_at_ms:null},
+    dispatch:{eligible:true,reason:'eligible',tenant_id:'default',account_id:id,provider,generation:1},
+    login_session:null,created_at_ms:1,updated_at_ms:1,
+  }));
+  await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?(?:\?.*)?$/,async route=>{
+    const path=new URL(route.request().url()).pathname;
+    const data=(value:unknown)=>route.fulfill({json:{success:true,data:value}});
+    if(route.request().method()!=='GET') { writes.push(path);return route.fulfill({status:405}); }
+    if(path===root)return data({accounts:rows});
+    if(path===root+'/connections')return data({connections:[]});
+    if(path===root+'/groups')return data({groups:[]});
+    if(path===root+'/usage/snapshot')return data({at:null,results:[]});
+    if(path===root+'/usage'){bulk++;return data({supported:true,results:[
+      {account_id:ids[0],provider,supported:true,usage:{balance:2}},
+      {account_id:ids[1],provider,supported:false,reason:'timeout'},
+      {account_id:ids[2],provider,supported:false,reason:'provider_usage_query_unsupported'},
+    ]});}
+    const id=ids.find(k=>path===root+'/'+k+'/rpm-policy' || path===root+'/'+k+'/usage');
+    if(id && path.endsWith('/rpm-policy')){
+      rpm.push(id);return data({account_id:id,scope:'native_plugin_conversation_attempts',window_ms:60000,
+        external_executor_when_enabled:'blocked',waiting_supported:false,policy_revision:2,max_rpm:2,
+        storage_supports_enable:true,window_observation:id===ids[2]?null:{checked_at_ms:Date.now(),counted_attempts:id===ids[1]?2:1}});
+    }
+    if(id && path.endsWith('/usage')){retry.push(id);return data({account_id:id,provider,supported:true,usage:{balance:7}});}
+    return route.fulfill({status:404,json:{success:false}});
+  });
+  await page.goto('/plugins');
+  await page.getByRole('navigation',{name:'插件工作台'}).getByRole('link',{name:'账号',exact:true}).click();
+  const region=page.getByRole('region',{name:'账号',exact:true}), rowsInView=region.locator('[data-account-id]');
+  await expect(rowsInView).toHaveCount(3);
+  await region.getByRole('button',{name:'查询余额',exact:true}).click();
+  const sheet=page.getByRole('dialog',{name:'筛选账号'});
+  if(isMobile)await region.getByRole('button',{name:'筛选',exact:true}).click();
+  const controls=isMobile?sheet:region;
+  const rpmSelect=controls.getByRole('combobox',{name:/原生 RPM 读数/});
+  await controls.getByRole('button',{name:'读取筛选范围的 RPM'}).click();
+  await expect.poll(()=>rpm.length).toBe(3);
+  await rpmSelect.selectOption('reached');await expect(rowsInView).toHaveCount(1);
+  await expect(rowsInView).toHaveAttribute('data-account-id',ids[1]);
+  await rpmSelect.selectOption('unknown');await expect(rowsInView).toHaveAttribute('data-account-id',ids[2]);
+  await rpmSelect.selectOption('all');await controls.getByRole('checkbox',{name:/仅看本轮余额查询失败的账号/}).check();
+  if(isMobile)await sheet.getByRole('button',{name:'完成'}).click();
+  await expect(rowsInView).toHaveCount(1);await expect(rowsInView).toHaveAttribute('data-account-id',ids[1]);
+  expect(retry).toEqual([]);
+  await region.getByRole('button',{name:/只重查已确认失败的账号/}).click();
+  await expect(rowsInView).toHaveCount(0);
+  expect(retry).toEqual([ids[1]]);expect(bulk).toBe(1);expect(rpm).toEqual(ids);expect(writes).toEqual([]);
+});

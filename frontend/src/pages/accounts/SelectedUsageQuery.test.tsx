@@ -46,3 +46,18 @@ it('does not publish old balance details or queue another account when the visib
   expect(querySingleAccountUsage).toHaveBeenCalledTimes(1);
   expect(document.body.textContent).not.toContain('USD');
 });
+it('explicit retry targets only a matching failure receipt, keeps prior successes and never resubmits unknown outcomes',async()=>{
+  const query=vi.mocked(querySingleAccountUsage);
+  query.mockResolvedValueOnce(receipt('a'))
+    .mockResolvedValueOnce({account_id:'b',provider:'Example',supported:false,reason:'timeout'})
+    .mockResolvedValueOnce(receipt('wrong')).mockResolvedValueOnce(receipt('b'));
+  render(<SelectedUsageQuery accounts={[a('a'),a('b'),a('c')]} disabled={false} onBusy={vi.fn()}/>);
+  fireEvent.click(button());
+  await waitFor(()=>expect(screen.getByRole('status').textContent).toContain('已完成 3/3'));
+  fireEvent.click(screen.getByRole('checkbox',{name:'仅看查询失败'}));
+  expect(screen.queryByText('USD',{exact:false,selector:'li'})).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:/只重查已确认失败的账号/}));
+  await waitFor(()=>expect(screen.getByRole('status').textContent).toMatch(/成功 2.*查询失败 1/));
+  expect(query.mock.calls.map(([,key])=>key)).toEqual(['a','b','c','b']);
+  expect((screen.getByRole('button',{name:/只重查已确认失败的账号/}) as HTMLButtonElement).disabled).toBe(true);
+});

@@ -23,6 +23,8 @@ vi.mock('./api', () => ({
   updateAccountMeta: vi.fn(),
   getProviderAccount: vi.fn(),
   queryProviderUsage: vi.fn(),
+  querySingleAccountUsage: vi.fn(),
+  accountRpmPolicy: vi.fn(),
   getUsageSnapshot: vi.fn().mockResolvedValue({ at: null, results: [] }),
   deleteProviderAccount: vi.fn(),
   refreshProviderAccount: vi.fn(),
@@ -70,6 +72,45 @@ const renderAt = (search: string, withToast = false) => {
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe('PluginAccountsPage', () => {
+  it('filters RPM by explicit local observations, never treating an unreadable or disabled policy as a normal account', async () => {
+    const items=[1,2,3].map(n=>({...account(id(n),'WB','active'),pre_enroll_account_id:id(n+10)}));
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({accounts:items});
+    vi.mocked(api.accountRpmPolicy).mockImplementation(async (_signal, key) => ({
+      policy_revision:1, max_rpm:2,storage_supports_enable:true,
+      observation:key===id(3) ? undefined : { checkedAt:Date.now(), counted:key===id(2) ? 2 : 1 },
+    }));
+    renderPage();
+    await screen.findByRole('button',{name:'批量操作 · WB'});
+    expect(api.accountRpmPolicy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'读取筛选范围的 RPM'}));
+    await waitFor(()=>expect(api.accountRpmPolicy).toHaveBeenCalledTimes(3));
+    const selector=screen.getByRole('combobox',{name:/原生 RPM 读数/});
+    for (const [facet,n] of [['reached',2],['below',1],['unknown',3]] as const) {
+      fireEvent.change(selector,{target:{value:facet}});
+      await waitFor(()=>expect([...document.querySelectorAll('tr[data-account-id]')].map(r=>r.getAttribute('data-account-id'))).toEqual([id(n)]));
+    }
+    expect(api.queryProviderUsage).not.toHaveBeenCalled();
+  }, 30000);
+  it('filters and retries only an identified failed balance query, excluding unsupported, foreign and already successful receipts', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({accounts:[1,2,3,4].map(n=>account(id(n),'WB','active'))});
+    vi.mocked(api.queryProviderUsage).mockResolvedValue({kind:'supported',results:[
+      {account_id:id(1),provider:'WB',supported:false,reason:'timeout'},
+      {account_id:id(2),provider:'WB',supported:false,reason:'provider_usage_query_unsupported'},
+      {account_id:id(3),provider:'WB',supported:true,usage:{balance:0}},
+      {account_id:id(4),provider:'Foreign',supported:false,reason:'timeout'},
+    ]});
+    vi.mocked(api.querySingleAccountUsage).mockResolvedValue({account_id:id(1),provider:'WB',supported:true,usage:{balance:3}});
+    renderPage();
+    await screen.findByRole('button',{name:'批量操作 · WB'});
+    fireEvent.click(screen.getByRole('button',{name:'查询余额'}));
+    fireEvent.click(await screen.findByRole('checkbox',{name:/仅看本轮余额查询失败的账号/}));
+    expect([...document.querySelectorAll('tr[data-account-id]')].map(r=>r.getAttribute('data-account-id'))).toEqual([id(1)]);
+    expect(api.querySingleAccountUsage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:/只重查已确认失败的账号/}));
+    await waitFor(()=>expect(document.querySelectorAll('tr[data-account-id]')).toHaveLength(0));
+    expect(vi.mocked(api.querySingleAccountUsage).mock.calls.map(([,key])=>key)).toEqual([id(1)]);
+    expect(api.queryProviderUsage).toHaveBeenCalledTimes(1);
+  }, 30000);
   it('links a private catalog for the confirmed row only; cancel does not mutate, success exposes the scoped review link', async () => {
     const a=account(id(1), 'WB', 'active'), b=account(id(2), 'WB', 'pending_login');
     const linked={...b,revision:2,pre_enroll_account_id:id(33)};

@@ -22,6 +22,50 @@ impl WindowReceipt {
     pub(super) fn new(summary: UsageReceipt, windows: Vec<Value>) -> Self {
         Self { summary, windows }
     }
+    // Retain only the one scoped, explicit reading in the already bounded
+    // window record. Old readers ignore this optional internal row field.
+    pub(super) fn with_daily(mut self, daily: Option<Value>) -> Self {
+        if let (Some(row), Some(value)) = (
+            self.windows.iter_mut().find(|r| r["window"] == "daily"),
+            daily,
+        ) {
+            row["saved_daily_usage"] = value;
+        }
+        self
+    }
+    pub(super) fn daily(
+        &self,
+        id: &str,
+        tenant: &str,
+        provider: &str,
+        generation: u64,
+        summary: &UsageReceipt,
+    ) -> Option<Value> {
+        if self.summary != *summary || !summary.supported || generation != summary.generation {
+            return None;
+        }
+        let row = self.windows.iter().find(|r| r["window"] == "daily")?;
+        let v = row.get("saved_daily_usage")?;
+        if v["account_id"] != id
+            || v["tenant_id"] != tenant
+            || v["provider"] != provider
+            || v["generation"].as_u64() != Some(summary.generation)
+            || v["checked_at_ms"].as_u64() != Some(summary.checked_at_ms)
+            || v["started_at_ms"].as_u64() != Some(summary.started_at_ms)
+        {
+            return None;
+        }
+        let mut counter = row.as_object()?.clone();
+        counter.remove("saved_daily_usage");
+        let output = daily_usage(
+            &serde_json::json!({"windows":[counter]}),
+            id,
+            tenant,
+            provider,
+            summary,
+        )?;
+        (output == *v).then_some(output)
+    }
     pub(super) fn matching(self, summary: &UsageReceipt) -> Vec<Value> {
         if summary.supported && self.summary == *summary {
             project_rows(&self.windows, true)
@@ -29,6 +73,68 @@ impl WindowReceipt {
             Vec::new()
         }
     }
+}
+
+// No balance subtraction: credits may be added, expire or reset. Only a
+// provider-reported, non-grouped daily counter can establish measured usage.
+pub(super) fn daily_usage(
+    usage: &Value,
+    id: &str,
+    tenant: &str,
+    provider: &str,
+    summary: &UsageReceipt,
+) -> Option<Value> {
+    let rows = usage["windows"].as_array()?;
+    if !summary.supported
+        || rows.len() > 64
+        || summary.started_at_ms == 0
+        || summary.checked_at_ms < summary.started_at_ms
+    {
+        return None;
+    }
+    let mut daily = rows.iter().filter(|r| r["window"] == "daily");
+    let r = daily.next()?;
+    if daily.next().is_some()
+        || !r.as_object()?.keys().all(|k| {
+            matches!(
+                k.as_str(),
+                "window"
+                    | "used"
+                    | "unit"
+                    | "resetsAt"
+                    | "limit"
+                    | "remaining"
+                    | "remainingPercent"
+                    | "unlimited"
+            )
+        })
+        || r.get("unlimited")
+            .is_some_and(|v| v.as_bool() != Some(false))
+    {
+        return None;
+    }
+    let amount = r["used"].as_number()?;
+    let numeric = amount.as_f64()?;
+    let unit = r["unit"].as_str()?;
+    let resets = r["resetsAt"].as_u64()?;
+    if !(0.0..=9_007_199_254_740_991.0).contains(&numeric)
+        || resets <= summary.checked_at_ms
+        || r.get("limit").is_some_and(|v| {
+            v.as_f64()
+                .is_none_or(|limit| !limit.is_finite() || numeric > limit)
+        })
+        || resets > 8_640_000_000_000_000
+        || !matches!(
+            unit,
+            "USD" | "CNY" | "EUR" | "credits" | "points" | "tokens" | "requests" | "积分"
+        )
+    {
+        return None;
+    }
+    Some(
+        serde_json::json!({"account_id":id,"tenant_id":tenant,"provider":provider,"generation":summary.generation,
+        "started_at_ms":summary.started_at_ms,"checked_at_ms":summary.checked_at_ms,"resets_at_ms":resets,"used":amount,"unit":unit}),
+    )
 }
 
 pub(super) fn project(result: &Value) -> Vec<Value> {
@@ -116,6 +222,65 @@ fn project_rows(rows: &[Value], stored: bool) -> Vec<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn daily_counter_requires_one_complete_ungrouped_unit_bearing_day() {
+        let day =
+            json!({"window":"daily","used":0,"unit":"credits","resetsAt":1_800_080_000_000u64});
+        let summary = UsageReceipt::project(
+            2,
+            1_800_000_000_000,
+            1_800_000_001_000,
+            &json!({"supported":true,"usage":{}}),
+        );
+        let read = |rows: Value| daily_usage(&json!({"windows":rows}), "a", "t", "p", &summary);
+        let good = read(json!([day,{"window":"weekly","used":100}])).unwrap();
+        assert_eq!(good["used"], 0);
+        assert_eq!(good["generation"], 2);
+        assert_eq!(good["tenant_id"], "t");
+        let stored = WindowReceipt::new(summary.clone(), vec![day.clone()]).with_daily(Some(good));
+        assert_eq!(stored.daily("a", "t", "p", 2, &summary).unwrap()["used"], 0);
+        for (id, tenant, provider, generation) in [
+            ("b", "t", "p", 2),
+            ("a", "u", "p", 2),
+            ("a", "t", "q", 2),
+            ("a", "t", "p", 3),
+        ] {
+            assert!(stored
+                .daily(id, tenant, provider, generation, &summary)
+                .is_none());
+        }
+        let mut stale = summary.clone();
+        stale.checked_at_ms += 1;
+        assert!(stored.daily("a", "t", "p", 2, &stale).is_none());
+        assert!(WindowReceipt::new(summary.clone(), vec![day.clone()])
+            .daily("a", "t", "p", 2, &summary)
+            .is_none());
+        assert!(stored.windows[0].get("saved_daily_usage").is_some());
+        assert!(stored.matching(&summary)[0]
+            .get("saved_daily_usage")
+            .is_none());
+        assert!(read(json!([day, day])).is_none());
+        assert!(read(json!([{"window":"daily","remaining":9}])).is_none());
+        for (key, bad) in [
+            ("used", json!(-1)),
+            ("used", json!("3")),
+            ("unit", json!("%")),
+            ("group", json!("project")),
+            ("model", json!("model")),
+            ("limit", json!(-1)),
+            ("unlimited", json!("false")),
+            ("unlimited", json!(true)),
+            ("resetsAt", json!(1_800_000_000_000u64)),
+        ] {
+            let mut changed = day.clone();
+            changed[key] = bad;
+            assert!(read(json!([changed])).is_none());
+        }
+        let mut rows = vec![json!({"window":"weekly"}); 65];
+        rows[0] = day;
+        assert!(read(json!(rows)).is_none());
+    }
 
     #[test]
     fn keeps_zero_and_multiple_cycles_not_labels_or_unknown_strings() {

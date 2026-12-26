@@ -1,3 +1,4 @@
+import { parseDailyUsage, type DailyUsage } from './dailyUsage';
 /**
  * 插件上游账号 API —— 薄封装 `/api/plugins/provider-accounts*` 与
  * `/api/plugins/accounts/pre-enrollments*`。
@@ -587,6 +588,7 @@ export async function updateAccountConfig(
 }
 
 export type ProviderUsageItem = {
+  dailyUsage?: DailyUsage;
   account_id: string;
   provider?: string;
   supported: boolean;
@@ -609,6 +611,7 @@ function parseUsageItem(row: unknown): ProviderUsageItem | null {
     account_id: entry.account_id,
     provider: typeof entry.provider === 'string' ? entry.provider : undefined,
     supported: entry.supported === true,
+    ...(entry.supported === true && entry.daily_usage ? {dailyUsage:parseDailyUsage(entry.daily_usage)} : {}),
     reason: typeof entry.reason === 'string' ? entry.reason : undefined,
     message: typeof entry.message === 'string' ? entry.message : undefined,
     usage,
@@ -673,6 +676,7 @@ export async function listAccountConnections(signal: AbortSignal): Promise<Accou
 /* ─── 用量快照（最近一轮）──────────────────────────────── */
 
 export type UsageSnapshotItem = {
+  dailyUsage?: DailyUsage;
   account_id: string;
   provider?: string;
   supported: boolean;
@@ -712,6 +716,7 @@ export async function getUsageSnapshot(signal: AbortSignal, accountId?: string):
       account_id: row.account_id,
       provider: typeof row.provider === 'string' ? row.provider : undefined,
       supported: row.supported,
+      ...(row.supported && row.daily_usage ? {dailyUsage:parseDailyUsage(row.daily_usage)} : {}),
       reason: typeof row.reason === 'string' ? row.reason : undefined,
       fields: object(row.fields) ?? undefined,
     });
@@ -1020,8 +1025,8 @@ export async function getProviderGroups(signal: AbortSignal): Promise<ProviderGr
   return readProviderGroups(data);
 }
 
-export async function saveProviderGroups(signal: AbortSignal, value: ProviderGroups): Promise<ProviderGroups> {
-  const data = await call(signal, `${ACCOUNT_PATH}/provider-groups`, value, 'PUT');
+export async function saveProviderGroups(signal: AbortSignal, value: ProviderGroups, expected?: ProviderGroups): Promise<ProviderGroups> {
+  const data = await call(signal, `${ACCOUNT_PATH}/provider-groups`, expected ? {expected, value} : value, 'PUT');
   return readProviderGroups(data);
 }
 

@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 vi.mock('./api', () => ({
   getAccountSorting: vi.fn(),
+  getProviderGroups: vi.fn(),
+  saveProviderGroups: vi.fn(),
   applyProviderAccountSorting: vi.fn(),
   listAccountGroups: vi.fn(),
   createAccountGroup: vi.fn(),
@@ -226,4 +228,17 @@ it('moves a server group up by PATCHing order and normalising the neighbour when
   expect(api.updateAccountGroup).toHaveBeenNthCalledWith(1, expect.anything(), '备用', { order: 0 });
   expect(api.updateAccountGroup).toHaveBeenNthCalledWith(2, expect.anything(), '主力', { order: 1 });
   expect(await within(section).findByText('分组顺序已更新。')).toBeTruthy();
+});
+
+it('filters the actual workbench using a saved provider display group without writing to the account groups',async()=>{
+  vi.mocked(api.listAccountGroups).mockResolvedValue([]);
+  vi.mocked(api.getProviderGroups).mockResolvedValue({groups:[{id:'g1',name:'Engineering',color:'slate'}],assignments:{Alpha:'g1'}});
+  const onFilterProviders=vi.fn();
+  render(<GroupSettingsDialog open groups={groups} pending={false} onClose={vi.fn()} onSave={vi.fn()} onFilterProviders={onFilterProviders}/>);
+  expect(api.getProviderGroups).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button',{name:'读取供应商展示分组'}));
+  fireEvent.click(await screen.findByRole('button',{name:'筛选此组供应商'}));
+  expect(onFilterProviders).toHaveBeenCalledWith(['Alpha']);
+  expect(api.saveProviderGroups).not.toHaveBeenCalled();
+  expect(api.updateAccountGroup).not.toHaveBeenCalled();
 });

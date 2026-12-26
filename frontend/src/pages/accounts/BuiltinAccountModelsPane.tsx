@@ -6,6 +6,7 @@ import {
   canSavePrivateModels, inspectPrivateModels, privateModelsEditable, readPrivateModels, savePrivateModels,
   type PrivateCatalog,
 } from './builtinAccountModels';
+import { CATALOG_STATE_TEXT } from '../../api/pluginAccountCatalog';
 import type { Account } from './types';
 
 type Props = { account: Account; disabled?: boolean; onSaving?: (busy: boolean) => void };
@@ -127,6 +128,7 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
   };
   const inspect = () => {
     if (!catalog || dirty) return;
+    setCandidateIds([]);
     run(async signal => {
       const ids = await inspectPrivateModels(signal, account, catalog);
       if (!signal.aborted) {
@@ -141,6 +143,7 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
       const receipt = await savePrivateModels(signal, account, catalog, wanted);
       if (!signal.aborted) {
         accept(receipt);
+        setCandidateIds([]);
         setNotice(t('模型草稿已保存，仍未发布。'));
       }
     }, true);
@@ -162,6 +165,7 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
     {notice && <p role="status">{notice}</p>}
     {catalog && <>
       {!editable && <p role="status">{t('已审核、已发布或当前不可修改的目录请前往模型审核。')}</p>}
+      <p>{t('目录修订')}：{catalog.revision} · {t(CATALOG_STATE_TEXT[catalog.state])} · {t(catalog.published ? '已发布' : '未发布')}</p>
       <label>{t('搜索模型')}<input className="pa-input" value={query} onChange={event => setQuery(event.target.value)} /></label>
       <label>{t('暂存筛选')}<select className="pa-input" value={filter} onChange={event => setFilter(event.target.value as typeof filter)}>
         <option value="all">{t('全部')}</option>
@@ -174,10 +178,20 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
         <Button size="sm" variant="outline" disabled={blocked || !editable || !visible.length} onClick={() => change(visible,false)}>{t('取消选择当前结果')}</Button>
       </div>
       <div style={{maxHeight:'min(300px,40vh)',overflow:'auto'}}>
-        {visible.map(id => <label key={id} style={{display:'flex',gap:8,alignItems:'center',overflowWrap:'anywhere'}}>
-          <input type="checkbox" checked={selected.has(id)} disabled={blocked || !editable} onChange={event => change([id],event.target.checked)} />
-          <span>{id}</span>
-        </label>)}
+        {visible.map(id => <div key={id} style={{display:'flex',flexWrap:'wrap',gap:8,alignItems:'center',overflowWrap:'anywhere'}}>
+          <label>
+            <input type="checkbox" aria-label={id} checked={selected.has(id)} disabled={blocked || !editable} onChange={event => change([id],event.target.checked)} />
+            {id}
+          </label>
+          {catalog.review && savedIds.has(id) && <small>
+            {catalog.review.approved.includes(id) ? t('已审核') : t('未审核')} · {catalog.review.aliases.has(id) ? <>
+              {t('已发布')}：{catalog.review.aliases.get(id)?.map((alias, index) => <span key={alias}>{index ? ', ' : ''}
+                {blocked || dirty ? alias : <Link to={'/model-manage?'+new URLSearchParams({tab:'review',
+                  account:account.pre_enroll_account_id ?? '',model:alias,fromProvider:account.id})}>{alias}</Link>}
+              </span>)}
+            </> : t('未发布')}
+          </small>}
+        </div>)}
         {!visible.length && <p>{t('没有匹配的模型')}</p>}
       </div>
       {editable && dirty && <>

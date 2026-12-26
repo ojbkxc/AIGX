@@ -222,12 +222,15 @@ export default function AddAccountDialog({
       return;
     }
     const controller = new AbortController();
+    setLiveMethods(null);
+    setLiveMethodsLegacy(false);
     setLiveMethodsLoading(true);
     void discoverFn(controller.signal, picked.provider, normalizedLocale)
       .then(res => {
         if (controller.signal.aborted) return;
         const rawList = Array.isArray(res) ? res : Array.isArray(res?.methods) ? res.methods : [];
-        const valid = rawList.filter(isLoginMethod);
+        const valid = Array.isArray(res) || (res?.provider === picked.provider && res.hasInstalledPlugin === true)
+          ? rawList.filter(isLoginMethod) : [];
         setLiveMethods(valid);
         setLiveMethodsLegacy(
           !Array.isArray(res) && res?.hasInstalledPlugin === true && valid.length === 0
@@ -1198,7 +1201,7 @@ export default function AddAccountDialog({
                 ))}
               </div>
             )}
-            {!builtinMode && lock && liveMethods !== null && liveMethods.length === 0 && (liveMethodsLegacy || pickedBuiltin) && (
+            {!builtinMode && lock && liveMethods !== null && liveMethods.length === 0 && liveMethodsLegacy && (
               <div className="pa-wiz-method-bar" role="group" aria-label={t('一键发起登录')}>
                 <Button
                   size="sm"
@@ -1229,6 +1232,9 @@ export default function AddAccountDialog({
                     tenant={tenant}
                     externalLabel={label}
                     externalGroup={group}
+                    disabled={liveMethodsLoading}
+                    declaredMethods={liveMethodsLegacy || !optionalApi('discoverProviderLoginMethods') ? undefined : liveMethods ?? []}
+                    onRetryDiscovery={() => setDiscoveryRetry(value => value + 1)}
                     onSubmit={handleBuiltinPayload}
                     onContinueLogin={account => {
                       onCreated(t('账号已创建，尚未完成授权登录。'));

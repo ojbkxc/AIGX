@@ -99,6 +99,23 @@ describe('AccountTable', () => {
     } finally { query.mockRestore(); }
   });
 
+  it('displays an explicit daily counter only for its active owner in the optional column', () => {
+    const now=Date.now();
+    const end=new Date(now); end.setHours(24,0,0,0);
+    const account=base({id:'daily-account'});
+    const reading={account_id:account.id,tenant_id:account.tenant_id,provider:account.provider,
+      generation:account.generation,started_at_ms:now,checked_at_ms:now,resets_at_ms:end.getTime(),used:12,unit:'credits'};
+    render(<MemoryRouter><AccountTable rows={[{provider:account.provider,accounts:[account]}]} counts={counts}
+      usageRows={[{account_id:account.id,provider:account.provider,supported:true,dailyUsage:reading}]}
+      pending={false} locale="zh" handlers={handlers()} loginPanelFor={()=>null} unsupported={new Set()}
+      selected={new Set()} collapsed={new Set()}/></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button',{name:'列设置'}));
+    const toggle=screen.getByRole('checkbox',{name:'显示：今日消耗'});
+    fireEvent.click(toggle);
+    expect(screen.getByText(/12 credits/)).toBeTruthy();
+    fireEvent.click(toggle);
+  });
+
   it('renders the A2A-style column set, group band and per-state row actions', () => {
     const on = handlers();
     const active = base({ id: 'a1', status: 'active' });
@@ -129,9 +146,7 @@ describe('AccountTable', () => {
       }
       const header = screen.getByRole('columnheader', { name: new RegExp(`^${column.label}`) });
       expect(header).toBeTruthy();
-      // 代理与限流列已接入账号级配置与限流明细，不再标不可用；只有今日消耗仍需历史余额序列。
-      const unavailable = ['dailyburn'].includes(column.key);
-      if (unavailable) expect(header.getAttribute('title') ?? '').toMatch(/暂不支持|501|没有账号级|只保存单条|历史余额/);
+      expect(header.getAttribute('title') ?? '').not.toMatch(/历史余额序列/);
     }
     // 分组带：provider 名 + 数量 + 折叠开关 + provider 图标（16px，照 A2A .grp-logo）
     const band = screen.getByRole('button', { name: '折叠 CodeArts' });

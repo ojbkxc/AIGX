@@ -17,7 +17,7 @@ import ConfirmDialog, { type ConfirmState } from '../../components/ConfirmDialog
 import { useToast } from '../../components/Toast';
 import {
   batchAccounts, cancelSession, deleteProviderAccount, failureBlockers, failureStatus, discoverLoginMethods, getProviderAccount,
-  importCredential, linkPrivateCatalog, listProviderAccounts, queryProviderUsage, reorderAccounts,
+  importCredential, linkPrivateCatalog, listProviderAccounts, queryProviderUsage, querySingleAccountUsage, reorderAccounts,
   runAccountAction, startLogin, stepSession, updateAccountMeta, type ProviderUsageItem,
   refreshProviderAccount, refreshExpiringAccounts, exportAccountFiles,
   probeRevealCredentials, revealCredentials, getUsageSnapshot, type RevealedCredential,
@@ -36,6 +36,7 @@ import { canRenew, renewSelected } from './renewSelected';
 import { deleteSelected } from './deleteSelected';
 import { AccountProviderFilter } from './AccountListControls';
 import { downloadAccountMetadata } from './accountMetadataExport';
+import { useRpmEvidence, type RpmFacet } from './useRpmEvidence';
 import SelectedUsageQuery from './SelectedUsageQuery';
 import AccountSettingsDialog from './AccountSettingsDialog';
 import AddAccountDialog from './AddAccountDialog';
@@ -65,13 +66,16 @@ type UsageState =
   | { kind: 'idle' }
   | { kind: 'loading' }
   | { kind: 'unsupported'; reason: string }
-  | { kind: 'supported'; results: ProviderUsageItem[] }
+  | { kind: 'supported'; results: ProviderUsageItem[]; identities: Map<string, string> }
   | { kind: 'error' };
 
 /**
  * 账号级活跃连接数读数：`map` 只含接口列出的（active>0）账号——**不在 map 里显示「—」**，
  * 不补 0；`error` 是读取失败的 HTTP 状态（用于 title 说明原因）。
  */
+const usageIdentity = (a: Account) => JSON.stringify([a.tenant_id, a.id, a.provider, a.generation, a.revision]);
+const confirmedFailed = (r: ProviderUsageItem) => !r.supported &&
+  ['timeout','runner_unavailable','query_failed','usage_query_failed'].includes(r.reason ?? '');
 type ConnectionsState = { map: ReadonlyMap<string, number> | null; error?: number };
 
 /** 「最近一轮用量快照」（与手动「查询余额」并列，不替换它）。 */
@@ -142,6 +146,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const [mobileFacets, setMobileFacets] = useState(noMobileFacets);
   const mobileFacetCount = mobile ? Number(mobileFacets.expiry !== 'all') + Number(mobileFacets.usage !== 'all') : 0;
   const [status, setStatus] = useState('');
+  const [failedUsageOnly, setFailedUsageOnly] = useState(false);
+  const [rpmFacet, setRpmFacet] = useState<RpmFacet>('all');
   const [groupFilter, setGroupFilter] = useState('');
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState(false);
@@ -342,12 +348,12 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
 
   const accounts = useMemo(() => (state.kind === 'ready' ? state.accounts : []), [state]);
   const { shown, hidden } = useAccountPluginAvailability(accounts);
-  const usageRows = useMemo(() => usage.kind === 'supported' ? matchedUsage(accounts, usage.results) : [], [accounts, usage]);
+  const usageRows = useMemo(() => usage.kind === 'supported' ? matchedUsage(accounts.filter(a => usage.identities.get(a.id) === usageIdentity(a)), usage.results) : [], [accounts, usage]);
   // 「最近一轮用量快照」的读数：口径与手动查询一致（同一 matchedUsage + usageSummary），
   // 只是数据来自 snapshot 的 fields；与手动查询并列，不替换它。
   const snapshotRows = useMemo(() => snapshot.kind === 'ready' && snapshot.snapshot.at !== null
     ? matchedUsage(accounts, snapshot.snapshot.results.map(row => ({
-      account_id: row.account_id, provider: row.provider, supported: row.supported, reason: row.reason, usage: row.fields,
+      account_id: row.account_id, provider: row.provider, supported: row.supported, reason: row.reason, usage: row.fields, dailyUsage: row.dailyUsage,
     })))
     : [], [accounts, snapshot]);
   // 表格 usage 列：手动查询优先；没查过就回退到最近一轮快照的读数（都没有就显示「—」）。
@@ -366,19 +372,54 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     expired: facetMatches.filter(a => mobileExpiry(a.credential, now) === 'expired').length,
     auth_failed: facetMatches.filter(a => a.latest_auth_session_failure).length,
   }), [facetMatches, now]);
-  const visible = useMemo(() => {
+  const failedUsageIds = useMemo(() => new Set(usageRows.filter(r => r.provider && confirmedFailed(r)).map(r=>r.account_id)),[usageRows]);
+  const otherFacetRows = useMemo(() => {
     const knownBalance = mobile && mobileFacets.usage !== 'all'
       ? new Set(tableUsageRows.filter(hasBalanceReading).map(row => row.account_id)) : null;
     return facetMatches.filter(account => {
       const expiry = mobileExpiry(account.credential, now);
       const matchesStatus = status === 'expired' ? expiry === 'expired'
         : status === 'auth_failed' ? !!account.latest_auth_session_failure : !status || account.status === status;
-      return matchesStatus && (!mobile || (
+      return matchesStatus && (!failedUsageOnly || failedUsageIds.has(account.id)) && (!mobile || (
         (mobileFacets.expiry === 'all' || expiry === mobileFacets.expiry) &&
         (!knownBalance || knownBalance.has(account.id) === (mobileFacets.usage === 'observed'))
       ));
     });
-  }, [facetMatches, now, status, mobile, mobileFacets, tableUsageRows]);
+  }, [facetMatches, now, status, mobile, mobileFacets, tableUsageRows, failedUsageOnly, failedUsageIds]);
+  const rpmEvidence = useRpmEvidence(otherFacetRows, state.kind !== 'ready' || !!state.stale);
+  const matchesRpm = rpmEvidence.matches;
+  const visible = useMemo(()=>otherFacetRows.filter(a=>matchesRpm(a, rpmFacet)),[otherFacetRows, matchesRpm, rpmFacet]);
+  const retryTargets = visible.filter(a => a.status === 'active' && a.credential.present && failedUsageIds.has(a.id));
+  const retryScope = JSON.stringify(retryTargets.map(usageIdentity));
+  const currentRetryScope = useRef(retryScope);
+  currentRetryScope.current = state.kind === 'ready' && !state.stale ? retryScope : '';
+  const [retryBusy, setRetryBusy] = useState(false);
+  const retryLock = useRef(false);
+  const retryFailedUsage = async () => {
+    const signal = controller.current?.signal;
+    if (!signal || signal.aborted || retryLock.current || selectedUsageBusy || pending || usage.kind !== 'supported' ||
+      !retryTargets.length || retryTargets.length > 32 || checkAccess()) return;
+    retryLock.current = true; setRetryBusy(true);
+    const receipts = new Map<string, ProviderUsageItem>();
+    try {
+      for (const account of retryTargets) {
+        if (signal.aborted || currentRetryScope.current !== retryScope || checkAccess()) break;
+        try {
+          const row = await querySingleAccountUsage(signal, account.id);
+          if (row.account_id !== account.id || row.provider !== account.provider ||
+            (row.supported && (!row.usage || typeof row.usage !== 'object' || Array.isArray(row.usage)))) break;
+          receipts.set(account.id, row);
+        } catch { break; } // No replay or automatic retry after an unconfirmed request.
+      }
+      if (!signal.aborted && !checkAccess() && currentRetryScope.current === retryScope) {
+        setUsage(current=>current === usage ? { ...usage, results:usage.results.map(r=>receipts.get(r.account_id) ?? r) } : current);
+        setNotice(t('已收到重查回执：{{done}} / {{total}}', { done:receipts.size, total:retryTargets.length }));
+      }
+    } finally {
+      retryLock.current=false;
+      if (!signal.aborted) setRetryBusy(false);
+    }
+  };
   const orderedRows = useMemo(() => rowsByProvider(shown), [shown]);
   const rows = useMemo(() => rowsByProvider(visible), [visible]);
   const counts = useMemo(() => statusCounts(visible), [visible]);
@@ -412,7 +453,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
             account.pre_enroll_account_id === catalogAccountId || account.id === catalogAccountId);
     if (matched) {
       setProviders(prev => (prev.length === 0 ? prev : []));
-      setStatus('');
+      setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false);
       setGroupFilter('');
       setQuery('');
       setSettingsFor(matched.id);
@@ -663,12 +704,14 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   };
 
   const runUsageQuery = () => {
-    if (selectedUsageBusy) return;
+    if (selectedUsageBusy || retryLock.current) return;
     const signal = controller.current?.signal;
     if (!signal || signal.aborted || usage.kind === 'loading') return;
+    const identities = new Map(accounts.map(a => [a.id, usageIdentity(a)]));
+    setFailedUsageOnly(false);
     setUsage({ kind: 'loading' });
     void queryProviderUsage(signal).then(
-      result => { if (!signal.aborted) setUsage(result.kind === 'unsupported' ? result : { kind: 'supported', results: result.results }); },
+      result => { if (!signal.aborted) setUsage(result.kind === 'unsupported' ? result : { kind: 'supported', results: result.results, identities }); },
       () => { if (!signal.aborted) setUsage({ kind: 'error' }); },
     );
   };
@@ -1189,7 +1232,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
 
   const allCollapsed = rows.length > 0 && rows.every(row => collapsed.has(row.provider));
   const locale = i18n.language || 'zh';
-  const filterActive = mobileFacetCount > 0 || provider !== '' || status !== '' || groupFilter !== '' || query.trim() !== '';
+  const filterActive = failedUsageOnly || rpmFacet !== 'all' || mobileFacetCount > 0 || provider !== '' || status !== '' || groupFilter !== '' || query.trim() !== '';
 
   const accountSearch = (<label className="pa-search">
           <Search size={14} aria-hidden />
@@ -1209,6 +1252,21 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           setProviders(values => checked ? [...values, group.provider] : values.filter(id => id !== group.provider));
         }} />{group.provider}（{group.total}）</label>)}
       </fieldset> : <AccountProviderFilter groups={groups} value={providers} onChange={setProviders} />}
+    <div className="pa-segments">
+      {(failedUsageIds.size > 0 || failedUsageOnly) && <label>
+        <input type="checkbox" checked={failedUsageOnly} onChange={event=>setFailedUsageOnly(event.target.checked)} />
+        {t('仅看本轮余额查询失败的账号')} ({failedUsageIds.size})
+      </label>}
+      <label>{t('原生 RPM 读数')} <select value={rpmFacet} onChange={event => setRpmFacet(event.target.value as RpmFacet)}>
+        <option value="all">{t('全部')}</option>
+        <option value="reached">{t('读取时已达本地上限')}</option>
+        <option value="below">{t('读取时低于本地上限')}</option>
+        <option value="unknown">{t('无有效读数')}</option>
+      </select></label>
+      <Button size="xs" variant="outline" disabled={!rpmEvidence.canRead || rpmEvidence.busy}
+        onClick={() => void rpmEvidence.read()}>{t('读取筛选范围的 RPM')}</Button>
+      {rpmEvidence.tooMany && <small>{t('请先将范围缩小到 32 个可读取账号以内。')}</small>}
+    </div>
     <AccountGroupFacet names={savedGroups} rows={shown} value={groupFilter}
       onChange={value => { setGroupFilter(value); setProviders([]); }} />
 
@@ -1229,7 +1287,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     <AccountTable
       rows={rows}
       orderedRows={orderedRows}
-      windowScope={JSON.stringify([providers, status, groupFilter, query, mobile && mobileFacets])}
+      windowScope={JSON.stringify([failedUsageOnly, rpmFacet, providers, status, groupFilter, query, mobile && mobileFacets])}
       counts={counts}
       pending={pending || !!state.stale}
       locale={locale}
@@ -1239,6 +1297,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       selected={selected}
       collapsed={collapsed}
       usageRows={tableUsageRows}
+      balanceSnapshotRows={snapshotRows}
+      balanceSnapshotAt={snapshot.kind === 'ready' ? snapshot.snapshot.at : null}
       usageQueried={tableUsageQueried}
       connections={connections.map}
       connectionsError={connections.error}
@@ -1271,7 +1331,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           <Link className="pa-link pa-toolbar-btn" to="/routing?tab=plugins">{t('按渠道配置派发顺序')}</Link>
           <Link className="pa-link pa-toolbar-btn" to="/channels/checkins">{t('签到中心')}</Link>
           <Link className="pa-link pa-toolbar-btn" to="/scheduled-tasks">{t('定时任务与执行记录')}</Link>
-          <Button variant="outline" size="sm" disabled={pending || selectedUsageBusy || state.kind === 'loading' || usage.kind === 'loading'}
+          <Button variant="outline" size="sm" disabled={pending || selectedUsageBusy || retryBusy || state.kind === 'loading' || usage.kind === 'loading'}
             title={t('查询全部账号的余额与用量（后端不支持时明确提示，不显示假 0）')}
             onClick={runUsageQuery}>
             {usage.kind === 'loading' ? t('查询中…') : t('查询余额')}
@@ -1302,8 +1362,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
         <HiddenAccountsNotice hidden={hidden} onRefreshStatus={requeryPluginInstalls} />
       )}
 
-      {mobile ? <AccountMobileFilters search={accountSearch} active={Number(providers.length > 0) + Number(!!status) + Number(!!groupFilter) + mobileFacetCount}
-        reset={() => { setProviders([]); setGroupFilter(''); setStatus(''); setMobileFacets(noMobileFacets); }}>
+      {mobile ? <AccountMobileFilters search={accountSearch} active={Number(providers.length > 0) + Number(!!status) + Number(!!groupFilter) + Number(rpmFacet !== 'all') + Number(failedUsageOnly) + mobileFacetCount}
+        reset={() => { setProviders([]); setGroupFilter(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setMobileFacets(noMobileFacets); }}>
         {accountFilters}
         <AccountMobileEvidenceFilters facets={mobileFacets} onChange={setMobileFacets} />
       </AccountMobileFilters> : <div className="pa-filters">{accountSearch}{accountFilters}</div>}
@@ -1323,9 +1383,13 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       )}
       {usage.kind === 'supported' && (
         <div role="status" className="pa-usage-panel">
+          {retryTargets.length > 0 && <Button variant="outline" size="xs"
+            disabled={state.kind !== 'ready' || retryTargets.length > 32 || pending || retryBusy || selectedUsageBusy}
+            title={retryTargets.length > 32 ? t('请先将范围缩小到 32 个可读取账号以内。') : undefined}
+            onClick={()=>void retryFailedUsage()}>{t('只重查已确认失败的账号')} ({retryTargets.length})</Button>}
           <p className="pa-usage-note">{t('已查询到 {{n}} 个账号的余额 / 用量。', { n: usageRows.length })}</p>
           <ul className="pa-usage-list">
-            {usageRows.map((item) => {
+            {usageRows.filter(item=>!failedUsageOnly || failedUsageIds.has(item.account_id)).map((item) => {
               const matched = accounts.find((a) => a.id === item.account_id);
               const name = matched ? displayName(matched) : item.account_id;
               const display = usageSummary(item, t);
@@ -1334,7 +1398,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
                   <strong>{name}</strong>
                   {item.supported
                     ? <span>{display}</span>
-                    : <span>{t('暂不支持')} <code>{usageReason(item.reason)}</code></span>}
+                    : <span>{confirmedFailed(item) ? t('查询失败') : t('暂不支持')} <code>{usageReason(item.reason)}</code></span>}
                 </li>
               );
             })}
@@ -1411,7 +1475,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
             </>
           )}
           {filterActive && (
-            <Button size="xs" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }}>
+            <Button size="xs" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }}>
               {t('清除筛选')}
             </Button>
           )}
@@ -1420,7 +1484,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
               <Button size="xs" variant="outline" disabled={pending || visible.every(a => !selected.has(a.id))}
                 onClick={() => downloadAccountMetadata(visible, selected)}>{t('导出已选账号信息（不含凭据）')}</Button>
               <SelectedUsageQuery accounts={visible.filter(a => selected.has(a.id))}
-                disabled={pending || usage.kind === 'loading'} onBusy={setSelectedUsageBusy} />
+                disabled={pending || retryBusy || usage.kind === 'loading'} onBusy={setSelectedUsageBusy} />
             </>
           )}
           <div className="pa-batch-actions">
@@ -1464,7 +1528,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       {state.kind === 'ready' && (
         accounts.length === 0 ? (
           mobile ? <AccountMobileEmpty empty onAdd={() => setAddOpen(true)} hasFilter={filterActive}
-              onReset={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }} />
+              onReset={() => { setProvider(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }} />
             : (
           <div className="pa-empty">
             <p>{t('暂无账号，请点击右上角「添加账号」')}</p>
@@ -1473,12 +1537,12 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
             )
         ) : visible.length === 0 ? (
           mobile ? <AccountMobileEmpty empty={false} onAdd={() => setAddOpen(true)} hasFilter={filterActive}
-              onReset={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }} />
+              onReset={() => { setProvider(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }} />
             : (
           <div className="pa-empty" role="status">
             <p>{hidden.length && !shown.length ? t('当前没有可显示的插件账号，请查看未显示的插件账号。') : t('当前筛选条件下没有账号')}</p>
             {filterActive && (
-              <Button size="sm" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }}>
+              <Button size="sm" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }}>
                 {t('清除筛选')}
               </Button>
             )}
@@ -1539,6 +1603,9 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       />
       <AccountSettingsDialog
         account={settingsAccount}
+        linkedAccountCount={settingsAccount?.channel_id && state.kind === 'ready' && !state.stale
+          ? accounts.filter(row => row.channel_id === settingsAccount.channel_id && row.provider === settingsAccount.provider).length
+          : undefined}
         missing={Boolean(settingsFor && !settingsAccount)}
         pending={pending}
         groups={savedGroups}
@@ -1559,6 +1626,10 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       <RevealCredentialsDialog revealed={reveal} onClose={() => setReveal(null)} />
       <GroupSettingsDialog
         open={groupSettingsOpen}
+        onFilterProviders={ids => {
+          if (!ids.length) return;
+          setProviders(ids); setGroupFilter(''); setGroupSettingsOpen(false);
+        }}
         pending={pending}
         groups={{
           groupOrder: orderedRows.map(row => row.provider),

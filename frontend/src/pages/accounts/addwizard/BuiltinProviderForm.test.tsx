@@ -40,6 +40,28 @@ const account = (provider = 'catpaw'): Account => ({
 beforeEach(() => { vi.clearAllMocks(); });
 
 describe('BuiltinProviderForm', () => {
+  it('requires an explicit choice before creating an account for two compatible methods', async () => {
+    const methods: LoginMethodInfo[] = [
+      {method_index: 1, kind: 'oauth', label: 'Personal'},
+      {method_index: 3, kind: 'oauth', label: 'Team'},
+    ];
+    const receipt = account('codearts');
+    vi.mocked(api.createProviderAccount).mockResolvedValue(receipt);
+    vi.mocked(api.discoverLoginMethods).mockResolvedValue([...methods].reverse());
+    vi.mocked(api.startLogin).mockResolvedValue({outcome:'authorized', account:receipt});
+    render(<BuiltinProviderForm providerId="codearts" lock={lock} declaredMethods={methods} />);
+    const select = screen.getByRole('combobox', {name:/登录方式/});
+    const submit = screen.getByRole('button', {name:'打开 CodeArts 授权页'});
+    fireEvent.click(submit);
+    expect(api.createProviderAccount).not.toHaveBeenCalled();
+    const option = screen.getByRole('option',{name:'Team (#3)'}) as HTMLOptionElement;
+    fireEvent.change(select, {target: {value:option.value}});
+    fireEvent.click(submit);
+    await waitFor(() => expect(api.startLogin).toHaveBeenCalledWith(expect.any(AbortSignal), receipt,
+      expect.objectContaining({methodIndex:3})));
+    expect(api.createProviderAccount).toHaveBeenCalledTimes(1);
+  });
+
   it('switches method tabs and renders different field sets (with secret show/hide and required star)', () => {
     render(<BuiltinProviderForm providerId="codearts" lock={lock} onSubmit={vi.fn()} />);
     // codearts 默认第一个是 web 登录（无手填字段框）

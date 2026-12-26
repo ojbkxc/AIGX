@@ -16,14 +16,13 @@ export type AccountColumnKey =
 
 /** 有真实后端数据的列 */
 export const AVAILABLE_COLUMN_KEYS: ReadonlySet<AccountColumnKey> = new Set<AccountColumnKey>([
-  'pick', 'order', 'account', 'proxy', 'connections', 'status', 'limits', 'expiry', 'catalog', 'usage', 'actions',
+  'pick', 'order', 'account', 'proxy', 'connections', 'status', 'limits', 'expiry', 'catalog', 'usage', 'dailyburn', 'actions',
 ]);
 
 /** 后端未实现、单元格显示「—」+ 原因的列（列设置面板里也标注「不可用」）。 */
 export const UNAVAILABLE_COLUMNS: Partial<Record<AccountColumnKey, { reasonKey: string }>> = {
   proxy: { reasonKey: '该账号出网走的代理。点击下拉可直接切换直连 / 代理池 / 轮询 / 自定义代理；更多选项在「设置 → 网络代理」里调整' },
   limits: { reasonKey: '该账号的限制器规则与 RPM 策略。点击徽标查看限流明细、清除限制器规则' },
-  dailyburn: { reasonKey: '今日消耗需要历史余额序列，当前后端只保存单条余额回执，暂不支持' },
 };
 
 /**

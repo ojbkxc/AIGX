@@ -2,6 +2,8 @@ import {cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/r
 import {MemoryRouter} from 'react-router-dom';
 import {afterEach,expect,it,vi} from 'vitest';
 import AccountSettingsDialog from './AccountSettingsDialog';
+import { api } from '../../api';
+vi.mock('../../api',()=>({api:{listChannels:vi.fn()}}));
 import {getAccountDetailReadings,readCatalogSummary} from './api';
 import {usageWindowsOf} from './AccountSettingsPanes';
 import type {Account} from './types';
@@ -215,6 +217,28 @@ it('opens only the explicitly bound shared channel and guards a dirty draft',()=
   fireEvent.change(screen.getByPlaceholderText('例如：主力 / 备用'),{target:{value:'pending'}});
   fireEvent.click(screen.getByRole('tab',{name:'提供商'}));
   expect(screen.queryByRole('link',{name:'管理供应商'})).toBeNull();
+});
+
+it('reads only the exact bound channel on demand, hides URL secrets and rejects a changed binding',async()=>{
+  const p=show();
+  cleanup();
+  render(<MemoryRouter><AccountSettingsDialog {...p} linkedAccountCount={3} account={{...p.account,channel_id:'bound-channel'}} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('tab',{name:'提供商'}));
+  const channel=within(screen.getByRole('region',{name:'供应渠道'}));
+  expect(api.listChannels).not.toHaveBeenCalled();
+  const data={id:'bound-channel',name:'route',channel_type:'plugin',plugin_provider:account.provider,
+    base_url:'https://operator:private@example.invalid/private-path?token=private-query#private-fragment',api_key:'private-key'};
+  vi.mocked(api.listChannels).mockResolvedValueOnce({success:true,data:[data]});
+  fireEvent.click(channel.getByRole('button',{name:'读取配置'}));
+  expect(await channel.findByText('https://example.invalid')).toBeTruthy();
+  expect(channel.queryByText(/private|operator/)).toBeNull();
+  expect(channel.getByText('当前列表中绑定此渠道的账号数').nextElementSibling?.textContent).toBe('3');
+  expect(api.listChannels).toHaveBeenCalledWith({exact_id:'bound-channel'},expect.any(AbortSignal));
+  vi.mocked(api.listChannels).mockResolvedValueOnce({success:true,data:[{...data,plugin_provider:'different'}]});
+  fireEvent.click(channel.getByRole('button',{name:'读取配置'}));
+  expect(await channel.findByText('加载失败')).toBeTruthy();
+  expect(channel.queryByText('https://example.invalid')).toBeNull();
+  expect(channel.queryByRole('link',{name:'管理供应商'})).toBeNull();
 });
 
 it('keeps saved-only RPM fields separate from native enforcement',()=>{

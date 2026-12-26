@@ -108,10 +108,32 @@ pub(crate) fn load(store: &FileStore) -> anyhow::Result<ProviderGroups> {
 }
 
 #[cfg(feature = "sqlite-kv")]
-pub(crate) fn save(store: &FileStore, settings: ProviderGroups) -> anyhow::Result<ProviderGroups> {
+fn save(
+    store: &FileStore,
+    settings: ProviderGroups,
+    expected: Option<ProviderGroups>,
+) -> anyhow::Result<ProviderGroups> {
     let validated = normalize(settings)?;
-    store.put(KEY, &validated)?;
-    Ok(validated)
+    store.mutate_with_replace_writes::<ProviderGroups, _>(KEY, move |prior| {
+        if let Some(expected) = expected {
+            anyhow::ensure!(
+                normalize(prior.unwrap_or_default())? == expected,
+                Refusal::Conflict
+            );
+        }
+        Ok((validated, Vec::new()))
+    })
+}
+
+#[cfg(feature = "sqlite-kv")]
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Update {
+    Checked {
+        expected: ProviderGroups,
+        value: ProviderGroups,
+    },
+    Legacy(ProviderGroups),
 }
 
 pub(crate) async fn get(State(state): State<AppState>, headers: HeaderMap) -> Reply {
@@ -133,9 +155,13 @@ pub(crate) async fn put(State(state): State<AppState>, request: Request) -> Repl
     authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        let input: ProviderGroups = read_json(request, 32 * 1024).await?;
+        let input: Update = read_json(request, 128 * 1024).await?;
+        let (value, expected) = match input {
+            Update::Checked { expected, value } => (value, Some(expected)),
+            Update::Legacy(value) => (value, None),
+        };
         let store = state.alert_store.clone();
-        let saved = tokio::task::spawn_blocking(move || save(&store, input))
+        let saved = tokio::task::spawn_blocking(move || save(&store, value, expected))
             .await
             .map_err(|_| registry_error(&anyhow::anyhow!("provider group task failed")))?
             .map_err(|error| registry_error(&error))?;
@@ -208,8 +234,15 @@ mod tests {
                 "assignments": {"provider-a": "g1"}
             }))
             .unwrap(),
+            Some(ProviderGroups::default()),
         )
         .unwrap();
+        assert!(save(
+            &store,
+            ProviderGroups::default(),
+            Some(ProviderGroups::default())
+        )
+        .is_err());
         let loaded = load(&store).unwrap();
         assert_eq!(saved, loaded);
         assert_eq!(loaded.groups[0].color, "emerald");

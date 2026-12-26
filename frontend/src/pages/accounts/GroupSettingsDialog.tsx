@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
+import ProviderGroupsPanel from './groups/ProviderGroupsPanel';
 import AutoSortRulesPanel from './groups/AutoSortRulesPanel';
 import { displayName } from './mappers';
 import {
@@ -96,7 +97,7 @@ export function groupFailureText(error: unknown, t: (key: string, vars?: Record<
 
 type Notice = { kind: 'ok' | 'error'; text: string };
 
-export default function GroupSettingsDialog({ open, groups, pending, onClose, onSave, onChanged }: {
+export default function GroupSettingsDialog({ open, groups, pending, onClose, onSave, onChanged, onFilterProviders }: {
   open: boolean;
   groups: GroupOrderInput;
   pending: boolean;
@@ -105,13 +106,14 @@ export default function GroupSettingsDialog({ open, groups, pending, onClose, on
   onSave: (queue: string[]) => void;
   /** 服务端分组发生变更（新建/重命名/移动/删除）后通知页面刷新账号列表。 */
   onChanged?: () => void;
+  onFilterProviders?: (providers: string[]) => void;
 }) {
   const { t } = useTranslation();
   return (
     <Modal open={open} onClose={onClose} size="md" title={t('分组设置')}>
       {/* 打开即按当前顺序初始化草稿；key 保证换账号/重开时草稿不串 */}
       <GroupSettingsBody key={JSON.stringify([groups.groupOrder, Object.keys(groups.members)])}
-        groups={groups} pending={pending} onClose={onClose} onSave={onSave} onChanged={onChanged} />
+        groups={groups} pending={pending} onClose={onClose} onSave={onSave} onChanged={onChanged} onFilterProviders={onFilterProviders} />
     </Modal>
   );
 }
@@ -297,12 +299,13 @@ function ServerGroupsSection({ onChanged }: { onChanged?: () => void }) {
   );
 }
 
-function GroupSettingsBody({ groups, pending, onClose, onSave, onChanged }: {
+function GroupSettingsBody({ groups, pending, onClose, onSave, onChanged, onFilterProviders }: {
   groups: GroupOrderInput;
   pending: boolean;
   onClose: () => void;
   onSave: (queue: string[]) => void;
   onChanged?: () => void;
+  onFilterProviders?: (providers: string[]) => void;
 }) {
   const { t } = useTranslation();
   const [order, setOrder] = useState<string[]>(groups.groupOrder);
@@ -328,6 +331,7 @@ function GroupSettingsBody({ groups, pending, onClose, onSave, onChanged }: {
   return (
     <div className="pa-settings">
       <ServerGroupsSection onChanged={onChanged} />
+      <ProviderGroupsPanel providers={groups.groupOrder} onFilter={dirty || pending ? undefined : onFilterProviders} />
 
       <section className="pa-group-section" aria-label={t('组顺序')}>
         <h4>{t('组顺序')}<span className="pa-muted"> · {t('按从上到下决定派的先后')}</span></h4>

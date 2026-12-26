@@ -14,7 +14,7 @@ vi.mock('../ProviderIcon', () => ({ default: ({ provider }: { provider: string }
 
 import GroupBandRow from './GroupBandRow';
 import type { GroupAction } from './GroupBandRow';
-import GroupBalanceBadge, { computeGroupBalance, groupBalanceTextOf } from './GroupBalanceBadge';
+import GroupBalanceBadge, { computeGroupBalance, savedGroupBalance, groupBalanceTextOf } from './GroupBalanceBadge';
 import FilterSummary from './FilterSummary';
 
 afterEach(cleanup);
@@ -137,8 +137,23 @@ describe('computeGroupBalance and GroupBalanceBadge', () => {
     expect(empty.partial).toBe(true);
   });
 
+  it('only aggregates same-unit, current-generation, same-tenant saved account readings', () => {
+    const accounts = ['a','b'].map(id=>({id,provider:'p',tenant_id:'t',generation:1,status:'active',credential:{present:true,updated_at_ms:2,expires_at_ms:null}})) as import('../types').Account[];
+    const rows = accounts.map(a=>({account_id:a.id,provider:'p',supported:true,usage:{balance:0,unit:'USD',generation:1,checked_at:123}}));
+    expect(savedGroupBalance(accounts,rows,120)?.total).toBe(0);
+    expect(savedGroupBalance(accounts,[rows[0],{...rows[1],usage:{...rows[1].usage,unit:'CNY'}}],120)).toBeNull();
+    expect(savedGroupBalance(accounts,[{...rows[0],usage:{...rows[0].usage,generation:2}}],120)).toBeNull();
+    expect(savedGroupBalance(accounts,[rows[0],rows[0]],120)).toBeNull();
+    expect(savedGroupBalance(accounts,[{...rows[0],usage:{windows:[{balance:100}]}}],120)).toBeNull();
+    expect(savedGroupBalance([{...accounts[0],tenant_id:'other'},accounts[1]],rows,120)).toBeNull();
+    expect(savedGroupBalance(accounts,[rows[0]],120)).toMatchObject({partial:true,knownCount:1,totalCount:2});
+    expect(savedGroupBalance(accounts, rows, null)).toBeNull();
+    expect(savedGroupBalance(accounts, rows, 130)).toBeNull();
+    expect(savedGroupBalance(accounts.map(a=>({...a,status:'disabled'})), rows, 120)).toBeNull();
+  });
+
   it('renders badge with min ratio and partial notice', () => {
-    render(<GroupBalanceBadge balance={computeGroupBalance([{ balance: 12, lowRatio: 50 }, null])} />);
+    render(<GroupBalanceBadge balance={computeGroupBalance([{ balance: 12, unit: 'USD', lowRatio: 50 }, null])} />);
     expect(screen.getByTestId('group-balance-badge')).toHaveTextContent('12');
     expect(screen.getByTestId('group-balance-badge')).toHaveTextContent('50%');
     expect(screen.getByTestId('group-balance-badge')).toHaveTextContent('部分读数');
