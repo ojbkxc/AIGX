@@ -81,7 +81,7 @@ pub fn with_model_upstream_response(
             safe_body = safe_body.replace(secret, REDACTED);
         }
     }
-    let body_bytes = safe_body.len();
+    let body_bytes = body.len();
     let truncated = response_truncated || body_bytes > MAX_MODEL_UPSTREAM_RESPONSE_BYTES;
     if truncated {
         safe_body =
