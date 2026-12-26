@@ -598,8 +598,9 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     assert.ok(renewed.revision > account.revision, `${label}: revision must advance`);
     return renewed;
   };
-  const createProviderAccount = async (channelId, tenantId, preEnrollment = undefined) => {
+  const createProviderAccount = async (channelId, tenantId, preEnrollment = undefined, label = undefined) => {
     const body = { channel_id: channelId, source_lock: fixture.lock, tenant_id: tenantId };
+    if (label !== undefined) body.label = label;
     if (preEnrollment) {
       body.pre_enroll_account_id = preEnrollment.id;
       body.expected_pre_enroll_revision = preEnrollment.revision;
@@ -769,7 +770,13 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     models: [],
   });
   assert.ok(channel.id);
-  const lifecycleAccount = await createProviderAccount(channel.id, 'tenant-lifecycle');
+  const beforeRegistrationModels = await data('GET', '/api/plugins/account-catalog');
+  const sharedLabel = 'same-label-private-directory';
+  const lifecycleAccount = await createProviderAccount(channel.id, 'tenant-lifecycle', undefined, sharedLabel);
+  const siblingAccount = await createProviderAccount(channel.id, 'tenant-lifecycle-sibling', undefined, sharedLabel);
+  assert.notEqual(lifecycleAccount.id, siblingAccount.id);
+  assert.equal(lifecycleAccount.label, sharedLabel);
+  assert.equal(siblingAccount.label, sharedLabel);
   assert.equal(lifecycleAccount.status, 'pending_login');
   assert.equal(lifecycleAccount.revision, 1);
   assert.equal(lifecycleAccount.generation, 1);
@@ -784,12 +791,68 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   const newlyVisible = pendingCheckinIndex.registry_accounts.filter(row => row.provider_account_id === lifecycleAccount.id);
   assert.deepEqual(newlyVisible, [{
     provider_account_id: lifecycleAccount.id, tenant_id: 'tenant-lifecycle', provider: FIXTURE_PROVIDER,
-    plugin_id: FIXTURE_ID, label: null, generation: lifecycleAccount.generation, revision: lifecycleAccount.revision,
+    plugin_id: FIXTURE_ID, label: sharedLabel, generation: lifecycleAccount.generation, revision: lifecycleAccount.revision,
     status: 'pending_login', binding_state: 'unlinked', checkin_account_id: null,
   }]);
   assert.ok(!pendingCheckinIndex.accounts.some(row => row.account_id === lifecycleAccount.id));
   assertNoSecretLeak(JSON.stringify(newlyVisible), 'new account check-in directory');
   assert.deepEqual(fixture.state(), pendingCheckinCounts, 'directory read must not contact the fixture upstream');
+
+  // Both admin directories must resolve the registry UUID, tenant, provider and
+  // current generation, not a same-name sibling or the enrollment UUID. Reads
+  // neither create an enrollment nor alter credentials or call the loopback source.
+  const assertDirectories = async (account, sibling) => {
+    const sourceCounts = fixture.state();
+    const checkins = await data('GET', '/api/plugins/checkins');
+    const models = await data('GET', '/api/plugins/account-catalog');
+    for (const current of [account, sibling]) {
+      const enrollment = current.pre_enroll_account_id ?? null;
+      const common = {
+        provider_account_id: current.id, tenant_id: current.tenant_id, provider: FIXTURE_PROVIDER,
+        plugin_id: FIXTURE_ID, label: sharedLabel, generation: current.generation, revision: current.revision,
+        status: current.status, binding_state: enrollment ? 'linked' : 'unlinked',
+      };
+      assert.deepEqual(checkins.registry_accounts.filter(row => row.provider_account_id === current.id),
+        [{ ...common, checkin_account_id: enrollment }]);
+      assert.deepEqual(models.registry_accounts.filter(row => row.provider_account_id === current.id),
+        [{ ...common, catalog_account_id: enrollment }]);
+      assert.ok(!checkins.accounts.some(row => row.account_id === current.id));
+      assert.ok(!models.accounts.some(row => row.account_id === current.id));
+      const modelRows = models.accounts.filter(row => row.provider_account_id === current.id);
+      if (enrollment) {
+        assert.notEqual(enrollment, current.id);
+        assert.equal(modelRows.length, 1);
+        const row = modelRows[0];
+        assert.equal(row.account_id, enrollment);
+        assert.equal(row.tenant_id, current.tenant_id);
+        assert.equal(row.account_label, sharedLabel);
+        assert.deepEqual(row.source_lock, lock);
+        assert.equal(row.catalog_revision, 0);
+        assert.equal(row.published, false);
+        assert.equal(row.route_available, false);
+        assert.deepEqual(row.models, []);
+        assert.deepEqual(row.staged_models, []);
+        assert.deepEqual(row.approved_aliases, []);
+        assert.equal(checkins.accounts.filter(row => row.account_id === enrollment).length, 1);
+        const checkin = await data('GET', '/api/plugins/checkins/accounts/' + enrollment);
+        assert.equal(checkin.account.account_id, enrollment);
+        assert.equal(checkin.account.plan.exists, false);
+        assert.deepEqual(checkin.history, []);
+      } else {
+        assert.deepEqual(modelRows, []);
+      }
+      assert.deepEqual((await data('GET', '/api/plugins/provider-accounts/' + current.id)).account, current);
+    }
+    assertNoSecretLeak(JSON.stringify(models.registry_accounts), 'model registry directory');
+    assertNoSecretLeak(JSON.stringify(checkins.registry_accounts), 'check-in registry directory');
+    assert.deepEqual(fixture.state(), sourceCounts, 'directory reads must not contact the loopback source');
+    return models;
+  };
+  const pendingModels = await assertDirectories(lifecycleAccount, siblingAccount);
+  assert.equal(pendingModels.accounts.length, beforeRegistrationModels.accounts.length,
+    'creating unbound registry accounts must not create pre-enrollments');
+  assert.deepEqual(pendingModels.aliases, beforeRegistrationModels.aliases);
+  assert.equal(pendingModels.route_version, beforeRegistrationModels.route_version);
 
   // Real registry + local toy WASM: an abandoned challenge must survive readback,
   // then disappear on cancellation. A late poll must not create a credential.
@@ -837,6 +900,22 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.deepEqual(privateCatalog.model_ids, []);
   const duplicateLink = await request('POST', linkPath, { expected_revision: linked.revision });
   assert.equal(duplicateLink.status, 409);
+  const linkedModels = await assertDirectories(linked, siblingAccount);
+  assert.deepEqual(linkedModels.aliases, pendingModels.aliases, 'private binding must not publish an alias');
+  assert.equal(linkedModels.route_version, pendingModels.route_version);
+  assert.equal(linkedModels.accounts.length, pendingModels.accounts.length + 1);
+  const nextGeneration = await renewAccount(linked, 'linked provider renew');
+  assert.equal(nextGeneration.pre_enroll_account_id, linked.pre_enroll_account_id);
+  const afterRenewModels = await assertDirectories(nextGeneration, siblingAccount);
+  assert.ok(!afterRenewModels.registry_accounts.some(row =>
+    row.provider_account_id === linked.id && row.generation === linked.generation),
+    'the directory must expose the new credential generation, not a cached prior identity');
+  assert.deepEqual(afterRenewModels.aliases, pendingModels.aliases);
+  assert.equal(afterRenewModels.route_version, pendingModels.route_version);
+  const obsoleteLink = await request('POST', linkPath, { expected_revision: linked.revision });
+  assert.equal(obsoleteLink.status, 409);
+  await assertDirectories(nextGeneration, siblingAccount);
+  log('PASS — 同名跨租户账号联动签到/模型目录，显式 CAS 私有绑定和续期，目录读取未访问测试源且零发布');
 
   log('PASS — 插件源/校验/批准/启用真实装配 runner，供应账号真实 login 轮询/续期且响应不泄密');
 
@@ -1673,6 +1752,8 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     ['POST', privateInstallPath, privateInstallShape],
     ['GET', '/api/plugins/installs'],
     ['GET', '/api/plugins/checkins'],
+    ['GET', '/api/plugins/account-catalog'],
+    ['POST', linkPath, { expected_revision: nextGeneration.revision }],
     ['GET', activityPath],
     ['GET', windowPath],
     ['PUT', windowPath, windowBody],
