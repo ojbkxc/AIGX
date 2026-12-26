@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { Badge, Button, Modal } from '../../components/ui';
 import type { PluginRow } from './mappers';
 
-export type BatchActionKind = 'enable' | 'disable' | 'uninstall';
+export type BatchActionKind = 'enable' | 'disable' | 'update' | 'uninstall';
 
 export type BatchItemStatus = 'pending' | 'running' | 'done' | 'failed';
 
@@ -20,6 +20,7 @@ export type BatchQueueItem = {
 const ACTION_TITLE: Record<BatchActionKind, string> = {
   enable: '批量启用插件',
   disable: '批量停用插件',
+  update: '批量更新插件',
   uninstall: '批量卸载插件',
 };
 
@@ -66,6 +67,11 @@ export function PluginBatchDialog({
         {action === 'uninstall' && (
           <p className="plugins-detail-note" role="note" style={{ margin: 0 }}>
             {t('卸载后账号数据不会删除，但对应插件将无法继续派发。')}
+          </p>
+        )}
+        {action === 'update' && (
+          <p className="plugins-detail-note" role="note" style={{ margin: 0 }}>
+            {t('按目录快照真实校验并升级（含社区/自定义源）；权限有变化的项不自动批准。')}
           </p>
         )}
 

@@ -10,6 +10,9 @@ const mocks = vi.hoisted(() => ({
   stopTaskJob: vi.fn(),
   patchTaskJob: vi.fn(),
   listTaskJobRuns: vi.fn(),
+  exportTaskPluginZip: vi.fn(),
+  downloadBase64Zip: vi.fn(),
+  downloadTextFile: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -31,6 +34,15 @@ vi.mock('../../../api/taskPlugins', async (importOriginal) => {
     stopTaskJob: mocks.stopTaskJob,
     patchTaskJob: mocks.patchTaskJob,
     listTaskJobRuns: mocks.listTaskJobRuns,
+    exportTaskPluginZip: mocks.exportTaskPluginZip,
+  };
+});
+vi.mock('../../../api/pluginExtras', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../api/pluginExtras')>();
+  return {
+    ...actual,
+    downloadBase64Zip: mocks.downloadBase64Zip,
+    downloadTextFile: mocks.downloadTextFile,
   };
 });
 
@@ -231,5 +243,27 @@ describe('ScheduledPane', () => {
     expect(screen.getByText('没有匹配当前筛选条件的任务实例。')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '重置筛选' }));
     expect(screen.getByText('早间任务')).toBeTruthy();
+  });
+
+  it('exports task plugin ZIP via export-zip and surfaces backend errors without fake success', async () => {
+    mocks.listTaskPlugins.mockResolvedValue([plugin({ id: 'signin', name: '每日签到' })]);
+    mocks.listTaskJobs.mockResolvedValue([]);
+    mocks.exportTaskPluginZip.mockResolvedValueOnce({
+      filename: 'signin-1.0.0.zip', zipBase64: 'UEsDBBQ=', size: 128, version: '1.0.0',
+    });
+    renderPane();
+
+    const pluginsRegion = await screen.findByRole('region', { name: '任务插件' });
+    const exportButtons = await within(pluginsRegion).findAllByRole('button', { name: '导出 ZIP' });
+    fireEvent.click(exportButtons[0]);
+    await waitFor(() => expect(mocks.downloadBase64Zip).toHaveBeenCalledWith('signin-1.0.0.zip', 'UEsDBBQ='));
+    expect(mocks.exportTaskPluginZip).toHaveBeenCalledWith('signin');
+    expect(await screen.findByText('已导出插件包：signin-1.0.0.zip')).toBeTruthy();
+
+    mocks.downloadBase64Zip.mockClear();
+    mocks.exportTaskPluginZip.mockRejectedValueOnce(new Error('草稿版本不存在'));
+    fireEvent.click(exportButtons[0]);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('草稿版本不存在'));
+    expect(mocks.downloadBase64Zip).not.toHaveBeenCalled();
   });
 });
