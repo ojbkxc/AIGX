@@ -88,6 +88,7 @@ pub const PROVIDER_CAPABILITIES: &[&str] = &[
     "http.doubao-turn.v1",
     "crypto.deepseek-pow.v1",
     "crypto.monkeycode-cap.v1",
+    "crypto.pow.v1",
     "resources.cookie-file.v1",
     "credential.kiro-external-refresh.v1",
     "antigravity.acp.v1",
@@ -1634,6 +1635,15 @@ mod tests {
             "requires": ["login.captcha.geetest.v1", "login.forms.v1"]
         }));
         assert!(PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm).is_err());
+        // v3.7.6: crypto.pow.v1 is a generic capability with no provider
+        // restriction and no extra dependency; any agent provider may declare it.
+        let wasm = provider_wasm(json!({"requires": ["crypto.pow.v1"]}));
+        assert!(PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm).is_ok());
+        let wasm = provider_wasm(json!({"requires": ["crypto.pow.v1"]}));
+        assert!(
+            PermissionPolicy::provider_from_manifests(&provider_pack("other-agent"), &wasm).is_ok(),
+            "crypto.pow.v1 must not be provider-restricted"
+        );
     }
 
     #[test]
