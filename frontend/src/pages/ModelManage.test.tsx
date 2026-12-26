@@ -129,6 +129,7 @@ describe('ModelManage — 长模型名布局', () => {
     { success: true, truncated: true, data: VIEW },
     { success: true, data: { ...VIEW, models: [{ ...MODEL, sources: [null] }] } },
     { success: true, data: { ...VIEW, models: [{ ...MODEL, aliases: [2] }] } },
+    { success: true, data: { ...VIEW, models: [{ ...MODEL, aliases: undefined }] } },
   ])('拒绝将不完整或无效的目录响应显示为可用模型', async (response) => {
     vi.mocked(api.listManageModels).mockResolvedValueOnce(response as never);
     const { container } = renderPage();

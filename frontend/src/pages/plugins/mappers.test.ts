@@ -25,20 +25,24 @@ function source(id: string, feedKind: string | undefined, entries: PluginSnapsho
 function entry(id: string, category: string, version = '1.0.0') {
   return {
     id, name: id, category, enabled: true,
-    releases: [{ version }], omitted_releases: 0,
+    releases: [{ version, enabled: true, sha256: 'a'.repeat(64), size: 1024 }, { version: '1.0.1', enabled: true, sha256: 'b'.repeat(64), size: 1024 }], omitted_releases: 0,
   } as unknown as PluginSnapshot['entries'][number];
 }
 
-function install(pluginId: string, opts: { installed?: boolean; updatable?: boolean; state?: PluginInstall['state'] } = {}): PluginInstall {
+function install(pluginId: string, opts: { installed?: boolean; updatable?: boolean; state?: PluginInstall['state']; sourceId?: string } = {}): PluginInstall {
   return {
     plugin_id: pluginId,
     revision: 1,
     state: opts.state ?? 'enabled',
     active_version: '1.0.0',
     versions: {
-      '1.0.0': { installed: opts.installed ?? true },
+      '1.0.0': { installed: opts.installed ?? true, version: '1.0.0', source_id: opts.sourceId ?? 's1', archive_sha256: 'a'.repeat(64), archive_bytes: 1024 },
     } as unknown as PluginInstall['versions'],
     updatable: opts.updatable,
+    update: opts.updatable ? {
+      current_version: '1.0.0', candidate_version: '1.0.1', source_id: opts.sourceId ?? 's1',
+      archive_sha256: 'b'.repeat(64), archive_bytes: 1024, already_approved: false,
+    } : undefined,
   };
 }
 
@@ -206,7 +210,7 @@ function prodSource(id: string, feedKind: string, packages: unknown[]): PluginSo
   };
 }
 function prodInstalls(ids: string[]): PluginInstall[] {
-  return ids.map((id) => install(id));
+  return ids.map((id) => install(id, { sourceId: id.startsWith('community-') ? 'a2a-community' : 'a2a-official' }));
 }
 
 describe('生产形状：upstream_discovery.packages 转条目 + family 聚合', () => {
@@ -284,7 +288,7 @@ describe('Wave 2: 版本、生命周期状态、孤立安装与多源去重', ()
   it('prefers active_version for installed multi-version plugin and latest declared release otherwise', () => {
     const multi = {
       id: 'multi-pkg', name: 'Multi', category: 'agent', enabled: true,
-      releases: [{ version: '1.0.0', enabled: true }, { version: '1.2.0', enabled: true }],
+      releases: [{ version: '1.0.0', enabled: true, sha256: 'a'.repeat(64), size: 1024 }, { version: '1.2.0', enabled: true, sha256: 'b'.repeat(64), size: 1024 }],
       omitted_releases: 0,
     } as unknown as PluginSnapshot['entries'][number];
     const [instRow] = buildPluginRows(
@@ -300,7 +304,7 @@ describe('Wave 2: 版本、生命周期状态、孤立安装与多源去重', ()
 
   it('flags enabled plugin with runtime_authorized=false as errored and surfaces approved/disabled states', () => {
     const approvedInst: PluginInstall = {
-      plugin_id: 'a', revision: 1, state: 'approved', active_version: null, versions: {},
+      ...install('a', { installed: false }), state: 'approved', active_version: null,
     };
     const disabledInst = install('b', { state: 'disabled' });
     const unreadyInst: PluginInstall = { ...install('c', { state: 'enabled' }), runtime_authorized: false };
@@ -337,9 +341,29 @@ describe('Wave 2: 版本、生命周期状态、孤立安装与多源去重', ()
       [],
     );
     expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ sourceName: 's1', installed: true });
+    expect(rows[1]).toMatchObject({ sourceName: 's2', installed: null });
+    expect(rows[1].installRevision).toBeUndefined();
     const counts = countRows(rows);
     expect(counts.installed).toBe(1);
     expect(counts.updatable).toBe(1);
+  });
+
+  it('does not offer an update from a replaced candidate with the same version', () => {
+    const pkg = entry('same', 'agent');
+    const replaced = { ...pkg, releases: pkg.releases.map(r => r.version === '1.0.1' ? { ...r, size: 300 } : r) };
+    const rows = buildPluginRows([source('s1', 'official', [replaced])], [install('same', { updatable: true })], []);
+    expect(rows[0]).toMatchObject({ installed: true, updatable: false });
+  });
+
+  it('keeps the installed receipt separate when the source changes the archive under the same version', () => {
+    const pkg = entry('same', 'agent');
+    const other = { ...pkg, name: 'Replacement', releases: pkg.releases.map(r => ({ ...r, sha256: 'b'.repeat(64) })) };
+    const rows = buildPluginRows([source('s1', 'official', [other])], [install('same')], []);
+    expect(rows.map(row => [row.name, row.installed, row.installRevision])).toEqual([
+      ['Replacement', null, undefined], ['same', true, 1],
+    ]);
+    expect(countRows(rows).installed).toBe(1);
   });
 
   it('tierOf prefers explicit tier over bucket fallback', () => {

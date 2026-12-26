@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -62,9 +62,47 @@ const account = (id: string, provider: string, status: AccountStatus): Account =
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const renderPage = () => render(<MemoryRouter><PluginAccountsPage /></MemoryRouter>);
 
-afterEach(() => { localStorage.removeItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES); vi.clearAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { localStorage.removeItem('aigx-accounts-auto-refresh'); localStorage.removeItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe('PluginAccountsPage', () => {
+  it('does not inherit selections or open batch targets after deletion or credential generation change', async () => {
+    const [a, b, c] = [1, 2, 3].map(n => account(id(n), 'WB', 'active'));
+    localStorage.setItem('aigx-accounts-auto-refresh', '0');
+    let finish!: (value: { accounts: Account[] }) => void;
+    vi.mocked(api.listProviderAccounts).mockResolvedValueOnce({ accounts: [a,b,c] })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    renderPage();
+    fireEvent.click(await screen.findByLabelText('选择全部筛选结果'));
+    fireEvent.click(screen.getByTitle('重新读取账号列表和已保存的状态，不刷新令牌或向提供商查询余额。'));
+    fireEvent.click(screen.getByTitle('批量操作中枢：选择动作与作用账号（不可用的动作会标原因）'));
+    const dialog = await screen.findByRole('dialog');
+    const count = () => within(dialog).getByText(/作用 \{\{count\}\} 个账号/).textContent;
+    expect(count()).toContain('"count":3');
+    // One replacement, one metadata-only revision, one deleted. Only b survives.
+    await act(async () => finish({ accounts: [{ ...a, generation: 2, dispatch: { ...a.dispatch, generation: 2 } }, { ...b, revision: 2 }] }));
+    expect(count()).toContain('"count":1');
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    const picked = screen.getAllByLabelText(/^选择 /) as HTMLInputElement[];
+    expect(picked.map(el => el.checked)).toEqual([false, true]);
+    expect(screen.queryByText(/另有.*个已选账号被当前筛选隐藏/)).toBeNull();
+    expect(api.batchAccounts).not.toHaveBeenCalled();
+    expect(api.deleteProviderAccount).not.toHaveBeenCalled();
+  }, 30000);
+  it('does not move an open settings dialog to a new login reusing the same account ID', async () => {
+    const a = account(id(1), 'WB', 'active');
+    localStorage.setItem('aigx-accounts-auto-refresh', '0');
+    let finish!: (value: { accounts: Account[] }) => void;
+    vi.mocked(api.listProviderAccounts).mockResolvedValueOnce({ accounts: [a] })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    renderPage();
+    const row = (await screen.findByLabelText(/^选择 /)).closest('tr')!;
+    fireEvent.click(screen.getByTitle('重新读取账号列表和已保存的状态，不刷新令牌或向提供商查询余额。'));
+    fireEvent.click(within(row).getByText('设置'));
+    await screen.findByRole('dialog');
+    await act(async () => finish({ accounts: [{ ...a, generation: 2, dispatch: { ...a.dispatch, generation: 2 } }] }));
+    expect(await screen.findByText('账号不存在，请刷新后重试。')).toBeTruthy();
+    expect(api.updateAccountMeta).not.toHaveBeenCalled();
+  }, 30000);
   it('shows saved supplier presentation groups without conflating account labels, and clears a failed refresh', async () => {
     const items = [
       {...account(id(1),'WB','active'), group:'Personal'},
@@ -264,6 +302,8 @@ describe('PluginAccountsPage', () => {
   });
 
   it('status segmented filter narrows rows without refetching', async () => {
+    // Isolate filter-driven reads from the independent 10-second poll.
+    localStorage.setItem('aigx-accounts-auto-refresh', '0');
     vi.mocked(api.listProviderAccounts).mockResolvedValue({
       accounts: [account(id(1), 'WB', 'active'), account(id(2), 'CodeArts', 'disabled')],
     });
@@ -425,7 +465,8 @@ describe('PluginAccountsPage', () => {
     const original = account(id(7), 'WB', 'active');
     const updated = { ...original, revision: outcome === 'stale' ? 1 : 2, group: '新组' };
     vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [original] });
-    vi.mocked(api.updateAccountMeta).mockResolvedValue(updated);
+    let finish!: (value: Account) => void;
+    vi.mocked(api.updateAccountMeta).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     if (outcome === 'status-failed') vi.mocked(api.runAccountAction).mockRejectedValueOnce(new Error('status unknown'));
     else vi.mocked(api.runAccountAction).mockResolvedValue({ ...updated, status: 'disabled', revision: 3 });
     renderPage();
@@ -434,9 +475,19 @@ describe('PluginAccountsPage', () => {
     fireEvent.change(dialog.getByPlaceholderText('例如：主力 / 备用'), { target: { value: '新组' } });
     fireEvent.click(dialog.getAllByRole('switch')[0]);
     fireEvent.click(dialog.getByRole('button', { name: '保存账号信息' }));
+    // Submit is not proof of success. Keep the entered group and the dialog
+    // until the actual response and, when necessary, the second write return.
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect((dialog.getByPlaceholderText('例如：主力 / 备用') as HTMLInputElement).value).toBe('新组');
+    await act(async () => finish(updated));
     const expected = outcome === 'success' ? '账号信息已保存。' : outcome === 'stale'
       ? '无法确认操作结果，请先核对列表再试。' : '备注与分组已保存，启停状态未确认。请核对账号状态后再试。';
     await waitFor(() => expect(screen.getAllByText(expected).length).toBeGreaterThan(0));
+    if (outcome === 'success') await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    else {
+      expect((within(screen.getByRole('dialog')).getByPlaceholderText('例如：主力 / 备用') as HTMLInputElement).value).toBe('新组');
+      expect(screen.queryByText('账号信息已保存。')).toBeNull();
+    }
     expect(api.updateAccountMeta).toHaveBeenCalledTimes(1);
     if (outcome === 'stale') expect(api.runAccountAction).not.toHaveBeenCalled();
     else expect(api.runAccountAction).toHaveBeenCalledWith(expect.anything(), updated, 'disable');
@@ -504,6 +555,19 @@ describe('PluginAccountsPage', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '重查' }));
     await waitFor(() => expect(api.getProviderAccount).toHaveBeenCalledWith(expect.anything(), id(1)));
     expect(await screen.findByText('已重新读取该账号的服务端状态。')).toBeTruthy();
+  });
+
+  it('reconciles a stale single-row detail receipt from the full list instead of rolling back the displayed revision', async () => {
+    const a = { ...account(id(1), 'WB', 'active'), revision: 4, label: 'Verified' };
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [a] });
+    vi.mocked(api.getProviderAccount).mockResolvedValue({ ...a, revision: 3, label: 'Obsolete' });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '更多操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '重查' }));
+    await waitFor(() => expect(api.listProviderAccounts).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText('Verified')).toBeTruthy();
+    expect(screen.queryByText('Obsolete')).toBeNull();
+    expect(screen.queryByText('已重新读取该账号的服务端状态。')).toBeNull();
   });
 
   it('empty list explains 暂无 and offers 添加账号 (opens dialog which fetches options)', async () => {
@@ -683,12 +747,17 @@ describe('PluginAccountsPage', () => {
   });
 
   it('shows the latest usage snapshot next to the manual query, without replacing it', async () => {
-    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active'), account(id(2), 'CodeArts', 'disabled')] });
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [
+      account(id(1), 'WB', 'active'), account(id(2), 'CodeArts', 'disabled'),
+      account(id(3), 'WB', 'active'), account(id(4), 'WB', 'active'),
+    ] });
     vi.mocked(api.getUsageSnapshot).mockResolvedValueOnce({
       at: 1_700_000_000_000,
       results: [
-        { account_id: id(1), provider: 'WB', supported: true, fields: { balance: 12, unit: 'USD' } },
-        { account_id: id(2), provider: 'CodeArts', supported: false, reason: 'account_not_active' },
+        { account_id: id(1), provider: 'WB', supported: true, fields: { generation: 1, balance: 12, unit: 'USD' } },
+        { account_id: id(2), provider: 'CodeArts', supported: false, reason: 'account_not_active', fields: { generation: 1 } },
+        { account_id: id(3), provider: 'WB', supported: true, fields: { generation: 2, balance: 71 } },
+        { account_id: id(4), provider: 'WB', supported: true, fields: { balance: 72 } },
       ],
     });
     renderPage();
@@ -696,6 +765,9 @@ describe('PluginAccountsPage', () => {
     expect(within(panel).getByText(/最近一轮：/)).toBeTruthy();
     expect(within(panel).getByText(/余额: 12 · USD/)).toBeTruthy();
     expect(within(panel).getByText(/account_not_active/)).toBeTruthy();
+    // Late response from another generation and older unscoped snapshots cannot
+    // supply balances to the table, the saved-group total, or the snapshot panel.
+    expect(screen.queryByText(/余额: (71|72)/)).toBeNull();
     // 快照读数同时进入账号表的 usage 列（与手动「查询余额」并列，不替换它）
     const row = document.querySelector(`tr[data-account-id="${id(1)}"]`) as HTMLElement;
     expect(within(row).getByText(/余额: 12 · USD/)).toBeTruthy();

@@ -5,6 +5,9 @@ import type { TaskJob, TaskPlugin } from '../../../api/taskPlugins';
 
 const mocks = vi.hoisted(() => ({
   listTaskPlugins: vi.fn(),
+  getTaskPluginsPayload: vi.fn(),
+  exportTaskPlugin: vi.fn(),
+  downloadTextFile: vi.fn(),
   listTaskJobs: vi.fn(),
   runTaskJob: vi.fn(),
   stopTaskJob: vi.fn(),
@@ -26,6 +29,8 @@ vi.mock('../../../api/taskPlugins', async (importOriginal) => {
   return {
     ...actual,
     listTaskPlugins: mocks.listTaskPlugins,
+    getTaskPluginsPayload: mocks.getTaskPluginsPayload,
+    exportTaskPlugin: mocks.exportTaskPlugin,
     listTaskJobs: mocks.listTaskJobs,
     runTaskJob: mocks.runTaskJob,
     stopTaskJob: mocks.stopTaskJob,
@@ -34,6 +39,7 @@ vi.mock('../../../api/taskPlugins', async (importOriginal) => {
   };
 });
 
+vi.mock('../../../api/pluginExtras', () => ({ downloadTextFile: mocks.downloadTextFile }));
 import ScheduledPane from './ScheduledPane';
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -80,11 +86,14 @@ const job = (overrides: Partial<TaskJob> & { id: string }): TaskJob => ({
   ...overrides,
 });
 
-const renderPane = (query?: string) => render(
-  <MemoryRouter>
-    <ScheduledPane query={query} />
-  </MemoryRouter>,
-);
+const renderPane = (query?: string) => {
+  mocks.getTaskPluginsPayload.mockImplementation(async () => ({
+    plugins: await mocks.listTaskPlugins(),
+    drafts: [], updates: [], installs: [], store: [],
+    proxySupported: false,
+  }));
+  return render(<MemoryRouter><ScheduledPane query={query} /></MemoryRouter>);
+};
 
 describe('ScheduledPane', () => {
   it('renders real plugins and jobs, and filters by runtime readiness', async () => {
@@ -153,6 +162,11 @@ describe('ScheduledPane', () => {
     renderPane();
 
     expect(await screen.findByText('任务插件：当前部署未启用该接口。')).toBeTruthy();
+    expect(screen.getByText('任务插件 —')).toBeTruthy();
+    expect(screen.getByText('运行器已就绪 —')).toBeTruthy();
+    expect(screen.getByText('任务实例 0')).toBeTruthy();
+    expect(screen.queryByText('任务插件 0')).toBeNull();
+    expect(mocks.getTaskPluginsPayload).toHaveBeenCalledTimes(1);
   });
 
   it('supports in-place job run, stop, toggle enabled, and run history', async () => {
@@ -229,11 +243,38 @@ describe('ScheduledPane', () => {
   });
 
   it('shows an alert with status for non-503 failures', async () => {
-    mocks.listTaskPlugins.mockResolvedValue([]);
+    mocks.listTaskPlugins.mockResolvedValue([plugin({ id: 'signin' })]);
     mocks.listTaskJobs.mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }));
     renderPane();
 
     expect((await screen.findByRole('alert')).textContent).toBe('任务实例：读取失败（HTTP 500）。');
+    expect(within(screen.getByLabelText('定时任务汇总')).getByText('任务实例 —')).toBeTruthy();
+    expect(screen.getByText('已启用 · 任务实例 —')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: '任务插件' })).getByText('任务实例 —')).toBeTruthy();
+    expect(screen.queryByText('实例 0')).toBeNull();
+  });
+
+  it('exports only the displayed version and rejects a draft returned for an enabled plugin', async () => {
+    mocks.listTaskPlugins.mockResolvedValue([plugin({ id: 'signin', version: '1.0.0' })]);
+    mocks.listTaskJobs.mockResolvedValue([]);
+    const receipt = { filename: 'signin.js', content: 'script', sha256: 'hash', version: '1.0.0',
+      draft: false, approvalRequired: false, runnable: true };
+    mocks.exportTaskPlugin.mockResolvedValueOnce({ ...receipt, draft: true })
+      .mockResolvedValueOnce({ ...receipt, version: '2.0.0' })
+      .mockResolvedValueOnce(receipt);
+    renderPane();
+    const button = await screen.findByRole('button', { name: '导出 .js' });
+    fireEvent.click(button);
+    await screen.findByText('导出任务脚本失败：signin');
+    expect(mocks.exportTaskPlugin).toHaveBeenCalledWith('signin', '1.0.0');
+    expect(mocks.downloadTextFile).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await screen.findByText('导出任务脚本失败：signin');
+    expect(mocks.downloadTextFile).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await screen.findByText('已导出脚本：signin.js');
+    expect(mocks.downloadTextFile).toHaveBeenCalledTimes(1);
+    expect(mocks.downloadTextFile).toHaveBeenCalledWith('signin.js', 'script');
   });
 
   it('shows filtered-empty state with reset button for runtime and enabled filters', async () => {

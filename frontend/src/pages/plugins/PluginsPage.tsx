@@ -300,15 +300,25 @@ export function PluginsPage(): JSX.Element {
 
   // Support `?provider=` / `?entry=` deep-links to open the matching pack detail modal once.
   useEffect(() => {
-    const targetId = params.get('entry') || params.get('provider');
-    if (!targetId || rows.length === 0 || deepLinkHandledRef.current === targetId) return;
-    const match = rows.find(
-      (r) => r.entryId === targetId || (r.providerIds?.includes(targetId) ?? false),
-    );
-    if (!match) return;
-    deepLinkHandledRef.current = targetId;
-    setDialog({ kind: 'detail', row: match });
-  }, [params, rows]);
+    const entry = params.get('entry');
+    const provider = params.get('provider');
+    const source = params.get('source');
+    const ecosystem = params.get('ecosystem');
+    if (!entry && !provider) { deepLinkHandledRef.current = null; return; }
+    if (data.sources.kind === 'loading' || data.installs.kind === 'loading' || magpie.resource.kind === 'loading') return;
+    const targetKey = JSON.stringify([entry, provider, source, ecosystem]);
+    if (deepLinkHandledRef.current === targetKey) return;
+    const matches = rows.filter(r => (!source || r.sourceName === source)
+      && (!ecosystem || ecosystemOf(r) === ecosystem)
+      && (entry ? r.entryId === entry : r.entryId === provider || (provider !== null && !!r.providerIds?.includes(provider))));
+    if (matches.length === 0) return;
+    deepLinkHandledRef.current = targetKey;
+    if (matches.length === 1) setDialog({ kind: 'detail', row: matches[0] });
+    else {
+      setDialog(null);
+      setNotice({ tone: 'alert', text: t('未找到可唯一确认的插件详情。') });
+    }
+  }, [params, rows, data.sources.kind, data.installs.kind, magpie.resource.kind, t]);
 
   const railCount = (key: PluginRailKey): number | null => {
     switch (key) {
@@ -666,9 +676,12 @@ export function PluginsPage(): JSX.Element {
   };
 
   const handleInstallMissing = (pluginId: string) => {
-    const match = rows.find((r) => r.entryId === pluginId || (r.providerIds?.includes(pluginId) ?? false));
-    if (match) {
-      setDialog({ kind: 'detail', row: match });
+    const matches = rows.filter(r => r.entryId === pluginId);
+    if (matches.length === 1) {
+      setDialog({ kind: 'detail', row: matches[0] });
+    } else if (matches.length > 1) {
+      setDialog(null);
+      setNotice({ tone: 'alert', text: t('未找到可唯一确认的插件详情。') });
     } else {
       setDialog({ kind: 'upload', initialTab: 'remote' });
     }
@@ -695,7 +708,7 @@ export function PluginsPage(): JSX.Element {
   const activeDialog = useMemo<DialogsState>(() => {
     if (!dialog || dialog.kind !== 'detail') return dialog;
     const latest = rows.find((r) => r.key === dialog.row.key);
-    return latest ? { kind: 'detail', row: latest } : dialog;
+    return latest ? { kind: 'detail', row: latest } : null;
   }, [dialog, rows]);
 
   const loading = data.sources.kind === 'loading' || data.installs.kind === 'loading';

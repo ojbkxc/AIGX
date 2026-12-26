@@ -199,7 +199,7 @@ type NormalizedEntry = {
   family: PluginFamily;
   enabled: boolean;
   /** release 级可用性：{ version, enabled, prerelease, notes, page }。 */
-  releases: Array<{ version: string; enabled: boolean; prerelease?: boolean; notes?: string | null; page?: string | null }>;
+  releases: Array<{ version: string; enabled: boolean; sha256?: string; size?: number; prerelease?: boolean; notes?: string | null; page?: string | null }>;
   description?: string | null;
   repository?: string | null;
   homepage?: string | null;
@@ -233,7 +233,7 @@ export function snapshotEntries(snapshot: PluginSnapshot): NormalizedEntry[] {
         name: entry.name ?? entry.id,
         family: normalizeFamily(entry.category),
         enabled: entry.enabled,
-        releases: entry.releases.map((r) => ({ version: r.version, enabled: r.enabled, prerelease: r.prerelease })),
+        releases: entry.releases.map((r) => ({ version: r.version, enabled: r.enabled, sha256: r.sha256, size: r.size, prerelease: r.prerelease })),
       });
     }
     return out;
@@ -259,6 +259,8 @@ export function snapshotEntries(snapshot: PluginSnapshot): NormalizedEntry[] {
         // 目录声明：release 可安装性看 包 enabled + release.prerelease。
         releases.push({
           version,
+          sha256: strOrNull(artifact?.sha256) ?? undefined,
+          size: numOrNull(artifact?.size) ?? undefined,
           enabled: enabled && r.prerelease !== true,
           prerelease: r.prerelease === true,
           notes: strOrNull(r.notes),
@@ -302,6 +304,13 @@ function isInstallActive(install: PluginInstall): boolean {
   return Object.values(install.versions).some((record) => record.installed);
 }
 
+// An approval with several versions and no active version has no unambiguous quick-enable target.
+function displayVersionRecord(install: PluginInstall) {
+  if (install.active_version) return install.versions[install.active_version];
+  const records = Object.values(install.versions);
+  return records.length === 1 ? records[0] : undefined;
+}
+
 function detailPathForFamily(family: PluginFamily): string {
   if (family === 'local_collector') return '/plugin-installations?kind=local_collector';
   if (family === 'scheduled_task') return '/plugin-installations?kind=scheduled_task';
@@ -333,14 +342,19 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
 
   for (const entry of snapshotEntries(snapshot)) {
     const matched = installsKnown ? installById.get(entry.id) : undefined;
-    const activeMatch = matched && isInstallActive(matched) ? matched : undefined;
-    const installed: InstalledFlag = installsKnown ? Boolean(activeMatch) : null;
+    // The install registry is keyed by package ID globally, whereas catalogue rows are scoped
+    // to a source and archive. Never attach one origin's actions/permissions to a namesake.
+    const saved = matched && isInstallActive(matched) ? displayVersionRecord(matched) : undefined;
+    const activeMatch = saved && saved.source_id === source.id && entry.releases.some(release =>
+      release.version === saved.version && !!release.sha256 && release.sha256 === saved.archive_sha256
+      && release.size !== undefined && release.size > 0 && release.size === saved.archive_bytes) ? matched : undefined;
+    const installed: InstalledFlag = !installsKnown || (matched && isInstallActive(matched) && !activeMatch)
+      ? null : Boolean(activeMatch);
     const versions = entry.releases.map((release) => release.version);
-    const version = activeMatch?.active_version ?? versions[versions.length - 1] ?? versions[0];
+    const version = (activeMatch ? saved?.version : undefined) ?? versions[versions.length - 1] ?? versions[0];
+    const update = activeMatch?.update;
     const matchedRelease = entry.releases.find((r) => r.version === version) ?? entry.releases[entry.releases.length - 1];
-    const activeVerRec = activeMatch?.active_version
-      ? activeMatch.versions[activeMatch.active_version]
-      : (activeMatch ? Object.values(activeMatch.versions).find((v) => v.installed) : undefined);
+    const activeVerRec = activeMatch ? saved : undefined;
     const installableVersions = entry.enabled
       ? entry.releases.filter((release) => release.enabled).map((release) => release.version)
       : [];
@@ -371,7 +385,11 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
       runnerAttached: activeMatch?.runner_attached,
       activeVersion: activeMatch?.active_version ?? null,
       installRevision: activeMatch?.revision,
-      updatable: installed === true && activeMatch?.updatable === true,
+      updatable: activeMatch?.state === 'enabled' && activeMatch.updatable === true && !!update
+        && update.source_id === source.id && update.current_version === activeMatch.active_version
+        && update.candidate_version !== activeMatch.active_version
+        && entry.releases.some(release => release.enabled && release.version === update.candidate_version
+          && release.sha256 === update.archive_sha256 && release.size === update.archive_bytes),
       errored: isInstallErrored(activeMatch),
       name: entry.name,
       version,
@@ -402,19 +420,16 @@ function orphanInstallRows(
   const rows: PluginRow[] = [];
   for (const inst of installs) {
     if (!isInstallActive(inst) || seenIds.has(inst.plugin_id)) continue;
-    const records = Object.values(inst.versions);
-    const activeRec = (inst.active_version && inst.versions[inst.active_version])
-      || records.find((r) => r.installed)
-      || records[0];
+    const activeRec = displayVersionRecord(inst);
     const family = normalizeFamily(activeRec?.category);
     const versions = Object.keys(inst.versions);
-    const version = inst.active_version ?? activeRec?.version ?? versions[versions.length - 1] ?? versions[0];
+    const version = activeRec?.version;
     const sourceName = activeRec?.source_id || 'installed';
     rows.push({
       kind: 'native-installed',
       bucket: 'custom-sources',
       family,
-      key: `native:orphan:${inst.plugin_id}`,
+      key: `native-orphan:${inst.plugin_id}`,
       entryId: inst.plugin_id,
       origins: activeRec?.permissions?.origins ?? undefined,
       requires: activeRec?.permissions?.requires ?? undefined,
@@ -425,8 +440,8 @@ function orphanInstallRows(
       runtimeAuthorized: inst.runtime_authorized,
       runnerAttached: inst.runner_attached,
       activeVersion: inst.active_version ?? null,
-      installRevision: inst.revision,
-      updatable: inst.updatable === true,
+      installRevision: activeRec ? inst.revision : undefined,
+      updatable: false, // No matching live catalogue row to substantiate this candidate.
       errored: isInstallErrored(inst),
       name: inst.plugin_id,
       version,
@@ -608,7 +623,7 @@ export function buildPluginRows(
   const seenNativeIds = new Set<string>();
   for (const source of sources) {
     for (const row of nativeRowsFromSource(source, installs)) {
-      seenNativeIds.add(row.entryId);
+      if (row.installed === true) seenNativeIds.add(row.entryId);
       rows.push(row);
     }
   }

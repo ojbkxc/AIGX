@@ -133,5 +133,18 @@ test('account identity cell uses current saved public profile and masks it on de
   await expect(row(0).locator('.pa-acct-name')).not.toHaveAttribute('title', /Alice/);
   await region.getByRole('button', { name: '显示列表账号名' }).click();
   await expect(row(0).locator('.pa-acct-name')).toHaveText('Alice Provider');
+  // A replacement login may keep its registry UUID; an ordinary metadata
+  // revision does not replace it. Distinguish the two on a real page refresh.
+  const pick = (index: number) => row(index).getByRole('checkbox', { name: /^选择 / });
+  await pick(0).check();
+  await pick(1).check();
+  accounts[0]!.revision++;
+  accounts[0]!.generation++;
+  accounts[0]!.dispatch.generation = accounts[0]!.generation;
+  accounts[1]!.revision++;
+  await region.getByRole('button', { name: '刷新', exact: true }).click();
+  await expect(row(0).locator('.pa-acct-name')).toHaveText(accounts[0]!.id);
+  await expect(pick(0)).not.toBeChecked();
+  await expect(pick(1)).toBeChecked();
   expect(writes).toBe(0);
 });

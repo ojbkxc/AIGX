@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CenterTab from './CenterTab';
+import MakeupTab from './MakeupTab';
 import CheckinRetainedHistory from '../../components/CheckinRetainedHistory';
 import type { CheckinAccount, CheckinIndex } from './types';
 
@@ -58,11 +59,11 @@ afterEach(() => {
 
 describe('Wave 5 Checkin Center parity', () => {
   it('dispatches inline single-account checkin with revision fence and calls onChanged', async () => {
+    const row = makeAccount(idA, 'alpha');
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      okEnvelope({ outcome: 'confirmed', checked_in: true }),
+      okEnvelope({ account_id: idA, outcome: 'confirmed', checked_in: true, reason: null, capability: row.capability, plan: row.plan, occurrence: null }),
     );
     const onChanged = vi.fn();
-    const row = makeAccount(idA, 'alpha');
 
     render(
       <MemoryRouter>
@@ -77,6 +78,45 @@ describe('Wave 5 Checkin Center parity', () => {
     expect(JSON.parse(String(init?.body))).toEqual({ expected_account_revision: 3 });
     expect(await screen.findByText('已确认签到成功。')).toBeTruthy();
     expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('never attributes a different account’s successful receipt to the clicked row', async () => {
+    const row = makeAccount(idA, 'alpha');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(okEnvelope({ account_id: idB,
+      outcome: 'confirmed', checked_in: true, reason: null, capability: row.capability, plan: row.plan, occurrence: null }));
+    const onChanged = vi.fn();
+    render(<MemoryRouter><CenterTab index={makeIndex([row])} scoped={[row]} filter="" onChanged={onChanged} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: '签到' }));
+    expect(await screen.findByText('签到结果未确认，请刷新后核对。')).toBeTruthy();
+    expect(screen.queryByText('已确认签到成功。')).toBeNull();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it.each([['checked_in', idA, '状态查询：上游显示今日已签到（仅核对记录，未重新派发，不计为新签到成功）。'],
+    ['not_checked_in', idA, '状态查询：上游未显示今日已签到（未自动补签）。'],
+    ['checked_in', idB, '核对失败，请刷新后核对。']])('reads the actual verification receipt %s for %s', async (verification, returnedId, expected) => {
+    const row = makeAccount(idA, 'alpha');
+    row.latest = { occurrence_day: '2026-12-23', due_utc_ms: 1, trigger: 'manual', status: 'indeterminate',
+      claimed_utc_ms: 1, started_utc_ms: 1, finished_utc_ms: null, verification: null };
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(okEnvelope({ account_id: returnedId,
+      outcome: 'verification_recorded', verification, checked_in: false, reason: null, capability: row.capability, plan: row.plan, occurrence: row.latest }));
+    const changed = vi.fn();
+    render(<MemoryRouter><MakeupTab index={makeIndex([row])} scoped={[row]} onChanged={changed} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: '核对（不补签）' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '核对上游状态（不补签）' }));
+    expect(await screen.findByText(expected)).toBeTruthy();
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([`/api/plugins/checkins/accounts/${idA}/verify`]);
+    expect(changed).toHaveBeenCalledTimes(returnedId === idA ? 1 : 0);
+  });
+
+  it('keeps a human challenge visible but never offers to dispatch or verify that occurrence', () => {
+    const row = makeAccount(idA, 'alpha');
+    row.latest = { occurrence_day: '2026-12-23', due_utc_ms: 1, trigger: 'manual', status: 'captcha',
+      claimed_utc_ms: 1, started_utc_ms: 1, finished_utc_ms: 1, verification: null };
+    render(<MemoryRouter><MakeupTab index={makeIndex([row])} scoped={[row]} /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: '账号详情' })).toBeTruthy();
+    expect(screen.getByText('1 个账号待核对')).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('disables inline checkin button when host is unavailable or capability is unsupported', () => {

@@ -24,6 +24,21 @@ function show() {
   return reload;
 }
 describe('registry private catalog linking', () => {
+  it('finds a verified secondary email or nickname even when two accounts share a remark', () => {
+    const second = '00000000-0000-4000-8000-000000000002';
+    render(<MemoryRouter><ModelRegistryDirectory rows={[row, {...row, provider_account_id:second,
+      display_profile:{name:'Example User', nickname:'Example Nick', email:'Second@example.test'}}]}
+      focused={false} reload={vi.fn()}/></MemoryRouter>);
+    const search = screen.getByRole('searchbox', {name:'搜索插件账号'});
+    for (const query of ['second@example.test','example nick','Example User']) {
+      fireEvent.change(search, {target:{value:query}});
+      const links = screen.getAllByRole('link', {name:'Shared name'});
+      expect(links).toHaveLength(1);
+      expect(links[0].getAttribute('href')).toContain(second);
+    }
+    expect(getProviderAccount).not.toHaveBeenCalled();
+  });
+
   it('only links the selected account on explicit confirmation, then reloads its projection', async () => {
     vi.mocked(getProviderAccount).mockResolvedValue(account);
     const reload=show(), button=screen.getByRole('button',{name:'创建并关联模型目录'});

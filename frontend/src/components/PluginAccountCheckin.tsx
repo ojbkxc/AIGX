@@ -226,10 +226,10 @@ function readAccount(value: unknown): AccountView {
   return clean;
 }
 
-function readRun(value: Record<string, unknown>): RunResult {
+function readRun(value: Record<string, unknown>, accountId: string): RunResult {
   const capability = value.capability;
   const plan = value.plan;
-  if (typeof value.outcome !== 'string' || typeof value.checked_in !== 'boolean' ||
+  if (value.account_id !== accountId || typeof value.outcome !== 'string' || typeof value.checked_in !== 'boolean' ||
       (value.reason !== null && typeof value.reason !== 'string') ||
       !isCapability(capability) || !isPlan(plan) ||
       (value.occurrence !== null && !isOccurrence(value.occurrence))) {
@@ -238,9 +238,9 @@ function readRun(value: Record<string, unknown>): RunResult {
   return value as unknown as RunResult;
 }
 
-function readVerify(value: Record<string, unknown>): VerifyResult {
+function readVerify(value: Record<string, unknown>, accountId: string): VerifyResult {
   const verification = value.verification;
-  if (typeof value.outcome !== 'string' || value.checked_in !== false ||
+  if (value.account_id !== accountId || typeof value.outcome !== 'string' || value.checked_in !== false ||
       (value.reason !== null && typeof value.reason !== 'string') ||
       (verification !== null && !VERIFICATIONS.some(outcome => outcome === verification)) ||
       !isCapability(value.capability) || !isPlan(value.plan) ||
@@ -317,6 +317,15 @@ function verifyMessage(result: VerifyResult, t: (key: string) => string): string
     default:
       return t('状态查询无明确结果，仍待人工核对（未自动补签）。');
   }
+}
+
+/** Keep the list, reconciliation dialog and account detail on the same
+ * account-bound server receipt contract and outcome vocabulary. */
+export function checkinRunNotice(data: Record<string, unknown>, accountId: string, t: (key: string) => string) {
+  return runMessage(readRun(data, accountId), t);
+}
+export function checkinVerifyNotice(data: Record<string, unknown>, accountId: string, t: (key: string) => string) {
+  return verifyMessage(readVerify(data, accountId), t);
 }
 
 export function capabilityReasonText(reason: string, t: (key: string) => string): string {
@@ -541,11 +550,11 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
     if (!view || !view.account_active || view.capability.state !== 'supported') return;
     const revision = view.account_revision;
     void perform(async signal => {
-      const result = readRun(await request(signal, `${path}/run`, {
+      const data = await request(signal, `${path}/run`, {
         expected_account_revision: revision,
-      }));
+      });
       if (signal.aborted) return;
-      setNotice(runMessage(result, t));
+      setNotice(checkinRunNotice(data, accountId, t));
       const detail = await fetchDetail(signal);
       if (!signal.aborted) {
         applyDetail(detail);
@@ -559,12 +568,12 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
     const revision = view.account_revision;
     const day = view.latest.occurrence_day;
     void perform(async signal => {
-      const result = readVerify(await request(signal, `${path}/verify`, {
+      const data = await request(signal, `${path}/verify`, {
         expected_account_revision: revision,
         occurrence_day: day,
-      }));
+      });
       if (signal.aborted) return;
-      setNotice(verifyMessage(result, t));
+      setNotice(checkinVerifyNotice(data, accountId, t));
       const detail = await fetchDetail(signal);
       if (!signal.aborted) {
         applyDetail(detail);

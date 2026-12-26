@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { listPluginInstalls, listPluginSources, type PluginInstall, type PluginSource } from '../../../api/pluginCenter';
-import { listTaskJobs, listTaskPlugins, type TaskJob, type TaskPlugin } from '../../../api/taskPlugins';
+import { getTaskPluginsPayload, listTaskJobs, type TaskJob, type TaskPlugin, type TaskPluginsPayload } from '../../../api/taskPlugins';
 import {
   collectorEntries,
   failedResource,
@@ -15,19 +15,22 @@ import {
 export function useScheduledData(reload: number): {
   plugins: Resource<TaskPlugin[]>;
   jobs: Resource<TaskJob[]>;
+  catalog: Resource<TaskPluginsPayload>;
   loading: boolean;
 } {
-  const [plugins, setPlugins] = useState<Resource<TaskPlugin[]>>({ kind: 'loading' });
+  const [catalog, setCatalog] = useState<Resource<TaskPluginsPayload>>({ kind: 'loading' });
+  const plugins = useMemo<Resource<TaskPlugin[]>>(() => catalog.kind === 'ready'
+    ? { kind: 'ready', value: catalog.value.plugins } : catalog, [catalog]);
   const [jobs, setJobs] = useState<Resource<TaskJob[]>>({ kind: 'loading' });
 
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
-    setPlugins({ kind: 'loading' });
+    setCatalog({ kind: 'loading' });
     setJobs({ kind: 'loading' });
-    listTaskPlugins(controller.signal).then(
-      (value) => { if (active) setPlugins({ kind: 'ready', value }); },
-      (error) => { if (active) setPlugins(failedResource(error) as Resource<TaskPlugin[]>); },
+    getTaskPluginsPayload(controller.signal).then(
+      (value) => { if (active) setCatalog({ kind: 'ready', value }); },
+      (error) => { if (active) setCatalog(failedResource(error) as Resource<TaskPluginsPayload>); },
     );
     listTaskJobs(controller.signal).then(
       (value) => { if (active) setJobs({ kind: 'ready', value }); },
@@ -36,7 +39,7 @@ export function useScheduledData(reload: number): {
     return () => { active = false; controller.abort(); };
   }, [reload]);
 
-  return { plugins, jobs, loading: plugins.kind === 'loading' && jobs.kind === 'loading' };
+  return { plugins, jobs, catalog, loading: plugins.kind === 'loading' && jobs.kind === 'loading' };
 }
 
 /**

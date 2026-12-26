@@ -23,6 +23,7 @@ import {
   concurrencyDefaultOf,
   dirtyTabsOf,
   draftFromAccount,
+  isNewerSettingsReceipt,
   verifySavedFields,
 } from './settings/draft';
 import { ensureSettingsI18n, translateWithVars } from './settings/settingsI18n';
@@ -37,7 +38,8 @@ export type AccountSettingsDialogProps = {
   /** 兼容旧调用方：当仅备注/分组变更且默认 PATCH 接口不可用时回调。 */
   onSaveMeta: (account: Account, label: string, group: string) => void;
   /** 页面级顺序保存（先存备注/分组、再用回执执行启停）；传入且改动仅限这三项时优先调用。 */
-  onSaveSettings?: (account: Account, label: string, group: string, enabled: boolean) => void;
+  onSaveSettings?: (account: Account, label: string, group: string, enabled: boolean) =>
+    Promise<{ ok: true; account: Account } | { ok: false; message: string; account?: Account }>;
   onLogin: (account: Account) => void;
   onRenew: (account: Account) => void;
   onRevoke: (account: Account) => void;
@@ -121,6 +123,7 @@ function SettingsDialogBody(props: AccountSettingsDialogProps & { account: Accou
   const [pane, setPane] = useState<SettingsTabId>('basic');
   const [discard, setDiscard] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveBlocked, setSaveBlocked] = useState(false);
   const [rpmSaving, setRpmSaving] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [errors, setErrors] = useState<Partial<Record<string, string>>>({});
@@ -164,7 +167,7 @@ function SettingsDialogBody(props: AccountSettingsDialogProps & { account: Accou
   const routeSkipSupported = supportsAllowRouteSkip ?? Object.prototype.hasOwnProperty.call(saved, 'allowRouteSkip');
   const routeSkipChanged = draft.allowRouteSkip !== ((saved as Account & { allowRouteSkip?: boolean }).allowRouteSkip !== false);
 
-  const interactionBusy = saving || rpmSaving || pending;
+  const interactionBusy = saving || rpmSaving || pending || saveBlocked;
   const requestClose = () => {
     if (saving) return;
     if (isDirty) setDiscard(true);
@@ -201,13 +204,6 @@ function SettingsDialogBody(props: AccountSettingsDialogProps & { account: Accou
 
     const updateConfigFn = apiExport('updateAccountConfig');
     const onlyBasicMeta = Object.keys(configPatch).every(key => key === 'label' || key === 'group');
-    if (onlyBasicMeta && onSaveSettings) {
-      onSaveSettings(saved, draft.label.trim(), draft.group.trim(), draft.enabled);
-      setSaved(current => ({ ...current, label: draft.label.trim() || null, group: draft.group.trim() || null, status: draft.enabled ? 'active' : 'disabled' }));
-      setStatus({ ok: true, text: t('账号元数据已提交保存。') });
-      onClose();
-      return;
-    }
     if (Object.keys(configPatch).length === 0 && !enabledChanged) {
       // 备注/分组单独改动且外部给了 onSaveMeta 时优先走它（保持页面既有回调兼容）；
       // 跨分区多字段统一走一次 PATCH 避免 expected_revision 并发冲突。
@@ -224,6 +220,26 @@ function SettingsDialogBody(props: AccountSettingsDialogProps & { account: Accou
     const controller = new AbortController();
     saveAbort.current = controller;
     try {
+      if (onlyBasicMeta && onSaveSettings) {
+        const outcome = await onSaveSettings(saved, draft.label.trim(), draft.group.trim(), draft.enabled);
+        if (controller.signal.aborted) return;
+        if (!outcome) throw new Error(t('保存结果未确认，请刷新后核对设置'));
+        if (!outcome.ok) {
+          // Metadata was committed but the second write was not confirmed. Keep
+          // the receipt and draft visible; do not replay against an ambiguous state.
+          if (outcome.account) {
+            setSaved(outcome.account);
+            setSaveBlocked(true);
+          }
+          setPane('basic');
+          setStatus({ ok: false, text: outcome.message });
+          return;
+        }
+        setSaved(outcome.account);
+        onClose();
+        return;
+      }
+      if (enabledChanged && !onSaveEnabled) throw new Error(t('保存结果未确认，请刷新后核对设置'));
       let result: unknown;
       if (onSaveConfig) {
         result = await onSaveConfig({ expected_revision: saved.revision, ...configPatch } as AccountConfigPatch);
@@ -267,18 +283,21 @@ function SettingsDialogBody(props: AccountSettingsDialogProps & { account: Accou
         return;
       }
 
-      const nextSaved: Account = result && typeof result === 'object' && (result as Account).id === saved.id
-        ? (result as Account)
-        : ({
-            ...saved,
-            ...configPatch,
-            label: configPatch.label !== undefined ? configPatch.label : saved.label,
-            group: configPatch.group !== undefined ? configPatch.group : saved.group,
-            status: enabledChanged ? (draft.enabled ? 'active' : 'disabled') : saved.status,
-          } as Account);
+      if (!isNewerSettingsReceipt(result, saved)) throw new Error(t('保存结果未确认，请刷新后核对设置'));
+      const nextSaved = result;
       setSaved(nextSaved);
-      if (enabledChanged && onSaveEnabled) await onSaveEnabled(nextSaved, draft.enabled);
-      setDraft(current => ({ ...current, credentialDraft: '', credentialCleared: false }));
+      if (enabledChanged && onSaveEnabled) {
+        try { await onSaveEnabled(nextSaved, draft.enabled); }
+        catch {
+          if (controller.signal.aborted) return;
+          setSaveBlocked(true);
+          setPane('basic');
+          setStatus({ ok: false, text: `${t(draft.enabled ? '启用' : '停用')} · ${t('保存结果未确认，请刷新后核对设置')}` });
+          return;
+        }
+        if (controller.signal.aborted) return;
+      }
+      setDraft(current => ({ ...current, credentialDraft: '' }));
       setUsageReload(n => n + 1);
       setStatus({ ok: true, text: t('账号设置已保存') });
       onSaved?.(nextSaved);
@@ -466,6 +485,11 @@ function SettingsDialogBody(props: AccountSettingsDialogProps & { account: Accou
                   disabled={interactionBusy}
                   dirty={isDirty}
                   error={errors.usageQuery}
+                  onCredentialCleared={confirmed => {
+                    setSaved(confirmed);
+                    setDraft(draftFromAccount(confirmed));
+                    onSaved?.(confirmed);
+                  }}
                   onSaving={setRpmSaving}
                 />
               )}

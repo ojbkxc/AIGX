@@ -92,6 +92,40 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     expect(api.createProviderAccount).not.toHaveBeenCalled();
   });
 
+  it('retains a same-provider draft but never transfers its identity or config to another plugin', async () => {
+    vi.mocked(api.listCreateProviders).mockResolvedValue([
+      provider({ provider: 'one', label: 'Provider One' }),
+      provider({ provider: 'two', label: 'Provider Two' }),
+    ]);
+    vi.mocked(api.createProviderAccount).mockResolvedValueOnce(account('two'));
+    render(wrap(<AddAccountDialog open accounts={[]} onClose={vi.fn()} onCreated={vi.fn()} />));
+    fireEvent.click(await screen.findByRole('button', { name: /Provider One/ }));
+    const tenant = () => screen.getByLabelText('租户标识（可选）') as HTMLInputElement;
+    const label = () => screen.getByLabelText(/备注名（可选/) as HTMLInputElement;
+    const group = () => screen.getByLabelText(/自定义分组（可选/) as HTMLInputElement;
+    fireEvent.change(tenant(), { target: { value: 'tenant-one' } });
+    fireEvent.change(label(), { target: { value: 'first account' } });
+    fireEvent.change(group(), { target: { value: 'group-one' } });
+    fireEvent.click(screen.getByRole('tab', { name: /^转发行为/ }));
+    fireEvent.change(screen.getByLabelText('并发上限'), { target: { value: '8' } });
+    fireEvent.click(screen.getByRole('button', { name: '更换提供商' }));
+    fireEvent.click(screen.getByRole('button', { name: /Provider One/ }));
+    expect(tenant().value).toBe('tenant-one');
+    fireEvent.click(screen.getByRole('tab', { name: /^转发行为/ }));
+    expect((screen.getByLabelText('并发上限') as HTMLInputElement).value).toBe('8');
+    fireEvent.click(screen.getByRole('button', { name: '更换提供商' }));
+    fireEvent.click(screen.getByRole('button', { name: /Provider Two/ }));
+    expect([tenant().value, label().value, group().value]).toEqual(['', '', '']);
+    fireEvent.click(screen.getByRole('tab', { name: /^转发行为/ }));
+    expect((screen.getByLabelText('并发上限') as HTMLInputElement).value).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: '创建账号' }));
+    await waitFor(() => expect(api.createProviderAccount).toHaveBeenCalledTimes(1));
+    const input = vi.mocked(api.createProviderAccount).mock.calls[0]![1];
+    expect(input).toMatchObject({ provider: 'two', tenant: '' });
+    expect(input).not.toHaveProperty('label');
+    expect(input).not.toHaveProperty('group');
+  });
+
   it('keeps cross-category search and opens the selected native API preset as an unsaved draft', async () => {
     vi.mocked(api.listCreateProviders).mockResolvedValue([provider({provider:'codearts'})]);
     render(wrap(<AddAccountDialog open accounts={[]} onClose={vi.fn()} onCreated={vi.fn()} />));

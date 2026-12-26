@@ -30,7 +30,7 @@ const stub = (data: unknown) => {
   const fetch = vi.fn(async (...args: [string, RequestInit?]) => {
     const path = args[0];
     if (path === '/api/plugins/checkins') return reply(data);
-    if (path === '/api/plugins/checkins/history') return reply({ events: [], next_cursor: null, retained_per_account: 50 });
+    if (path === '/api/plugins/checkins/history' || path.startsWith('/api/plugins/checkins/history?')) return reply({ events: [], next_cursor: null, retained_per_account: 50 });
     if (path === '/api/plugins/checkins/schedules') return reply({ mode: 'admin_upstream_checkin_platform_schedules', customer_checkin_separate: true, schedules: [] });
     if (path.startsWith('/api/plugins/checkins/accounts/')) return reply({ account: account(idA, 'fixture'), history: [] });
     throw new Error('unexpected ' + path);
@@ -88,6 +88,81 @@ describe('checkin center page (A2A 1:1, AIGX real data)', () => {
     expect(screen.queryByRole('link', { name: new RegExp(idB) })).toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: '定时签到' }));
     expect(await screen.findByText('暂无已开启定时签到的账号')).toBeTruthy();
+  });
+
+  it('keeps registry-only providers scoped when querying history', async () => {
+    const fetch = stub({ ...indexData([account(idA, 'alpha')]), registry_accounts: [{
+      provider_account_id: idB, tenant_id: 'local', provider: 'beta', plugin_id: 'beta', label: null,
+      generation: 1, revision: 1, status: 'pending_login', binding_state: 'unlinked', checkin_account_id: null,
+    }] });
+    mount('/channels/checkins?tab=records&plugin=beta');
+    const plugin = await screen.findByRole('combobox', { name: '插件' }) as HTMLSelectElement;
+    expect(plugin.value).toBe('beta');
+    fireEvent.click(screen.getByRole('button', { name: '查询签到记录' }));
+    expect(await screen.findByText('筛选范围内没有已保留的签到记录。')).toBeTruthy();
+    expect(fetch.mock.calls.some(([url]) => url.startsWith('/api/plugins/checkins/history?') &&
+      new URL(url, 'http://test').searchParams.get('plugin_id') === 'beta')).toBe(true);
+  });
+
+  it('opens the record’s actual plugin after a local filter override and restores the original rail and results', async () => {
+    const rows = [account(idA, 'alpha'), account(idB, 'beta')];
+    const fetch = vi.fn(async (path: string) => {
+      if (path === '/api/plugins/checkins') return reply(indexData(rows));
+      if (path.startsWith('/api/plugins/checkins/history?')) return reply({ events: [{
+        account_id: idB, current_plugin_id: 'beta',
+        event: { seq: 1, at_utc_ms: 1, trigger: 'manual', occurrence_day: null, outcome: 'confirmed' },
+      }], next_cursor: null, retained_per_account: 50 });
+      if (path === '/api/plugins/checkins/accounts/' + idB) return reply({ account: rows[1], history: [] });
+      if (path === '/api/plugins/checkins/schedules') return reply({ mode: 'admin_upstream_checkin_platform_schedules', customer_checkin_separate: true, schedules: [] });
+      throw new Error('unexpected ' + path);
+    });
+    vi.stubGlobal('fetch', fetch);
+    mount('/channels/checkins?tab=records&plugin=alpha');
+    const select = await screen.findByLabelText('插件') as HTMLSelectElement;
+    const records = within(select.closest('section')!);
+    fireEvent.change(select, { target: { value: 'beta' } });
+    fireEvent.click(records.getByText('查询签到记录'));
+    fireEvent.click(await records.findByText('beta · ' + idB, { selector: 'a' }));
+    const back = await screen.findByText('返回签到记录', { selector: 'a' });
+    expect(back.closest('.ck-task-panel')?.querySelector('h2')?.textContent).toContain('beta · ' + idB);
+    fireEvent.click(back);
+    expect(select.value).toBe('beta');
+    expect(screen.getByText('alpha', { selector: '.ck-provider-name' }).closest('button')?.getAttribute('aria-pressed')).toBe('true');
+    expect(records.getByText('beta · ' + idB, { selector: 'a' })).toBeTruthy();
+  });
+
+  it('shows a recovery link instead of unrelated controls on a stale account detail link', async () => {
+    const fetch = stub(indexData([account(idA, 'alpha')]));
+    mount('/channels/checkins?tab=records&plugin=alpha&account=' + idB);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('未找到该上游账号。');
+    expect(within(alert).getByRole('link', { name: '返回签到记录' }).getAttribute('href')).toBe('/channels/checkins?tab=records&plugin=alpha');
+    expect(screen.queryByRole('button', { name: '清空全部' })).toBeNull();
+    expect(fetch.mock.calls.some(([url]) => url.includes('/accounts/'))).toBe(false);
+  });
+
+  it('does not count nonparticipating accounts as pending automatic execution', async () => {
+    const plan = { cron: '0 8 * * *', timezone: 'UTC', auto_enabled: true, revision: 1, exists: true, updated_utc_ms: 1 };
+    stub(indexData([account(idA, 'alpha', { plan, checkin_enabled: false })]));
+    mount();
+    await screen.findByRole('complementary');
+    expect(screen.queryByText('还有 1 个平台未执行')).toBeNull();
+    expect(screen.getByText('自动执行已暂停')).toBeTruthy();
+  });
+
+  it('matches the latest result even when it precedes today, without treating it as signed today', async () => {
+    const old = { occurrence_day: '2026-12-23', due_utc_ms: 1, trigger: 'manual',
+      status: 'confirmed', claimed_utc_ms: 1, started_utc_ms: null, finished_utc_ms: null, verification: null };
+    stub(indexData([account(idA, 'alpha', { latest: old, today: { day: '2026-12-24', occurrence: null } }), account(idB, 'beta')]));
+    mount();
+    const select = await screen.findByRole('combobox', { name: '最近一次签到状态' });
+    fireEvent.change(select, { target: { value: 'confirmed' } });
+    expect(screen.getByRole('link', { name: new RegExp(idA) })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: new RegExp(idB) })).toBeNull();
+    expect(screen.getByRole('button', { name: '已签到 0' })).toBeTruthy();
+    fireEvent.change(select, { target: { value: 'none' } });
+    expect(screen.queryByRole('link', { name: new RegExp(idA) })).toBeNull();
+    expect(screen.getByRole('link', { name: new RegExp(idB) })).toBeTruthy();
   });
 
   it('opens the account detail (with verify) when drilling into an account', async () => {

@@ -9,7 +9,7 @@ test('admin history keeps the full server cursor and labels retained records on 
   let indexReads=0, detailReads=0;
   await page.route('**/api/plugins/checkins',route=>{
     indexReads++;
-    return route.fulfill({json:{success:true,data:{mode:'admin_upstream_checkin',accounts:rows,
+    return route.fulfill({json:{success:true,data:{mode:'admin_upstream_checkin',accounts:[...rows,{...rows[0],account_id:'00000000-0000-4000-8000-000000000002',plugin_id:'sidebar-fixture',history_count:0}],
       host_available:true,customer_checkin_separate:true}}});
   });
 
@@ -36,7 +36,7 @@ test('admin history keeps the full server cursor and labels retained records on 
       events:[{current_plugin_id:'history-fixture',account_id,event:{seq:pages===1?2:1,at_utc_ms,trigger:'manual',
         occurrence_day:'2026-12-19',outcome:pages===1?'confirmed':'rejected'}}]}}});
   });
-  await page.goto('/channels/checkins');
+  await page.goto('/channels/checkins?plugin=sidebar-fixture');
   await page.getByRole('tab',{name:'签到记录',exact:true}).click();
   expect(pages).toBe(0);
   const history=page.getByRole('region',{name:'跨账号签到历史'});
@@ -72,6 +72,7 @@ test('admin history keeps the full server cursor and labels retained records on 
   await expect(history.getByLabel('执行来源')).toHaveValue('manual');
   await expect(history.getByRole('link',{name:/history-fixture/})).toHaveCount(2);
   await expect(second).toBeFocused();
+  await expect(page.getByRole('complementary').getByRole('button',{name:/sidebar-fixture/})).toHaveAttribute('aria-pressed','true');
   await second.click();
   await expect(page.locator('details.plugin-account-checkin-history')).toBeVisible();
   await page.goBack();

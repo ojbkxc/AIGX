@@ -640,7 +640,7 @@ export default function ModelManage(): JSX.Element {
         !next.models.every(m => m && typeof m.id === 'string' && typeof m.provider === 'string' &&
           typeof m.enabled === 'boolean' && Array.isArray(m.sources) &&
           m.sources.every(src => src && typeof src.kind === 'string' && typeof src.channel_id === 'string') &&
-          (m.aliases === undefined || (Array.isArray(m.aliases) && m.aliases.every(a => typeof a === 'string'))) &&
+          Array.isArray(m.aliases) && m.aliases.every(a => typeof a === 'string') &&
           (m.alias_entries === undefined || (Array.isArray(m.alias_entries) &&
             m.alias_entries.every(a => a && typeof a.alias === 'string' && typeof a.enabled === 'boolean'))))) {
         setView(null);

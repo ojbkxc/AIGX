@@ -49,9 +49,8 @@ export type SettingsDraft = {
   timeoutInput: string;
   retriesInput: string;
   credentialMode: string;
-  /** 自定义查询凭证新值：空串表示不修改；null 表示已点「清除」。 */
+  /** 自定义查询凭证新值：空串表示不修改；清除走单独确认的即时操作。 */
   credentialDraft: string;
-  credentialCleared: boolean;
   lowBalanceInput: string;
 };
 
@@ -110,7 +109,6 @@ export function draftFromAccount(account: Account): SettingsDraft {
     retriesInput: String(typeof uq.retry_count === 'number' ? uq.retry_count : 3),
     credentialMode: uq.credential_mode === 'custom' ? 'custom' : 'default',
     credentialDraft: '',
-    credentialCleared: false,
     lowBalanceInput: typeof uq.low_balance_threshold === 'number' && Number.isFinite(uq.low_balance_threshold)
       ? String(uq.low_balance_threshold)
       : '',
@@ -153,8 +151,7 @@ function lowBalanceOf(draft: SettingsDraft): number | null | undefined {
 }
 
 /** 构造完整的 usageQuery 对象（整体替换语义，见后端 `account.usage_query = value`）。 */
-export function buildUsageQuery(draft: SettingsDraft, base: Account): AccountUsageQueryConfig {
-  const current = usageQueryView(base);
+export function buildUsageQuery(draft: SettingsDraft): AccountUsageQueryConfig {
   const seconds = intervalSecondsOf(draft);
   const timeout = Number(draft.timeoutInput);
   const retries = Number(draft.retriesInput);
@@ -166,17 +163,8 @@ export function buildUsageQuery(draft: SettingsDraft, base: Account): AccountUsa
     credential_mode: draft.credentialMode === 'custom' ? 'custom' : 'default',
     low_balance_threshold: threshold ?? null,
   };
-  if (draft.credentialCleared) {
-    next.credential_value = null;
-  } else if (draft.credentialDraft.trim()) {
-    next.credential_value = draft.credentialDraft.trim();
-  } else if (typeof current.credential_value === 'string' && current.credential_value) {
-    next.credential_value = current.credential_value;
-  } else {
-    // 服务端只给 credential_configured 标记时保留标记供 verifySavedFields 核对；
-    // 请求序列化时由 stripCredentialMarker 去掉标记（后端只回标记不回明文）。
-    delete next.credential_value;
-  }
+  // Omission preserves the stored credential. Submit only a value typed in this edit.
+  if (draft.credentialMode === 'custom' && draft.credentialDraft.trim()) next.credential_value = draft.credentialDraft.trim();
   return next;
 }
 
@@ -297,10 +285,9 @@ export function buildConfigChanges(
     || retries !== (uqBase.retry_count ?? 3)
     || (draft.credentialMode === 'custom' ? 'custom' : 'default') !== (uqBase.credential_mode ?? 'default')
     || lowBalanceOf(draft) !== (uqBase.low_balance_threshold ?? null)
-    || draft.credentialCleared
-    || Boolean(draft.credentialDraft.trim());
+    || (draft.credentialMode === 'custom' && Boolean(draft.credentialDraft.trim()));
   if (uqChanged && !errors.usageQuery) {
-    patch.usageQuery = buildUsageQuery(draft, account);
+    patch.usageQuery = buildUsageQuery(draft);
     dirtyFields.push('usageQuery');
   }
 
@@ -313,10 +300,11 @@ export function dirtyTabsOf(
   draft: SettingsDraft,
   allowedRouteSkipSupported?: boolean,
 ): Partial<Record<SettingsTabId, boolean>> {
-  void allowedRouteSkipSupported;
   const base = draftFromAccount(account);
-  const { dirtyFields } = buildConfigChanges(account, draft);
-  const has = (field: string) => dirtyFields.includes(field as AccountConfigField);
+  const { dirtyFields, errors } = buildConfigChanges(account, draft, 0, allowedRouteSkipSupported);
+  // Invalid edits are still unsaved input: keep validation and discard confirmation reachable.
+  const has = (field: keyof FieldErrors) =>
+    dirtyFields.includes(field as AccountConfigField) || Boolean(errors[field]);
   const metaDirty = has('label') || has('group') || has('enabled');
   return {
     basic: metaDirty || has('maxConcurrent') || has('userAgent') || has('priority') || draft.allowRouteSkip !== base.allowRouteSkip,
@@ -361,6 +349,16 @@ export const FIELD_TAB: Record<string, SettingsTabId> = {
   usageQuery: 'query',
 };
 
+/** A successful config PATCH advances the revision of this exact account. */
+export function isNewerSettingsReceipt(value: unknown, current: Account): value is Account {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Partial<Account>;
+  return row.id === current.id && row.tenant_id === current.tenant_id && row.provider === current.provider
+    && row.generation === current.generation && typeof row.revision === 'number'
+    && Number.isSafeInteger(row.revision) && row.revision > current.revision
+    && Boolean(row.source_lock && row.credential && row.dispatch && row.status);
+}
+
 /**
  * 核对服务端返回的最新账号是否真的持久化了提交的字段。
  * 只把「服务端确认持久化」当作成功——后端不支持该字段（忽略或丢弃）时不谎报。
@@ -369,7 +367,8 @@ export function verifySavedFields(
   saved: unknown,
   patch: Omit<AccountConfigPatch, 'expected_revision'> & { allowRouteSkip?: boolean },
 ): { ok: true } | { ok: false; missing: string[] } {
-  if (!saved || typeof saved !== 'object') return { ok: true };
+  const fields = Object.keys(patch).filter(key => patch[key as keyof typeof patch] !== undefined);
+  if (!saved || typeof saved !== 'object') return fields.length ? { ok: false, missing: fields } : { ok: true };
   const row = saved as Record<string, unknown>;
   const missing: string[] = [];
   for (const [key, value] of Object.entries(patch)) {

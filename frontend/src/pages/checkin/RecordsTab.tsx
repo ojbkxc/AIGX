@@ -13,7 +13,7 @@ import { clearCheckinRecords } from '../../components/PluginAccountCheckin';
  */
 export default function RecordsTab({ plugins, accounts = [], visible = true, pluginContext = '', onChanged }: {
   plugins: string[];
-  accounts?: ReadonlyArray<{account_id: string; plugin_id: string}>;
+  accounts?: ReadonlyArray<{account_id: string; plugin_id: string; current_display_name?: string}>;
   visible?: boolean;
   /** 页面级供应商筛选（`?plugin=`）：下钻账号详情时带进链接，返回时恢复。 */
   pluginContext?: string;

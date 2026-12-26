@@ -8,6 +8,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Download, ExternalLink, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { comparePluginVersions } from '../../components/plugins/pluginGalleryRows';
 import PluginIcon from '../../components/plugins/PluginIcon';
 import { Badge, Button, Modal } from '../../components/ui';
 import {
@@ -102,12 +103,14 @@ export function PluginPackSettingsDialog({
   const tier = tierOf(row);
   const eco = ecosystemOf(row);
   const isMagpie = row.kind === 'magpie-catalog';
-  const matchedSource = sources.kind === 'ready'
+  const matchedSource = row.key.startsWith('native:') && sources.kind === 'ready'
     ? sources.value.find((s) => s.id === row.sourceName)
     : undefined;
-  const matchedInstall = installs.kind === 'ready'
+  const registryInstall = !isMagpie && installs.kind === 'ready'
     ? installs.value.find((i) => i.plugin_id === row.entryId)
     : undefined;
+  const matchedInstall = row.installed === true && row.installRevision != null
+    && row.installRevision === registryInstall?.revision ? registryInstall : undefined;
   const activeVersionRecord = matchedInstall?.active_version
     ? matchedInstall.versions[matchedInstall.active_version]
     : (matchedInstall ? Object.values(matchedInstall.versions).find((v) => v.installed) : undefined);
@@ -158,7 +161,7 @@ export function PluginPackSettingsDialog({
     && row.versions.length > 0;
   const canUninstall = !isMagpie && row.installed === true && row.installRevision != null;
   const installedVersions = matchedInstall
-    ? Object.values(matchedInstall.versions).filter((v) => v.installed).map((v) => v.version)
+    ? Object.values(matchedInstall.versions).filter((v) => v.installed && v.source_id === row.sourceName).map((v) => v.version)
     : [];
   const otherInstalledVersions = installedVersions.filter((v) => v !== matchedInstall?.active_version);
   const activeSwitchVersion = otherInstalledVersions.includes(switchVersion)
@@ -171,7 +174,15 @@ export function PluginPackSettingsDialog({
   const permChangeFrom = preview?.permissions_digest
     ? permissionChangeRequired(matchedInstall, preview.permissions_digest)
     : null;
-  const canApprove = Boolean(preview && pluginPreviewInstallable(preview) && matchedSource)
+  const conflictingInstall = registryInstall && registryInstall.state !== 'uninstalled' && !matchedInstall;
+  const runtimeReady = row.runtimeAuthorized === true && row.runnerAttached === true;
+  const runtimeUnavailable = row.runtimeAuthorized === false || row.runnerAttached === false;
+  const canApprove = Boolean(preview && pluginPreviewInstallable(preview)
+    && preview.plugin_id === row.entryId && preview.version === selectedVersion
+    && preview.source_id === matchedSource?.id && preview.source_revision === matchedSource?.revision
+    && preview.snapshot_revision === matchedSource?.snapshot?.revision
+    && preview.catalog_sha256 === matchedSource?.snapshot?.catalog_sha256
+    && installs.kind === 'ready' && !conflictingInstall)
     && (preview?.verification_state !== 'unsigned' || ackUnsigned)
     && (!permChangeFrom || confirmPermChange);
 
@@ -234,7 +245,7 @@ export function PluginPackSettingsDialog({
     approvePluginInstall(row.entryId, {
       source_id: matchedSource.id,
       version: preview.version,
-      expected_install_revision: matchedInstall?.revision ?? 0,
+      expected_install_revision: registryInstall?.revision ?? 0,
       expected_preview_revision: preview.preview_revision,
       acknowledge_unsigned: ackUnsigned,
       confirm_permission_change: Boolean(permChangeFrom && confirmPermChange),
@@ -444,13 +455,13 @@ export function PluginPackSettingsDialog({
             </div>
           </dl>
 
-          {!isMagpie && row.installed === true && (
+          {!isMagpie && matchedInstall && (
             <div className="plugins-verify-box">
               <div className="plugins-extra-head">
                 <div className="plugins-badges">
                   <strong>{t('运行器状态')}</strong>
                   <Badge tone={startupItem?.ready ? 'success' : startupItem?.error ? 'danger' : 'warning'}>
-                    {startupItem ? startupItem.state : (row.runtimeAuthorized ? 'ready' : 'not_ready')}
+                    {startupItem?.state ?? (runtimeReady ? 'ready' : runtimeUnavailable ? 'not_ready' : t('未知'))}
                   </Badge>
                 </div>
                 <div className="plugins-badges">
@@ -539,6 +550,7 @@ export function PluginPackSettingsDialog({
                           <span>{t('权限较 v{{version}} 有变化，确认继续批准', { version: permChangeFrom })}</span>
                         </label>
                       )}
+                      {conflictingInstall && <p className="form-hint">{t('没有与此来源和归档匹配的记录')}</p>}
                       <Button size="sm" variant="primary" loading={approving} disabled={!canApprove} onClick={handleApprove}>
                         {t('批准安装')}
                       </Button>
@@ -573,7 +585,7 @@ export function PluginPackSettingsDialog({
                     disabled={!activeSwitchVersion || switchingVersion !== null}
                     onClick={() => handleVersionAction('upgrade')}
                   >
-                    {isEnabledState && activeSwitchVersion && activeSwitchVersion < (matchedInstall?.active_version ?? '')
+                    {isEnabledState && activeSwitchVersion && comparePluginVersions(activeSwitchVersion, matchedInstall?.active_version ?? '') === -1
                       ? t('回退到此版本（记作升级）')
                       : t('升级到此版本')}
                   </Button>
@@ -591,7 +603,7 @@ export function PluginPackSettingsDialog({
             </div>
           )}
 
-          {!isMagpie && packProviders.length > 1 && (
+          {!isMagpie && matchedInstall && packProviders.length > 1 && (
             <section className="plugins-verify-box" aria-label={t('提供商启停')}>
               <div className="plugins-extra-head">
                 <strong>{t('提供商启停')}</strong>
@@ -627,7 +639,7 @@ export function PluginPackSettingsDialog({
             </section>
           )}
 
-          {!isMagpie && row.installed === true && (
+          {!isMagpie && matchedInstall && (
             <PluginPackExtras pluginId={row.entryId} providerIds={row.providerIds} disabled={isBusy} />
           )}
 

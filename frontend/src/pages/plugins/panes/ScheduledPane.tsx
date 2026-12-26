@@ -16,7 +16,6 @@ import {
 import { ResourceStatus, Segmented } from './ManageShared';
 import {
   exportTaskPlugin,
-  getTaskPluginsPayload,
   listTaskJobRuns,
   patchTaskJob,
   runTaskJob,
@@ -24,7 +23,6 @@ import {
   type TaskJob,
   type TaskJobRun,
   type TaskPlugin,
-  type TaskPluginDraft,
 } from '../../../api/taskPlugins';
 import { downloadTextFile } from '../../../api/pluginExtras';
 import type { PluginSortKey, PluginViewMode } from '../docs';
@@ -73,9 +71,10 @@ export default function ScheduledPane({
 }: ScheduledPaneProps): JSX.Element {
   const { t, i18n } = useTranslation();
   const [reload, setReload] = useState(0);
-  const { plugins, jobs, loading } = useScheduledData(reload + reloadToken);
-  const [drafts, setDrafts] = useState<TaskPluginDraft[]>([]);
-  const [updatableIds, setUpdatableIds] = useState<Set<string>>(() => new Set());
+  const { plugins, jobs, catalog, loading } = useScheduledData(reload + reloadToken);
+  const drafts = useMemo(() => catalog.kind === 'ready' ? catalog.value.drafts : [], [catalog]);
+  const updatableIds = useMemo(() => new Set(catalog.kind === 'ready'
+    ? catalog.value.updates.flatMap((update) => typeof update.id === 'string' && update.id ? [update.id] : []) : []), [catalog]);
   const [runtime, setRuntime] = useState<'all' | 'ready' | 'not-ready' | 'draft'>('all');
   const [enabled, setEnabled] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [jobBusy, setJobBusy] = useState<string | null>(null);
@@ -97,36 +96,18 @@ export default function ScheduledPane({
     };
   }, []);
 
-  // Fail-safely read drafts & updates from the full payload (does not break tests that only mock listTaskPlugins).
-  useEffect(() => {
-    const controller = new AbortController();
-    let active = true;
-    getTaskPluginsPayload(controller.signal).then(
-      (payload) => {
-        if (!active) return;
-        setDrafts(payload.drafts ?? []);
-        const nextUpdates = new Set<string>();
-        for (const u of payload.updates ?? []) {
-          if (typeof u.id === 'string' && u.id) nextUpdates.add(u.id);
-        }
-        setUpdatableIds(nextUpdates);
-      },
-      () => {
-        if (!active) return;
-        setDrafts([]);
-        setUpdatableIds(new Set());
-      },
-    );
-    return () => { active = false; controller.abort(); };
-  }, [reload, reloadToken]);
-
-  const handleExportPlugin = (pluginId: string) => {
+  const handleExportPlugin = (pluginId: string, version: string, draft: boolean) => {
     if (exportingId) return;
-    setExportingId(pluginId);
+    const key = `${draft ? 'draft' : 'plugin'}:${pluginId}`;
+    setExportingId(key);
     setJobNotice(null);
-    exportTaskPlugin(pluginId).then(
+    exportTaskPlugin(pluginId, version).then(
       (exported) => {
         if (!mountedRef.current) return;
+        if (exported.version !== version || exported.draft !== draft) {
+          setJobNotice({ tone: 'alert', text: t('导出任务脚本失败：{{id}}', { id: pluginId }) });
+          return;
+        }
         downloadTextFile(exported.filename || `${pluginId}.js`, exported.content);
         setJobNotice({ tone: 'status', text: t('已导出脚本：{{filename}}', { filename: exported.filename || `${pluginId}.js` }) });
       },
@@ -242,8 +223,8 @@ export default function ScheduledPane({
 
   useEffect(() => {
     if (!onUpdatableCountChange) return;
-    onUpdatableCountChange(updatableIds.size > 0 ? updatableIds.size : null);
-  }, [onUpdatableCountChange, updatableIds]);
+    onUpdatableCountChange(catalog.kind === 'ready' ? updatableIds.size : null);
+  }, [onUpdatableCountChange, updatableIds, catalog.kind]);
 
   const pluginList = plugins.kind === 'ready' ? plugins.value : EMPTY_PLUGINS;
   const jobList = jobs.kind === 'ready' ? jobs.value : EMPTY_JOBS;
@@ -324,15 +305,15 @@ export default function ScheduledPane({
       </div>
 
       <div className="manage-summary" aria-label={t('定时任务汇总')}>
-        <Badge tone="neutral">{t('任务插件 {{count}}', { count: counts.plugins })}</Badge>
-        <Badge tone={counts.readyPlugins < counts.plugins ? 'warning' : 'success'}>
-          {t('运行器已就绪 {{count}}', { count: counts.readyPlugins })}
+        <Badge tone="neutral">{plugins.kind === 'ready' ? t('任务插件 {{count}}', { count: counts.plugins }) : t('任务插件') + ' —'}</Badge>
+        <Badge tone={plugins.kind !== 'ready' ? 'neutral' : counts.readyPlugins < counts.plugins ? 'warning' : 'success'}>
+          {plugins.kind === 'ready' ? t('运行器已就绪 {{count}}', { count: counts.readyPlugins }) : t('运行器已就绪') + ' —'}
         </Badge>
         {drafts.length > 0 && (
           <Badge tone="warning">{t('草稿 {{count}}', { count: drafts.length })}</Badge>
         )}
-        <Badge tone="info">{t('任务实例 {{count}}', { count: counts.jobs })}</Badge>
-        <Badge tone="neutral">{t('已启用实例 {{count}}', { count: counts.enabledJobs })}</Badge>
+        <Badge tone="info">{jobs.kind === 'ready' ? t('任务实例 {{count}}', { count: counts.jobs }) : t('任务实例') + ' —'}</Badge>
+        <Badge tone="neutral">{jobs.kind === 'ready' ? t('已启用实例 {{count}}', { count: counts.enabledJobs }) : t('已启用') + ' · ' + t('任务实例') + ' —'}</Badge>
       </div>
 
       <section className="manage-section" aria-label={t('任务插件')}>
@@ -370,7 +351,7 @@ export default function ScheduledPane({
                     {row.runtimeReady ? t('运行器已就绪') : t('运行器未就绪')}
                   </Badge>
                   {updatableIds.has(row.id) && <Badge tone="warning">{t('有更新')}</Badge>}
-                  <Badge tone="neutral">{t('实例 {{count}}', { count: row.jobCount })}</Badge>
+                  <Badge tone="neutral">{jobs.kind === 'ready' ? t('实例 {{count}}', { count: row.jobCount }) : t('任务实例') + ' —'}</Badge>
                 </div>
                 {row.description && <p className="manage-row-meta">{row.description}</p>}
                 {row.domainsText && <p className="manage-row-meta">{t('适用域')}：{row.domainsText}</p>}
@@ -385,9 +366,9 @@ export default function ScheduledPane({
                   <Button
                     size="xs"
                     variant="ghost"
-                    loading={exportingId === row.id}
-                    disabled={exportingId !== null && exportingId !== row.id}
-                    onClick={() => handleExportPlugin(row.id)}
+                    loading={exportingId === `plugin:${row.id}`}
+                    disabled={exportingId !== null}
+                    onClick={() => handleExportPlugin(row.id, row.version, false)}
                   >
                     {t('导出 .js')}
                   </Button>
@@ -414,9 +395,9 @@ export default function ScheduledPane({
                   <Button
                     size="xs"
                     variant="ghost"
-                    loading={exportingId === draft.id}
-                    disabled={exportingId !== null && exportingId !== draft.id}
-                    onClick={() => handleExportPlugin(draft.id)}
+                    loading={exportingId === `draft:${draft.id}`}
+                    disabled={exportingId !== null}
+                    onClick={() => handleExportPlugin(draft.id, draft.activeVersion, true)}
                   >
                     {t('导出 .js')}
                   </Button>
@@ -459,7 +440,7 @@ export default function ScheduledPane({
                       {t('最近状态：{{status}}', { status: job.lastStatus })}
                     </Badge>
                   )}
-                  {!plugin && <Badge tone="warning">{t('插件未在列表')}</Badge>}
+                  {!plugin && <Badge tone="warning">{plugins.kind === 'ready' ? t('插件未在列表') : t('未知')}</Badge>}
                 </div>
                 <p className="manage-row-meta">
                   <code>{plugin?.name ?? job.pluginId}</code>

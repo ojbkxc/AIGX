@@ -137,6 +137,79 @@ describe('AccountSettingsDialog (A2A full parity)', () => {
     expect(screen.getByRole('tab', { name: '查询' })).toHaveAttribute('data-dirty', 'true');
   });
 
+  it('keeps an invalid single-field edit dirty, validates it, and guards dismissal', () => {
+    const props = renderDialog();
+    fireEvent.change(screen.getByLabelText(/并发上限/), { target: { value: '1000' } });
+    expect(screen.getByRole('tab', { name: '基本信息' })).toHaveAttribute('data-dirty', 'true');
+    fireEvent.click(screen.getByRole('button', { name: '保存账号信息' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('并发上限必须');
+    expect(api.updateAccountConfig).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('关闭', { selector: 'button' }));
+    expect(screen.getByRole('button', { name: '放弃修改' })).toBeInTheDocument();
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it('does not send a hidden replacement after switching away from custom query credentials', async () => {
+    const props = renderDialog();
+    fireEvent.click(screen.getByRole('tab', { name: '查询' }));
+    const mode = screen.getByLabelText('查询凭证方案');
+    fireEvent.change(mode, { target: { value: 'custom' } });
+    fireEvent.change(screen.getByLabelText('自定义凭证'), { target: { value: 'unused-replacement' } });
+    fireEvent.change(mode, { target: { value: 'default' } });
+    expect(screen.getByRole('button', { name: '保存账号信息' })).toBeDisabled();
+    fireEvent.change(mode, { target: { value: 'custom' } });
+    expect(screen.getByLabelText('自定义凭证')).toHaveValue('');
+    fireEvent.change(mode, { target: { value: 'default' } });
+    fireEvent.change(screen.getByLabelText('整轮查询时限'), { target: { value: '90' } });
+    vi.mocked(api.updateAccountConfig).mockImplementationOnce(async (_signal, _account, patch) =>
+      baseAccount({ revision: 6, usageQuery: { ...patch.usageQuery, credential_configured: false } }));
+    fireEvent.click(screen.getByRole('button', { name: '保存账号信息' }));
+    await waitFor(() => expect(props.onClose).toHaveBeenCalledOnce());
+    expect(vi.mocked(api.updateAccountConfig).mock.calls[0]![2].usageQuery).not.toHaveProperty('credential_value');
+  });
+
+  it('separates immediate credential clearing from drafts and adopts its confirmed revision', async () => {
+    const savedUsage = { credential_mode: 'custom', timeout_seconds: 50, credential_configured: true };
+    const cleared = baseAccount({ revision: 6, usageQuery: { ...savedUsage, credential_configured: false } });
+    vi.mocked(api.updateAccountConfig).mockResolvedValueOnce(cleared);
+    const props = renderDialog({}, { usageQuery: savedUsage });
+    fireEvent.click(screen.getByRole('tab', { name: '查询' }));
+    const timeout = screen.getByLabelText('整轮查询时限');
+    fireEvent.change(timeout, { target: { value: '100' } });
+    expect(screen.getByRole('button', { name: '清除查询凭证' })).toBeDisabled();
+    fireEvent.change(timeout, { target: { value: '50' } });
+    fireEvent.click(screen.getByRole('button', { name: '清除查询凭证' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认清除查询凭证' }));
+    await screen.findByText('已清除查询凭证');
+    expect(vi.mocked(api.updateAccountConfig).mock.calls[0]![2]).toEqual({
+      usageQuery: { credential_mode: 'custom', timeout_seconds: 50, credential_value: '' },
+    });
+    expect(screen.getByRole('button', { name: '保存账号信息' })).toBeDisabled();
+    expect(screen.getByLabelText('自定义凭证')).toBeEnabled();
+    fireEvent.click(screen.getByRole('tab', { name: '基本信息' }));
+    fireEvent.change(screen.getByLabelText(/并发上限/), { target: { value: '7' } });
+    vi.mocked(api.updateAccountConfig).mockResolvedValueOnce({ ...cleared, revision: 7, maxConcurrent: 7 });
+    fireEvent.click(screen.getByRole('button', { name: '保存账号信息' }));
+    await waitFor(() => expect(props.onClose).toHaveBeenCalledOnce());
+    expect(vi.mocked(api.updateAccountConfig).mock.calls[1]![1].revision).toBe(6);
+  });
+
+  it.each([
+    { tenant_id: 'other', revision: 6, usageQuery: { credential_mode: 'custom', credential_configured: false } },
+    { revision: 5, usageQuery: { credential_mode: 'custom', credential_configured: false } },
+    { revision: 6, usageQuery: { credential_mode: 'custom' } },
+    { revision: 6, usageQuery: null },
+  ])('does not confirm an unverifiable credential-clear receipt: %j', async (receipt) => {
+    vi.mocked(api.updateAccountConfig).mockResolvedValueOnce(baseAccount(receipt));
+    renderDialog({}, { usageQuery: { credential_mode: 'custom', credential_configured: true } });
+    fireEvent.click(screen.getByRole('tab', { name: '查询' }));
+    fireEvent.click(screen.getByRole('button', { name: '清除查询凭证' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认清除查询凭证' }));
+    await screen.findByText(/清除失败：/);
+    expect(screen.queryByText('已清除查询凭证')).not.toBeInTheDocument();
+    expect(screen.getByText('已配置')).toBeInTheDocument();
+  });
+
   it('edits proxy via real ProxyForm and limiters via real LimiterSection callbacks', () => {
     renderDialog();
     fireEvent.click(screen.getByRole('tab', { name: '代理' }));
@@ -161,6 +234,7 @@ describe('AccountSettingsDialog (A2A full parity)', () => {
       const view: Record<string, unknown> = {
         ...account,
         ...patch,
+        revision: account.revision + 1,
         usageQuery: { ...uqRest, credential_configured: Boolean(credential_value) },
       };
       void credential_value;
@@ -208,12 +282,70 @@ describe('AccountSettingsDialog (A2A full parity)', () => {
   });
 
   it('uses onSaveConfig once with expected_revision when provided', async () => {
-    const onSaveConfig = vi.fn().mockResolvedValue(baseAccount({ maxConcurrent: 9 }));
+    const onSaveConfig = vi.fn().mockResolvedValue(baseAccount({ revision: 6, maxConcurrent: 9 }));
     renderDialog({ onSaveConfig });
     fireEvent.change(screen.getByLabelText(/并发上限/), { target: { value: '9' } });
     fireEvent.click(screen.getByRole('button', { name: '保存账号信息' }));
     await waitFor(() => expect(onSaveConfig).toHaveBeenCalledTimes(1));
     expect(onSaveConfig.mock.calls[0]![0]).toMatchObject({ expected_revision: 5, maxConcurrent: 9 });
+  });
+
+  it.each([null, baseAccount({ revision: 5, maxConcurrent: 9 }), baseAccount({ tenant_id: 'other', revision: 6, maxConcurrent: 9 })])(
+    'keeps edits when matching field values are not a confirmed write to this account', async receipt => {
+      const props = renderDialog({ onSaveConfig: vi.fn().mockResolvedValue(receipt) });
+      fireEvent.change(screen.getByLabelText(/并发上限/), { target: { value: '9' } });
+      fireEvent.click(screen.getByRole('button', { name: '保存账号信息' }));
+      expect(await screen.findByText(/保存失败（基本信息）/)).toBeInTheDocument();
+      expect(props.onClose).not.toHaveBeenCalled();
+    },
+  );
+
+  it('retains basic metadata edits until confirmed, and leaves an ordinary failure editable', async () => {
+    type Save = NonNullable<Parameters<typeof AccountSettingsDialog>[0]['onSaveSettings']>;
+    const onSaveSettings = vi.fn<Parameters<Save>, ReturnType<Save>>();
+    let fail!: () => void;
+    onSaveSettings.mockImplementationOnce(() => new Promise(resolve => {
+      fail = () => resolve({ ok: false, message: '归属未确认' });
+    })).mockResolvedValueOnce({ ok: true, account: baseAccount({ group: 'Main', revision: 6 }) });
+    const props = renderDialog({ onSaveSettings });
+    const input = screen.getByPlaceholderText('例如：主力 / 备用');
+    fireEvent.change(input, { target: { value: 'Main' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存账号信息' }));
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(input).toBeDisabled();
+    fail();
+    await screen.findByText('归属未确认');
+    expect(input).toHaveValue('Main');
+    expect(input).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '保存账号信息' }));
+    await waitFor(() => expect(props.onClose).toHaveBeenCalledOnce());
+  });
+
+  it('keeps a confirmed metadata receipt but never retries an ambiguous status transition', async () => {
+    const onSaveSettings = vi.fn().mockResolvedValue({
+      ok: false, message: '备注已保存，状态待核对', account: baseAccount({ group: 'Main', revision: 6 }),
+    });
+    const props = renderDialog({ onSaveSettings });
+    fireEvent.change(screen.getByPlaceholderText('例如：主力 / 备用'), { target: { value: 'Main' } });
+    fireEvent.click(screen.getByRole('switch', { name: '启用账号' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存账号信息' }));
+    await screen.findByText('备注已保存，状态待核对');
+    expect(screen.getByRole('button', { name: '保存账号信息' })).toBeDisabled();
+    expect(onSaveSettings).toHaveBeenCalledOnce();
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it('does not replay a confirmed config write after the separate enable action is uncertain', async () => {
+    vi.mocked(api.updateAccountConfig).mockResolvedValueOnce(baseAccount({ revision: 6, maxConcurrent: 8 }));
+    const onSaveEnabled = vi.fn().mockRejectedValue(new Error('timeout'));
+    const props = renderDialog({ onSaveEnabled });
+    fireEvent.change(screen.getByLabelText(/并发上限/), { target: { value: '8' } });
+    fireEvent.click(screen.getByRole('switch', { name: '启用账号' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存账号信息' }));
+    await screen.findByText(/停用 · 保存结果未确认/);
+    expect(onSaveEnabled).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: '保存账号信息' })).toBeDisabled();
+    expect(props.onClose).not.toHaveBeenCalled();
   });
 
   it('ST39: keeps dialog open on save failure and switches to the failing section tab with dirty dot', async () => {
@@ -295,6 +427,19 @@ describe('AccountSettingsDialog (A2A full parity)', () => {
     const panel = screen.getByRole('tabpanel', { name: '导出' });
     fireEvent.click(within(panel).getByRole('button', { name: '导出' }));
     await waitFor(() => expect(within(panel).getByRole('alert')).toHaveTextContent(/导出失败.*quota exhausted/));
+  });
+
+  it.each([
+    { account_id: 'other', provider: 'demo' },
+    { account_id: ACCOUNT_ID, provider: 'other' },
+    { account_id: ACCOUNT_ID },
+  ])('never displays another or unattributed usage receipt in account settings: %j', async receipt => {
+    vi.mocked(api.querySingleAccountUsage).mockResolvedValueOnce({ ...receipt, supported: true, usage: { balance: 1111 } });
+    renderDialog();
+    fireEvent.click(screen.getByRole('tab', { name: '查询' }));
+    fireEvent.click(screen.getByRole('button', { name: '立即查询' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('余额 / 用量查询失败。');
+    expect(screen.queryByText(/1111/)).not.toBeInTheDocument();
   });
 
   it('supports immediate usage query with cancel and result display, plus ST41 missing account notice', async () => {

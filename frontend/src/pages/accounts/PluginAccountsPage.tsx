@@ -77,6 +77,9 @@ type UsageState =
  * 不补 0；`error` 是读取失败的 HTTP 状态（用于 title 说明原因）。
  */
 const usageIdentity = (a: Account) => JSON.stringify([a.tenant_id, a.id, a.provider, a.generation, a.revision]);
+const registryTarget = ({ id, tenant_id, provider, generation }: Account): RegistryCheckinTarget =>
+  ({ id, tenant_id, provider, generation });
+const selectionKey = (a: Account) => JSON.stringify([a.tenant_id, a.id, a.provider, a.generation]);
 const confirmedFailed = (r: ProviderUsageItem) => !r.supported &&
   ['timeout','runner_unavailable','query_failed','usage_query_failed'].includes(r.reason ?? '');
 type ConnectionsState = { map: ReadonlyMap<string, number> | null; error?: number };
@@ -175,13 +178,14 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [login, setLogin] = useState<LoginPanelState>({ kind: 'idle' });
   const [smsReceipts, setSmsReceipts] = useState<Record<string, number>>({});
-  const [settingsFor, setSettingsFor] = useState<string | RegistryCheckinTarget | null>(null);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [settingsFor, setSettingsFor] = useState<RegistryCheckinTarget | null>(null);
+  const [pickedScopes, setPickedScopes] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const controller = useRef<AbortController | null>(null);
   const working = useRef(false);
   const discoveryRequest = useRef<AbortController | null>(null);
   const reloadToken = useRef(0);
+  const receivedListToken = useRef(0);
 
   useEffect(() => {
     if (!addOpen) return;
@@ -269,6 +273,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       const parsed = readAccountList(accounts);
       if (!signal.aborted && token === reloadToken.current) {
         if (checkAccess()) return;
+        receivedListToken.current = token;
         setState({ kind: 'ready', accounts: parsed.accounts, unsupported: parsed.unsupported });
       }
     } catch (error) {
@@ -285,7 +290,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
         setGroupSettingsOpen(false); setBatchScope(null); setDeclaredLogin(null); setAddLoginId(null);
         setLogin({ kind: 'idle' });
         if (!retain) {
-          setUsage({ kind: 'idle' }); setLastBatch(null); setNotice(''); setSelected(new Set());
+          setUsage({ kind: 'idle' }); setLastBatch(null); setNotice(''); setPickedScopes(new Set());
           setAccountGroups([]); setProviderGroups(null); setPresentationGroup(''); setExistingProviders([]); setSmsReceipts({});
         }
       }
@@ -329,7 +334,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
 
   const mutate = async (action: (signal: AbortSignal) => Promise<string | void>) => {
     const signal = controller.current?.signal;
-    if (!signal || signal.aborted || working.current) return;
+    if (!signal || signal.aborted || working.current) return t('账号已变化或当前状态不允许此操作，请刷新后重试。');
     working.current = true;
     setPending(true);
     setNotice('');
@@ -337,11 +342,12 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       const message = await action(signal);
       if (!signal.aborted && typeof message === 'string') setNotice(message);
     } catch (error) {
+      const message = describeFailure(error);
       if (!signal.aborted) {
-        const message = describeFailure(error);
         setNotice(message);
         toast(message, 'error');
       }
+      return message;
     } finally {
       // Keep the revision-bound action locked until its new session/account is visible.
       if (!signal.aborted) await load(signal);
@@ -363,6 +369,17 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   };
 
   const accounts = useMemo(() => (state.kind === 'ready' ? state.accounts : []), [state]);
+  // A login replacement can keep its registry UUID. Neither a checkbox nor an
+  // open batch preview should transfer the old operator selection to it.
+  const selected = useMemo(() => new Set(accounts.filter(a => pickedScopes.has(selectionKey(a))).map(a => a.id)), [accounts, pickedScopes]);
+  useEffect(() => {
+    if (state.kind !== 'ready' || state.stale) return;
+    const live = new Set(state.accounts.map(selectionKey));
+    setPickedScopes(prev => {
+      const retained = [...prev].filter(key => live.has(key));
+      return retained.length === prev.size ? prev : new Set(retained);
+    });
+  }, [state]);
   const accountsById = useMemo(() => new Map(accounts.map(account => [account.id, account])), [accounts]);
   const maskOrdinals = useMemo(() => new Map(accounts.map((account, index) => [account.id, index + 1])), [accounts]);
   const namedTarget = (account: Account) => batchAccountName(account, maskAccountNames, maskOrdinals.get(account.id));
@@ -379,8 +396,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const snapshotRows = useMemo(() => snapshot.kind === 'ready' && snapshot.snapshot.at !== null
     ? matchedUsage(accounts, snapshot.snapshot.results.map(row => ({
       account_id: row.account_id, provider: row.provider, supported: row.supported, reason: row.reason, usage: row.fields, dailyUsage: row.dailyUsage,
-    })))
-    : [], [accounts, snapshot]);
+    }))).filter(row => row.usage?.generation === accountsById.get(row.account_id)?.generation)
+    : [], [accounts, accountsById, snapshot]);
   // 表格 usage 列：手动查询优先；没查过就回退到最近一轮快照的读数（都没有就显示「—」）。
   const tableUsageRows = usage.kind === 'supported' ? usageRows : snapshotRows;
   const tableUsageQueried = usage.kind === 'supported' || snapshotRows.length > 0;
@@ -454,8 +471,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const selection = useMemo(() => selectionSummary(visible, selected), [visible, selected]);
   const hiddenSelected = useMemo(() => hiddenSelectionIds(visible, selected), [visible, selected]);
   const settingsAccount = useMemo(
-    () => accounts.find(account => typeof settingsFor === 'string' ? account.id === settingsFor
-      : settingsFor !== null && matchesRegistryTarget(account, settingsFor)) ?? null,
+    () => accounts.find(account => settingsFor !== null && matchesRegistryTarget(account, settingsFor)) ?? null,
     [accounts, settingsFor],
   );
 
@@ -487,7 +503,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       setPresentationGroup('');
       setQuery('');
       setMobileFacets(noMobileFacets);
-      setSettingsFor(legacyReview ? { id: matched.id, tenant_id: matched.tenant_id, provider: matched.provider, generation: matched.generation } : target ?? matched.id);
+      setSettingsFor(registryTarget(matched));
     } else {
       setSettingsFor(null);
       toastRef.current(t('未找到目标账号：{{id}}', { id: targetId }), 'error');
@@ -497,28 +513,21 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     setSearchParams(next, { replace: true });
   }, [state, searchParams, setSearchParams, t]);
 
-  const togglePick = (accountId: string, next: boolean) => {
-    setSelected(previous => {
-      const nextSet = new Set(previous);
-      if (next) nextSet.add(accountId);
-      else nextSet.delete(accountId);
-      return nextSet;
-    });
-  };
-
   const setAllPicked = (ids: readonly string[], next: boolean) => {
-    setSelected(previous => {
+    const keys = ids.flatMap(id => { const a = accountsById.get(id); return a ? [selectionKey(a)] : []; });
+    setPickedScopes(previous => {
       const nextSet = new Set(previous);
-      for (const id of ids) {
-        if (next) nextSet.add(id);
-        else nextSet.delete(id);
+      for (const key of keys) {
+        if (next) nextSet.add(key);
+        else nextSet.delete(key);
       }
       return nextSet;
     });
   };
+  const togglePick = (accountId: string, next: boolean) => setAllPicked([accountId], next);
 
   const toggleAllVisible = (next: boolean) => setAllPicked(visible.map(account => account.id), next);
-  const clearSelection = () => setSelected(new Set());
+  const clearSelection = () => setPickedScopes(new Set());
 
   const move = (accountId: string, delta: -1 | 1) => {
     const queue = moveWithinProviderGroup(shown, accountId, delta);
@@ -572,12 +581,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       setSettingsFor(null);
       void mutate(async signal => {
         await deleteProviderAccount(signal, account);
-        setSelected(previous => {
-          if (!previous.has(account.id)) return previous;
-          const nextSet = new Set(previous);
-          nextSet.delete(account.id);
-          return nextSet;
-        });
+        setAllPicked([account.id], false);
         return t('账号已删除。');
       });
     },
@@ -707,12 +711,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           let done = 0;
           const result = await deleteSelected(signal, targets, a => deleteProviderAccount(signal, a), id => {
             done += 1;
-            setSelected(previous => {
-              if (!previous.has(id)) return previous;
-              const nextSet = new Set(previous);
-              nextSet.delete(id);
-              return nextSet;
-            });
+            setAllPicked([id], false);
             setNotice(t('已删除 {{n}} / {{total}} 个账号。', { n: done, total: targets.length }));
           });
           if (result.stoppedAt) {
@@ -727,9 +726,9 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   };
 
   const clearHiddenSelection = () => {
-    setSelected(previous => {
-      const visibleIds = new Set(visible.map(account => account.id));
-      return new Set([...previous].filter(id => visibleIds.has(id)));
+    setPickedScopes(previous => {
+      const visibleKeys = new Set(visible.map(selectionKey));
+      return new Set([...previous].filter(key => visibleKeys.has(key)));
     });
   };
 
@@ -752,11 +751,19 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     working.current = true;
     setPending(true);
     setNotice('');
+    const requestedAt = receivedListToken.current;
     void getProviderAccount(signal, account.id).then(
-      fresh => {
-        if (signal.aborted) return;
+      async fresh => {
+        if (signal.aborted || checkAccess()) return;
+        if (requestedAt !== reloadToken.current || !matchesRegistryTarget(fresh, account) || fresh.revision < account.revision) {
+          setNotice(t('账号已变化或当前状态不允许此操作，请刷新后重试。'));
+          // The full list owns membership. A late detail read cannot roll it back
+          // or move this row to a replacement login. Reconcile through a fresh list.
+          await load(signal);
+          return;
+        }
         setState(current => current.kind === 'ready'
-          ? { ...current, accounts: current.accounts.map(row => row.id === fresh.id ? fresh : row) }
+          ? { ...current, accounts: current.accounts.map(row => matchesRegistryTarget(row, account) && row.revision <= fresh.revision ? fresh : row) }
           : current);
         setNotice(t('已重新读取该账号的服务端状态。'));
       },
@@ -772,10 +779,14 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     });
   };
 
-  const saveSettings = (account: Account, label: string, group: string, enabled: boolean) => {
+  const saveSettings = async (account: Account, label: string, group: string, enabled: boolean): Promise<
+    { ok: true; account: Account } | { ok: false; message: string; account?: Account }
+  > => {
     // The two endpoints have separate revision checks. Keep one UI write lock and
     // use the PATCH receipt for a subsequent status change; never replay a write.
-    void mutate(async signal => {
+    let receipt: Account | undefined;
+    let partial: string | undefined;
+    const failure = await mutate(async signal => {
       const metadataChanged = label !== (account.label ?? '') || group !== (account.group ?? '');
       const statusChanged = enabled !== (account.status === 'active');
       let fresh = account;
@@ -784,28 +795,34 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
         if (fresh.id !== account.id || fresh.provider !== account.provider || fresh.tenant_id !== account.tenant_id ||
           fresh.generation !== account.generation || fresh.status !== account.status || fresh.revision <= account.revision ||
           (fresh.label ?? '') !== label || (fresh.group ?? '') !== group) throw new Error('Invalid metadata receipt');
+        receipt = fresh;
       }
-      if (statusChanged && !signal.aborted) {
+      if (signal.aborted) throw new Error('Aborted save');
+      if (statusChanged) {
         try {
           const changed = await runAccountAction(signal, fresh, enabled ? 'enable' : 'disable');
-          if (changed.id !== fresh.id || changed.tenant_id !== fresh.tenant_id || changed.provider !== fresh.provider ||
+          if (!matchesRegistryTarget(changed, fresh) ||
             changed.revision <= fresh.revision || changed.status !== (enabled ? 'active' : 'disabled')) throw new Error('Invalid status receipt');
+          receipt = changed;
         } catch (error) {
           if (!metadataChanged) throw error;
-          const partial = t('备注与分组已保存，启停状态未确认。请核对账号状态后再试。');
+          partial = t('备注与分组已保存，启停状态未确认。请核对账号状态后再试。');
           toast(partial, 'error');
           return partial;
         }
       }
       return t('账号信息已保存。');
     });
+    if (failure || partial || !receipt) return {
+      ok: false, message: failure || partial || t('无法确认操作结果，请先核对列表再试。'), account: receipt,
+    };
+    return { ok: true, account: receipt };
   };
 
   const saveEnabledOnly = (account: Account, enabled: boolean): Promise<void> => {
     const controller = new AbortController();
     return runAccountAction(controller.signal, account, enabled ? 'enable' : 'disable').then(changed => {
-      if (changed.id !== account.id || changed.tenant_id !== account.tenant_id || changed.provider !== account.provider ||
-        changed.revision <= account.revision || changed.status !== (enabled ? 'active' : 'disabled')) {
+      if (!matchesRegistryTarget(changed, account) || changed.revision <= account.revision || changed.status !== (enabled ? 'active' : 'disabled')) {
         throw new Error('Invalid status receipt');
       }
     });
@@ -1182,8 +1199,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     onLogin: account => openLogin(account),
     onGroupBatch: provider => {
       // Snapshot matching members on open; paging/collapse never widens or narrows the group.
-      const ids = new Set(visible.filter(account => account.provider === provider).map(account => account.id));
-      if (ids.size) setBatchScope({ provider, allowed: ids, picked: ids });
+      const group = visible.filter(account => account.provider === provider);
+      if (group.length) setBatchScope({ provider, allowed: new Set(group.map(selectionKey)), picked: new Set(group.map(a => a.id)) });
     },
     onCopyId: (_account, ok) => setNotice(ok
       ? t('已复制到剪贴板')
@@ -1210,7 +1227,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       await runAccountAction(signal, account, nextEnabled ? 'enable' : 'disable');
       return nextEnabled ? t('账号已重新启用。') : t('账号已停用，新派发资格已取消。');
     }),
-    onSettings: account => setSettingsFor(account.id),
+    onSettings: account => setSettingsFor(registryTarget(account)),
     onSaveProxy: async (account, proxy) => {
       await updateAccountConfig(new AbortController().signal, account, { proxy });
       refresh();
@@ -1515,7 +1532,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
               <>
                 <Button size="xs" variant="outline" disabled={pending || selected.size === 0}
                   title={t('批量操作中枢：选择动作与作用账号（不可用的动作会标原因）')}
-                  onClick={() => setBatchScope({ allowed: new Set(visible.map(account => account.id)), picked: new Set(selected) })}>
+                  onClick={() => setBatchScope({ allowed: new Set(visible.map(selectionKey)), picked: new Set(selected) })}>
                   {t('批量操作')}
                 </Button>
                 <Button size="xs" variant="danger" disabled={pending || visible.every(a => !selected.has(a.id))}
@@ -1656,7 +1673,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           masked={maskAccountNames}
           ordinals={maskOrdinals}
           provider={batchScope.provider}
-          accounts={visible.filter(account => batchScope.allowed.has(account.id)
+          accounts={visible.filter(account => batchScope.allowed.has(selectionKey(account))
             && (!batchScope.provider || account.provider === batchScope.provider))}
           selected={batchScope.picked}
           busy={pending}
@@ -1665,7 +1682,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
             setBatchScope(null);
             const ids = new Set(targets.map(account => account.id));
             const hidden = hiddenSelectionIds(visible, ids);
-            if (!batchScope.provider) setSelected(ids);
+            if (!batchScope.provider) setPickedScopes(new Set(targets.map(selectionKey)));
             if (verb === 'metadata') {
               downloadAccountMetadata(targets, ids);
             } else if (verb === 'renew') {

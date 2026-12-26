@@ -24,7 +24,7 @@ function parse(data:unknown,limit:number): Result {
   if(d.matched_count!=null&&(!safeNumber(d.matched_count)||d.matched_count<d.events.length))throw new Error('Invalid matched count');
   const rows:Row[]=d.events.map(x=>{
     const r=obj(x),e=obj(r.event);
-    if(typeof r.account_id!=='string'||!UUID.test(r.account_id)||typeof r.current_plugin_id!=='string'||
+    if(typeof r.account_id!=='string'||!UUID.test(r.account_id)||typeof r.current_plugin_id!=='string'||!r.current_plugin_id.trim()||
       (r.current_account_label!=null&&typeof r.current_account_label!=='string')||
       (r.reason_code!=null&&typeof r.reason_code!=='string')||
       !safeNumber(e.seq)||e.seq===0||!safeNumber(e.at_utc_ms)||!Number.isFinite(new Date(e.at_utc_ms).getTime())||
@@ -60,10 +60,15 @@ function utcDateOffset(daysAgo: number): string {
 }
 
 function eventKey(r:Row){return r.account_id+':'+r.event.seq;}
-export default function CheckinRetainedHistory({plugins,accounts=[],visible=true,pluginContext=''}:{plugins:string[];accounts?:ReadonlyArray<{account_id:string;plugin_id:string}>;visible?:boolean;pluginContext?:string}){
+function recordHref(row:Row,rail:string) {
+  const q=new URLSearchParams({tab:'records',account:row.account_id,account_plugin:row.current_plugin_id});
+  if(rail)q.set('plugin',rail);
+  return '?'+q.toString();
+}
+export default function CheckinRetainedHistory({plugins,accounts=[],visible=true,pluginContext=''}:{plugins:string[];accounts?:ReadonlyArray<{account_id:string;plugin_id:string;current_display_name?:string}>;visible?:boolean;pluginContext?:string}){
   const {t}=useTranslation();
   const mobile=useCheckinMobile();
-  const validContext=pluginContext&&(plugins.length===0||plugins.includes(pluginContext))?pluginContext:'';
+  const validContext=pluginContext;
   const [plugin,setPlugin]=useState(validContext);
   const [account,setAccount]=useState('');
   const prevPluginContext=useRef(validContext);
@@ -188,12 +193,12 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
   const historyFilters=(
     <div className="grid gap-2 sm:grid-cols-3">
       <Select label={t('插件')} value={plugin} disabled={loading} onChange={e=>{edit();setPlugin(e.target.value);setAccount('');}}>
-        <option value="">{t('全部插件')}</option>{plugins.map(p=><option value={p} key={p}>{p}</option>)}
+        <option value="">{t('全部插件')}</option>{(validContext&&!plugins.includes(validContext)?[validContext,...plugins]:plugins).map(p=><option value={p} key={p}>{p}</option>)}
       </Select>
       {accounts.length>0&&<Select label={t('账号')} value={selectedAccount} disabled={loading||accountOptions.length===0}
         onChange={e=>{edit();setAccount(e.target.value);}}>
         <option value="">{t('全部账号')}</option>
-        {accountOptions.map(a=><option key={a.account_id} value={a.account_id}>{a.plugin_id} · {a.account_id}</option>)}
+        {accountOptions.map(a=><option key={a.account_id} value={a.account_id}>{a.current_display_name && <>{a.current_display_name} · </>}{a.plugin_id} · {a.account_id}</option>)}
       </Select>}
       <Select label={t('执行来源')} value={source} disabled={loading} onChange={e=>{edit();setSource(e.target.value);}}>
         <option value="">{t('全部来源')}</option><option value="manual">{t('手动签到')}</option>
@@ -269,7 +274,7 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
           </div>
           <ul className="ck-history-list divide-y">{visibleRows.map(r=><li key={eventKey(r)} className="ck-history-row">
             <time dateTime={new Date(r.event.at_utc_ms).toISOString()}>{new Date(r.event.at_utc_ms).toISOString().slice(0,16).replace('T',' ')} UTC</time>
-            <Link className="break-all underline" to={'?tab=records&account='+encodeURIComponent(r.account_id)+(pluginContext?'&plugin='+encodeURIComponent(pluginContext):'')}
+            <Link className="break-all underline" to={recordHref(r,pluginContext)}
               onClick={e=>{if(e.button===0&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey)lastRecordLink.current=e.currentTarget;}}>{r.current_account_label && <>{r.current_account_label} · </>}{r.current_plugin_id} · {r.account_id}</Link>
             <span>{r.event.trigger==='manual'?t('手动签到'):r.event.trigger==='scheduled'?t('定时计划'):t('配置变更')}</span>
             <span>

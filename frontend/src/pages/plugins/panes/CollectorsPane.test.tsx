@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   listPluginSources: vi.fn(),
   listPluginInstalls: vi.fn(),
+  pluginInstallAction: vi.fn(),
   listLocalCollectors: vi.fn(),
   previewLocalCollector: vi.fn(),
   scanLocalCollector: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock('../../../api/pluginCenter', async (importOriginal) => {
     ...actual,
     listPluginSources: mocks.listPluginSources,
     listPluginInstalls: mocks.listPluginInstalls,
+    pluginInstallAction: mocks.pluginInstallAction,
   };
 });
 
@@ -207,6 +209,44 @@ describe('CollectorsPane', () => {
     expect(await screen.findByText('Alpha Collector')).toBeTruthy();
     expect(screen.getAllByText('安装状态未确认').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('安装记录：当前部署未启用该接口。')).toBeTruthy();
+    expect(screen.getByText('已安装 —')).toBeTruthy();
+    expect(screen.getByText('运行器已就绪 — / —')).toBeTruthy();
+    expect(screen.queryByText('已安装 0')).toBeNull();
+  });
+
+  it('does not attach an older installation revision to the current collector', async () => {
+    mocks.listPluginSources.mockResolvedValue([
+      source('official', [{ id: 'collector-a', name: 'Alpha Collector', category: 'local_collector', versions: ['0.1.0'] }]),
+    ]);
+    mocks.listPluginInstalls.mockResolvedValue([{ ...install('collector-a', '0.1.0', true), revision: 2 }]);
+    mocks.listLocalCollectors.mockResolvedValue({ storage_available: true, collectors: [{
+      plugin_id: 'collector-a', state: 'enabled', revision: 1, active_version: '0.1.0',
+      runner_attached: true, runtime_authorized: true, runner_version: '0.1.0',
+      last_scan_at_ms: 1_700_000_000_000, total_scans: 12, total_items: 99,
+      last_item_count: 6, last_error: 'old revision',
+    }] });
+    renderPane();
+    expect(await screen.findByText('运行器已就绪 — / 1')).toBeTruthy();
+    const row = (await screen.findByText('Alpha Collector')).closest('li')!;
+    expect(within(row).getByText('未确认')).toBeTruthy();
+    expect(within(row).queryByText(/old revision/)).toBeNull();
+    expect((within(row).getByRole('button', { name: '运行采集' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(row).getByRole('button', { name: '预览' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(mocks.scanLocalCollector).not.toHaveBeenCalled();
+  });
+
+  it('enables the unique approved installed version, not a newer catalog-only version', async () => {
+    mocks.listPluginSources.mockResolvedValue([
+      source('official', [{ id: 'collector-a', name: 'Alpha Collector', category: 'local_collector', versions: ['0.1.0', '0.2.0'] }]),
+    ]);
+    mocks.listPluginInstalls.mockResolvedValue([{ ...install('collector-a', '0.1.0', false), state: 'approved' }]);
+    mocks.listLocalCollectors.mockResolvedValue({ storage_available: true, collectors: [] });
+    mocks.pluginInstallAction.mockResolvedValue({});
+    renderPane();
+    fireEvent.click(await screen.findByRole('button', { name: '启用' }));
+    await screen.findByText('已启用插件：Alpha Collector');
+    expect(mocks.pluginInstallAction).toHaveBeenCalledWith('collector-a', 'enable',
+      { expected_revision: 1, version: '0.1.0' }, expect.anything());
   });
 
   it('respects the shared query keyword', async () => {

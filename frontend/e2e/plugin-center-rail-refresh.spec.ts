@@ -134,8 +134,23 @@ test('detail dialog distinguishes enabled upgrade from approved rollback', async
       '1.0.1': versionRecord('1.0.1', true, 200),
     },
   }];
+  // Put the namesake first: sorting or insertion order must never choose the installed instance.
+  const mirror = structuredClone(state.sources[0]);
+  mirror.id = 'mirror';
+  mirror.snapshot!.entries[0].name = 'Other source';
+  state.sources.unshift(mirror);
   await installPluginMock(page, state);
+  await page.goto('/plugins?rail=providers&entry=fixture');
+  await expect(page.getByRole('alert').filter({ hasText: '未找到可唯一确认的插件详情。' })).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const mirrorCard = page.locator('li.plugins-card').filter({ hasText: 'Other source' });
+  await expect(mirrorCard).toContainText('安装状态未确认');
+  await expect(mirrorCard.getByRole('button', { name: '停用', exact: true })).toHaveCount(0);
+  await mirrorCard.getByRole('button', { name: '详情', exact: true }).click();
+  await page.getByRole('dialog').getByRole('tab', { name: '设置' }).click();
+  await expect(page.getByRole('region', { name: '版本切换与回滚' })).toHaveCount(0);
   await page.goto('/plugins?rail=installed');
+  await expect(page.getByText('Other source', { exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: /详情/ }).first().click();
 
   const dialog = page.getByRole('dialog');
