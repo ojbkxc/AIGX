@@ -1687,7 +1687,7 @@ impl<'a> Registry<'a> {
             feed_candidate: true,
         };
         let PackageInspection {
-            preview: draft,
+            preview: mut draft,
             module_bytes,
             ..
         } = verify_package_bytes(&target, bytes)?;

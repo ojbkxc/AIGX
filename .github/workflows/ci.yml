@@ -161,7 +161,7 @@ jobs:
         run: npm run typecheck
       - name: Unit tests (vitest)
         working-directory: frontend
-        run: npx vitest run --maxWorkers=2 --minWorkers=1
+        run: NODE_OPTIONS=--max-old-space-size=2048 npx vitest run --pool=forks --maxWorkers=2 --minWorkers=1
       - name: i18n key consistency check
         # 防回归：t() 字面量 key 必须在 zh/en 都存在，否则英文界面回退中文
         working-directory: frontend
