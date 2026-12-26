@@ -40,6 +40,16 @@ export function protocolSpecOf(id: string | undefined): ProtocolSpec {
   return A2A_PROTOCOLS.find(p => p.id === id) ?? A2A_PROTOCOLS[0];
 }
 
+/**
+ * 网关是否真实按该协议分发：AIGX 底层转发按 `channel_type` 分发，`quirks.protocol`
+ * 仅作回显，不会把渠道切换为 TTS / 改图 JSON 接口。以下协议在网关不落真实分发，
+ * 因此表单禁用选择且后端保存同样拒绝（与 `validate_protocol_quirks` 白名单一致）。
+ * 仍保留在 `A2A_PROTOCOLS` 中供回显标签 / 存量 declared_protocol 解析使用。
+ */
+export function isProtocolDispatchSupported(id: string): boolean {
+  return id !== 'tts' && id !== 'gemini_tts' && id !== 'images_edits';
+}
+
 export function defaultProtocolForChannelType(type: CustomProviderDraft['channelType']): A2AProtocolId {
   if (type === 'anthropic') return 'anthropic';
   if (type === 'gemini') return 'gemini';

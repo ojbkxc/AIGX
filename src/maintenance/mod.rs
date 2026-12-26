@@ -55,10 +55,16 @@ pub const INSTALLED_SCRIPT_CHECK: &str = crate::scheduled_tasks::TASK_INSTALLED_
 
 /// 所有维护任务 id（`storage::latest()` / 维护总览遍历用）。
 ///
-/// 凭证维护与三类插件检查各自独立：凭证维护（`credentialMaintenance`）刷新临期凭证；
-/// `pluginCatalogCheck`（原生目录检查）/ `magpiePluginCheck`（喜鹊清单刷新）/
-/// `installedScriptCheck`（已安装脚本更新检查）各自独立成任务行、开关、排期与历史，
-/// 不与任务插件 / 任务实例 / 签到计划混用。
+/// **与 A2A v3.7.6 的真实集合差异（已读源码核实，禁止拿数量顶替）**：
+/// A2A `core/maintenance/mod.rs:25` 为
+/// `[credentialMaintenance, accountWarmup, modelRefresh, updateCheck, pluginCatalogCheck, magpiePluginCheck]`。
+/// 其中 **`accountWarmup`（账号预热）在 AIGX 未实现**——上游依赖独立的
+/// `core/account_warmup/`（`WarmupConfig` 周期/满额策略、5h 与每周滑动窗口满额判定、
+/// 钉住账号的上游极简对话与预热后额度回查，以及 `GET/PUT /api/maintenance/warmup/config`、
+/// `POST /api/maintenance/warmup/manual` 与 run/retry 特判），AIGX 当前无该窗口满额底座与路由，
+/// 明确列为**非目标 / 架构差异**（不声称 parity）。
+/// AIGX 的 `ALL_TASKS` 虽同样长度为 6，但末项 `installedScriptCheck` 是 AIGX **自有**的
+/// 「已安装脚本更新检查」真实任务，**绝不是 `accountWarmup` 的替身**；两者长度同为 6 只是巧合。
 pub const ALL_TASKS: [&str; 6] = [
     CREDENTIAL,
     MODEL,
@@ -1205,6 +1211,18 @@ mod tests {
         assert_eq!(PLUGIN_CATALOG_CHECK, "pluginCatalogCheck");
         assert_eq!(MAGPIE_PLUGIN_CHECK, "magpiePluginCheck");
         assert_eq!(INSTALLED_SCRIPT_CHECK, "installedScriptCheck");
+        // AIGX 自有 6 项（非 A2A 集合的子集：缺 A2A 的 accountWarmup，多出自有 installedScriptCheck）
+        assert_eq!(
+            ALL_TASKS,
+            [
+                CREDENTIAL,
+                MODEL,
+                UPDATE_CHECK,
+                PLUGIN_CATALOG_CHECK,
+                MAGPIE_PLUGIN_CHECK,
+                INSTALLED_SCRIPT_CHECK
+            ]
+        );
         assert_eq!(ALL_TASKS.len(), 6);
         assert_eq!(ALL_TASKS[0], CREDENTIAL);
         // 三类插件检查各自独立成任务（原生目录 / 喜鹊清单刷新 / 已安装脚本更新）
@@ -1222,6 +1240,32 @@ mod tests {
         assert!(!is_maintenance_task("logsAutoRefresh"));
         assert!(!is_maintenance_task("pluginCatalog"));
         assert!(!is_maintenance_task("unknown"));
+    }
+
+    /// A2A `accountWarmup` 在 AIGX 未实现：`ALL_TASKS` 与 `is_maintenance_task`（即
+    /// `execute`/`launch_async` 的入口闸门）都必须拒绝 `accountWarmup`，也不得拿
+    /// 自有的 `installedScriptCheck` 顶替其语义。
+    #[test]
+    fn account_warmup_is_not_implemented_or_substituted() {
+        assert!(!ALL_TASKS.contains(&"accountWarmup"));
+        assert!(!is_maintenance_task("accountWarmup"));
+        assert!(ALL_TASKS.contains(&INSTALLED_SCRIPT_CHECK));
+        assert_ne!(INSTALLED_SCRIPT_CHECK, "accountWarmup");
+        // A2A v3.7.6 的其余 5 项仍在（顺序与 A2A 一致的前缀子集核对）。
+        let shared: Vec<&str> = ALL_TASKS
+            .into_iter()
+            .filter(|id| *id != INSTALLED_SCRIPT_CHECK)
+            .collect();
+        assert_eq!(
+            shared,
+            [
+                "credentialMaintenance",
+                "modelRefresh",
+                "updateCheck",
+                "pluginCatalogCheck",
+                "magpiePluginCheck"
+            ]
+        );
     }
 
     /// 未接入脚本安装清单：明确报「未接入」的 skipped 明细，不伪造条目。

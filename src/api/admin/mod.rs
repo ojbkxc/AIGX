@@ -25,6 +25,7 @@ pub mod legal;
 pub mod logs;
 pub mod maintenance; // 维护任务管理面（对齐 A2A api/maintenance.rs；T7 填充）
 pub mod mcp;
+pub mod model_fetch_evidence;
 pub mod model_fingerprint;
 pub mod model_manage;
 pub mod model_metadata;
@@ -51,6 +52,7 @@ pub mod routing;
 pub mod routing_parallel;
 pub mod routing_sticky_rebind; // 粘滞改绑管理面（对照 A2A routing_workspace 的 get_sticky_candidates/rebind_sticky）
 pub mod routing_workspace; // 路由工作台（对照 Agent2API v3.5.0-beta.1 routing_workspace/flow/trace）
+pub mod safeguards; // Claude Code Auto mode 安全检查配置（对照 A2A GET/PUT /api/safeguards）
 pub mod scheduled_tasks;
 pub mod security;
 pub mod settings;
@@ -86,6 +88,7 @@ pub use ip_blacklist::{
     handle_update_ip_blacklist_settings,
 };
 pub use quota::{handle_gateway_quota, handle_get_quota_api, handle_update_quota_api};
+pub use safeguards::{handle_get_safeguards, handle_update_safeguards};
 
 pub use users::{
     handle_adjust_user_quota, handle_admin_disable_2fa, handle_create_user, handle_delete_user,
@@ -104,9 +107,9 @@ pub use logs::{
 pub use channels::{
     handle_add_channel, handle_available_models, handle_channel_chat_test, handle_channel_health,
     handle_channel_health_archive, handle_delete_channel, handle_fetch_channel_models,
-    handle_get_channel_balance, handle_list_channels, handle_patch_channel,
-    handle_reset_channel_circuit, handle_reveal_channel_key, handle_test_channel,
-    handle_update_channel,
+    handle_fetch_custom_models, handle_get_channel_balance, handle_list_channels,
+    handle_patch_channel, handle_reset_channel_circuit, handle_reveal_channel_key,
+    handle_test_channel, handle_update_channel,
 };
 
 pub use tokens::{

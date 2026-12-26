@@ -12,6 +12,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Download, Eraser, RefreshCw, Search } from 'lucide-react';
 import { api } from '../api';
+import { buildQuery } from '../api/client';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
 import { useToast } from '../components/Toast';
 import { Button, Card, EmptyState, Loading, Modal } from '../components/ui';
@@ -100,6 +101,43 @@ function triggerDownload(blob: Blob, filename: string): void {
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export type RuntimeLogFilterInput = {
+  view: RuntimeLogView;
+  level: string;
+  category: string;
+  keyword: string;
+  untilId?: number;
+};
+
+/**
+ * 当前面板筛选 → 后端导出/清空查询参数（后端 `RuntimeLogFilter` 按同口径过滤）。
+ * `view` 与 `level` 一起传：面板列表过滤也是两者叠加，保证「界面上筛出的就是导出/清掉的」。
+ */
+export function buildRuntimeLogFilterQuery(f: RuntimeLogFilterInput): {
+  view: string;
+  level?: string;
+  category?: string;
+  keyword?: string;
+  until_id?: number;
+} {
+  const category = f.category.trim();
+  const keyword = f.keyword.trim();
+  return {
+    view: f.view,
+    level: f.level || undefined,
+    category: category || undefined,
+    keyword: keyword || undefined,
+    until_id: f.untilId && f.untilId > 0 ? f.untilId : undefined,
+  };
+}
+
+/** 是否带收窄筛选（决定全清时是否必须显式传 `all=1`）。 */
+export function hasActiveRuntimeLogFilter(
+  f: Pick<RuntimeLogFilterInput, 'view' | 'level' | 'category' | 'keyword'>,
+): boolean {
+  return f.view !== 'all' || f.level !== '' || f.category.trim() !== '' || f.keyword.trim() !== '';
 }
 
 export const RuntimeLogsPanel = memo(function RuntimeLogsPanel(): JSX.Element {
@@ -215,7 +253,8 @@ export const RuntimeLogsPanel = memo(function RuntimeLogsPanel(): JSX.Element {
     if (busy !== null) return;
     setBusy('export');
     try {
-      const res = await fetch(`/api/logs/runtime/export`, { headers: authHeaders() });
+      const qs = buildQuery(buildRuntimeLogFilterQuery({ view, level, category, keyword, untilId: sinceIdRef.current }));
+      const res = await fetch(`/api/logs/runtime/export${qs ? `?${qs}` : ''}`, { headers: authHeaders() });
       if (res.status === 401) { handleUnauthorized(); return; }
       if (!res.ok) {
         const errData = await res.json().catch(() => null);
@@ -232,8 +271,14 @@ export const RuntimeLogsPanel = memo(function RuntimeLogsPanel(): JSX.Element {
   };
 
   const doClear = (): void => {
+    if (busy !== null) return;
     setBusy('clear');
-    api.clearRuntimeLogs()
+    const base = buildRuntimeLogFilterQuery({ view, level, category, keyword, untilId: sinceIdRef.current });
+    const params = {
+      ...base,
+      all: hasActiveRuntimeLogFilter({ view, level, category, keyword }) ? undefined : '1',
+    };
+    api.clearRuntimeLogs(params)
       .then((res) => {
         sinceIdRef.current = 0;
         addToast(`${t('已清空')} ${res?.data?.removed ?? 0} ${t('条')}`);
@@ -306,7 +351,7 @@ export const RuntimeLogsPanel = memo(function RuntimeLogsPanel(): JSX.Element {
               variant="danger"
               size="sm"
               onClick={doClear}
-              disabled={busy !== null || entries.length === 0}
+              disabled={busy !== null || filtered.length === 0}
               style={{ gap: 6 }}
             >
               <Eraser size={13} /> {busy === 'clear' ? t('清空中…') : t('清空')}

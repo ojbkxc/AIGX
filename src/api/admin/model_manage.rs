@@ -51,7 +51,44 @@ use super::common::{
 // 定价写入口的共享合并逻辑（canonical / created_at / listed / official 三态）
 use super::pricing::{merge_price_entry, price_payload_equal, price_write_status};
 use crate::model::capability_overrides;
-use crate::model::manage::{build_view, view_json, ManageView};
+use crate::model::manage::{
+    build_view_with_plugin_published, view_json, ManageView, PluginPublishedSource,
+};
+
+/// 当前已发布且路由可用的插件账号模型 → 并入统一模型管理视图（与 `/v1/models` 同源）。
+fn plugin_published_sources(state: &AppState) -> Vec<PluginPublishedSource> {
+    #[cfg(feature = "sqlite-kv")]
+    {
+        if !state.plugin_account_registry_local {
+            return Vec::new();
+        }
+        let Ok(registry) = crate::plugin_package::account_registry::Registry::with_runtime(
+            &state.alert_store,
+            state.plugin_transport.ready(),
+        ) else {
+            return Vec::new();
+        };
+        let Ok(bindings) = registry.eligible_bindings() else {
+            return Vec::new();
+        };
+        return bindings
+            .into_iter()
+            .map(|b| PluginPublishedSource {
+                plugin_id: b.plugin_id,
+                public_model: b.public_model,
+                model_id: b.model_id,
+                account_id: b.account_id,
+                channel_id: b.channel_id,
+                channel_name: b.channel_name,
+            })
+            .collect();
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = state;
+        Vec::new()
+    }
+}
 use crate::pricing::ModelPrice;
 
 /// 思考等级候选表（与 A2A `model_rules::REASONING_LEVELS` 逐字一致；
@@ -77,12 +114,13 @@ fn normalize_reasoning(value: &str) -> Option<String> {
 
 /// 构建当前视图（所有读写接口共用）。
 pub(crate) fn current_view(state: &AppState) -> ManageView {
-    build_view(
+    build_view_with_plugin_published(
         &state.channel_store.list(),
         &state.model_rules,
         &state.model_metadata,
         &state.pricing_store,
         &state.model_mapper,
+        &plugin_published_sources(state),
     )
 }
 
@@ -123,12 +161,13 @@ pub async fn handle_manage_view(
         // admin 分支。
         let mut channels = state.channel_store.list();
         channels.retain(|channel| channel.channel_type.has_runtime_dispatch());
-        let mut view = build_view(
+        let mut view = build_view_with_plugin_published(
             &channels,
             &state.model_rules,
             &state.model_metadata,
             &state.pricing_store,
             &state.model_mapper,
+            &plugin_published_sources(&state),
         );
         view.models.retain(|m| {
             m.enabled && super::super::openai::customer_visible(&state, &user.group, &m.id)

@@ -60,7 +60,7 @@ export type TaskPlugin = {
   runtimeReady: boolean;
   notifyChannel: string;
   captchaChannel: string;
-  /** A2A v3.7.4 parity fields (optional: AIGX lists only enabled approved plugins). */
+  /** 插件中心安装记录的持久化启停状态（存量启用安装为 true；列表含已停用安装项）。 */
   enabled?: boolean;
   notifyAllowed?: boolean;
   captchaAllowed?: boolean;
@@ -754,6 +754,21 @@ function parseDraftPayload(data: Record<string, unknown>, key: 'plugin' | 'draft
 export async function importTaskPluginDraft(rawScript: string): Promise<TaskPluginDraft> {
   const data = await requestData(`${PLUGINS_PATH}/import`, jsonInit('POST', { rawScript }));
   return parseDraftPayload(data, 'plugin');
+}
+
+/** `PATCH /api/task-plugins/:id`: patch an installed task plugin's `enabled` / permission flags. */
+export async function patchTaskPlugin(
+  id: string,
+  patch: { enabled?: boolean; notifyAllowed?: boolean; captchaAllowed?: boolean },
+): Promise<TaskPlugin> {
+  const data = await requestData(`${PLUGINS_PATH}/${encodeURIComponent(id)}`, jsonInit('PATCH', patch));
+  if (!isPlugin(data.plugin)) throw new Error('Invalid task plugin patch response');
+  return data.plugin;
+}
+
+/** `PATCH /api/task-plugins/:id` `{enabled}`：启停已安装任务插件（经插件中心生命周期持久化）。 */
+export async function patchTaskPluginEnabled(id: string, enabled: boolean): Promise<TaskPlugin> {
+  return patchTaskPlugin(id, { enabled });
 }
 
 /** `PUT /api/task-plugins/:id`: edit a disabled draft; stale expectedRevision → 409. */

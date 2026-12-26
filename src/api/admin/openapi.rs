@@ -591,6 +591,13 @@ fn paths_channels() -> Value {
         "/api/channels/fetch_models": {
             "post": op_body("渠道", "拉取上游模型列表（自动发现）", "channel_id/channel_type/base_url/api_key: string")
         },
+        "/api/custom-providers/fetch-models": {
+            "post": op_body(
+                "渠道",
+                "拉取上游模型列表（A2A v3.7.6 契约，纯预览零落库）：providerId 按渠道拉，或 baseUrl/apiKey/channelType|type/protocol/headers 草稿预览",
+                "providerId/baseUrl/apiKey/channelType/type/protocol/headers/noAuth"
+            )
+        },
         "/api/channels/chat_test": {
             "post": op_body("渠道", "渠道对话测试（真实上游调用）", "channel_id/model/prompt: string")
         },
@@ -617,6 +624,7 @@ fn paths_tokens() -> Value {
         },
         "/api/tokens/{id}": {
             "put": op_params("令牌", "更新令牌（含 allowed_providers 白名单；空数组=不限）", &[path_param("id")]),
+            "patch": op_params("令牌", "更新令牌（PATCH 兼容 A2A camelCase 字段与 expiresAt 毫秒）", &[path_param("id")]),
             "delete": op_params("令牌", "删除令牌", &[path_param("id")])
         },
         "/api/tokens/{id}/key": {
@@ -1220,10 +1228,23 @@ fn paths_logs() -> Value {
             ])
         },
         "/api/logs/runtime/export": {
-            "get": op("日志", "导出运行日志 JSONL（Content-Disposition 附件）")
+            "get": op_params("日志", "按筛选导出运行日志 JSONL（Content-Disposition 附件）", &[
+                query_param("view", "string", "视图档位 important / all / debug"),
+                query_param("level", "string", "级别档位 error / warn / info"),
+                query_param("category", "string", "分类子串（不区分大小写）"),
+                query_param("keyword", "string", "关键词子串（不区分大小写）"),
+                query_param("until_id", "integer", "快照水位（只导出 id <= until_id 的条目；别名 untilId）")
+            ])
         },
         "/api/logs/runtime/clear": {
-            "post": op("日志", "清空运行日志环形缓冲（写操作；只清内存运行日志，不触碰请求/审计日志）")
+            "post": op_params("日志", "按筛选清空运行日志环形缓冲（无收窄筛选须显式 all=1 否则 400；只清内存不触碰请求/审计日志）", &[
+                query_param("view", "string", "视图档位 important / all / debug"),
+                query_param("level", "string", "级别档位 error / warn / info"),
+                query_param("category", "string", "分类子串（不区分大小写）"),
+                query_param("keyword", "string", "关键词子串（不区分大小写）"),
+                query_param("until_id", "integer", "快照水位（只清 id <= until_id 的条目；别名 untilId）"),
+                query_param("all", "string", "无筛选时显式全清凭据（1 或 true）")
+            ])
         },
         "/api/logs/agg/rebuild": {
             "post": op("日志", "手动重建日聚合（逃生门：聚合数字可疑时重算历史，写操作）")
@@ -1663,6 +1684,10 @@ fn paths_settings_ops() -> Value {
             "get": op("安全", "查询额度快照只读接口开关"),
             "put": op_body("安全", "更新额度快照只读接口开关（写操作）", "quotaApiEnabled: boolean")
         },
+        "/api/safeguards": {
+            "get": op("安全", "查询 Claude Code Auto mode 安全检查配置（enabled/classifierModel/timeoutSecs）"),
+            "put": op_body("安全", "更新 Claude Code Auto mode 安全检查配置（写操作）", "enabled?: boolean, classifierModel?: string, timeoutSecs?: 5~120")
+        },
         // ── beta.2 配置面新增（对照 real_admin_routes 同步登记）──────────
         "/api/routing/errors": {
             "get": op("路由", "查询统一错误处理策略（重试/换号判定）"),
@@ -1750,6 +1775,9 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/provider-accounts/metrics": {
             "get": op("插件", "一次拉取列表动态列（不查上游）：connections 连接数、rate_limits（含网关熔断窗口）、daily_burn（无采样时 dailyBurn=null 附原因）、usage_snapshots")
+        },
+        "/api/plugins/provider-accounts/credit-report": {
+            "get": op_params("插件", "积分消耗「使用 vs 过期」按日拆分报表：基于真实余额差值采样 + 积分包到期/过期流水 + 无请求活跃度归因（used+expired 守恒），区间 7d/14d，无采样账号不列 0", &[query_param("range", "string", "可选：7d（默认）或 14d")])
         },
         "/api/plugins/provider-accounts/{id}/rate-limits/clear": {
             "post": op_body("插件", "清除账号模型限流记录（model 省略/空串=全部；includeProvider=true 同时清网关冷却与熔断限流窗口），返回 cleared 数与最新 account", "model?: string|null, includeProvider?: boolean, expected_revision?: number")
@@ -1953,7 +1981,7 @@ fn paths_settings_ops() -> Value {
             "get": op_params("插件", "读取上游账号签到历史（最新在前，最多 200 条）", &[path_param("id"), query_param("limit", "integer", "返回条数上限")])
         },
         "/api/task-plugins": {
-            "get": op("插件", "列出已启用且审批有效的定时任务插件、停用草稿与任务插件安装状态（只读；草稿永不可运行）"),
+            "get": op("插件", "列出已安装的定时任务插件（含启用/停用 enabled 字段）、停用草稿与安装状态（草稿永不可运行）"),
             "post": op_body("插件", "导入单文件任务脚本为停用草稿（仅 rawScript；不安装、不审批、不执行，不接受任务参数或密钥）", "{rawScript}")
         },
         "/api/task-plugins/parse": {
@@ -1963,8 +1991,13 @@ fn paths_settings_ops() -> Value {
             "post": op_body("插件", "导入单文件任务脚本为停用草稿（与 POST /api/task-plugins 等价；仅 rawScript，不泄密钥）", "{rawScript}")
         },
         "/api/task-plugins/{id}": {
-            "put": op_body("插件", "编辑停用草稿（rawScript 头部 id 必须一致；expectedRevision 过期返回 409；已审批启用插件不可直接编辑）", "{rawScript, expectedRevision?}"),
-            "delete": op_params("插件", "删除停用草稿；已启用任务插件请走插件中心停用/卸载", &[path_param("id")])
+            "put": op_body("插件", "编辑停用草稿（rawScript 头部 id 必须一致；expectedRevision 过期返回 409；已审批安装插件不可直接编辑）", "{rawScript, expectedRevision?}"),
+            "patch": op_body("插件", "部分更新已安装任务插件（enabled 启停经插件中心审批/生命周期持久化；notifyAllowed/captchaAllowed 仅允许 false；草稿拒绝）", "{enabled?, notifyAllowed?, captchaAllowed?}"),
+            "post": op_body("插件", "PATCH 同义别名：部分更新已安装任务插件（与 A2A POST /{id} 同 handler）", "{enabled?, notifyAllowed?, captchaAllowed?}"),
+            "delete": op_params("插件", "删除停用草稿；已安装任务插件请走插件中心停用/卸载", &[path_param("id")])
+        },
+        "/api/task-plugins/{id}/permissions": {
+            "post": op_body("插件", "与 PATCH /api/task-plugins/{id} 同一 handler（A2A 权限/启停别名）", "{enabled?, notifyAllowed?, captchaAllowed?}")
         },
         "/api/task-plugins/{id}/draft": {
             "get": op_params("插件", "读取停用草稿详情（含当前活动版本 rawScript 与版本列表；不含任务参数/密钥）", &[path_param("id")])
@@ -2689,6 +2722,7 @@ mod tests {
         add("/api/plugins/provider-accounts/connections", &["get"]);
         add("/api/plugins/provider-accounts/import-batch", &["post"]);
         add("/api/plugins/provider-accounts/metrics", &["get"]);
+        add("/api/plugins/provider-accounts/credit-report", &["get"]);
         add(
             "/api/plugins/provider-accounts/{id}/rate-limits/clear",
             &["post"],
@@ -2797,7 +2831,11 @@ mod tests {
         add("/api/task-plugins", &["get", "post"]);
         add("/api/task-plugins/parse", &["post"]);
         add("/api/task-plugins/import", &["post"]);
-        add("/api/task-plugins/{id}", &["put", "delete"]);
+        add(
+            "/api/task-plugins/{id}",
+            &["put", "patch", "post", "delete"],
+        );
+        add("/api/task-plugins/{id}/permissions", &["post"]);
         add("/api/task-plugins/{id}/draft", &["get"]);
         add("/api/task-plugins/{id}/export", &["get"]);
         add("/api/task-plugins/{id}/export-zip", &["get"]);
@@ -3026,6 +3064,7 @@ mod tests {
         add("/api/channels", &["get", "post"]);
         add("/api/channels/chat_test", &["post"]);
         add("/api/channels/fetch_models", &["post"]);
+        add("/api/custom-providers/fetch-models", &["post"]);
         add("/api/channels/{id}", &["delete", "patch", "put"]);
         add("/api/channels/{id}/balance", &["get"]);
         add("/api/channels/{id}/health-archive", &["get"]);
@@ -3092,6 +3131,7 @@ mod tests {
         add("/api/panel/ip-blacklist/unban", &["post"]);
         add("/api/panel/ip-blacklist/clear", &["post"]);
         add("/api/quota", &["get", "put"]);
+        add("/api/safeguards", &["get", "put"]);
         add("/api/ip/filter", &["get", "put"]);
         add("/api/ip/whitelist", &["post"]);
         add("/api/ip/whitelist/{pattern}", &["delete"]);
@@ -3307,7 +3347,7 @@ mod tests {
         add("/api/client-id/rules/{id}", &["delete", "put"]);
         add("/api/tokens", &["get", "post"]);
         add("/api/tokens/today", &["get"]);
-        add("/api/tokens/{id}", &["delete", "put"]);
+        add("/api/tokens/{id}", &["delete", "patch", "put"]);
         add("/api/tokens/{id}/key", &["get"]);
         add("/api/tokens/{id}/reset_used", &["post"]);
         add("/api/tokens/{id}/rotate", &["post"]);

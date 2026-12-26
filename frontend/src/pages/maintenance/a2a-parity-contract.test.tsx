@@ -1,14 +1,16 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 /**
- * A2A v3.7.4 自动维护页 1:1 守卫（源码标记契约，对照 docs/a2a-maintenance-parity.md）。
- * 参照：ui-shared/maintenance-panel.tsx。任何一项被删都说明 parity 回退。
+ * A2A v3.7.6 自动维护页 parity 守卫（源码标记契约，对照 docs/a2a-maintenance-parity.md）。
+ * 参照：ui-shared/maintenance-panel.tsx。可见区块被删说明 parity 回退；
+ * 未实现项（accountWarmup）与无消费者配置（usage-schedule）必须如实标注，不得用 A 冒充 B。
  */
 
 const read = (p: string): string => readFileSync(join(__dirname, '..', p), 'utf8');
+const readRepo = (...p: string[]): string => readFileSync(resolve(__dirname, '../../../..', ...p), 'utf8');
 const dir = ['MaintenancePage.tsx', 'MaintenanceSummary.tsx', 'MaintenanceRecords.tsx', 'MaintenanceSettingsDialog.tsx', 'MaintenanceDetailDialog.tsx']
   .map((f) => read(`maintenance/${f}`)).join('\n');
 const shell = read('Maintenance.tsx');
@@ -40,5 +42,51 @@ describe('maintenance page 1:1 with A2A', () => {
     expect(shell).toMatch(/<details className="maintenance-advanced" open>/);
     expect(shell).toContain('PluginMaintenanceSnapshots');
     expect(shell).toContain('PluginPreviewPanel');
+  });
+
+  it('never offers a saveable global usage schedule when no sweep consumer exists', () => {
+    const page = read('maintenance/MaintenancePage.tsx');
+    // 后端 PUT 非空补丁返回 400（无定时消费者），前端不得再挂载可保存的调度弹窗入口。
+    expect(page).not.toContain('UsageScheduleDialog');
+    expect(page).not.toContain('usageScheduleOpen');
+    expect(page).toContain('额度查询调度当前未执行');
+    expect(page).toContain('本版本未接入全局补查');
+    const usageRs = readRepo('src', 'api', 'admin', 'usage_schedule.rs');
+    expect(usageRs).toContain('ensure_patch_executable(&patch)');
+    expect(usageRs).toContain('StatusCode::BAD_REQUEST');
+  });
+
+  it('honestly declares accountWarmup unimplemented (installedScriptCheck is not a substitute)', () => {
+    const maintenanceRs = readRepo('src', 'maintenance', 'mod.rs');
+    expect(maintenanceRs).toContain('accountWarmup`（账号预热）在 AIGX 未实现');
+    expect(maintenanceRs).toContain('!ALL_TASKS.contains(&"accountWarmup")');
+    expect(maintenanceRs).toContain('!is_maintenance_task("accountWarmup")');
+    // 后端维护任务常量表绝不含 accountWarmup；文档与契约测试明确写出非目标而非静默漏检。
+    const constBlock = maintenanceRs.slice(
+      maintenanceRs.indexOf('pub const ALL_TASKS'),
+      maintenanceRs.indexOf('];', maintenanceRs.indexOf('pub const ALL_TASKS')),
+    );
+    expect(constBlock).not.toContain('accountWarmup');
+    const doc = readRepo('docs', 'a2a-maintenance-parity.md');
+    expect(doc).toContain('accountWarmup');
+    expect(doc).toContain('未实现（明确非目标 / 架构差异）');
+    expect(doc).not.toContain('本轮执行环境未找到 A2A 源码目录');
+  });
+
+  it('refuses autoUpdate=true with HTTP 400 while UI keeps auto-update read-only off', () => {
+    const tasksRs = readRepo('src', 'scheduled_tasks', 'mod.rs');
+    expect(tasksRs).toContain('if patch.auto_update == Some(true)');
+    expect(tasksRs).toContain('不支持自动升级：当前版本仅检查并报告可更新');
+    const handlerRs = readRepo('src', 'api', 'admin', 'scheduled_tasks.rs');
+    expect(handlerRs).toContain('patch.auto_update = Some(flag)');
+    expect(handlerRs).toContain('Err(message) => Err(error_response(&message, StatusCode::BAD_REQUEST))');
+    // UI 不给开启 autoUpdate 的开关，只展示只读未启用说明
+    const settingsDialog = read('maintenance/MaintenanceSettingsDialog.tsx');
+    expect(settingsDialog).toContain('未启用（当前版本仅检查并报告可更新）');
+    expect(settingsDialog).not.toContain('patch(task.id, { autoUpdate:');
+    // 真实后端 E2E 已验证 PATCH {autoUpdate:true} → 400（锁死防回归）
+    const e2e = readRepo('tests', 'e2e', 'plugin-lifecycle.mjs');
+    expect(e2e).toContain("'/api/scheduled-tasks/pluginCatalogCheck', { autoUpdate: true }");
+    expect(e2e).toContain('assert.equal(autoUpdateRefused.status, 400');
   });
 });

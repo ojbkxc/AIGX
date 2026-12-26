@@ -5538,3 +5538,304 @@ fn normalize_login_locale_maps_aliases_and_rejects_invalid_values() {
         Err(Refusal::Input)
     ));
 }
+
+struct DiagnosticRenewDriver {
+    code: String,
+    diagnostic: Value,
+}
+
+#[async_trait::async_trait]
+impl ProviderLoginDriver for DiagnosticRenewDriver {
+    async fn start_login(&self, _request: LoginDriverStart) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new(self.code.clone()))
+    }
+
+    async fn step_login(&self, _request: LoginDriverStep) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new(self.code.clone()))
+    }
+
+    async fn renew(&self, _request: RenewalDriverRequest) -> Result<DriverStep, DriverError> {
+        Err(DriverError::new(self.code.clone()).with_diagnostic(self.diagnostic.clone()))
+    }
+}
+
+#[tokio::test]
+async fn needs_relogin_persists_projects_and_skips_dispatch_and_stale_generations() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let login_driver: Arc<dyn ProviderLoginDriver> = Arc::new(ImmediateDriver {
+        credential: "fixture-login-token-v1".into(),
+    });
+    let active = match registry
+        .start_login_flow(
+            "tenant-a",
+            &a.id,
+            action(1),
+            login_driver,
+            flow_options(2_000, 1_000),
+        )
+        .await
+        .unwrap()
+    {
+        LoginFlowResult::Authorized(view) => view,
+        LoginFlowResult::Challenge(_) => panic!("expected direct authorization"),
+    };
+    assert!(!active.needs_relogin());
+    assert!(active.dispatch_eligible());
+
+    // 旧 KV（无 needs_relogin 字段）兼容读取
+    let raw = store.get::<Value>(KEY).unwrap().unwrap();
+    let legacy_view = serde_json::to_value(&active).unwrap();
+    assert_eq!(legacy_view["needsRelogin"], json!(false));
+    assert_eq!(legacy_view["needs_relogin"], json!(false));
+    assert_eq!(raw["schema"], json!(1));
+
+    let marked = registry
+        .set_needs_relogin(
+            "tenant-a",
+            &a.id,
+            active.generation(),
+            Some("令牌失效"),
+            3_000,
+        )
+        .unwrap();
+    assert!(marked.needs_relogin());
+    assert!(!marked.dispatch_eligible());
+    assert_eq!(marked.usage_revision(), active.usage_revision() + 1);
+    assert_eq!(marked.generation(), active.generation());
+    let json_view = serde_json::to_value(&marked).unwrap();
+    assert_eq!(json_view["needsRelogin"], json!(true));
+    assert_eq!(json_view["needsReloginReason"], json!("令牌失效"));
+    assert_eq!(json_view["dispatch"]["eligible"], json!(false));
+    assert_eq!(json_view["dispatch"]["reason"], json!("needs_relogin"));
+
+    // 选路 / 用量调度同源的 dispatch_eligible / bound_dispatch / dispatch_proof 均跳过
+    assert!(
+        !registry
+            .bound_dispatch("tenant-a", &a.id, marked.generation(), 3_100)
+            .unwrap()
+            .eligible
+    );
+    let channels = registry
+        .channel_dispatch_accounts("tenant-a", "channel-a", "provider-a", 3_100)
+        .unwrap();
+    assert_eq!(channels.len(), 1);
+    assert!(!channels[0].eligible);
+    assert_eq!(channels[0].reason, "needs_relogin");
+    let (proof, _) = registry
+        .dispatch_proof("tenant-a", &a.id, marked.generation(), 3_100)
+        .unwrap();
+    assert!(!proof.eligible);
+
+    // 幂等：相同原因重复设置不推进 revision
+    let marked_again = registry
+        .set_needs_relogin(
+            "tenant-a",
+            &a.id,
+            marked.generation(),
+            Some("令牌失效"),
+            3_200,
+        )
+        .unwrap();
+    assert_eq!(marked_again.usage_revision(), marked.usage_revision());
+
+    // 清除后恢复 dispatch_eligible
+    let cleared = registry
+        .set_needs_relogin("tenant-a", &a.id, marked.generation(), None, 3_300)
+        .unwrap();
+    assert!(!cleared.needs_relogin());
+    assert!(cleared.dispatch_eligible());
+
+    // 旧 generation 回写被拒绝（用户已重新登录推进 generation）
+    let re_marked = registry
+        .set_needs_relogin("tenant-a", &a.id, cleared.generation(), Some("old"), 3_400)
+        .unwrap();
+    assert!(re_marked.needs_relogin());
+    let _ = re_marked;
+    let (tenant, gen_now) = {
+        let current = registry.get(&a.id, 3_500).unwrap();
+        (current.tenant_id().to_string(), current.generation())
+    };
+    let new_login: Arc<dyn ProviderLoginDriver> = Arc::new(ImmediateDriver {
+        credential: "fixture-relogin-token-v2".into(),
+    });
+    let relogged = match registry
+        .start_login_flow(
+            &tenant,
+            &a.id,
+            action(registry.get(&a.id, 3_500).unwrap().usage_revision()),
+            new_login,
+            flow_options(3_600, 1_000),
+        )
+        .await
+        .unwrap()
+    {
+        LoginFlowResult::Authorized(view) => view,
+        LoginFlowResult::Challenge(_) => panic!("expected direct authorization"),
+    };
+    assert!(relogged.generation() > gen_now);
+    assert!(
+        !relogged.needs_relogin(),
+        "成功重新登录必须清除 needs_relogin"
+    );
+    assert!(registry
+        .set_needs_relogin("tenant-a", &a.id, gen_now, Some("stale"), 3_700)
+        .is_err());
+    assert!(!registry.get(&a.id, 3_800).unwrap().needs_relogin());
+}
+
+#[tokio::test]
+async fn renew_flow_persists_relogin_semantics_declared_rules_and_12153_threshold() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let registry = accounts(&store, dir.path());
+    let a = create(
+        &registry,
+        Some("tenant-a"),
+        "channel-a",
+        "provider-a",
+        1_000,
+    );
+    let login_driver: Arc<dyn ProviderLoginDriver> = Arc::new(ImmediateDriver {
+        credential: "fixture-login-token-main".into(),
+    });
+    let active = match registry
+        .start_login_flow(
+            "tenant-a",
+            &a.id,
+            action(1),
+            login_driver,
+            flow_options(2_000, 1_000),
+        )
+        .await
+        .unwrap()
+    {
+        LoginFlowResult::Authorized(view) => view,
+        LoginFlowResult::Challenge(_) => panic!("expected direct authorization"),
+    };
+
+    // 1. 原始插件码 refresh_token_expired 即便被安全收敛为 login_failed，也按 relogin 语义落库
+    let raw_code_err = registry
+        .renew_flow(
+            "tenant-a",
+            &a.id,
+            action(active.usage_revision()),
+            Arc::new(FailingDriver {
+                code: "refresh_token_expired".into(),
+            }),
+            flow_options(2_100, 1_000),
+        )
+        .await;
+    assert!(matches!(
+        raw_code_err,
+        Err(FlowError::DriverFailed {
+            code: "login_failed"
+        })
+    ));
+    let after_raw = registry.get(&a.id, 2_150).unwrap();
+    assert!(
+        after_raw.needs_relogin(),
+        "refresh_token_expired 须持久化 needs_relogin"
+    );
+    assert!(!after_raw.dispatch_eligible());
+
+    // 手动成功续期清除标记并推进 generation
+    let recovered = registry
+        .renew_flow(
+            "tenant-a",
+            &a.id,
+            action(after_raw.usage_revision()),
+            Arc::new(ImmediateDriver {
+                credential: "fixture-recovered-token-v3".into(),
+            }),
+            flow_options(2_200, 1_000),
+        )
+        .await
+        .unwrap();
+    assert!(!recovered.needs_relogin());
+    assert!(recovered.dispatch_eligible());
+
+    // 2. 插件 provider.info.error_semantics 申报码消费 → 回写 needs_relogin
+    let count = registry
+        .record_provider_info_error_semantics(&json!({
+            "id": "provider-a",
+            "error_semantics": [
+                {"semantic": "relogin_required", "codes": ["vendor_session_dead"]}
+            ]
+        }))
+        .unwrap();
+    assert_eq!(count, 1);
+    let missing_field = registry.record_provider_info_error_semantics(&json!({"id": "provider-a"}));
+    assert!(
+        missing_field.is_err(),
+        "缺少 error_semantics 字段不得静默清空已有规则"
+    );
+    let declared = registry.declared_error_semantics("provider-a", "");
+    assert_eq!(
+        error_semantics::semantic_for_code(Some(&declared), "vendor_session_dead"),
+        Some(error_semantics::AccountErrorSemantic::ReloginRequired)
+    );
+    let declared_fail = registry
+        .renew_flow(
+            "tenant-a",
+            &a.id,
+            action(recovered.usage_revision()),
+            Arc::new(FailingDriver {
+                code: "vendor_session_dead".into(),
+            }),
+            flow_options(2_300, 1_000),
+        )
+        .await;
+    assert!(matches!(declared_fail, Err(FlowError::DriverFailed { .. })));
+    assert!(registry.get(&a.id, 2_350).unwrap().needs_relogin());
+
+    // 3. 偶发 12153 超时：前两次累计不判死，第三次达阈值才标 needs_relogin
+    let reset = registry
+        .set_needs_relogin("tenant-a", &a.id, recovered.generation(), None, 2_400)
+        .unwrap();
+    assert!(!reset.needs_relogin());
+    let driver: Arc<dyn ProviderLoginDriver> = Arc::new(DiagnosticRenewDriver {
+        code: "workbuddy_upstream".into(),
+        diagnostic: json!({
+            "status": 401,
+            "upstream_code": 12153,
+            "message": "12153: refresh token failed: timeout"
+        }),
+    });
+    for attempt in 1..=3 {
+        let current = registry.get(&a.id, 2_400 + attempt).unwrap();
+        assert!(!current.needs_relogin(), "attempt {attempt} 前不应已判死");
+        let err = registry
+            .renew_flow(
+                "tenant-a",
+                &a.id,
+                action(current.usage_revision()),
+                driver.clone(),
+                flow_options(2_500 + attempt, 1_000),
+            )
+            .await;
+        assert!(matches!(err, Err(FlowError::DriverFailed { .. })));
+        let after = registry.get(&a.id, 2_600 + attempt).unwrap();
+        if attempt < 3 {
+            assert!(
+                !after.needs_relogin(),
+                "attempt {attempt} 偶发 12153 不得误标 needs_relogin"
+            );
+            assert!(after.dispatch_eligible());
+        } else {
+            assert!(
+                after.needs_relogin(),
+                "连续 3 次 12153 达阈值须标 needs_relogin"
+            );
+            assert!(!after.dispatch_eligible());
+        }
+    }
+}

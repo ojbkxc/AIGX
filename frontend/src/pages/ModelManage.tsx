@@ -1,5 +1,5 @@
 import FilterDisclosure from '../components/ui/FilterDisclosure';
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, memo } from 'react';
+import { lazy, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, memo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import AliasPricingImpact, { aliasPricingCatalogKey, type AliasImpactBinding } from '../components/AliasPricingImpact';
 import RatioPanel from '../components/RatioPanel';
@@ -38,8 +38,16 @@ import { ModelManageTabs } from './models/ModelManageTabs';
 import ModelTestJobsPanel from '../components/ModelTestJobsPanel';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 const ModelTestDialog = lazy(() => import('../components/ModelTestDialog'));
-const ModelsBatchTestDialog = lazy(() => import('../components/ModelsBatchTestDialog'));
 const ModelFingerprintDialog = lazy(() => import('../components/ModelFingerprintDialog'));
+import ModelTestTaskHost, { ModelTestHostContext } from '../components/ModelTestTaskHost';
+import ModelFetchError from '../components/ModelFetchError';
+import {
+  findCompletedSingleTaskForModel,
+  findRunningSingleTaskForModel,
+  focusModelTestTask,
+  useModelTestTasks,
+} from '../lib/modelTestTasks';
+import { openOrFocusBatchTest } from '../lib/modelTestRunner';
 import { blockReasonLabel, verdictLabel } from '../components/ModelsBatchTestRow';
 import {
   fingerprintBlockReason,
@@ -458,8 +466,11 @@ export default function ModelManage(): JSX.Element {
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchReport, setBatchReport] = useState('');
   const [batchReasoning, setBatchReasoning] = useState('');
-  /** 批量测试 / 批量指纹检测弹窗（null = 未打开） */
-  const [batchSession, setBatchSession] = useState<{ mode: BatchTestMode; models: ManagedModel[]; hidden: ManagedModel[] } | null>(null);
+  /** 批量测试 / 批量指纹后台任务（状态存全局 store，弹窗最小化或切页都不中止）。 */
+  const hasGlobalModelTestHost = useContext(ModelTestHostContext);
+  const { tasks: modelTestTasks } = useModelTestTasks();
+  const hasBatchTaskInStore = modelTestTasks.some((task) => task.kind === 'batch');
+  const hasRunningBatchTask = modelTestTasks.some((task) => task.kind === 'batch' && task.running);
 
   // 列配置已迁公共层（tableColumns v2：顺序/显隐/对齐/列宽统一记忆）。
   // 旧键一次性搬迁：mm-colcfg（数组：顺序+显隐+对齐）转 v1 形态喂公共层；
@@ -1521,6 +1532,33 @@ export default function ModelManage(): JSX.Element {
   const allFilteredChecked = filtered.length > 0 && visibleSelectedCount === filtered.length;
   const someFilteredChecked = visibleSelectedCount > 0;
 
+  const openBatchTestDialog = (mode: BatchTestMode): void => {
+    const outcome = openOrFocusBatchTest({
+      mode,
+      models: [...selectedRows],
+      hiddenModels: [...hiddenSelected],
+    });
+    if (outcome.kind === 'running_focused') {
+      if (outcome.sameMode) addToast(t('已有批量测试正在后台运行，已为你展开'));
+      else addToast(t('已有另一模式的批量测试正在运行，请先等待完成或中止'), 'error');
+    }
+  };
+
+  const openModelTestDialog = (row: ManagedModel): void => {
+    const runningTask = findRunningSingleTaskForModel(row.provider, row.id);
+    if (runningTask) {
+      focusModelTestTask(runningTask.id);
+      addToast(t('该模型已有测试正在后台运行，已为你展开'));
+      return;
+    }
+    const completedTask = findCompletedSingleTaskForModel(row.provider, row.id);
+    if (completedTask) {
+      focusModelTestTask(completedTask.id);
+      return;
+    }
+    setTestTarget(row);
+  };
+
   const renderHiddenSelectedNotice = (extraClass = ''): JSX.Element | null => {
     if (hiddenSelected.length === 0) return null;
     return (
@@ -2103,7 +2141,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                     ? t('该模型没有可用来源（启用账号或供应商），无法测试')
                     : t('沿真实链路发一条最小对话，验证可用性与延迟')
                 }
-                onClick={() => setTestTarget(row)}
+                onClick={() => openModelTestDialog(row)}
               >
                 <FlaskConical size={11} /> {t('测试')}
               </button>
@@ -2303,18 +2341,8 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
       />
 
       <ModelManageTabs active="catalog" />
-      <ModelTestJobsPanel selected={selectedRows} localBusy={batchSession !== null} />
-
-      {batchSession && (
-        <Suspense fallback={null}>
-          <ModelsBatchTestDialog
-            mode={batchSession.mode}
-            models={batchSession.models}
-            hiddenModels={batchSession.hidden}
-            onClose={() => setBatchSession(null)}
-          />
-        </Suspense>
-      )}
+      <ModelTestJobsPanel selected={selectedRows} localBusy={hasRunningBatchTask} />
+      {!hasGlobalModelTestHost && <ModelTestTaskHost />}
 
       {/* 错误条只在已有数据时置顶展示；无数据时下方渲染独立错误态（不显示空态） */}
       {error && filtered.length > 0 && <div className="error-message">{error}</div>}
@@ -2806,8 +2834,8 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                     size="sm"
                     id="btn-batch-test"
                     data-testid="batch-open-connectivity"
-                    disabled={selectedRows.length === 0 || batchSession !== null}
-                    onClick={() => setBatchSession({ mode: 'connectivity', models: [...selectedRows], hidden: [...hiddenSelected] })}
+                    disabled={selectedRows.length === 0 || hasBatchTaskInStore}
+                    onClick={() => openBatchTestDialog('connectivity')}
                   >
                     {t('批量测试')}
                   </Button>
@@ -2816,8 +2844,8 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                     size="sm"
                     id="btn-batch-fingerprint"
                     data-testid="batch-open-fingerprint"
-                    disabled={selectedRows.length === 0 || batchSession !== null}
-                    onClick={() => setBatchSession({ mode: 'fingerprint', models: [...selectedRows], hidden: [...hiddenSelected] })}
+                    disabled={selectedRows.length === 0 || hasBatchTaskInStore}
+                    onClick={() => openBatchTestDialog('fingerprint')}
                   >
                     {t('批量指纹')}
                   </Button>
@@ -3475,9 +3503,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                               </span>
                             )}
                             {fetchFailed[cid] && (
-                              <span className="mm-fetch-err" role="status">
-                                {fetchFailed[cid]}
-                              </span>
+                              <ModelFetchError message={fetchFailed[cid]} />
                             )}
                           </div>
                           <div className="mm-fetch-actions">

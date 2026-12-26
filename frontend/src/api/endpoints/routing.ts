@@ -577,9 +577,11 @@ export const endpoints = {
     latestId: number;
   }>> =>
     request('GET', `${API_BASE}/logs/runtime?${buildQuery(params)}`, null, { signal }),
-  /** 清空运行日志环形缓冲（只清内存运行日志） */
-  clearRuntimeLogs: (): Promise<ApiResponse<{ removed?: number }>> =>
-    request<ApiResponse<{ removed?: number }>>('POST', `${API_BASE}/logs/runtime/clear`),
+  /** 按当前筛选清空运行日志环形缓冲（无筛选须显式传 all=1，与后端护栏一致） */
+  clearRuntimeLogs: (params: { view?: string; level?: string; category?: string; keyword?: string; until_id?: number; all?: string } = {}): Promise<ApiResponse<{ removed?: number }>> => {
+    const qs = buildQuery(params);
+    return request<ApiResponse<{ removed?: number }>>('POST', `${API_BASE}/logs/runtime/clear${qs ? `?${qs}` : ''}`);
+  },
 
   // 兑换码
   batchRedemptions: (data: Record<string, unknown>): Promise<ApiResponse<{ count?: number; data?: RedemptionItem[] }>> =>

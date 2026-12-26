@@ -20,6 +20,8 @@ use super::storage::Recorder;
 use super::types::{self, Detail, Item};
 use super::Request;
 use crate::api::openai::AppState;
+#[cfg(feature = "sqlite-kv")]
+use crate::plugin_package::provider_accounts::error_semantics;
 
 /// 临期窗口额外缓冲（5 分钟），与 A2A `MAINTENANCE_BUFFER_MS` 一致。
 #[cfg(feature = "sqlite-kv")]
@@ -52,7 +54,9 @@ pub(crate) struct CredentialCandidate {
     pub has_credential: bool,
     pub expires_at_ms: Option<i64>,
     pub has_login_session: bool,
+    pub needs_relogin: bool,
     pub revision: u64,
+    pub generation: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +94,11 @@ pub(crate) fn plan_candidate(
     if !candidate.has_credential {
         return Some(CredentialPlan::Skip {
             reason: "账号无已保存凭证，跳过",
+        });
+    }
+    if candidate.needs_relogin {
+        return Some(CredentialPlan::Skip {
+            reason: "登录授权已失效，需要重新登录该账号",
         });
     }
     if candidate.has_login_session {
@@ -143,22 +152,17 @@ fn skipped_row(candidate: &CredentialCandidate, reason: &str, forced: bool) -> V
     row
 }
 
-/// 一次性刷新令牌续期结果未确认（禁止自动重放、需重新登录）错误码（A2A v3.7.5 `is_refresh_unconfirmed_code`）。
+/// 一次性刷新令牌续期结果未确认（禁止自动重放、需重新登录）错误码。
+/// 统一委托给 `error_semantics`（通用标准码 + A2A 历史私有码表），与 A2A v3.7.6 一致。
 #[cfg(feature = "sqlite-kv")]
 fn is_refresh_unconfirmed_code(code: &str) -> bool {
-    matches!(
-        code,
-        "accio_refresh_unconfirmed"
-            | "refresh_outcome_uncertain"
-            | "refresh_result_unconfirmed"
-            | "qoder_refresh_unconfirmed"
-            | "raccoon_refresh_unconfirmed"
-    )
+    error_semantics::is_refresh_unconfirmed_code(code)
 }
 
 /// `FlowError` → `(行状态, 安全文案, invalid 标记)`（不依赖上游自由文本，防泄密）。
 #[cfg(feature = "sqlite-kv")]
 fn classify_flow_error(
+    declared: Option<&[error_semantics::DeclaredErrorSemantics]>,
     error: &crate::plugin_package::provider_accounts::FlowError,
 ) -> (&'static str, String, bool) {
     use crate::plugin_package::provider_accounts::{FlowError, Refusal};
@@ -202,11 +206,23 @@ fn classify_flow_error(
                 format!("登录授权已失效或刷新令牌被拒，请到账号页重新登录（错误码：{code}）"),
                 true,
             ),
-            other => (
-                "failed",
-                format!("凭证自动续期失败（错误码：{other}）"),
-                false,
-            ),
+            other => {
+                if error_semantics::is_invalid_refresh_code(declared, other) {
+                    (
+                        "failed",
+                        format!(
+                            "登录授权已失效或刷新令牌被拒，请到账号页重新登录（错误码：{other}）"
+                        ),
+                        true,
+                    )
+                } else {
+                    (
+                        "failed",
+                        format!("凭证自动续期失败（错误码：{other}）"),
+                        false,
+                    )
+                }
+            }
         },
     }
 }
@@ -311,7 +327,9 @@ pub(super) async fn run(
                 .credential_expires_at_ms()
                 .map(|ms| ms.min(i64::MAX as u64) as i64),
             has_login_session: view.login_session().is_some(),
+            needs_relogin: view.needs_relogin(),
             revision: view.usage_revision(),
+            generation: view.generation(),
         });
     }
 
@@ -384,15 +402,63 @@ pub(super) async fn run(
                 row["message"] = json!("已续期并确认凭证更新");
                 row["expiresAfter"] = json!(expires_after);
                 row["credentialChanged"] = json!(true);
+                // 续期成功已在存储层清除 needs_relogin（generation 已推进）。
+                row["needsRelogin"] = json!(updated.needs_relogin());
             }
             Err(error) => {
-                let (status, message, invalid) = classify_flow_error(&error);
+                let tenant = tenant_for(&candidate, &views);
+                let plugin_id = views
+                    .iter()
+                    .find(|view| view.id() == candidate.id)
+                    .map(|view| view.source_lock().id().to_string())
+                    .unwrap_or_default();
+                let declared = accounts.declared_error_semantics(&candidate.provider, &plugin_id);
+                let (status, message, invalid) = classify_flow_error(Some(&declared), &error);
                 row["status"] = json!(status);
                 row["message"] = json!(message);
                 row["invalid"] = json!(invalid);
                 if status == "skipped" {
                     row["expiresAfter"] = json!(candidate.expires_at_ms);
                 }
+                // 把维护判定真实回写到账号状态（renew_flow 内部已按原始码做过一次回写，
+                // 这里幂等补齐 invalid_credentials / 标准与插件申报 relogin 码；仅在同一代际
+                // 且账号仍 Active 时写入，绝不覆盖刚重新登录的新凭证）。
+                let relogin_judged = match &error {
+                    crate::plugin_package::provider_accounts::FlowError::DriverFailed { code } => {
+                        *code != "forbidden"
+                            && (matches!(
+                                *code,
+                                "invalid_credentials"
+                                    | "relogin_required"
+                                    | "refresh_token_expired"
+                            ) || is_refresh_unconfirmed_code(code)
+                                || error_semantics::is_invalid_refresh_code(Some(&declared), code))
+                    }
+                    _ => false,
+                };
+                let relogin_flag = if relogin_judged {
+                    accounts
+                        .set_needs_relogin(
+                            &tenant,
+                            &candidate.id,
+                            candidate.generation,
+                            Some("登录授权已失效，请到账号页重新登录"),
+                            now_u64,
+                        )
+                        .map(|view| view.needs_relogin())
+                        .or_else(|_| {
+                            accounts
+                                .get(&candidate.id, now_u64)
+                                .map(|view| view.needs_relogin())
+                        })
+                        .unwrap_or(false)
+                } else {
+                    accounts
+                        .get(&candidate.id, now_u64)
+                        .map(|view| view.needs_relogin())
+                        .unwrap_or(candidate.needs_relogin)
+                };
+                row["needsRelogin"] = json!(relogin_flag);
             }
         }
         row["forced"] = json!(forced);
@@ -440,7 +506,9 @@ mod tests {
             has_credential: true,
             expires_at_ms,
             has_login_session: false,
+            needs_relogin: false,
             revision: 1,
+            generation: 2,
         }
     }
 
@@ -520,16 +588,30 @@ mod tests {
             "raccoon_refresh_unconfirmed",
         ] {
             assert!(is_refresh_unconfirmed_code(code));
-            let (status, message, invalid) = classify_flow_error(&FlowError::DriverFailed { code });
+            let (status, message, invalid) =
+                classify_flow_error(None, &FlowError::DriverFailed { code });
             assert_eq!(status, "failed", "{code}");
             assert!(invalid, "{code} 须标 invalid 阻止自动重试并引导重新登录");
             assert!(message.contains("重新登录"), "{message}");
         }
         assert!(!is_refresh_unconfirmed_code("upstream_timeout"));
-        let (_, _, invalid) = classify_flow_error(&FlowError::DriverFailed {
-            code: "upstream_timeout",
-        });
+        let (_, _, invalid) = classify_flow_error(
+            None,
+            &FlowError::DriverFailed {
+                code: "upstream_timeout",
+            },
+        );
         assert!(!invalid, "普通超时仍是可重试失败");
+        // 通用标准 relogin 码与插件申报语义进入报告分类
+        for code in [
+            "refresh_unconfirmed",
+            "relogin_required",
+            "refresh_token_expired",
+        ] {
+            let (status, _, invalid) = classify_flow_error(None, &FlowError::DriverFailed { code });
+            assert_eq!(status, "failed", "{code}");
+            assert!(invalid, "{code}");
+        }
     }
 
     #[test]
@@ -555,6 +637,19 @@ mod tests {
             plan_candidate(&c, now, 60_000, None, &[]),
             Some(CredentialPlan::Skip {
                 reason: "账号正在登录或续期会话中，本次跳过"
+            })
+        );
+    }
+
+    #[test]
+    fn plan_skips_persisted_needs_relogin_even_when_forced() {
+        let now = 1_700_000_000_000_i64;
+        let mut c = candidate("a", Some(now - 1_000));
+        c.needs_relogin = true;
+        assert_eq!(
+            plan_candidate(&c, now, 60_000, None, &["a".to_string()]),
+            Some(CredentialPlan::Skip {
+                reason: "登录授权已失效，需要重新登录该账号"
             })
         );
     }

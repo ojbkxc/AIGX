@@ -17,6 +17,7 @@ import { resolveSettingsLocation } from './lib/settings-navigation';
 import { useMobileColumns } from './hooks/useMobileColumns';
 import { PLUGIN_PAGES } from './lib/plugin-routes';
 import { PluginWorkspaceLayout } from './components/PluginWorkspaceTabs';
+import ModelTestTaskHost, { ModelTestHostContext } from './components/ModelTestTaskHost';
 const { AUTH } = STORAGE_KEYS;
 const QUOTA_CONVERSION_ROUTES = new Set(['/', '/dashboard', '/keys', '/logs', '/profile', '/users', '/products']);
 
@@ -193,35 +194,38 @@ function ProtectedLayout() {
     return <Navigate to="/profile?force_password=1" replace />;
   }
   return (
-    <div className="app-container">
-      <a className="shell-skip-link" href="#app-main" onClick={(event) => {
-        event.preventDefault();
-        document.getElementById('app-main')?.focus();
-      }}>{t('跳到主要内容')}</a>
-      <Sidebar />
-      {/* /chat 与 /agent 同构走内容流：main-content 高度由内容撑，
-          输入条紧随最后一条消息（不再被 100vh 钉死在视口底——用户反馈
-          「输入框太靠下、模型看不见」）。历史抽屉的高度来自 .pg-shell 的
-          100%，在 auto 父级里退化为内容高度，抽屉自身 CSS 已按该形态
-          适配（.sd-root.sidebar 高度由外层 flex 决定，随内容伸缩）。 */}
-      <main
-        className="main-content"
-        id="app-main"
-        tabIndex={-1}
-      >
-        {QUOTA_CONVERSION_ROUTES.has(pathname) && <QuotaRateNotice />}
-        <div className="page-fade-enter" key={pathname}>
-          {/* 页面级边界：单个页面渲染异常/懒加载失败只影响内容区，
-              Sidebar 保持可用，用户能切到别的页 —— 而不是整页白屏。 */}
-          <ErrorBoundary variant="inline" key={pathname}>
-            <Suspense fallback={<PageFallback />}><Outlet /></Suspense>
-          </ErrorBoundary>
-        </div>
-      </main>
-      {/* 底部常驻状态行：仅 admin 可见（内部自行判断），普通用户不渲染 */}
-      <StatusLine />
-      <Suspense fallback={null}><OnboardingWizard /></Suspense>
-    </div>
+    <ModelTestHostContext.Provider value={true}>
+      <div className="app-container">
+        <a className="shell-skip-link" href="#app-main" onClick={(event) => {
+          event.preventDefault();
+          document.getElementById('app-main')?.focus();
+        }}>{t('跳到主要内容')}</a>
+        <Sidebar />
+        {/* /chat 与 /agent 同构走内容流：main-content 高度由内容撑，
+            输入条紧随最后一条消息（不再被 100vh 钉死在视口底——用户反馈
+            「输入框太靠下、模型看不见」）。历史抽屉的高度来自 .pg-shell 的
+            100%，在 auto 父级里退化为内容高度，抽屉自身 CSS 已按该形态
+            适配（.sd-root.sidebar 高度由外层 flex 决定，随内容伸缩）。 */}
+        <main
+          className="main-content"
+          id="app-main"
+          tabIndex={-1}
+        >
+          {QUOTA_CONVERSION_ROUTES.has(pathname) && <QuotaRateNotice />}
+          <div className="page-fade-enter" key={pathname}>
+            {/* 页面级边界：单个页面渲染异常/懒加载失败只影响内容区，
+                Sidebar 保持可用，用户能切到别的页 —— 而不是整页白屏。 */}
+            <ErrorBoundary variant="inline" key={pathname}>
+              <Suspense fallback={<PageFallback />}><Outlet /></Suspense>
+            </ErrorBoundary>
+          </div>
+        </main>
+        {/* 底部常驻状态行：仅 admin 可见（内部自行判断），普通用户不渲染 */}
+        <StatusLine />
+        <ModelTestTaskHost />
+        <Suspense fallback={null}><OnboardingWizard /></Suspense>
+      </div>
+    </ModelTestHostContext.Provider>
   );
 }
 

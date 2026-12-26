@@ -31,6 +31,7 @@ const CLAIM_PATH: &str = "/api/vouchers/claim";
 const KV_CLIENT_ID: &str = "checkin:vouchers:client_id";
 const KV_CLAIMED_MAP: &str = "checkin:vouchers:claimed_map";
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+const MAX_CLAIMED_HISTORY: usize = 50;
 const ACTIVE_CACHE_TTL: Duration = Duration::from_secs(300);
 const ACTIVE_ERROR_TTL: Duration = Duration::from_secs(60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
@@ -140,6 +141,49 @@ fn save_claimed_record(store: &FileStore, campaign_id: &str, record: &Value) -> 
         .map_err(|e| format!("兑换码本地记录保存失败：{e}"))
 }
 
+/// 把 `claimed_map` KV 投影为按 `claimedAt` 倒序的历史数组（上限 50 条）。
+/// 过滤空码/非正时间戳/非法 campaignId 等脏结构；`inviteUrl` 非安全 https 时置空字符串。
+fn claimed_history(map: &Map<String, Value>) -> Value {
+    let mut items: Vec<(i64, String, Value)> = Vec::new();
+    for (campaign_id, record) in map {
+        if !valid_campaign_id(campaign_id) {
+            continue;
+        }
+        let Some(obj) = record.as_object() else {
+            continue;
+        };
+        let code = obj.get("code").and_then(Value::as_str).unwrap_or("").trim();
+        if code.is_empty() || code.len() > 256 || code.chars().any(char::is_control) {
+            continue;
+        }
+        let Some(claimed_at) = obj.get("claimedAt").and_then(Value::as_i64) else {
+            continue;
+        };
+        if claimed_at <= 0 {
+            continue;
+        }
+        let invite_url = obj.get("inviteUrl").and_then(Value::as_str).unwrap_or("");
+        let safe_invite = if is_safe_https(invite_url) {
+            invite_url.trim()
+        } else {
+            ""
+        };
+        items.push((
+            claimed_at,
+            campaign_id.clone(),
+            json!({
+                "campaignId": campaign_id,
+                "code": code,
+                "inviteUrl": safe_invite,
+                "claimedAt": claimed_at,
+            }),
+        ));
+    }
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    items.truncate(MAX_CLAIMED_HISTORY);
+    Value::Array(items.into_iter().map(|(_, _, v)| v).collect())
+}
+
 async fn send_website_json(
     client: &reqwest::Client,
     method: reqwest::Method,
@@ -218,8 +262,10 @@ pub(crate) async fn handle_active_checkin_voucher(
             }
         }
     };
+    let claimed_map = read_claimed_map(kv_store(&state));
+    let history = claimed_history(&claimed_map);
     if data.get("active").and_then(Value::as_bool) != Some(true) {
-        return Ok(ok_data(json!({ "active": false })));
+        return Ok(ok_data(json!({ "active": false, "history": history })));
     }
     let campaign = data.get("campaign").cloned().unwrap_or(Value::Null);
     let campaign_id = campaign.get("id").and_then(Value::as_str).unwrap_or("");
@@ -229,16 +275,14 @@ pub(crate) async fn handle_active_checkin_voucher(
         .unwrap_or("");
     // 活动本身缺关键字段或兑换链接非安全 https 时不展示，绝不拼假链接兜底
     if !valid_campaign_id(campaign_id) || !is_safe_https(invite_url) {
-        return Ok(ok_data(json!({ "active": false })));
+        return Ok(ok_data(json!({ "active": false, "history": history })));
     }
-    let claimed = read_claimed_map(kv_store(&state))
-        .get(campaign_id)
-        .cloned()
-        .unwrap_or(Value::Null);
+    let claimed = claimed_map.get(campaign_id).cloned().unwrap_or(Value::Null);
     Ok(ok_data(json!({
         "active": true,
         "campaign": campaign,
         "claimed": claimed,
+        "history": history,
     })))
 }
 
@@ -336,5 +380,98 @@ mod tests {
         let text = serde_json::to_string(&Value::Object(map)).unwrap();
         let parsed: Map<String, Value> = serde_json::from_str(&text).unwrap();
         assert_eq!(parsed["c1"]["code"], "CODE-1");
+    }
+
+    #[test]
+    fn claimed_history_empty_map_returns_empty_array() {
+        let out = claimed_history(&Map::new());
+        assert_eq!(out, json!([]));
+    }
+
+    #[test]
+    fn claimed_history_sorts_desc_by_claimed_at_and_caps_at_50() {
+        let mut map = Map::new();
+        map.insert(
+            "c-old".into(),
+            json!({ "code": "OLD", "inviteUrl": "https://example.com/", "claimedAt": 100 }),
+        );
+        map.insert(
+            "c-new".into(),
+            json!({ "code": "NEW", "inviteUrl": "https://example.com/", "claimedAt": 300 }),
+        );
+        map.insert(
+            "c-mid".into(),
+            json!({ "code": "MID", "inviteUrl": "https://example.com/", "claimedAt": 200 }),
+        );
+        let out = claimed_history(&map);
+        let arr = out.as_array().expect("array");
+        assert_eq!(arr.len(), 3);
+        assert_eq!(
+            arr[0],
+            json!({
+                "campaignId": "c-new", "code": "NEW", "inviteUrl": "https://example.com/", "claimedAt": 300
+            })
+        );
+        assert_eq!(arr[1]["campaignId"], "c-mid");
+        assert_eq!(arr[2]["campaignId"], "c-old");
+
+        for i in 0..80 {
+            map.insert(
+                format!("bulk-{i:03}"),
+                json!({ "code": format!("CODE-{i}"), "claimedAt": 1000 + i64::from(i) }),
+            );
+        }
+        let capped = claimed_history(&map);
+        let capped_arr = capped.as_array().expect("array");
+        assert_eq!(capped_arr.len(), 50);
+        assert_eq!(capped_arr[0]["claimedAt"], 1000 + 79);
+        assert_eq!(capped_arr[49]["claimedAt"], 1000 + 30);
+    }
+
+    #[test]
+    fn claimed_history_filters_dirty_records_and_unsafe_invite_urls() {
+        let mut map = Map::new();
+        map.insert("not-object".into(), json!("nope"));
+        map.insert(
+            "no-code".into(),
+            json!({ "inviteUrl": "https://example.com", "claimedAt": 10 }),
+        );
+        map.insert(
+            "empty-code".into(),
+            json!({ "code": "   ", "claimedAt": 11 }),
+        );
+        map.insert(
+            "bad-time".into(),
+            json!({ "code": "X1", "claimedAt": "yesterday" }),
+        );
+        map.insert("zero-time".into(), json!({ "code": "X2", "claimedAt": 0 }));
+        map.insert("".into(), json!({ "code": "X3", "claimedAt": 12 }));
+        map.insert(" bad ".into(), json!({ "code": "X4", "claimedAt": 13 }));
+        map.insert(
+            "ctrl-code".into(),
+            json!({ "code": "AB\nCD", "claimedAt": 14 }),
+        );
+        map.insert(
+            "http-invite".into(),
+            json!({ "code": "SAFE1", "inviteUrl": "http://example.com/", "claimedAt": 20 }),
+        );
+        map.insert(
+            "cred-invite".into(),
+            json!({ "code": "SAFE2", "inviteUrl": "https://u:p@example.com/", "claimedAt": 21 }),
+        );
+        map.insert(
+            "ok-invite".into(),
+            json!({ "code": "SAFE3", "inviteUrl": "https://example.com/r?x=1", "claimedAt": 22 }),
+        );
+
+        let out = claimed_history(&map);
+        let arr = out.as_array().expect("array");
+        assert_eq!(arr.len(), 3);
+        assert_eq!(arr[0]["campaignId"], "ok-invite");
+        assert_eq!(arr[0]["inviteUrl"], "https://example.com/r?x=1");
+        assert_eq!(arr[1]["campaignId"], "cred-invite");
+        assert_eq!(arr[1]["inviteUrl"], "");
+        assert_eq!(arr[2]["campaignId"], "http-invite");
+        assert_eq!(arr[2]["inviteUrl"], "");
     }
 }

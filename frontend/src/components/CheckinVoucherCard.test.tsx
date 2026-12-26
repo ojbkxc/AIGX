@@ -107,4 +107,58 @@ describe('CheckinVoucherCard（真实活动/领取/持久化回执）', () => {
     expect(safeVoucherImage('https://agent2api.dev/ad-assets/beichen.png?track=1')).toBe('');
     expect(safeVoucherImage('https://evil.example.com/x.png')).toBe('');
   });
+
+  it('活动下线 active:false 但有已领历史时仍展示码、支持复制与按 inviteUrl 显示去兑换', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    voucherMock.getActiveCheckinVoucher.mockResolvedValue({
+      active: false,
+      history: [
+        { campaignId: 'c-new', code: 'CODE-KEEP-1', inviteUrl: 'https://beichenapi.com/register', claimedAt: 1767225600000 },
+        { campaignId: 'c-old', code: 'CODE-KEEP-2', inviteUrl: '', claimedAt: 1767000000000 },
+        { code: '', inviteUrl: 'https://evil.example', claimedAt: 1 },
+      ],
+    });
+    render(<CheckinVoucherCard />);
+
+    expect(await screen.findByText('已领取兑换码')).toBeTruthy();
+    expect(screen.getByText('CODE-KEEP-1')).toBeTruthy();
+    expect(screen.getByText('CODE-KEEP-2')).toBeTruthy();
+    expect(screen.getAllByRole('link', { name: /去兑换/ })).toHaveLength(1);
+    expect(screen.getByRole('link', { name: /去兑换/ }).getAttribute('href')).toBe('https://beichenapi.com/register');
+
+    fireEvent.click(screen.getByRole('button', { name: '复制 CODE-KEEP-2' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('CODE-KEEP-2'));
+    expect(toastSpy).toHaveBeenCalledWith('已复制兑换码', 'success');
+  });
+
+  it('活动下线且 history 为空时不渲染；活动卡被 dismiss 后保留可展开的已领码入口', async () => {
+    voucherMock.getActiveCheckinVoucher.mockResolvedValue({ active: false, history: [] });
+    const empty = render(<CheckinVoucherCard />);
+    await waitFor(() => expect(voucherMock.getActiveCheckinVoucher).toHaveBeenCalledTimes(1));
+    expect(empty.container.querySelector('.ck-voucher-card')).toBeNull();
+    empty.unmount();
+
+    voucherMock.getActiveCheckinVoucher.mockResolvedValue({
+      active: true,
+      campaign,
+      claimed: { code: 'CODE-DISMISSED-1', inviteUrl: campaign.inviteUrl, claimedAt: 1767225600000 },
+      history: [{ campaignId: campaign.id, code: 'CODE-DISMISSED-1', inviteUrl: campaign.inviteUrl, claimedAt: 1767225600000 }],
+    });
+    render(<CheckinVoucherCard />);
+    fireEvent.click(await screen.findByRole('button', { name: '收起' }));
+    // 收起后活动 headline 消失，但保留已领取兑换码入口
+    expect(screen.queryByText('限时送体验额度')).toBeNull();
+    expect(screen.getByText('已领取兑换码')).toBeTruthy();
+    expect(screen.queryByText('CODE-DISMISSED-1')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '展开' }));
+    expect(await screen.findByText('CODE-DISMISSED-1')).toBeTruthy();
+
+    // 重新进入页面（localStorage 仍 dismiss）：仍保留已领码紧凑入口
+    cleanup();
+    render(<CheckinVoucherCard />);
+    expect(await screen.findByText('已领取兑换码')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '展开' }));
+    expect(await screen.findByText('CODE-DISMISSED-1')).toBeTruthy();
+  });
 });

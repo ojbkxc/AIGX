@@ -141,6 +141,23 @@ pub(crate) async fn update_task_plugin(
     }
 }
 
+pub(crate) async fn patch_task_plugin(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Reply {
+    let _actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::patch_task_plugin(state, id, request).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id, request);
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn delete_task_plugin(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -497,7 +514,10 @@ pub(crate) async fn cron_preview(State(state): State<AppState>, request: Request
 #[cfg(feature = "sqlite-kv")]
 mod enabled {
     use super::*;
-    use crate::plugin_package::center::{Category, PluginState, Registry};
+    use crate::plugin_package::artifacts::ArtifactStore;
+    use crate::plugin_package::center::{
+        check_approval, Category, PluginState, Registry, VersionRecord,
+    };
     use crate::plugin_package::task_plugins::drafts::{
         sha256_hex, DraftError, DraftRecord, TaskDraftStore,
     };
@@ -513,6 +533,8 @@ mod enabled {
         preview_next_runs, valid_slug, validate_cron, validate_timezone, ResolvedTaskPlugin,
         TaskPluginView, TaskRefusal,
     };
+    use crate::plugin_package::PackageKind;
+    use crate::plugin_runtime::{global_registry, PluginFamily, RunnerState};
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -650,44 +672,289 @@ mod enabled {
         timezone: String,
     }
 
+    /// A2A `patch`（`PATCH /{id}`、`POST /{id}`、`POST /{id}/permissions` 共用）接受的字段。
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(super) struct PluginPatch {
+        pub enabled: Option<bool>,
+    }
+
+    pub(super) fn parse_plugin_patch(payload: &Value) -> Result<PluginPatch, String> {
+        let object = payload
+            .as_object()
+            .ok_or_else(|| "请求体必须是 JSON 对象".to_string())?;
+        let flag = |key: &str| -> Result<Option<bool>, String> {
+            match object.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::Bool(value)) => Ok(Some(*value)),
+                Some(_) => Err(format!("{key} 必须是 true 或 false")),
+            }
+        };
+        let enabled = flag("enabled")?;
+        let notify_allowed = flag("notifyAllowed")?;
+        let captcha_allowed = flag("captchaAllowed")?;
+        if enabled.is_none() && notify_allowed.is_none() && captcha_allowed.is_none() {
+            return Err("没有需要更新的字段".to_string());
+        }
+        if notify_allowed == Some(true) || captcha_allowed == Some(true) {
+            return Err(
+                "当前宿主未开放任务插件通知与交互式验证码通道，不能通过 PATCH 开启 notifyAllowed/captchaAllowed"
+                    .to_string(),
+            );
+        }
+        Ok(PluginPatch { enabled })
+    }
+
+    pub(super) fn next_plugin_enabled(current: bool, patch: &PluginPatch) -> bool {
+        patch.enabled.unwrap_or(current)
+    }
+
+    /// 插件中心 `state` 到对外 `enabled` 的映射：Enabled → true，Disabled/Approved → false。
+    /// 存量已启用安装记录在插件中心即 `PluginState::Enabled`，天然默认启用而非停用。
+    pub(super) fn install_state_enabled(state: PluginState) -> bool {
+        state == PluginState::Enabled
+    }
+
+    pub(super) fn task_plugin_entry_json(
+        view: &TaskPluginView,
+        archive_sha256: &str,
+        module_sha256: &str,
+        runtime_ready: bool,
+        enabled: bool,
+    ) -> Value {
+        let mut entry = serde_json::to_value(view).unwrap_or(Value::Null);
+        if let Some(object) = entry.as_object_mut() {
+            object.insert(
+                "archiveSha256".to_string(),
+                Value::String(archive_sha256.to_string()),
+            );
+            object.insert(
+                "moduleSha256".to_string(),
+                Value::String(module_sha256.to_string()),
+            );
+            object.insert("runtimeReady".to_string(), Value::Bool(runtime_ready));
+            object.insert(
+                "notifyChannel".to_string(),
+                Value::String("not_configured".to_string()),
+            );
+            object.insert(
+                "captchaChannel".to_string(),
+                Value::String("not_configured".to_string()),
+            );
+            object.insert("enabled".to_string(), Value::Bool(enabled));
+            // AIGX 无通知/验证码执行通道，权限恒为 false（由后端 PUT/PATCH 拒绝开启）。
+            object.insert("notifyAllowed".to_string(), Value::Bool(false));
+            object.insert("captchaAllowed".to_string(), Value::Bool(false));
+        }
+        entry
+    }
+
+    struct ManagedTaskPlugin {
+        view: TaskPluginView,
+        archive_sha256: String,
+        module_sha256: String,
+        runtime_ready: bool,
+        enabled: bool,
+        revision: u64,
+        active_version: String,
+    }
+
+    fn managed_plugin_entry_json(plugin: &ManagedTaskPlugin) -> Value {
+        task_plugin_entry_json(
+            &plugin.view,
+            &plugin.archive_sha256,
+            &plugin.module_sha256,
+            plugin.runtime_ready,
+            plugin.enabled,
+        )
+    }
+
+    /// 已安装（含已停用）的 ScheduledTask 插件中心安装记录，经完整模块字节/审批校验后解析。
+    /// 与 `list_enabled_task_plugins` 的区别仅在于保留 `enabled=false` 的停用安装供管理界面
+    /// 重新启用；执行端（`resolve_enabled_plugin`）仍然只认启用状态，停用插件不会被执行。
+    fn list_managed_task_plugins(store: &TaskStore) -> anyhow::Result<Vec<ManagedTaskPlugin>> {
+        let center = Registry::with_artifacts(store.file_store().as_ref(), store.data_dir())?;
+        let installs = center.list_installs()?;
+        let artifacts = ArtifactStore::new(store.data_dir());
+        let runners = global_registry();
+        let mut managed = Vec::new();
+        for record in installs {
+            if record.state == PluginState::Uninstalled {
+                continue;
+            }
+            let Some(active) = record.active_version.as_deref() else {
+                continue;
+            };
+            let Some(version) = record.versions.get(active) else {
+                continue;
+            };
+            if version.category != Category::ScheduledTask || !version.installed {
+                continue;
+            }
+            let enabled = install_state_enabled(record.state);
+            match read_managed_view(&artifacts, &record.plugin_id, version) {
+                Ok(view) => {
+                    let runtime_ready = enabled
+                        && runners
+                            .versions(&record.plugin_id)
+                            .iter()
+                            .any(|descriptor| {
+                                descriptor.version == version.version
+                                    && descriptor.family == PluginFamily::QuickJsTask
+                                    && descriptor.state == RunnerState::Ready
+                            });
+                    managed.push(ManagedTaskPlugin {
+                        view,
+                        archive_sha256: version.archive_sha256.clone(),
+                        module_sha256: version.module_sha256.clone(),
+                        runtime_ready,
+                        enabled,
+                        revision: record.revision,
+                        active_version: active.to_string(),
+                    });
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        plugin_id = %record.plugin_id,
+                        %error,
+                        "skipping unreadable scheduled task plugin install"
+                    );
+                }
+            }
+        }
+        managed.sort_by(|a, b| {
+            a.view
+                .name
+                .cmp(&b.view.name)
+                .then_with(|| a.view.id.cmp(&b.view.id))
+        });
+        Ok(managed)
+    }
+
+    fn read_managed_view(
+        artifacts: &ArtifactStore,
+        plugin_id: &str,
+        version: &VersionRecord,
+    ) -> anyhow::Result<TaskPluginView> {
+        check_approval(version).map_err(|_| {
+            anyhow::Error::from(TaskRefusal::Conflict(
+                "插件审批证据已过期或无效".to_string(),
+            ))
+        })?;
+        let module = artifacts
+            .read_module(&version.module_sha256, PackageKind::ScheduledTask)
+            .map_err(|_| anyhow::Error::from(TaskRefusal::Storage))?;
+        if module.len() as u64 != version.module_bytes {
+            return Err(TaskRefusal::Corrupt.into());
+        }
+        let script =
+            std::str::from_utf8(&module).map_err(|_| anyhow::Error::from(TaskRefusal::Corrupt))?;
+        let view = TaskPluginView::parse_script(script)
+            .map_err(|_| anyhow::Error::from(TaskRefusal::Corrupt))?;
+        if view.id != plugin_id || view.version != version.version {
+            return Err(TaskRefusal::Corrupt.into());
+        }
+        Ok(view)
+    }
+
+    /// A2A `task_plugins::patch`：`enabled` 启停经插件中心既有 enable/disable 生命周期执行
+    /// （审批复核、runner 同步与失败回滚、revision CAS 全部沿用插件中心逻辑），
+    /// 草稿不可通过此接口绕过审批启用。
+    pub(super) async fn patch_task_plugin(state: AppState, id: String, request: Request) -> Reply {
+        let headers = request.headers().clone();
+        let payload: Value = read_json(request, MAX_INLINE_BODY).await?;
+        let patch = parse_plugin_patch(&payload)
+            .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
+        let store = tasks(&state);
+        let managed = list_managed_task_plugins(&store).map_err(|error| map_error(&error))?;
+        let Some(current) = managed.iter().find(|plugin| plugin.view.id == id) else {
+            if drafts(&state)
+                .get(&id)
+                .map_err(|error| map_draft_error(&error))?
+                .is_some()
+            {
+                return Err(error_response(
+                    "草稿未经插件中心审批安装，不能通过启停开关启用；请先在插件中心安装审批",
+                    StatusCode::BAD_REQUEST,
+                ));
+            }
+            return Err(error_response(
+                "定时任务插件不存在",
+                StatusCode::BAD_REQUEST,
+            ));
+        };
+
+        if let Some(requested) = patch.enabled {
+            if requested != current.enabled {
+                let body_json = if requested {
+                    json!({ "version": current.active_version, "expected_revision": current.revision })
+                } else {
+                    json!({ "expected_revision": current.revision })
+                };
+                let mut builder = axum::http::Request::builder()
+                    .method(axum::http::Method::POST)
+                    .uri(if requested {
+                        "/api/plugins/center/enable"
+                    } else {
+                        "/api/plugins/center/disable"
+                    });
+                for (key, value) in headers.iter() {
+                    if *key != axum::http::header::CONTENT_TYPE
+                        && *key != axum::http::header::CONTENT_LENGTH
+                    {
+                        builder = builder.header(key, value);
+                    }
+                }
+                let inner = builder
+                    .header(axum::http::header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(body_json.to_string()))
+                    .map_err(|_| {
+                        error_response(
+                            "Could not build plugin lifecycle request",
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                        )
+                    })?;
+                let lifecycle = if requested {
+                    crate::api::admin::plugin_catalog::center::enable_install(
+                        State(state.clone()),
+                        Path(id.clone()),
+                        inner,
+                    )
+                    .await
+                } else {
+                    crate::api::admin::plugin_catalog::center::disable_install(
+                        State(state.clone()),
+                        Path(id.clone()),
+                        inner,
+                    )
+                    .await
+                };
+                let _ = lifecycle?;
+            }
+        }
+
+        let updated = list_managed_task_plugins(&store)
+            .map_err(|error| map_error(&error))?
+            .into_iter()
+            .find(|plugin| plugin.view.id == id)
+            .ok_or_else(|| {
+                error_response(
+                    "启停后未找到该任务插件记录",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                )
+            })?;
+        if updated.enabled != next_plugin_enabled(current.enabled, &patch) {
+            return Err(error_response("启停状态未按请求生效", StatusCode::CONFLICT));
+        }
+        let entry = managed_plugin_entry_json(&updated);
+        Ok(no_store(json!({ "plugin": entry })))
+    }
+
     pub(super) fn list_plugins(state: &AppState) -> Reply {
         let store = tasks(state);
-        let plugins = list_enabled_task_plugins(&store).map_err(|error| map_error(&error))?;
-        let entries: Vec<Value> = plugins
-            .iter()
-            .map(|plugin| {
-                let mut entry = serde_json::to_value(&plugin.view).unwrap_or(Value::Null);
-                if let Some(object) = entry.as_object_mut() {
-                    object.insert(
-                        "archiveSha256".to_string(),
-                        Value::String(plugin.archive_sha256.clone()),
-                    );
-                    object.insert(
-                        "moduleSha256".to_string(),
-                        Value::String(plugin.module_sha256.clone()),
-                    );
-                    object.insert(
-                        "runtimeReady".to_string(),
-                        Value::Bool(plugin.runtime_ready),
-                    );
-                    object.insert(
-                        "notifyChannel".to_string(),
-                        Value::String("not_configured".to_string()),
-                    );
-                    object.insert(
-                        "captchaChannel".to_string(),
-                        Value::String("not_configured".to_string()),
-                    );
-                    // A2A v3.7.4 plugin rows carry these flags; AIGX only lists
-                    // enabled approved task plugins and has no notification
-                    // channel, so notify/captcha permissions stay false.
-                    object.insert("enabled".to_string(), Value::Bool(true));
-                    object.insert("notifyAllowed".to_string(), Value::Bool(false));
-                    object.insert("captchaAllowed".to_string(), Value::Bool(false));
-                }
-                entry
-            })
-            .collect();
+        // A2A `store::list_plugins()` 返回全部安装记录（含 enabled=false），前端据此启停；
+        // AIGX 对应插件中心里已安装的 ScheduledTask 记录（含停用状态），逐条带真实 `enabled`。
+        let plugins = list_managed_task_plugins(&store).map_err(|error| map_error(&error))?;
+        let entries: Vec<Value> = plugins.iter().map(managed_plugin_entry_json).collect();
         // Disabled drafts (imported/edited single-file scripts): listed for
         // editing/export only. They are never part of `plugins` and can never
         // resolve as executable installs.
@@ -1156,11 +1423,11 @@ mod enabled {
             .map_err(|error| map_draft_error(&error))?
             .is_none()
         {
-            let enabled_plugins =
-                list_enabled_task_plugins(&tasks(&state)).map_err(|error| map_error(&error))?;
-            if enabled_plugins.iter().any(|plugin| plugin.view.id == id) {
+            let installed_plugins =
+                list_managed_task_plugins(&tasks(&state)).map_err(|error| map_error(&error))?;
+            if installed_plugins.iter().any(|plugin| plugin.view.id == id) {
                 return Err(error_response(
-                    "已审批启用的任务插件不可直接编辑；请导入为新版本草稿，经插件中心审批后生效",
+                    "已安装的任务插件不可直接编辑；请导入为新版本草稿，经插件中心审批后生效",
                     StatusCode::CONFLICT,
                 ));
             }
@@ -1184,11 +1451,11 @@ mod enabled {
         if store.delete(&id).map_err(|error| map_draft_error(&error))? {
             return Ok(no_store(json!({"deleted": id, "draft": true})));
         }
-        let enabled_plugins =
-            list_enabled_task_plugins(&tasks(&state)).map_err(|error| map_error(&error))?;
-        if enabled_plugins.iter().any(|plugin| plugin.view.id == id) {
+        let installed_plugins =
+            list_managed_task_plugins(&tasks(&state)).map_err(|error| map_error(&error))?;
+        if installed_plugins.iter().any(|plugin| plugin.view.id == id) {
             return Err(error_response(
-                "已启用的任务插件请通过插件中心停用或卸载；此处只能删除草稿",
+                "已安装的任务插件请通过插件中心停用或卸载；此处只能删除草稿",
                 StatusCode::CONFLICT,
             ));
         }
@@ -1232,18 +1499,18 @@ mod enabled {
                 "runnable": false,
             })));
         }
-        let enabled_plugins =
-            list_enabled_task_plugins(&tasks(&state)).map_err(|error| map_error(&error))?;
-        let Some(plugin) = enabled_plugins.iter().find(|item| item.view.id == id) else {
+        let installed_plugins =
+            list_managed_task_plugins(&tasks(&state)).map_err(|error| map_error(&error))?;
+        let Some(plugin) = installed_plugins.iter().find(|item| item.view.id == id) else {
             return Err(error_response(
-                "未找到草稿或已启用任务插件",
+                "未找到草稿或已安装任务插件",
                 StatusCode::NOT_FOUND,
             ));
         };
         if let Some(requested) = version {
-            if requested != plugin.version {
+            if requested != plugin.view.version {
                 return Err(error_response(
-                    &format!("版本「{requested}」不是已启用的任务插件版本"),
+                    &format!("版本「{requested}」不是该任务插件的版本"),
                     StatusCode::NOT_FOUND,
                 ));
             }
@@ -1251,13 +1518,13 @@ mod enabled {
         let content = plugin.view.serialize_single_file();
         let sha256 = sha256_hex(&content);
         Ok(no_store(json!({
-            "filename": format!("{}-{}.task-plugin.js", plugin.view.id, plugin.version),
+            "filename": format!("{}-{}.task-plugin.js", plugin.view.id, plugin.view.version),
             "content": content,
             "sha256": sha256,
-            "version": plugin.version,
+            "version": plugin.view.version,
             "draft": false,
             "approvalRequired": false,
-            "runnable": true,
+            "runnable": plugin.enabled,
         })))
     }
 
@@ -1379,18 +1646,18 @@ mod enabled {
             TaskPluginView::parse_script(&entry.raw_script)
                 .map_err(|error| error_response(&error, StatusCode::UNPROCESSABLE_ENTITY))?
         } else {
-            let enabled_plugins =
-                list_enabled_task_plugins(&tasks(&state)).map_err(|error| map_error(&error))?;
-            let Some(plugin) = enabled_plugins.iter().find(|item| item.view.id == id) else {
+            let installed_plugins =
+                list_managed_task_plugins(&tasks(&state)).map_err(|error| map_error(&error))?;
+            let Some(plugin) = installed_plugins.iter().find(|item| item.view.id == id) else {
                 return Err(error_response(
-                    "未找到草稿或已启用任务插件",
+                    "未找到草稿或已安装任务插件",
                     StatusCode::NOT_FOUND,
                 ));
             };
             if let Some(requested) = version.as_ref() {
-                if requested != &plugin.version {
+                if requested != &plugin.view.version {
                     return Err(error_response(
-                        &format!("版本「{requested}」不是已启用的任务插件版本"),
+                        &format!("版本「{requested}」不是该任务插件的版本"),
                         StatusCode::NOT_FOUND,
                     ));
                 }
@@ -1898,5 +2165,60 @@ mod tests {
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
         assert!(archive.by_name("icon.png").is_err());
         assert!(archive.by_name("script.js").is_ok());
+    }
+
+    #[test]
+    fn plugin_patch_enabled_roundtrip_and_legacy_default_true() {
+        use crate::plugin_package::center::PluginState;
+        use crate::plugin_package::task_plugins::types::TaskPluginView;
+
+        // 存量安装记录持久化于插件中心 `state`：Enabled → enabled=true（默认启用而非全被当停用）。
+        assert!(super::enabled::install_state_enabled(PluginState::Enabled));
+        assert!(!super::enabled::install_state_enabled(
+            PluginState::Disabled
+        ));
+        assert!(!super::enabled::install_state_enabled(
+            PluginState::Approved
+        ));
+
+        // enabled PATCH 切换：true → false → true 逐轮持久化往返（读回 entry JSON 的 enabled）。
+        let script = "/* @agent2api-task-plugin\n{\"id\":\"toggle-task\",\"name\":\"Toggle\",\"version\":\"1.0.0\"}\n*/\nexport async function onSchedule(ctx) { return {}; }\n";
+        let view = TaskPluginView::parse_script(script).unwrap();
+
+        let p1 = super::enabled::parse_plugin_patch(&json!({"enabled": false})).unwrap();
+        let mut current = super::enabled::install_state_enabled(PluginState::Enabled);
+        assert!(!super::enabled::next_plugin_enabled(current, &p1));
+        current = super::enabled::next_plugin_enabled(current, &p1);
+        let entry_off = super::enabled::task_plugin_entry_json(&view, "aa", "bb", false, current);
+        assert_eq!(entry_off["enabled"], json!(false));
+        assert_eq!(entry_off["runtimeReady"], json!(false));
+
+        let p2 = super::enabled::parse_plugin_patch(&json!({"enabled": true})).unwrap();
+        current = super::enabled::next_plugin_enabled(current, &p2);
+        assert!(current);
+        let entry_on = super::enabled::task_plugin_entry_json(&view, "aa", "bb", true, current);
+        assert_eq!(entry_on["enabled"], json!(true));
+        assert_eq!(entry_on["notifyAllowed"], json!(false));
+        assert_eq!(entry_on["captchaAllowed"], json!(false));
+    }
+
+    #[test]
+    fn plugin_patch_rejects_empty_non_bool_and_unsupported_permissions() {
+        for bad in [
+            json!({}),
+            json!([]),
+            json!({"enabled": "false"}),
+            json!({"notifyAllowed": true}),
+            json!({"captchaAllowed": true}),
+        ] {
+            assert!(
+                super::enabled::parse_plugin_patch(&bad).is_err(),
+                "应拒绝非法/越权补丁：{bad}"
+            );
+        }
+        // 仅显式 false 的权限标志为兼容 no-op，不改动 enabled 当前状态。
+        let noop = super::enabled::parse_plugin_patch(&json!({"notifyAllowed": false})).unwrap();
+        assert!(super::enabled::next_plugin_enabled(true, &noop));
+        assert!(!super::enabled::next_plugin_enabled(false, &noop));
     }
 }

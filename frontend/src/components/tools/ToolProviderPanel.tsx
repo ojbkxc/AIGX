@@ -46,6 +46,7 @@ type ProviderRowView = ToolProviderRow & {
   max_results?: number | null;
   default_max_results?: number | null;
   max_results_limit?: number | null;
+  max_fetch_urls?: number | null;
 };
 
 type SelectionView = ToolProviderSelection & {
@@ -329,19 +330,24 @@ export default function ToolProviderPanel(): JSX.Element {
     }
   };
 
-  const testProvider = async (provider: ToolProviderRow): Promise<void> => {
-    setBusy(provider.provider);
+  const testProvider = async (provider: ToolProviderRow, operation: 'search' | 'fetch' = 'search'): Promise<void> => {
+    setBusy(`${provider.provider}:${operation}`);
     try {
-      const res = await api.testToolProvider(provider.provider);
+      const res = await api.testToolProvider(provider.provider, { operation });
       const result = toolPayload<ToolProviderTestResult>(res);
       if (result) {
         setTestResults((prev) => ({ ...prev, [provider.provider]: result }));
         addToast(
           result.success
-            ? t('测试通过 · {{n}} 条结果 · {{ms}}ms', {
-                n: result.result_count ?? 0,
-                ms: result.duration_ms ?? 0,
-              })
+            ? operation === 'fetch'
+              ? t('抓取成功 · {{n}} 个页面 · {{ms}}ms', {
+                  n: result.result_count ?? 0,
+                  ms: result.duration_ms ?? 0,
+                })
+              : t('测试通过 · {{n}} 条结果 · {{ms}}ms', {
+                  n: result.result_count ?? 0,
+                  ms: result.duration_ms ?? 0,
+                })
             : failureText(result, t),
           result.success ? 'success' : 'error',
         );
@@ -556,13 +562,27 @@ export default function ToolProviderPanel(): JSX.Element {
         );
       })() : null}
 
+      {providers.some(p => p.auth_type === 'account') ? (
+        <p className="tpp-key-help">
+          {t('已有账号来源会使用绑定账号的额度与出网设置；是否支持网页抓取取决于对应插件的能力声明。')}
+        </p>
+      ) : null}
+
       <div className="tpp-list">
         {providers.map((provider) => {
           const result = testResults[provider.provider];
-          const isBusy = busy === provider.provider;
+          const isBusy = busy === provider.provider || busy === `${provider.provider}:search` || busy === `${provider.provider}:fetch`;
           const drafts = editorOf(provider);
           const multiKey = Array.isArray(provider.keys);
           const isAccount = provider.auth_type === 'account';
+          // 网页抓取能力必须由后端显式申报（supports_fetch === true）；未申报时如实标仅搜索，绝不伪造抓取入口。
+          const canSearch = provider.supports_search !== false;
+          const canFetch = isAccount ? provider.supports_fetch === true : provider.supports_fetch !== false;
+          const accountCapLabel = canSearch && canFetch
+            ? t('搜索 / 抓取')
+            : canFetch
+              ? t('仅抓取')
+              : t('仅搜索');
           const maxKeys = provider.max_keys ?? 100;
           return (
             <div key={provider.provider} className={`tpp-row${provider.enabled ? '' : ' is-off'}`}>
@@ -590,7 +610,7 @@ export default function ToolProviderPanel(): JSX.Element {
               <div className="tpp-row-meta">
                 {isAccount ? (
                   <span>
-                    {t('搜索账号')}{' '}
+                    {t('绑定账号')}{' '}
                     <strong>{provider.account_name || t('未选择账号')}</strong>
                   </span>
                 ) : (
@@ -604,11 +624,14 @@ export default function ToolProviderPanel(): JSX.Element {
                   </span>
                 )}
                 <span>{t('更新于 {{time}}', { time: fmtTime(provider.updated_at) })}</span>
-                {provider.max_query_chars ? (
+                {canSearch && provider.max_query_chars ? (
                   <span>{t('单次查询上限 {{n}} 字符', { n: provider.max_query_chars })}</span>
                 ) : null}
+                {isAccount && canFetch && provider.max_fetch_urls ? (
+                  <span>{t('单批最多抓取 {{count}} 个网址', { count: provider.max_fetch_urls })}</span>
+                ) : null}
                 {isAccount ? (
-                  <span>{t('仅搜索，不支持网页抓取')}</span>
+                  <span>{canFetch ? accountCapLabel : t('仅搜索，不支持网页抓取')}</span>
                 ) : PROVIDER_KEY_PAGES[provider.provider] ? (
                   <a href={PROVIDER_KEY_PAGES[provider.provider]} target="_blank" rel="noreferrer noopener">
                     {t('获取 API Key')}
@@ -637,7 +660,7 @@ export default function ToolProviderPanel(): JSX.Element {
                       setAccountDrafts((prev) => ({ ...prev, [provider.provider]: e.target.value }))
                     }
                     disabled={isBusy}
-                    aria-label={t('搜索账号')}
+                    aria-label={t('绑定账号')}
                   >
                     <option value="">{t('未选择账号')}</option>
                     {(provider.accounts ?? [])
@@ -653,10 +676,18 @@ export default function ToolProviderPanel(): JSX.Element {
                     {isBusy ? <Loader2 size={12} className="tpp-spin" /> : null}
                     {t('保存绑定')}
                   </Button>
-                  <Button variant="primary" size="sm" disabled={isBusy} onClick={() => void testProvider(provider)}>
-                    {isBusy ? <Loader2 size={12} className="tpp-spin" /> : <Play size={12} />}
-                    {t('测试')}
-                  </Button>
+                  {canSearch ? (
+                    <Button variant="primary" size="sm" disabled={isBusy || !provider.configured} onClick={() => void testProvider(provider, 'search')}>
+                      {busy === `${provider.provider}:search` ? <Loader2 size={12} className="tpp-spin" /> : <Play size={12} />}
+                      {t('测试')}
+                    </Button>
+                  ) : null}
+                  {canFetch ? (
+                    <Button variant="outline" size="sm" disabled={isBusy || !provider.configured} onClick={() => void testProvider(provider, 'fetch')}>
+                      {busy === `${provider.provider}:fetch` ? <Loader2 size={12} className="tpp-spin" /> : <Play size={12} />}
+                      {t('测试抓取')}
+                    </Button>
+                  ) : null}
                 </div>
               ) : null}
 
@@ -704,7 +735,7 @@ export default function ToolProviderPanel(): JSX.Element {
 
               {/* 单次最多返回条数（A2A ProviderDialog 的 max_results 字段）：
                   只有来源申报了边界才出现；空串 = 清空回默认值。 */}
-              {provider.supports_max_results ? (
+              {provider.supports_max_results && (!isAccount || canSearch) ? (
                 <div className="tpp-row-edit">
                   <Input
                     type="number"

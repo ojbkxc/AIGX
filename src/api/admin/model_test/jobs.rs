@@ -493,6 +493,9 @@ mod enabled {
                 account_id: None,
                 model_id: None,
                 public_model: None,
+                test_id: None,
+                images: None,
+                size: None,
             };
             let current_channel = input
                 .channel_id

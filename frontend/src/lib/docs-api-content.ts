@@ -218,7 +218,7 @@ export const DOCS_ENDPOINTS: DocsEndpoint[] = [
     method: 'POST',
     path: '/v1/audio/speech',
     name: '语音合成',
-    note: 'JSON 请求：input + voice（+ model）',
+    note: 'JSON 请求：input + voice（+ model）；响应为二进制音频字节与上游 Content-Type',
     group: '图片 / 音频',
     auth: '网关 Key',
   },

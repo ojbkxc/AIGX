@@ -38,6 +38,7 @@ const LimitPage = lazy(() => import('./LimitPage'));
 const Epay = lazy(() => import('./Epay'));
 const UpdatePanel = lazy(() => import('../components/UpdatePanel'));
 const GatewayPanel = lazy(() => import('../components/GatewayPanel'));
+const SafeguardsSettingsCard = lazy(() => import('../components/SafeguardsSettingsCard'));
 const SanitizePanel = lazy(() => import('../components/SanitizePanel'));
 const ClientIdPanel = lazy(() => import('../components/ClientIdPanel'));
 const GuardrailPanel = lazy(() => import('../components/GuardrailPanel'));
@@ -977,6 +978,9 @@ export default function Settings() {
           {/* 网关 = 监听/CORS + 网络层 + 请求侧伪装与兼容开关（原 ops 子标签合流） */}
           <div id="settings-sec-gateway">
             <GatewayPanel />
+          </div>
+          <div id="settings-sec-safeguards" style={{ marginTop: 16 }}>
+            <SafeguardsSettingsCard />
           </div>
           <div id="settings-sec-usage-schedule" style={{ marginTop: 16 }}>
             {/* 余额自动查询全局调度（对照 Agent2API 设置内 usage-schedule 面板） */}

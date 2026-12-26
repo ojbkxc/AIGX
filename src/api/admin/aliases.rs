@@ -942,15 +942,45 @@ fn normalize_status_request(params: &Params) -> (Option<&'static str>, bool) {
     }
 }
 
+/// Parse A2A `apiKey` filter down to AIGX's stored `key_id` dimension.
+///
+/// A2A accepts `key:<id>` / `env` / `none` / `local_direct` / `unknown` and rejects
+/// anything else with 400 (`stats_api.rs` `checked_filter`). AIGX's `RequestLog`
+/// records the opaque gateway `key_id` but has no `api_key_source` column, so
+/// source-type tokens are explicitly rejected with 400 (never silently ignored
+/// and never mapped to a guessed `key_id IS NULL` predicate).
+fn parse_stats_api_key_filter(
+    raw: Option<&str>,
+) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if let Some(id) = raw
+        .strip_prefix("key:")
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        return Ok(Some(id.to_string()));
+    }
+    let message = match raw {
+        "env" | "none" | "local_direct" | "unknown" => {
+            "AIGX 请求日志未记录 apiKey 来源类型（env/none/local_direct/unknown），仅支持 apiKey=key:<id> 精确过滤"
+        }
+        _ => "apiKey 取值非法（AIGX 支持 apiKey=key:<id> 精确过滤）",
+    };
+    Err(error_response(message, StatusCode::BAD_REQUEST))
+}
+
 /// GET /api/stats/requests?offset=&limit=&model=&provider=&status=&start=&end=
 ///
 /// `status` accepts the A2A vocabulary (`ok` / `failed` / `running`) as well as
 /// the AIGX spelling `error`; `failed` maps to `error`.
 ///
-/// `provider` / `apiKey` two dimensions have no corresponding filter column in
-/// AIGX's log store (`RequestLogStore::list_with_filter_ext` only accepts
-/// user/model/channel/status/keyword/client/time window). We **don't pretend**
-/// they were filtered: ignored parameter names are returned in `ignoredFilters`.
+/// `provider`（精确匹配 `RequestLog.provider`）与 `apiKey=key:<id>`（精确匹配网关
+/// Key 内部 `key_id`）都真实下推到 `RequestLogExtraFilters`（在分页与 `total`
+/// 统计之前过滤），不再放进 `ignoredFilters` 静默漏滤。`apiKey` 的 `env` /
+/// `none` / `local_direct` / `unknown` 取值因 AIGX 底层未存来源类型列，显式回
+/// 400 不支持；其它非法格式同样 400。`ignoredFilters` 仍保留给未识别的 `status`。
 pub async fn stats_requests(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -960,13 +990,9 @@ pub async fn stats_requests(
     let page = StatsPage::from_params(&params);
     let start = ms_param_to_secs(&params, "start");
     let end = ms_param_to_secs(&params, "end");
+    let provider = text_of(&params, "provider");
+    let key_id = parse_stats_api_key_filter(params.get("apiKey").map(String::as_str))?;
     let mut ignored: Vec<&str> = Vec::new();
-    if text_of(&params, "provider").is_some() {
-        ignored.push("provider");
-    }
-    if text_of(&params, "apiKey").is_some() {
-        ignored.push("apiKey");
-    }
     let (status, status_ignored) = normalize_status_request(&params);
     if status_ignored {
         ignored.push("status");
@@ -974,12 +1000,13 @@ pub async fn stats_requests(
     let query = super::logs::RequestLogQuery {
         user: None,
         model: text_of(&params, "model"),
+        provider,
         channel: text_of(&params, "channel"),
         status: status.map(str::to_string),
         keyword: text_of(&params, "keyword"),
         client: text_of(&params, "client"),
         key_suffix: None,
-        key_id: None,
+        key_id,
         start,
         end,
         page: page.page(),
@@ -1165,7 +1192,7 @@ pub async fn stats_request_terminate(
     let _config = verify_admin(&state, &headers).await?;
     let id = text_of(&params, "id")
         .ok_or_else(|| error_response("缺少 id 参数", StatusCode::BAD_REQUEST))?;
-    if !state.inflight.terminate(&id) {
+    if !state.inflight.terminate(&id) && !crate::api::admin::model_test::terminate_model_test(&id) {
         return Err(error_response(
             "这条请求已不在进行中（可能已结束，或来自上次启动遗留的进行中行）",
             StatusCode::NOT_FOUND,
@@ -1488,6 +1515,25 @@ pub async fn backup_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stats_api_key_filter_accepts_key_id_and_rejects_unsupported_or_invalid() {
+        assert_eq!(parse_stats_api_key_filter(None).unwrap(), None);
+        assert_eq!(parse_stats_api_key_filter(Some("  ")).unwrap(), None);
+        assert_eq!(
+            parse_stats_api_key_filter(Some(" key:opaque-123 ")).unwrap(),
+            Some("opaque-123".to_string())
+        );
+        for unsupported in ["env", "none", "local_direct", "unknown"] {
+            let err = parse_stats_api_key_filter(Some(unsupported))
+                .expect_err("source-type token unsupported by AIGX store");
+            assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        }
+        for invalid in ["key:", "key:  ", "sk-secret", "foo"] {
+            let err = parse_stats_api_key_filter(Some(invalid)).expect_err("invalid grammar");
+            assert_eq!(err.0, StatusCode::BAD_REQUEST);
+        }
+    }
 
     fn config_with() -> crate::config::AppConfig {
         crate::config::AppConfig::default()

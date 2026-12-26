@@ -41,6 +41,7 @@ import { downloadAccountMetadata } from './accountMetadataExport';
 import { useRpmEvidence, type RpmFacet } from './useRpmEvidence';
 import SelectedUsageQuery from './SelectedUsageQuery';
 import AccountSettingsDialog from './AccountSettingsDialog';
+import CreditSplitPanel from './CreditSplitPanel';
 import AddAccountDialog from './AddAccountDialog';
 import BatchActionsDialog from './BatchActionsDialog';
 import GroupSettingsDialog from './GroupSettingsDialog';
@@ -1613,7 +1614,10 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           </div>
             )
         ) : (
-          accountTable
+          <>
+            {state.kind === 'ready' && !state.stale && <CreditSplitPanel />}
+            {accountTable}
+          </>
         )
       )}
 

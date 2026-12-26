@@ -4,6 +4,7 @@ import i18n from 'i18next';
 import ModelTestDialog, { type ModelTestTarget } from './ModelTestDialog';
 import { ToastProvider } from './Toast';
 import { api } from '../api';
+import { resetModelTestTasks } from '../lib/modelTestTasks';
 import { i18nReady } from '../i18n';
 import type { ManagedModel } from '../types';
 
@@ -29,6 +30,7 @@ const target: ModelTestTarget = {
 };
 
 beforeEach(async () => {
+  resetModelTestTasks();
   localStorage.clear();
   localStorage.setItem('i18n_lang', 'zh');
   await i18nReady;
@@ -40,7 +42,10 @@ beforeEach(async () => {
   } as never);
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  resetModelTestTasks();
+});
 
 function exitSelect(): HTMLSelectElement {
   const select = screen.getByText('测试出口').parentElement?.querySelector('select');

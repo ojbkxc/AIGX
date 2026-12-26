@@ -101,6 +101,7 @@ mod redemption;
 mod route_special;
 mod runtime_capacity;
 mod runtime_log;
+mod safeguards;
 mod sanitize;
 mod scheduled_tasks;
 mod server_planes;

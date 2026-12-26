@@ -886,6 +886,10 @@ export interface ModelTestPayload {
   provider: string;
   model: string;
   account_id?: string;
+  /** 插件账号路径上游模型 ID（缺省由后端按 public_model 绑定反查或回落 model）。 */
+  model_id?: string;
+  /** 插件账号路径公开别名（与 account_id 搭配使用）。 */
+  public_model?: string;
   channel_id?: string;
   prompt?: string;
   system_prompt?: string;
@@ -895,9 +899,21 @@ export interface ModelTestPayload {
    * 对话协议（#60 / #54 后端）：chat_completions（默认，原生链路）/ responses（OpenAI
    * Responses 透传）/ anthropic（按 Anthropic 线格式构造）。缺省 = chat_completions。
    */
-  protocol?: 'chat_completions' | 'responses' | 'anthropic';
+  protocol?:
+    | 'chat_completions'
+    | 'responses'
+    | 'anthropic'
+    | 'images_generations'
+    | 'images_edits'
+    | 'embeddings';
+  /** 图片编辑测试参考图（data URL 或 {image_url}），最多 4 张；仅 images_edits 使用。 */
+  images?: Array<string | { image_url: string }>;
+  /** 生图尺寸：auto / 省略 = 上游默认，否则 WxH。 */
+  size?: string;
+  /** 后台任务取消句柄（POST /api/stats/requests/terminate?id=...）。 */
+  test_id?: string;
   /**
-   * 测试出口（#60 / #54 后端）：direct / pool / pool:<id> / node:<id> / 代理 URL；
+   * 测试出口（#60 / #54 后端）：direct / pool:<id> / node:<id> / 代理 URL；
    * 缺省 = 跟随账号自身代理 / 渠道默认直连（不传）。
    */
   proxy?: string;
@@ -924,8 +940,8 @@ export interface ModelTestResult {
   error?: string;
   /** 上游 HTTP 状态（失败时给出，用于下一步建议） */
   status?: number;
-  /** 管理模型测试已识别的上游错误码；普通错误不附带。 */
-  error_code?: 'routing_cooldown';
+  /** 管理模型测试已识别的错误码（routing_cooldown / cancelled / unsupported 等）。 */
+  error_code?: string;
   reply?: string;
   reasoning?: string;
   upstream_model?: string;
@@ -935,8 +951,17 @@ export interface ModelTestResult {
   completion_tokens?: number;
   total_tokens?: number;
   stream?: boolean;
-  /** 本次实际使用的对话协议（后端回显 chat_completions / responses / anthropic） */
   protocol?: string;
+  /** 非对话（图片生成/编辑）摘要与可预览图 */
+  count?: number;
+  mime?: string;
+  width?: number | null;
+  height?: number | null;
+  revised_prompt?: string | null;
+  image?: string | null;
+  /** 嵌入结果摘要 */
+  dimension?: number;
+  embedding_preview?: number[];
   source?: ModelTestSource;
 }
 

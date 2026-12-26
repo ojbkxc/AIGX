@@ -58,6 +58,8 @@ pub struct McpRequestContext<'a> {
     pub base_url: String,
     /// 网关 Key 的 provider 白名单（`None` = 不限）
     pub allowed_providers: Option<Vec<String>>,
+    /// 网关 ApiKey（search/fetch 的完整 provider allow/deny scope 用；`None` 为无 key 的内部/测试路径，表示不限）
+    pub api_key: Option<&'a crate::api::auth::ApiKey>,
     /// 网关 Key 的模型白名单（图片任务鉴权用；`None`/空 = 不限）
     pub allowed_models: Option<Vec<String>>,
     /// 调用者标识（日志/审计用；图片任务作为 owner 参与归属鉴权）
@@ -239,11 +241,11 @@ async fn call_tool(
                 .map_err(|error| ToolCallError::InvalidParams(error.message))?;
             let started = super::now_ms();
             let outcome = if operation == "search" {
-                super::run_search(ctx.services, ctx.client, items.clone())
+                super::run_search(ctx.services, ctx.client, items.clone(), ctx.api_key)
                     .await
                     .map(|run| (run.payload, run.successful))
             } else {
-                super::run_fetch(ctx.services, ctx.client, items.clone())
+                super::run_fetch(ctx.services, ctx.client, items.clone(), ctx.api_key)
                     .await
                     .map(|run| (run.payload, run.successful))
             };
@@ -573,6 +575,7 @@ mod tests {
                 client: &self.client,
                 base_url: "http://127.0.0.1".into(),
                 allowed_providers: None,
+                api_key: None,
                 allowed_models: None,
                 owner: "key-1".into(),
                 state: None,
@@ -884,5 +887,110 @@ mod tests {
             missing["result"]["structuredContent"]["code"],
             "image_job_not_found"
         );
+    }
+
+    #[tokio::test]
+    async fn web_search_mcp_enforces_api_key_provider_scope() {
+        fn scoped_key(list: Vec<&str>, mode: &str) -> crate::api::auth::ApiKey {
+            serde_json::from_value(json!({
+                "id": "k-mcp",
+                "key": "sk-mcp-test",
+                "name": "k-mcp",
+                "created_at": 0,
+                "allowed_providers": list,
+                "provider_list_mode": mode,
+            }))
+            .unwrap()
+        }
+
+        async fn call_scope(
+            harness: &Harness,
+            key: Option<&crate::api::auth::ApiKey>,
+            tool: &str,
+            args: Value,
+        ) -> (bool, String) {
+            let mut ctx = harness.ctx();
+            ctx.api_key = key;
+            let result = dispatch(
+                &rpc_call(json!(1), tool, args),
+                McpServerKind::WebSearch,
+                &ctx,
+            )
+            .await
+            .unwrap();
+            let is_error = result["result"]["isError"] == true;
+            let text = result["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            (is_error, text)
+        }
+
+        let harness = Harness::new();
+        let search_args = || json!({ "queries": ["rust"] });
+        let fetch_args = || json!({ "urls": ["https://example.com/page"] });
+
+        // 1) tavily 已启用且配好密钥：deny / allow-miss 必须在网络前拒绝并带 scope 拒绝文案。
+        harness
+            .services
+            .update(|cfg| {
+                cfg.selection.search = vec!["tavily".to_string()];
+                cfg.selection.fetch = "tavily".to_string();
+                let entry = cfg.providers.entry("tavily".to_string()).or_default();
+                entry.enabled = true;
+                entry.keys = vec![crate::tool_services::provider_keys::ProviderKeyConfig {
+                    id: "k1".to_string(),
+                    encrypted_key: "enc1:dummy-test-key".to_string(),
+                    key_hint: String::new(),
+                    updated_at: 0,
+                    limits: Default::default(),
+                }];
+            })
+            .unwrap();
+
+        let deny_tavily = scoped_key(vec!["tavily"], "deny");
+        for (tool, args) in [("web_search", search_args()), ("web_fetch", fetch_args())] {
+            let (is_error, text) = call_scope(&harness, Some(&deny_tavily), tool, args).await;
+            assert!(is_error, "{tool} deny 必须 isError");
+            assert!(
+                text.contains("Provider scope denied"),
+                "{tool} 文案: {text}"
+            );
+        }
+
+        let allow_other = scoped_key(vec!["querit"], "allow");
+        for (tool, args) in [("web_search", search_args()), ("web_fetch", fetch_args())] {
+            let (is_error, text) = call_scope(&harness, Some(&allow_other), tool, args).await;
+            assert!(is_error, "{tool} allow-miss 必须 isError");
+            assert!(
+                text.contains("Provider scope denied"),
+                "{tool} 文案: {text}"
+            );
+        }
+
+        // 2) tavily 未启用：scope 放行（allow-hit / deny 其它 / 无 key）走原 Configuration 错误，
+        //    文案不含 scope 拒绝，也不会触发外网请求。
+        harness
+            .services
+            .update(|cfg| {
+                if let Some(entry) = cfg.providers.get_mut("tavily") {
+                    entry.enabled = false;
+                    entry.keys.clear();
+                }
+            })
+            .unwrap();
+
+        let allow_tavily = scoped_key(vec!["tavily"], "allow");
+        let deny_querit = scoped_key(vec!["querit"], "deny");
+        for key in [Some(&allow_tavily), Some(&deny_querit), None] {
+            for (tool, args) in [("web_search", search_args()), ("web_fetch", fetch_args())] {
+                let (is_error, text) = call_scope(&harness, key, tool, args).await;
+                assert!(is_error, "{tool} 未启用提供商仍返回 isError");
+                assert!(
+                    !text.contains("Provider scope denied"),
+                    "{tool} 不应被 scope 拒绝: {text}"
+                );
+            }
+        }
     }
 }

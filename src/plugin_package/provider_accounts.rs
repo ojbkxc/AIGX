@@ -9,6 +9,7 @@
 //! or disabled account. Without an installed runner adapter the admin API
 //! reports an explicit `runner_unavailable` blocker instead of pretending to log in.
 
+pub(crate) mod error_semantics;
 pub(crate) mod rpm;
 pub(crate) mod runtime_stats;
 pub(crate) mod settings;
@@ -121,6 +122,15 @@ struct Account {
     generation: u64,
     status: Status,
     credential: Option<CredentialRef>,
+    /// Explicit persisted relogin-required marker (`#[serde(default)]` for legacy KV).
+    #[serde(default)]
+    needs_relogin: bool,
+    /// Safe fixed-text reason for `needs_relogin`; never upstream free text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    needs_relogin_reason: Option<String>,
+    /// Consecutive transient WB 12153 refresh failures; reset on credential update.
+    #[serde(default)]
+    refresh_token_invalid_streak: u32,
     created_at_ms: u64,
     updated_at_ms: u64,
 }
@@ -731,11 +741,18 @@ fn group_audit(
     vec![(key, event)]
 }
 
+fn clear_relogin_state(account: &mut Account) {
+    account.needs_relogin = false;
+    account.needs_relogin_reason = None;
+    account.refresh_token_invalid_streak = 0;
+}
+
 fn account_eligibility(account: &Account, now_ms: u64) -> DispatchEligibility {
     let (eligible, reason) = match account.status {
         Status::PendingLogin => (false, "login_pending"),
         Status::Disabled => (false, "account_disabled"),
         Status::Revoked => (false, "account_revoked"),
+        Status::Active if account.needs_relogin => (false, "needs_relogin"),
         Status::Active => match &account.credential {
             None => (false, "credential_missing"),
             Some(credential)
@@ -848,6 +865,14 @@ impl Book {
                     && account.generation >= 1
                     && account.label.as_deref().is_none_or(valid_account_label)
                     && account.group.as_deref().is_none_or(valid_account_label)
+                    && account
+                        .needs_relogin_reason
+                        .as_deref()
+                        .is_none_or(|reason| {
+                            reason.chars().count() <= error_semantics::MAX_RELOGIN_REASON_CHARS
+                                && !reason.contains('\0')
+                        })
+                    && (account.needs_relogin || account.needs_relogin_reason.is_none())
                     && account.settings.is_valid(),
                 Refusal::Corrupt
             );
@@ -1262,6 +1287,8 @@ pub(crate) struct AccountView {
     generation: u64,
     status: Status,
     credential: CredentialStatus,
+    needs_relogin: bool,
+    needs_relogin_reason: Option<String>,
     dispatch: DispatchEligibility,
     login_session: Option<SessionView>,
     latest_auth_session_failure: Option<SessionKind>,
@@ -1282,8 +1309,7 @@ impl serde::Serialize for AccountView {
         let balance_view = s.balance_query.public_value();
         let empty_limits = serde_json::Map::<String, Value>::new();
         let expires = self.credential.expires_at_ms;
-        let needs_relogin = self.status == Status::Revoked
-            || (self.status == Status::Active && !self.credential.present);
+        let needs_relogin = self.needs_relogin;
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("id", &self.id)?;
         map.serialize_entry("tenant_id", &self.tenant_id)?;
@@ -1337,6 +1363,8 @@ impl serde::Serialize for AccountView {
         map.serialize_entry("refreshTokenExpiresAt", &Value::Null)?;
         map.serialize_entry("needsRelogin", &needs_relogin)?;
         map.serialize_entry("needs_relogin", &needs_relogin)?;
+        map.serialize_entry("needsReloginReason", &self.needs_relogin_reason)?;
+        map.serialize_entry("needs_relogin_reason", &self.needs_relogin_reason)?;
         map.serialize_entry("rateLimits", &empty_limits)?;
         map.serialize_entry("rate_limits", &empty_limits)?;
         map.serialize_entry("cooldownUntil", &Value::Null)?;
@@ -1424,6 +1452,10 @@ impl AccountView {
         self.dispatch.eligible
     }
 
+    pub(crate) fn needs_relogin(&self) -> bool {
+        self.needs_relogin
+    }
+
     pub(crate) fn usage_query_settings(&self) -> &settings::UsageQuerySettings {
         &self.settings.usage_query
     }
@@ -1464,6 +1496,14 @@ impl AccountView {
             pre_enroll_account_id: account.pre_enroll_account_id.clone(),
             label: account.label.clone(),
             group: account.group.clone(),
+            needs_relogin: account.needs_relogin
+                || account.status == Status::Revoked
+                || (account.status == Status::Active && account.credential.is_none()),
+            needs_relogin_reason: if account.needs_relogin {
+                account.needs_relogin_reason.clone()
+            } else {
+                None
+            },
             settings: account.settings.clone(),
             limiter_states: settings::evaluate_limiter_groups(
                 &account.settings.limiter_groups,
@@ -1988,6 +2028,213 @@ impl<'a> ProviderAccounts<'a> {
         Ok(AccountView::from_book(&book, account, now_ms))
     }
 
+    /// 记录插件在 `provider.info`（或 `init` 列表项）中申报的 `error_semantics` 到本地 KV。
+    /// 供宿主观测 provider.info 的集成入口与单测调用（AIGX 运行时不自动跑 init 握手）。
+    #[allow(dead_code)]
+    pub(crate) fn record_provider_info_error_semantics(
+        &self,
+        descriptor: &Value,
+    ) -> anyhow::Result<usize> {
+        error_semantics::save_declaration(self.store, descriptor)
+    }
+
+    /// 读取已知 provider / 插件在本地 KV 申报的 `error_semantics`。
+    pub(crate) fn declared_error_semantics(
+        &self,
+        provider: &str,
+        plugin_id: &str,
+    ) -> Vec<error_semantics::DeclaredErrorSemantics> {
+        error_semantics::load_declared_for(self.store, &[provider, plugin_id])
+    }
+
+    /// 内部回写接口：设置或清除持久化 `needs_relogin` 标记（`reason = None` 表示清除）。
+    ///
+    /// - 围栏在账号当前 `generation` 与 `Active` 状态：若期间用户已重新登录写入新凭证
+    ///   （generation 递增），本次回写返回 `Conflict` 不落库，绝不把旧失败盖到新凭证上。
+    /// - 状态未变化时不递增 `revision`、不写审计行（幂等）；变化时递增 `revision` 但不改
+    ///   `generation`/`credential.version`，不破坏凭证代际 CAS。
+    pub(crate) fn set_needs_relogin(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        expected_generation: u64,
+        reason: Option<&str>,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id) && canonical_uuid(account_id) && expected_generation >= 1,
+            Refusal::Input
+        );
+        let reason = reason.map(error_semantics::sanitize_reason);
+        let tenant_in = tenant_id.to_owned();
+        let id_in = account_id.to_owned();
+        let book = self
+            .store
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let account = book
+                    .accounts
+                    .iter_mut()
+                    .find(|account| account.id == id_in && account.tenant_id == tenant_in)
+                    .ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    account.generation == expected_generation && account.status == Status::Active,
+                    Refusal::Conflict
+                );
+                let target_flag = reason.is_some();
+                let target_reason = reason.clone();
+                let changed = account.needs_relogin != target_flag
+                    || account.needs_relogin_reason != target_reason
+                    || (!target_flag && account.refresh_token_invalid_streak != 0);
+                if !changed {
+                    return Ok((book, Vec::new()));
+                }
+                account.needs_relogin = target_flag;
+                account.needs_relogin_reason = target_reason;
+                if !target_flag {
+                    account.refresh_token_invalid_streak = 0;
+                }
+                account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                account.updated_at_ms = now_ms;
+                let (audit_key, event) = audit_event(
+                    account,
+                    "system:credential",
+                    if target_flag {
+                        "needs_relogin_set"
+                    } else {
+                        "needs_relogin_cleared"
+                    },
+                    json!({"needs_relogin": target_flag}),
+                );
+                book.validate()?;
+                Ok((book, vec![(audit_key, event)]))
+            })?;
+        let account = book.find_tenant_account(tenant_id, account_id)?;
+        Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    /// WB 12153 非吊销型连续失败累计：达阈值才标 `needs_relogin`，避免一次抖动误杀。
+    fn bump_refresh_token_invalid_streak(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        expected_generation: u64,
+        now_ms: u64,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id) && canonical_uuid(account_id) && expected_generation >= 1,
+            Refusal::Input
+        );
+        let tenant_in = tenant_id.to_owned();
+        let id_in = account_id.to_owned();
+        self.store
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let account = book
+                    .accounts
+                    .iter_mut()
+                    .find(|account| account.id == id_in && account.tenant_id == tenant_in)
+                    .ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    account.generation == expected_generation && account.status == Status::Active,
+                    Refusal::Conflict
+                );
+                if account.needs_relogin {
+                    return Ok((book, Vec::new()));
+                }
+                let streak = account.refresh_token_invalid_streak.saturating_add(1);
+                account.refresh_token_invalid_streak = streak;
+                account.updated_at_ms = now_ms;
+                account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                let mut writes = Vec::new();
+                if streak >= error_semantics::WB_12153_RELOGIN_THRESHOLD {
+                    account.needs_relogin = true;
+                    account.needs_relogin_reason = Some(error_semantics::sanitize_reason(
+                        "上游刷新令牌连续校验失败（12153），请重新登录账号",
+                    ));
+                    let (audit_key, event) = audit_event(
+                        account,
+                        "system:credential",
+                        "needs_relogin_set",
+                        json!({"needs_relogin": true, "wb_12153": true}),
+                    );
+                    writes.push((audit_key, event));
+                }
+                book.validate()?;
+                Ok((book, writes))
+            })?;
+        Ok(())
+    }
+
+    /// 续期失败后的内部语义判定与 `needs_relogin` 持久回写（best-effort，不回退主错误）。
+    #[allow(clippy::too_many_arguments)]
+    fn note_renewal_failure(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        expected_generation: u64,
+        provider: &str,
+        plugin_id: &str,
+        driver_code: &str,
+        safe_code: &str,
+        diagnostic: Option<&Value>,
+        now_ms: u64,
+    ) {
+        let mut effective_code = driver_code.to_string();
+        let (mut status, mut upstream_code, message) =
+            error_semantics::diagnostic_fields(diagnostic);
+        if let Some(meta) = crate::plugin_runtime::parse_provider_http_metadata(driver_code) {
+            status.get_or_insert(meta.status);
+            upstream_code = upstream_code.or(meta.upstream_code);
+            if let Some(code) = meta.code {
+                effective_code = code;
+            }
+        } else if let Some(diag_code) = diagnostic
+            .and_then(|value| value.get("code"))
+            .and_then(Value::as_str)
+            .filter(|code| !code.trim().is_empty())
+        {
+            effective_code = diag_code.to_string();
+        }
+        let declared = error_semantics::load_declared_for(self.store, &[provider, plugin_id]);
+        let assessment =
+            error_semantics::assess_refresh_failure(&error_semantics::RefreshFailureInput {
+                provider_code: effective_code.as_str(),
+                safe_driver_code: Some(safe_code),
+                status,
+                upstream_code,
+                message: message.as_deref(),
+                explicit_semantic: error_semantics::explicit_semantic_from(diagnostic),
+                declared: if declared.is_empty() {
+                    None
+                } else {
+                    Some(&declared)
+                },
+            });
+        if assessment.wb_12153_transient {
+            if let Err(error) = self.bump_refresh_token_invalid_streak(
+                tenant_id,
+                account_id,
+                expected_generation,
+                now_ms,
+            ) {
+                tracing::debug!("[ProviderAccounts] skip transient 12153 streak write: {error}");
+            }
+        } else if assessment.relogin_required {
+            if let Err(error) = self.set_needs_relogin(
+                tenant_id,
+                account_id,
+                expected_generation,
+                Some(&assessment.reason),
+                now_ms,
+            ) {
+                tracing::debug!("[ProviderAccounts] skip needs_relogin write: {error}");
+            }
+        }
+    }
+
     pub(crate) fn tenant_of(&self, account_id: &str) -> anyhow::Result<String> {
         anyhow::ensure!(canonical_uuid(account_id), Refusal::Input);
         let book = self.read_book()?;
@@ -2109,6 +2356,9 @@ impl<'a> ProviderAccounts<'a> {
             generation: 1,
             status: Status::PendingLogin,
             credential: None,
+            needs_relogin: false,
+            needs_relogin_reason: None,
+            refresh_token_invalid_streak: 0,
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
         };
@@ -2669,6 +2919,7 @@ impl<'a> ProviderAccounts<'a> {
                     updated_at_ms: now_ms,
                     expires_at_ms,
                 });
+                clear_relogin_state(account);
                 account.updated_at_ms = now_ms;
                 let new_key = credential_key(&account.tenant_id, &account.id, new_generation);
                 let stored = serde_json::to_value(StoredCredential {
@@ -3434,6 +3685,7 @@ impl<'a> ProviderAccounts<'a> {
                     updated_at_ms: now_ms,
                     expires_at_ms,
                 });
+                clear_relogin_state(account);
                 account.updated_at_ms = now_ms;
                 let new_key = credential_key(&account.tenant_id, &account.id, new_generation);
                 let stored = serde_json::to_value(StoredCredential {
@@ -4151,7 +4403,11 @@ enum DriverCall {
     Done(DriverStep),
     Cancelled,
     TimedOut,
-    Failed(&'static str),
+    Failed {
+        code: &'static str,
+        raw_code: String,
+        diagnostic: Option<Value>,
+    },
 }
 
 async fn call_driver<F>(future: F, cancel: &CancelSignal, timeout: Duration) -> DriverCall
@@ -4163,7 +4419,14 @@ where
         _ = cancel.cancelled() => DriverCall::Cancelled,
         result = tokio::time::timeout(timeout, future) => match result {
             Ok(Ok(step)) => DriverCall::Done(step),
-            Ok(Err(error)) => DriverCall::Failed(safe_driver_code(&error.code)),
+            Ok(Err(error)) => {
+                let code = safe_driver_code(&error.code);
+                DriverCall::Failed {
+                    code,
+                    raw_code: error.code,
+                    diagnostic: error.diagnostic,
+                }
+            }
             Err(_) => DriverCall::TimedOut,
         },
     }
@@ -4851,7 +5114,7 @@ impl ProviderAccounts<'_> {
             DriverCall::Done(DriverStep::Failed { code }) => Err(FlowError::DriverFailed {
                 code: safe_driver_code(&code),
             }),
-            DriverCall::Failed(code) => Err(FlowError::DriverFailed { code }),
+            DriverCall::Failed { code, .. } => Err(FlowError::DriverFailed { code }),
             DriverCall::TimedOut => Err(FlowError::TimedOut),
         }
     }
@@ -5168,7 +5431,7 @@ impl ProviderAccounts<'_> {
             DriverCall::Done(DriverStep::Failed { code }) => Err(FlowError::DriverFailed {
                 code: safe_driver_code(&code),
             }),
-            DriverCall::Failed(code) => Err(FlowError::DriverFailed { code }),
+            DriverCall::Failed { code, .. } => Err(FlowError::DriverFailed { code }),
             DriverCall::TimedOut => Err(FlowError::TimedOut),
         }
     }
@@ -5324,7 +5587,7 @@ impl ProviderAccounts<'_> {
                 let _ = self.fail_session(tenant_id, account_id, session_id, code, options.now_ms);
                 Err(FlowError::DriverFailed { code })
             }
-            DriverCall::Failed(code) => {
+            DriverCall::Failed { code, .. } => {
                 let _ = self.fail_session(tenant_id, account_id, session_id, code, options.now_ms);
                 Err(FlowError::DriverFailed { code })
             }
@@ -5371,6 +5634,8 @@ impl ProviderAccounts<'_> {
         let credential = self
             .reveal_credential(tenant_id, account_id, pin.generation)
             .map_err(flow_error)?;
+        let provider_id = flow_account.provider.clone();
+        let plugin_id = flow_account.source_lock.id().to_string();
         let call = call_driver(
             driver.renew(RenewalDriverRequest {
                 account: flow_account,
@@ -5423,13 +5688,42 @@ impl ProviderAccounts<'_> {
             DriverCall::Done(DriverStep::Cancelled) | DriverCall::Cancelled => {
                 Err(FlowError::Cancelled)
             }
-            DriverCall::Done(DriverStep::Failed { code }) => Err(FlowError::DriverFailed {
-                code: safe_driver_code(&code),
-            }),
+            DriverCall::Done(DriverStep::Failed { code }) => {
+                let safe = safe_driver_code(&code);
+                self.note_renewal_failure(
+                    tenant_id,
+                    account_id,
+                    pin.generation,
+                    &provider_id,
+                    &plugin_id,
+                    &code,
+                    safe,
+                    None,
+                    options.now_ms,
+                );
+                Err(FlowError::DriverFailed { code: safe })
+            }
             DriverCall::Done(DriverStep::Challenge { .. }) => Err(FlowError::DriverFailed {
                 code: "login_failed",
             }),
-            DriverCall::Failed(code) => Err(FlowError::DriverFailed { code }),
+            DriverCall::Failed {
+                code: safe,
+                raw_code,
+                diagnostic,
+            } => {
+                self.note_renewal_failure(
+                    tenant_id,
+                    account_id,
+                    pin.generation,
+                    &provider_id,
+                    &plugin_id,
+                    &raw_code,
+                    safe,
+                    diagnostic.as_ref(),
+                    options.now_ms,
+                );
+                Err(FlowError::DriverFailed { code: safe })
+            }
             DriverCall::TimedOut => Err(FlowError::TimedOut),
         }
     }
@@ -5500,6 +5794,7 @@ impl ProviderAccounts<'_> {
                     updated_at_ms: now_ms,
                     expires_at_ms,
                 });
+                clear_relogin_state(account);
                 account.updated_at_ms = now_ms;
                 let new_key = credential_key(&account.tenant_id, &account.id, new_generation);
                 let stored = serde_json::to_value(StoredCredential {
@@ -5580,6 +5875,7 @@ impl ProviderAccounts<'_> {
                     updated_at_ms: now_ms,
                     expires_at_ms,
                 });
+                clear_relogin_state(account);
                 account.updated_at_ms = now_ms;
                 let new_key = credential_key(&account.tenant_id, &account.id, new_generation);
                 let stored = serde_json::to_value(StoredCredential {

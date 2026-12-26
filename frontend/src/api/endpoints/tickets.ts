@@ -284,6 +284,10 @@ export const endpoints = {
     request<ApiResponse<GatewaySettingsItem>>('GET', `${API_BASE}/gateway/settings`),
   saveGatewaySettings: (data: Record<string, unknown>): Promise<ApiResponse<GatewaySettingsItem>> =>
     request<ApiResponse<GatewaySettingsItem>>('PUT', `${API_BASE}/gateway/settings`, data),
+  getSafeguards: (): Promise<ApiResponse<{ enabled: boolean; classifierModel: string; timeoutSecs: number }>> =>
+    request<ApiResponse<{ enabled: boolean; classifierModel: string; timeoutSecs: number }>>('GET', `${API_BASE}/safeguards`),
+  saveSafeguards: (data: { enabled?: boolean; classifierModel?: string; timeoutSecs?: number }): Promise<ApiResponse<{ enabled: boolean; classifierModel: string; timeoutSecs: number }>> =>
+    request<ApiResponse<{ enabled: boolean; classifierModel: string; timeoutSecs: number }>>('PUT', `${API_BASE}/safeguards`, data),
   // 会话图片压缩与视觉兼容（/api/image-compat/settings，#7）：GET 响应 camelCase，
   // PUT body camelCase（后端收别名），缺省字段保持原值；保存即热生效。越界 400。
   getImageCompatSettings: (): Promise<ApiResponse<ImageCompatSettingsItem>> =>

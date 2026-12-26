@@ -147,13 +147,10 @@ fn services(state: &AppState) -> &ToolServices {
     state.tool_services.as_ref()
 }
 
-/// 网关 Key 的 provider 白名单（空列表归一为 None = 不限）。
+/// 网关 Key 的 provider 白名单视图（deny 模式与空列表归一为 None = 允许列表层不限；
+/// deny 黑名单拒绝由 `allows_provider` 在 search/fetch/image scope 校验中执行）。
 fn allowed_providers(api_key: &ApiKey) -> Option<Vec<String>> {
-    api_key
-        .allowed_providers
-        .as_ref()
-        .filter(|list| !list.is_empty())
-        .cloned()
+    api_key.provider_filter()
 }
 
 /* ─── Skill 端点 ───────────────────────────────────────────── */
@@ -187,7 +184,7 @@ pub async fn skill_metadata(State(state): State<AppState>, headers: HeaderMap) -
 
 async fn skill_operation(
     state: &AppState,
-    _api_key: &ApiKey,
+    api_key: &ApiKey,
     body: Bytes,
     operation: &str,
 ) -> Response {
@@ -212,11 +209,11 @@ async fn skill_operation(
         Err(error) => return search_error_response(&error),
     };
     let outcome = if operation == "search" {
-        tool_services::run_search(services(state), tool_client(), items)
+        tool_services::run_search(services(state), tool_client(), items, Some(api_key))
             .await
             .map(|run| (run.payload, run.successful))
     } else {
-        tool_services::run_fetch(services(state), tool_client(), items)
+        tool_services::run_fetch(services(state), tool_client(), items, Some(api_key))
             .await
             .map(|run| (run.payload, run.successful))
     };
@@ -287,7 +284,7 @@ pub async fn api_metadata(State(state): State<AppState>, headers: HeaderMap) -> 
 
 async fn api_operation(
     state: &AppState,
-    _api_key: &ApiKey,
+    api_key: &ApiKey,
     body: Bytes,
     operation: &str,
 ) -> Response {
@@ -308,11 +305,11 @@ async fn api_operation(
         Err(error) => return search_error_response(&error),
     };
     let outcome = if operation == "search" {
-        tool_services::run_search(services(state), tool_client(), items)
+        tool_services::run_search(services(state), tool_client(), items, Some(api_key))
             .await
             .map(|run| (run.payload, run.successful))
     } else {
-        tool_services::run_fetch(services(state), tool_client(), items)
+        tool_services::run_fetch(services(state), tool_client(), items, Some(api_key))
             .await
             .map(|run| (run.payload, run.successful))
     };
@@ -395,6 +392,7 @@ async fn mcp_post(
         client: tool_client(),
         base_url: base_url(&headers),
         allowed_providers: allowed_providers(&api_key),
+        api_key: Some(api_key.as_ref()),
         allowed_models: api_key.allowed_models.clone(),
         owner: tool_services::image_runtime::owner_of(&api_key),
         state: Some(state),
@@ -500,10 +498,17 @@ pub async fn mcp_image_file(
             if let Err(error) = tool_services::image_runtime::authorize_job(
                 &job,
                 &tool_services::image_runtime::owner_of(&api_key),
-                api_key.allowed_providers.as_deref(),
+                api_key.provider_filter().as_deref(),
                 api_key.allowed_models.as_deref(),
             ) {
                 return tool_services::image_runtime::error_response(error);
+            }
+            if !api_key.allows_provider(&job.provider) {
+                return tool_services::image_runtime::error_response(
+                    tool_services::image_jobs::ImageToolError::not_found(
+                        "图片任务不存在或无权访问",
+                    ),
+                );
             }
             tool_services::image_runtime::file_response(file)
         }
@@ -564,6 +569,13 @@ mod tests {
         assert!(allowed_providers(&key).is_none());
         key.allowed_providers = Some(vec!["tavily".into()]);
         assert_eq!(allowed_providers(&key).unwrap(), vec!["tavily"]);
+        key.provider_list_mode = "deny".into();
+        assert!(
+            allowed_providers(&key).is_none(),
+            "deny 黑名单不得被当作白名单视图返回"
+        );
+        assert!(!key.allows_provider("tavily"));
+        assert!(key.allows_provider("querit"));
     }
 
     /// 图片 MCP 请求体护栏：合法单条放行、批量数组 400、超 16 MiB 413。

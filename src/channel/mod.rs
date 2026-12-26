@@ -184,12 +184,13 @@ pub struct ChannelQuirks {
     /// Admin-only declared generation sizes; never applied to a request here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) image_generation_sizes: Option<image_options::ImageGenerationSizes>,
-    /// `/images/edits` 上游载荷格式：`"multipart"` / `"json"`（空 = 默认 multipart）。
+    /// `/images/edits` 上游载荷格式：当前转发链未消费该字段，保存非空值会被渠道接口拒绝。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub images_edit_style: String,
     /// A2A 自定义 API 提供商协议标识（如 `chat_completions` / `responses` / `anthropic` /
-    /// `gemini` / `images` / `images_edits` / `embeddings` / `rerank` / `decisions` /
-    /// `systemone` / `tts` / `gemini_tts`）。仅用于 UI 回显与请求预览，不改变底层分发。
+    /// `gemini` / `images` / `embeddings` / `rerank` / `decisions` / `systemone`）。
+    /// 仅用于 UI 回显与请求预览，不改变底层分发（分发由 `channel_type` 决定）；未接入分发的
+    /// `tts` / `gemini_tts` / `images_edits` 在渠道保存接口被显式拒绝，不留下假配置。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub protocol: String,
 }

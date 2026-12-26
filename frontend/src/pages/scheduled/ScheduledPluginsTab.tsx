@@ -1,7 +1,7 @@
 import PluginIcon from '../../components/plugins/PluginIcon';
 import { useTranslation } from 'react-i18next';
 import type { TaskPlugin, TaskPluginDraft, TaskPluginsPayload } from '../../api/taskPlugins';
-import { Badge, Button } from '../../components/ui';
+import { Badge, Button, Switch } from '../../components/ui';
 import {
   filterDraftsByQuery,
   filterPluginsByQuery,
@@ -32,17 +32,21 @@ export type ScheduledPluginsTabProps = {
   onDeleteDraft: (draft: TaskPluginDraft) => void;
   onExportPlugin: (plugin: TaskPlugin) => void;
   busyDraftId?: string;
+  /** 启停已安装插件（PATCH `/api/task-plugins/:id` `{enabled}`）；未提供时不显示开关。 */
+  onToggleEnabled?: (plugin: TaskPlugin, enabled: boolean) => void;
+  busyPluginId?: string;
   /** 插件页/商店安装入口（A2A `onInstallPlugin`）。 */
   onInstallPlugin?: () => void;
 };
 
 /**
- * 定时任务页「任务插件」tab（A2A v3.7.4 `TaskPluginsSection` 的 AIGX 对齐版）。
+ * 定时任务页「任务插件」tab（A2A `TaskPluginsSection` 的 AIGX 对齐版）。
  *
- * - 列表只显示 `/api/task-plugins` 返回的已启用已审批插件（`plugins`）；
+ * - 列表显示 `/api/task-plugins` 返回的已安装已审批插件（`plugins`），含停用项（`enabled:false`），
+ *   每张卡片可经开关启停（PATCH `{enabled}`，走插件中心生命周期）；
  * - 停用草稿（`drafts`，导入/编辑生成）单独分区展示，标记「未批准 · 不可运行」，
- *   只能编辑/版本管理/导出/删除，不能创建任务；
- * - 已审批启用的插件不可直接编辑（服务端 409），只能导出或经插件中心审批更新；
+ *   只能编辑/版本管理/导出/删除，不能创建任务，也不能用启停开关绕过审批启用；
+ * - 已安装审批的插件不可直接编辑，只能导出或经插件中心审批更新；
  * - 「官方商店」「可更新」计数恒为 0，并说明原因（不伪造商店条目）。
  */
 export default function ScheduledPluginsTab({
@@ -65,6 +69,8 @@ export default function ScheduledPluginsTab({
   onDeleteDraft,
   onExportPlugin,
   busyDraftId,
+  onToggleEnabled,
+  busyPluginId,
   onInstallPlugin,
 }: ScheduledPluginsTabProps): JSX.Element {
   const { t } = useTranslation();
@@ -231,8 +237,17 @@ export default function ScheduledPluginsTab({
                   <span className="scheduled-plugin-name">{plugin.name}</span>
                   <code className="scheduled-meta">{plugin.id}</code>
                   <Badge tone="neutral">v{plugin.version}</Badge>
-                  <Badge tone={plugin.runtimeReady ? 'success' : 'warning'}>
-                    {plugin.runtimeReady ? t('运行器已就绪') : t('运行器未就绪')}
+                  {plugin.enabled === false ? (
+                    <Badge tone="warning">{t('已停用')}</Badge>
+                  ) : (
+                    <Badge tone="success">{t('已启用')}</Badge>
+                  )}
+                  <Badge tone={plugin.enabled === false ? 'warning' : plugin.runtimeReady ? 'success' : 'warning'}>
+                    {plugin.enabled === false
+                      ? t('不参与调度')
+                      : plugin.runtimeReady
+                        ? t('运行器已就绪')
+                        : t('运行器未就绪')}
                   </Badge>
                   {jobCount > 0 ? (
                     <Badge tone="info">{t('{{count}} 个任务', { count: jobCount })}</Badge>
@@ -250,10 +265,25 @@ export default function ScheduledPluginsTab({
                   {t('允许访问的网址白名单')}：{plugin.domains.length > 0 ? plugin.domains.join('、') : t('未声明域名（仅本地纯计算）')}
                 </p>
                 <div className="scheduled-plugin-actions">
+                  {onToggleEnabled ? (
+                    <Switch
+                      checked={plugin.enabled !== false}
+                      disabled={busyPluginId === plugin.id}
+                      ariaLabel={t('启停 {{name}}', { name: plugin.name || plugin.id })}
+                      title={plugin.enabled === false ? t('启用此任务插件') : t('停用此任务插件')}
+                      onChange={(next) => onToggleEnabled(plugin, next)}
+                    />
+                  ) : null}
                   {jobCount > 0 ? (
                     <Button size="xs" variant="ghost" onClick={() => onViewJobs(plugin.id)}>{t('查看关联任务')}</Button>
                   ) : null}
-                  <Button size="xs" variant="outline" onClick={() => onCreateJob(plugin)}>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={plugin.enabled === false}
+                    title={plugin.enabled === false ? t('插件已停用，启用后才能新建任务') : undefined}
+                    onClick={() => onCreateJob(plugin)}
+                  >
                     {t('新建任务')}
                   </Button>
                   <Button size="xs" variant="ghost" onClick={() => onExportPlugin(plugin)}>

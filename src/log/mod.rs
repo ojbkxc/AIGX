@@ -1078,6 +1078,8 @@ pub struct RequestLogExtraFilters {
     keyword: Option<String>,
     client: Option<String>,
     key_suffix: Option<String>,
+    provider: Option<String>,
+    api_key_id: Option<String>,
     owned_key_id: Option<String>,
     reject_owned_key: bool,
 }
@@ -1120,16 +1122,48 @@ impl RequestLogExtraFilters {
         self
     }
 
+    /// 管理员按供应商（`RequestLog.provider`）精确筛选，下推到存储谓词（分页前生效）。
+    pub fn with_provider(mut self, provider: Option<&str>) -> Self {
+        self.provider = provider
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        self
+    }
+
+    /// 管理员按网关 Key 内部 ID 精确筛选（对应 A2A `apiKey=key:<id>`），下推到存储谓词。
+    pub(crate) fn with_api_key_id(mut self, key_id: Option<&str>) -> Self {
+        self.api_key_id = key_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        self
+    }
+
     fn is_empty(&self, admin: bool) -> bool {
         self.status.is_none()
             && self.keyword.is_none()
             && self.client.is_none()
             && (!admin || self.key_suffix.is_none())
+            && (!admin || self.provider.is_none())
+            && (!admin || self.api_key_id.is_none())
             && self.owned_key_id.is_none()
             && !self.reject_owned_key
     }
 
     fn matches(&self, l: &RequestLog, admin: bool) -> bool {
+        if admin
+            && (self
+                .provider
+                .as_deref()
+                .is_some_and(|provider| l.provider.as_deref() != Some(provider))
+                || self
+                    .api_key_id
+                    .as_deref()
+                    .is_some_and(|key_id| l.key_id.as_deref() != Some(key_id)))
+        {
+            return false;
+        }
         if self.reject_owned_key
             || self
                 .owned_key_id
@@ -4532,6 +4566,63 @@ mod tests {
         }
         let legacy = RequestLogExtraFilters::new(None, None, None, Some("no-such-suffix"));
         assert_eq!(list(&legacy, 1).1, 3); // non-admin suffix remains ignored
+    }
+
+    #[test]
+    fn provider_and_api_key_id_filters_apply_before_pagination_for_admin_only() {
+        let tmp = TempDir::new().unwrap();
+        let s = LogStore::new(Arc::new(FileStore::new(tmp.path().to_path_buf())));
+        for (id, provider, key, ts) in [
+            ("r1", "trae", "key-a", 1),
+            ("r2", "anthropic", "key-a", 2),
+            ("r3", "trae", "key-a", 3),
+            ("r4", "trae", "key-b", 4),
+        ] {
+            let mut row = RequestLog::new();
+            row.id = id.to_string();
+            row.model = "m".to_string();
+            row.provider = Some(provider.to_string());
+            row.key_id = Some(key.to_string());
+            row.created_at = ts;
+            s.requests.add(row).unwrap();
+        }
+
+        // (provider="trae" AND key_id="key-a") 只命中 r1/r3；分页 size=1 时 total 也必须为 2。
+        let extra = RequestLogExtraFilters::default()
+            .with_provider(Some("trae"))
+            .with_api_key_id(Some("key-a"));
+        assert!(
+            !extra.is_empty(true),
+            "admin provider/key filter is non-empty"
+        );
+        let (page1, total1) = s
+            .requests
+            .list_with_filter_ext(None, None, None, None, None, &extra, 1, 1, true);
+        let (page2, total2) = s
+            .requests
+            .list_with_filter_ext(None, None, None, None, None, &extra, 2, 1, true);
+        assert_eq!((total1, total2), (2, 2));
+        assert_eq!(page1[0].id, "r3");
+        assert_eq!(page2[0].id, "r1");
+
+        // 非管理员视角下 provider / api_key_id 筛选不生效（防上游维度布尔预言机）
+        assert!(extra.is_empty(false));
+        let (non_admin, _) = s
+            .requests
+            .list_with_filter_ext(None, None, None, None, None, &extra, 1, 20, false);
+        assert_eq!(non_admin.len(), 4);
+
+        // 无 provider 旧行不匹配指定 provider 筛选（不猜值）
+        let mut legacy = RequestLog::new();
+        legacy.id = "r-legacy".to_string();
+        legacy.model = "m".to_string();
+        legacy.created_at = 5;
+        s.requests.add(legacy).unwrap();
+        let only_trae = RequestLogExtraFilters::default().with_provider(Some("trae"));
+        let (_, total_only) = s
+            .requests
+            .list_with_filter_ext(None, None, None, None, None, &only_trae, 1, 20, true);
+        assert_eq!(total_only, 3);
     }
 
     /// P2-11：「仅失败」筛选（`status=error`）不得把成功 200 的缓存命中

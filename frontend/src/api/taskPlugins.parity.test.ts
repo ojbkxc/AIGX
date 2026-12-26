@@ -12,6 +12,8 @@ import {
   importTaskPluginDraft,
   parseTaskPluginScript,
   patchTaskJob,
+  patchTaskPlugin,
+  patchTaskPluginEnabled,
   previewTaskCron,
   stopTaskJob,
   updateTaskPluginDraft,
@@ -259,5 +261,30 @@ describe('task plugin drafts and schedule template API', () => {
       '/api/task-jobs/job-1/template',
       '/api/task-jobs/template/validate',
     ]);
+  });
+
+  it('patches task plugin enabled state via PATCH and surfaces backend refusal', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(envelope({
+      plugin: { ...pluginRow, enabled: false },
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const patched = await patchTaskPluginEnabled('signin', false);
+    expect(patched.enabled).toBe(false);
+    expect(fetch).toHaveBeenCalledWith('/api/task-plugins/signin', expect.objectContaining({
+      method: 'PATCH',
+      body: JSON.stringify({ enabled: false }),
+    }));
+
+    fetch.mockResolvedValueOnce(envelope({
+      plugin: { ...pluginRow, enabled: true },
+    }));
+    const enabledBack = await patchTaskPlugin('signin', { enabled: true });
+    expect(enabledBack.enabled).toBe(true);
+
+    fetch.mockResolvedValueOnce(Response.json(
+      { success: false, error: '草稿未经插件中心审批安装，不能通过启停开关启用' },
+      { status: 400 },
+    ));
+    await expect(patchTaskPluginEnabled('draft-a', true)).rejects.toMatchObject({ status: 400 });
   });
 });

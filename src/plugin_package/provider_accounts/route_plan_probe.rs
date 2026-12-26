@@ -203,6 +203,9 @@ mod tests {
             generation: 1,
             status: Status::PendingLogin,
             credential: None,
+            needs_relogin: false,
+            needs_relogin_reason: None,
+            refresh_token_invalid_streak: 0,
             created_at_ms: 1,
             updated_at_ms: 1,
         });

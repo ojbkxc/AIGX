@@ -548,7 +548,7 @@ fn messages_explicit_key_rejection(error: &BridgeError) -> bool {
 /// 然后将响应转换回 Anthropic 格式。
 pub async fn handle_messages(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    mut headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
     let request_start = std::time::Instant::now();
@@ -558,6 +558,12 @@ pub async fn handle_messages(
     let client = crate::api::client_id::identify(&headers);
     // 特殊路由会在请求体上留痕并改写 `model`，这里起就持有可变副本。
     let mut body = body;
+
+    // Claude Code Auto mode 安全检查（默认关闭）：仅当开关开启且请求携带
+    // `dangerous_tool_use` safeguard 时生效。这里就地剥离请求体顶层 `safeguards`
+    // 与 `anthropic-beta` 中的 `dangerous-tool-use-2026-09-03` 标记（保留其它 beta），
+    // 并保留计划供响应返回前评估 / 注入 `safeguard_results`。
+    let mut safeguard_plan = crate::safeguards::prepare_request(&state, &mut body, &mut headers);
 
     let model = match body.get("model").and_then(|m| m.as_str()) {
         Some(m) => m.to_string(),
@@ -2235,11 +2241,16 @@ pub async fn handle_messages(
                     "below-visible-minimum".parse().unwrap(),
                 );
             }
-            crate::bridge::logical_accounts::hold_response(
+            let resp = crate::bridge::logical_accounts::hold_response(
                 resp,
                 winner_receipt,
                 "anthropic_messages_native_winner_body",
-            )
+            );
+            // Claude Code Auto mode 安全检查（默认关闭）：流末尾 message_delta 注入 safeguard_results。
+            match safeguard_plan.take() {
+                Some(plan) => crate::safeguards::wrap_sse_response(plan, resp),
+                None => resp,
+            }
         }
     } else {
         // B06：failover 循环——依次尝试候选渠道，仅对上游可重试错误切换
@@ -2903,18 +2914,21 @@ pub async fn handle_messages(
                     )
                     .into_response();
                 }
+                // Claude Code Auto mode 安全检查（默认关闭）：与 A2A `Completion` 出口同口径，
+                // 上游错误响应也注入 `safeguard_results`（此时无可用 tool_use → 空 available），
+                // 使客户端无论在成功还是失败响应里都能读到安全检查状态，而非缺字段自行猜测。
+                let mut terminal = anthropic_terminal_error(
+                    &e,
+                    &crate::error_translate::sanitize_error_message(&e.to_string()),
+                );
+                if let Some(plan) = safeguard_plan.as_ref() {
+                    plan.inject_error_results(&mut terminal.1 .0).await;
+                }
                 let retry_after = used_channel_id
                     .as_deref()
                     .filter(|id| state.channel_store.request_only_failures(id))
                     .and_then(|_| super::openai::upstream_retry_after(&e));
-                return super::openai::with_retry_after(
-                    anthropic_terminal_error(
-                        &e,
-                        &crate::error_translate::sanitize_error_message(&e.to_string()),
-                    )
-                    .into_response(),
-                    retry_after,
-                );
+                return super::openai::with_retry_after(terminal.into_response(), retry_after);
             }
         };
         // auto-continue（非流式）：与 chat 非流式完全同一条判据与预算闸
@@ -3133,6 +3147,11 @@ pub async fn handle_messages(
                     "output_tokens": response.usage.completion_tokens,
                 }
             });
+            // Claude Code Auto mode 安全检查（默认关闭）：非流式响应注入顶层 safeguard_results。
+            let mut anthropic_resp = anthropic_resp;
+            if let Some(plan) = safeguard_plan.as_ref() {
+                plan.inject_non_streaming(&mut anthropic_resp).await;
+            }
             let mut resp = Json(anthropic_resp).into_response();
             // 与 OpenAI 面同名同值：请求期预算不够 / 响应期预算被思考吃穿。
             // auto-continue 已接入本端点，但预算闸与 OpenAI 面同一把刀：

@@ -324,7 +324,7 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route("/api/tokens", post(api::admin::handle_add_token))
         // 按需取回明文密钥（对齐 new-api POST /api/token/:id/key）
         .route("/api/tokens/:id/key", get(api::admin::handle_get_token_key))
-        .route("/api/tokens/:id", put(api::admin::handle_update_token))
+        .route("/api/tokens/:id", put(api::admin::handle_update_token).patch(api::admin::handle_update_token))
         .route("/api/tokens/:id", delete(api::admin::handle_delete_token))
         .route(
             "/api/tokens/:id/reset_used",
@@ -833,6 +833,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::provider_accounts::metrics),
         )
         .route(
+            "/api/plugins/provider-accounts/credit-report",
+            get(api::admin::plugin_catalog::provider_accounts::credit_report),
+        )
+        .route(
             "/api/plugins/provider-accounts/:id/rate-limits/clear",
             post(api::admin::plugin_catalog::provider_accounts::rate_limits_clear),
         )
@@ -1092,7 +1096,13 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/task-plugins/:id",
             put(api::admin::plugin_catalog::task_jobs::update_task_plugin)
+                .patch(api::admin::plugin_catalog::task_jobs::patch_task_plugin)
+                .post(api::admin::plugin_catalog::task_jobs::patch_task_plugin)
                 .delete(api::admin::plugin_catalog::task_jobs::delete_task_plugin),
+        )
+        .route(
+            "/api/task-plugins/:id/permissions",
+            post(api::admin::plugin_catalog::task_jobs::patch_task_plugin),
         )
         .route(
             "/api/task-plugins/:id/draft",
@@ -1484,6 +1494,11 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/quota",
             get(api::admin::handle_get_quota_api).put(api::admin::handle_update_quota_api),
         )
+        // Claude Code Auto mode 安全检查（对照 A2A GET/PUT /api/safeguards）
+        .route(
+            "/api/safeguards",
+            get(api::admin::handle_get_safeguards).put(api::admin::handle_update_safeguards),
+        )
         // 安全策略（登录失败锁定 / 登录限流阈值，对照 Agent2API「设置 → 安全」）
         .route(
             "/api/security/policy",
@@ -1869,6 +1884,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/channels/fetch_models",
             post(api::admin::handle_fetch_channel_models),
+        )
+        .route(
+            "/api/custom-providers/fetch-models",
+            post(api::admin::handle_fetch_custom_models),
         )
         .route(
             "/api/channels/chat_test",

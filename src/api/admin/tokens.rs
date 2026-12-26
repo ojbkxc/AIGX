@@ -73,32 +73,56 @@ pub struct KeyRequest {
     pub custom_key: Option<String>,
 }
 
-/// API Key 更新请求
+/// API Key 更新请求（snake_case 原生，兼容 A2A camelCase alias；两写法不要同时给同一字段）。
 #[derive(Debug, Deserialize)]
 pub struct UpdateTokenRequest {
     pub name: Option<String>,
     pub group: Option<String>,
+    #[serde(default, alias = "allowedModels")]
     pub allowed_models: Option<Vec<String>>,
+    #[serde(default, alias = "allowedProviders")]
     pub allowed_providers: Option<Vec<String>>,
     /// 账号 / 路由组白名单（对齐 A2A v3.7.4；缺省 = 不动）
+    #[serde(default, alias = "allowedAccounts")]
     pub allowed_accounts: Option<Vec<String>>,
+    #[serde(default, alias = "allowedRoutingGroups")]
     pub allowed_routing_groups: Option<Vec<String>>,
     /// 各维度名单模式（对齐 A2A v3.7.4 ListMode；缺省 = 不动）
+    #[serde(default, alias = "providerListMode")]
     pub provider_list_mode: Option<String>,
+    #[serde(default, alias = "accountListMode")]
     pub account_list_mode: Option<String>,
+    #[serde(default, alias = "routingGroupListMode")]
     pub routing_group_list_mode: Option<String>,
+    #[serde(default, alias = "modelListMode")]
     pub model_list_mode: Option<String>,
-    /// Omitted leaves expiry unchanged; null removes it.
+    /// 过期时刻（unix 秒）。Omitted leaves expiry unchanged; null removes it.
     #[serde(default, deserialize_with = "deserialize_nullable_patch")]
     pub expires_at: Option<Option<i64>>,
+    /// camelCase `expiresAt`（A2A 毫秒口径；独立字段接收避免与秒单位混用）。
+    #[serde(
+        default,
+        rename = "expiresAt",
+        deserialize_with = "deserialize_nullable_patch"
+    )]
+    pub raw_expires_at: Option<Option<Value>>,
     /// Omitted leaves the cap unchanged; null (or legacy 0) removes it.
-    #[serde(default, deserialize_with = "deserialize_nullable_patch")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_nullable_patch",
+        alias = "quotaLimit"
+    )]
     pub quota_limit: Option<Option<i64>>,
+    #[serde(default, alias = "ipLimit")]
     pub ip_limit: Option<Vec<String>>,
     pub status: Option<String>,
     /// 最大并发（三态）：键缺失 = 不动；`null` 或 0 = 清除；正整数 = 设置。
     /// `Option<Option<u32>>` 表达「不改 / 清空 / 设置」。
-    #[serde(default, deserialize_with = "deserialize_nullable_patch")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_nullable_patch",
+        alias = "maxConcurrent"
+    )]
     pub max_concurrent: Option<Option<u32>>,
     /// 用量限额（三态，对齐 Agent2API v3.6.1）：键缺失 = 不动；`null`/全空 =
     /// 清空；对象 = 设置。`Option<Option<...>>` 表达「不改 / 清空 / 设置」。
@@ -108,6 +132,39 @@ pub struct UpdateTokenRequest {
         alias = "usageLimit"
     )]
     pub usage_limit: Option<Option<Value>>,
+}
+
+const MS_THRESHOLD: i64 = 100_000_000_000;
+
+/// camelCase `expiresAt`（毫秒，或已是秒的较小值）→ unix 秒；非正数 / 非数字拒绝。
+fn parse_expires_at_ms(value: &Value) -> Option<i64> {
+    let raw = value
+        .as_i64()
+        .or_else(|| value.as_u64().and_then(|v| i64::try_from(v).ok()))
+        .or_else(|| {
+            value
+                .as_str()
+                .and_then(|text| text.trim().parse::<i64>().ok())
+        })?;
+    if raw <= 0 {
+        return None;
+    }
+    let secs = if raw >= MS_THRESHOLD { raw / 1000 } else { raw };
+    (secs > 0).then_some(secs)
+}
+
+/// 合并 `expires_at`（秒，优先）与 `expiresAt`（毫秒）：`None` 不动 / `Some(None)` 清除 / `Some(Some(secs))` 设置。
+fn resolve_expires_at_patch(body: &UpdateTokenRequest) -> Result<Option<Option<i64>>, String> {
+    if body.expires_at.is_some() {
+        return Ok(body.expires_at);
+    }
+    match body.raw_expires_at.as_ref() {
+        None => Ok(None),
+        Some(None) | Some(Some(Value::Null)) => Ok(Some(None)),
+        Some(Some(value)) => parse_expires_at_ms(value)
+            .map(|secs| Some(Some(secs)))
+            .ok_or_else(|| "expiresAt 需为毫秒时间戳（或 null 表示永久）".to_string()),
+    }
 }
 
 /// 三态反序列化：字段缺失 → `None`（不改）；显式 `null` → `Some(None)`（清空）；
@@ -596,6 +653,10 @@ pub async fn handle_update_token(
         None => None,
         Some(value) => Some(validate_max_concurrent(value)?),
     };
+    let expires_at_patch = match resolve_expires_at_patch(&body) {
+        Ok(patch) => patch,
+        Err(message) => return Err(error_response(&message, StatusCode::BAD_REQUEST)),
+    };
     match state.api_key_store.update(&id, |k| {
         if let Some(n) = &body.name {
             k.name = n.clone();
@@ -633,6 +694,9 @@ pub async fn handle_update_token(
             k.model_list_mode = m.clone();
         }
         apply_token_limits(&body, k);
+        if let Some(expiry) = expires_at_patch {
+            k.expires_at = expiry;
+        }
         if let Some(ip) = &body.ip_limit {
             k.ip_limit = Some(ip.clone());
         }
@@ -980,5 +1044,70 @@ mod tests {
         // 管理员仅带 user 筛选时也必须进入全系统解析，否则筛选被静默忽略。
         assert!(token_list_view_all(true, None, Some("owner@example.test")));
         assert!(token_list_view_all(true, Some("1"), Some("owner-id")));
+    }
+
+    #[test]
+    fn update_request_accepts_camel_case_aliases() {
+        let camel: UpdateTokenRequest = serde_json::from_value(serde_json::json!({
+            "allowedModels": ["m1"],
+            "allowedProviders": ["openai_compatible"],
+            "allowedAccounts": ["a1"],
+            "allowedRoutingGroups": ["g1"],
+            "providerListMode": "deny",
+            "accountListMode": "deny",
+            "routingGroupListMode": "deny",
+            "modelListMode": "deny",
+            "maxConcurrent": 3,
+            "quotaLimit": 100,
+            "usageLimit": null,
+            "ipLimit": ["10.0.0.1"],
+            "expiresAt": 1_900_000_000_123_i64
+        }))
+        .unwrap();
+        assert_eq!(
+            camel.allowed_models.as_deref(),
+            Some(&["m1".to_string()][..])
+        );
+        assert_eq!(camel.max_concurrent, Some(Some(3)));
+        assert_eq!(camel.quota_limit, Some(Some(100)));
+        assert_eq!(camel.usage_limit, Some(None));
+        assert_eq!(
+            resolve_expires_at_patch(&camel).unwrap(),
+            Some(Some(1_900_000_000))
+        );
+    }
+
+    #[test]
+    fn expires_at_patch_precedence_and_validation() {
+        use serde_json::json;
+        let secs_only: UpdateTokenRequest =
+            serde_json::from_value(json!({ "expires_at": 1_700_000_000 })).unwrap();
+        assert_eq!(
+            resolve_expires_at_patch(&secs_only).unwrap(),
+            Some(Some(1_700_000_000))
+        );
+        let both: UpdateTokenRequest = serde_json::from_value(
+            json!({ "expires_at": 1_700_000_000, "expiresAt": 1_900_000_000_000_i64 }),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_expires_at_patch(&both).unwrap(),
+            Some(Some(1_700_000_000))
+        );
+        let cleared: UpdateTokenRequest =
+            serde_json::from_value(json!({ "expiresAt": null })).unwrap();
+        assert_eq!(resolve_expires_at_patch(&cleared).unwrap(), Some(None));
+        let omitted: UpdateTokenRequest = serde_json::from_value(json!({ "name": "x" })).unwrap();
+        assert_eq!(resolve_expires_at_patch(&omitted).unwrap(), None);
+        assert_eq!(
+            parse_expires_at_ms(&json!("1900000000123")),
+            Some(1_900_000_000)
+        );
+        for bad in [json!(0), json!(-5), json!("soon")] {
+            assert!(
+                parse_expires_at_ms(&bad).is_none(),
+                "{bad} should be rejected"
+            );
+        }
     }
 }

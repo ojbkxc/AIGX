@@ -12,7 +12,7 @@
 
 mod audio;
 mod billing;
-mod chat;
+pub(crate) mod chat;
 mod completions;
 mod embeddings;
 mod image_quote;

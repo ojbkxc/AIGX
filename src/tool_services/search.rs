@@ -20,6 +20,7 @@ use super::normalize::{
 };
 use super::providers;
 use super::ToolServices;
+use crate::api::auth::ApiKey;
 
 /// 搜索词超出该来源字数上限时的处理（A2A `LongQueryPolicy` 同义同值）。
 ///
@@ -391,14 +392,35 @@ fn assemble_searches(
     (searches, successful)
 }
 
+/// 网关 Key 的 provider scope 判定：`None`（无网关 Key 的内部/管理调用）= 不限；
+/// 有 Key 时严格走 `ApiKey::allows_provider`（allow / deny 名单模式、空名单不限）。
+pub(crate) fn provider_allowed_by_key(api_key: Option<&ApiKey>, provider: &str) -> bool {
+    api_key.map_or(true, |key| key.allows_provider(provider))
+}
+
+/// 按网关 Key 的 provider scope 过滤搜索候选来源：被排除的来源既不会执行，
+/// 也不会作为其它来源不可用时的兜底被选中。
+pub(crate) fn scoped_search_selection(
+    selection: &[String],
+    api_key: Option<&ApiKey>,
+) -> Vec<String> {
+    selection
+        .iter()
+        .filter(|provider| provider_allowed_by_key(api_key, provider.as_str()))
+        .cloned()
+        .collect()
+}
+
 /// 执行一次批量搜索。
 ///
-/// 搜索来源全部是管理员配置的密钥型提供商（账号型来源随账号池删除）；
-/// 网关 Key 的 provider 白名单只约束账号/模型，不约束这里的上游密钥。
+/// 搜索来源全部是管理员配置的密钥型提供商；网关 Key 有 provider scope 时，
+/// 只允许名单内的搜索来源参与（deny 模式排除名单内来源），scope 不允许的
+/// 来源绝不执行也不作兜底；无网关 Key（内部调用）行为与此前一致。
 pub async fn run_search(
     services: &ToolServices,
     client: &reqwest::Client,
     queries: Vec<String>,
+    api_key: Option<&ApiKey>,
 ) -> Result<SearchRun, SearchError> {
     let queries: Vec<String> = queries
         .into_iter()
@@ -424,8 +446,9 @@ pub async fn run_search(
     let policy = LongQueryPolicy::parse(&config.long_query_policy);
     let mut sources = Vec::new();
     let mut skipped = Vec::new();
-    // 一批请求只取一次配置快照。
-    for provider in &config.selection.search {
+    let scoped_selection = scoped_search_selection(&config.selection.search, api_key);
+    // 一批请求只取一次配置快照；只遍历 scope 允许的候选来源。
+    for provider in &scoped_selection {
         let entry = config.providers.get(provider).cloned().unwrap_or_default();
         if !entry.enabled {
             continue;
@@ -442,6 +465,14 @@ pub async fn run_search(
         });
     }
     if sources.is_empty() {
+        if !config.selection.search.is_empty()
+            && scoped_selection.len() < config.selection.search.len()
+        {
+            return Err(SearchError::new(
+                SearchErrorCode::PermissionDenied,
+                "Provider scope denied: 当前网关 Key 的 provider scope 不允许使用已配置的搜索提供商",
+            ));
+        }
         return Err(SearchError::new(
             SearchErrorCode::Configuration,
             if skipped.is_empty() {
@@ -481,8 +512,17 @@ pub async fn run_fetch(
     services: &ToolServices,
     client: &reqwest::Client,
     urls: Vec<String>,
+    api_key: Option<&ApiKey>,
 ) -> Result<FetchRun, SearchError> {
     let provider = services.load().selection.fetch;
+    if !provider_allowed_by_key(api_key, &provider) {
+        return Err(SearchError::new(
+            SearchErrorCode::PermissionDenied,
+            format!(
+                "Provider scope denied: 当前网关 Key 的 provider scope 不允许配置的抓取提供商 \"{provider}\""
+            ),
+        ));
+    }
     if !super::is_fetch_provider(&provider) || !super::configured_provider(services, &provider) {
         return Err(SearchError::new(
             SearchErrorCode::Configuration,
@@ -647,5 +687,148 @@ mod tests {
         assert_eq!(SearchErrorCode::Configuration.http_status(), 503);
         assert_eq!(SearchErrorCode::TimedOut.http_status(), 504);
         assert_eq!(SearchErrorCode::ProviderUnavailable.http_status(), 502);
+    }
+
+    fn key_with_provider_scope(list: Option<Vec<&str>>, mode: &str) -> ApiKey {
+        serde_json::from_value(json!({
+            "id": "k-scope",
+            "key": "sk-scope",
+            "name": "k-scope",
+            "created_at": 0,
+            "allowed_providers": list,
+            "provider_list_mode": mode,
+        }))
+        .unwrap()
+    }
+
+    fn test_services() -> (tempfile::TempDir, ToolServices) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(crate::storage::FileStore::new(dir.path().to_path_buf()));
+        let services = ToolServices::new(store);
+        (dir, services)
+    }
+
+    fn configure_provider(services: &ToolServices, provider: &str, enabled_with_key: bool) {
+        services
+            .update(|cfg| {
+                cfg.selection.search = vec![provider.to_string()];
+                cfg.selection.fetch = provider.to_string();
+                let entry = cfg.providers.entry(provider.to_string()).or_default();
+                entry.enabled = enabled_with_key;
+                entry.keys = if enabled_with_key {
+                    vec![crate::tool_services::ProviderKeyConfig {
+                        id: "k1".to_string(),
+                        encrypted_key: "enc1:dummy-test-key".to_string(),
+                        key_hint: String::new(),
+                        updated_at: 0,
+                        limits: Default::default(),
+                    }]
+                } else {
+                    Vec::new()
+                };
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn provider_scope_pure_filter_allow_deny_and_unrestricted() {
+        // None key（内部/管理调用）= 不限
+        let selection = vec!["tavily".to_string(), "querit".to_string()];
+        assert_eq!(scoped_search_selection(&selection, None), selection);
+
+        // allow 名单内放行、名单外拒绝且不回落
+        let allow_key = key_with_provider_scope(Some(vec!["tavily"]), "allow");
+        assert!(provider_allowed_by_key(Some(&allow_key), "tavily"));
+        assert!(!provider_allowed_by_key(Some(&allow_key), "querit"));
+        assert_eq!(
+            scoped_search_selection(&selection, Some(&allow_key)),
+            vec!["tavily".to_string()]
+        );
+
+        // deny 黑名单内拒绝、名单外放行
+        let deny_key = key_with_provider_scope(Some(vec!["tavily"]), "deny");
+        assert!(!provider_allowed_by_key(Some(&deny_key), "tavily"));
+        assert!(provider_allowed_by_key(Some(&deny_key), "querit"));
+        assert_eq!(
+            scoped_search_selection(&selection, Some(&deny_key)),
+            vec!["querit".to_string()]
+        );
+
+        // None / 空名单即使在 deny 模式也不限
+        for list in [None, Some(Vec::new())] {
+            let k = key_with_provider_scope(list, "deny");
+            assert_eq!(scoped_search_selection(&selection, Some(&k)), selection);
+        }
+    }
+
+    #[tokio::test]
+    async fn run_search_and_fetch_enforce_key_provider_scope_without_network() {
+        let client = crate::test_http_client();
+        let allow_urls = || vec!["https://example.com/page".to_string()];
+
+        // 场景 1：提供商已启用且配置了密钥 —— scope 拒绝必须在发网络请求前返回 403。
+        let (_dir, services) = test_services();
+        configure_provider(&services, "tavily", true);
+
+        let deny_key = key_with_provider_scope(Some(vec!["tavily"]), "deny");
+        let err = run_fetch(&services, &client, allow_urls(), Some(&deny_key))
+            .await
+            .expect_err("deny 名单内的 fetch provider 必须拒绝");
+        assert_eq!(err.code, SearchErrorCode::PermissionDenied);
+        assert_eq!(err.code.http_status(), 403);
+        let err = run_search(
+            &services,
+            &client,
+            vec!["rust".to_string()],
+            Some(&deny_key),
+        )
+        .await
+        .expect_err("deny 名单内的 search provider 必须拒绝");
+        assert_eq!(err.code, SearchErrorCode::PermissionDenied);
+
+        let allow_miss = key_with_provider_scope(Some(vec!["querit"]), "allow");
+        let err = run_fetch(&services, &client, allow_urls(), Some(&allow_miss))
+            .await
+            .expect_err("allow 名单外的 fetch provider 必须拒绝");
+        assert_eq!(err.code, SearchErrorCode::PermissionDenied);
+        let err = run_search(
+            &services,
+            &client,
+            vec!["rust".to_string()],
+            Some(&allow_miss),
+        )
+        .await
+        .expect_err("allow 名单外的 search provider 必须拒绝");
+        assert_eq!(err.code, SearchErrorCode::PermissionDenied);
+
+        // 场景 2：提供商未启用（不触发网络调用）—— scope 放行时必须通过 scope 门进入配置校验，
+        // 返回 Configuration（503）而不是 PermissionDenied（403）；内部 None key 同样不受限。
+        let (_dir2, disabled_services) = test_services();
+        configure_provider(&disabled_services, "tavily", false);
+        let allow_hit = key_with_provider_scope(Some(vec!["tavily"]), "allow");
+        let err = run_fetch(&disabled_services, &client, allow_urls(), Some(&allow_hit))
+            .await
+            .expect_err("未启用 provider 应报配置错误");
+        assert_eq!(err.code, SearchErrorCode::Configuration);
+        let err = run_search(
+            &disabled_services,
+            &client,
+            vec!["rust".to_string()],
+            Some(&allow_hit),
+        )
+        .await
+        .expect_err("未启用 provider 应报配置错误");
+        assert_eq!(err.code, SearchErrorCode::Configuration);
+
+        let deny_other = key_with_provider_scope(Some(vec!["querit"]), "deny");
+        let err = run_fetch(&disabled_services, &client, allow_urls(), Some(&deny_other))
+            .await
+            .expect_err("deny 名单外的 provider 应放行过 scope 门");
+        assert_eq!(err.code, SearchErrorCode::Configuration);
+
+        let err = run_fetch(&disabled_services, &client, allow_urls(), None)
+            .await
+            .expect_err("无 key 内部调用不应被 scope 拒绝");
+        assert_eq!(err.code, SearchErrorCode::Configuration);
     }
 }

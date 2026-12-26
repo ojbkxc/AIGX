@@ -5,7 +5,6 @@ import type { MaintenanceDetailView, MaintenanceOverviewView, MaintenanceTaskId,
 import MaintenanceDetailDialog from './MaintenanceDetailDialog';
 import MaintenancePage from './MaintenancePage';
 import MaintenanceSettingsDialog from './MaintenanceSettingsDialog';
-import UsageScheduleDialog from './UsageScheduleDialog';
 
 const mocks = vi.hoisted(() => ({
   getMaintenanceOverview: vi.fn(),
@@ -149,30 +148,18 @@ describe('Wave 4 maintenance fixes & A2A parity', () => {
     });
   });
 
-  it('loads, validates, resets defaults, and sends partial PATCH in UsageScheduleDialog', async () => {
-    const notify = vi.fn();
-    const onClose = vi.fn();
-    mocks.getUsageSchedule.mockResolvedValueOnce({
-      ...USAGE_SCHEDULE_DEFAULTS,
-      activeWindowMinutes: 25,
-    });
+  it('does not offer a saveable global usage schedule entry because no sweep consumer exists', async () => {
+    render(<MaintenancePage t={t} />);
+    await screen.findByText('执行记录');
 
-    render(<UsageScheduleDialog t={t} onClose={onClose} notify={notify} />);
-    const windowInput = await screen.findByLabelText('活跃时间窗口') as HTMLInputElement;
-    expect(windowInput.value).toBe('25');
-
-    // Validation rejects out-of-range integer
-    fireEvent.change(windowInput, { target: { value: '9999' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
-    expect(await screen.findByRole('alert')).toBeTruthy();
+    // 无「额度查询调度」按钮、无保存弹窗；改为页面常驻的诚实未执行说明，绝不暗示保存后生效。
+    expect(screen.queryByRole('button', { name: '额度查询调度' })).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const note = screen.getByTestId('usage-schedule-unavailable-note');
+    expect(note.textContent).toContain('额度查询调度当前未执行');
+    expect(note.textContent).toContain('本版本未接入全局补查');
+    expect(note.textContent).toContain('已停用该配置入口');
+    expect(mocks.getUsageSchedule).not.toHaveBeenCalled();
     expect(mocks.updateUsageSchedule).not.toHaveBeenCalled();
-
-    // Reset defaults restores 10, then save submits partial patch only for changed field
-    fireEvent.click(screen.getByRole('button', { name: '恢复默认' }));
-    expect(windowInput.value).toBe('10');
-    fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
-    await waitFor(() => expect(mocks.updateUsageSchedule).toHaveBeenCalledWith({ activeWindowMinutes: 10 }));
-    expect(notify).toHaveBeenCalledWith('额度查询调度已保存');
-    expect(onClose).toHaveBeenCalled();
   });
 });

@@ -236,6 +236,9 @@ async fn refresh_one_channel_models(
         cleanup: false,
         quirks: None,
         no_auth: None,
+        protocol: None,
+        type_hint: None,
+        headers: None,
     };
     let fut = handle_fetch_channel_models(State(state), headers, Json(req));
     let outcome = tokio::time::timeout(
@@ -297,6 +300,188 @@ async fn refresh_one_channel_models(
     }
 }
 
+/// 匹配插件预登记账号刷新的目标快照（id + CAS 版本号均取自服务端真实现状）。
+struct PluginCatalogRefreshTarget {
+    account_id: String,
+    plugin_id: String,
+    account_revision: u64,
+    catalog_revision: u16,
+}
+
+fn plugin_catalog_refresh_pool(state: &AppState) -> Vec<PluginCatalogRefreshTarget> {
+    #[cfg(feature = "sqlite-kv")]
+    {
+        if !state.plugin_account_registry_local {
+            return Vec::new();
+        }
+        let Ok(registry) = crate::plugin_package::account_registry::Registry::with_runtime(
+            &state.alert_store,
+            state.plugin_transport.ready(),
+        ) else {
+            return Vec::new();
+        };
+        let Ok(accounts) = registry.list() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for account in accounts {
+            let Ok(value) = serde_json::to_value(&account) else {
+                continue;
+            };
+            let Some(id) = value.get("id").and_then(Value::as_str).map(str::to_string) else {
+                continue;
+            };
+            let plugin_id = value
+                .pointer("/source_lock/id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let Ok(catalog) = registry.catalog(&id) else {
+                continue;
+            };
+            let Ok(catalog) = serde_json::to_value(&catalog) else {
+                continue;
+            };
+            let account_revision = catalog
+                .get("account_revision")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let catalog_revision = catalog
+                .get("catalog_revision")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if account_revision == 0 {
+                continue;
+            }
+            out.push(PluginCatalogRefreshTarget {
+                account_id: id,
+                plugin_id,
+                account_revision,
+                catalog_revision: u16::try_from(catalog_revision).unwrap_or(u16::MAX),
+            });
+        }
+        out
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = state;
+        Vec::new()
+    }
+}
+
+fn entry_matches_plugin_account(entry: &Value, account_id: &str, plugin_id: &str) -> bool {
+    let matches_token = |token: &str| {
+        let token = token.trim();
+        !token.is_empty()
+            && (account_id.eq_ignore_ascii_case(token)
+                || (!plugin_id.is_empty() && plugin_id.eq_ignore_ascii_case(token)))
+    };
+    match entry {
+        Value::String(s) => matches_token(s),
+        Value::Object(_) => CHANNEL_MATCH_KEYS.iter().any(|key| {
+            entry
+                .get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(matches_token)
+        }),
+        _ => false,
+    }
+}
+
+/// 复用插件目录 `refresh_catalog` 的 CAS 校验与宿主上游拉取链（真实刷新插件账号模型目录），
+/// 不写 channels、不落 `discovered_models`，成败如实汇入 `results`。
+async fn refresh_one_plugin_catalog(
+    state: AppState,
+    headers: HeaderMap,
+    target: PluginCatalogRefreshTarget,
+) -> Value {
+    let account_id = target.account_id.clone();
+    let body = json!({
+        "expected_account_revision": target.account_revision,
+        "expected_catalog_revision": target.catalog_revision,
+    });
+    let mut req = match axum::http::Request::builder()
+        .method("POST")
+        .uri(format!("/api/plugins/account-catalog/{account_id}/refresh"))
+        .body(axum::body::Body::from(body.to_string()))
+    {
+        Ok(req) => req,
+        Err(err) => {
+            return json!({
+                "provider": target.plugin_id, "providerLabel": target.plugin_id,
+                "channelId": "", "accountId": account_id, "ok": false, "count": 0,
+                "error": format!("构造插件目录刷新请求失败：{err}"),
+            });
+        }
+    };
+    *req.headers_mut() = headers;
+    req.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    let fut = crate::api::admin::plugin_catalog::account_registry::refresh_catalog(
+        State(state),
+        axum::extract::Path(account_id.clone()),
+        req,
+    );
+    let plugin_id = target.plugin_id;
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(CHANNEL_FETCH_TIMEOUT_SECS),
+        fut,
+    )
+    .await
+    {
+        Ok(Ok((_hdrs, Json(resp)))) => {
+            let catalog = &resp["data"]["catalog"];
+            let sync_error = catalog
+                .get("sync_error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty());
+            let count = catalog
+                .get("model_ids")
+                .and_then(Value::as_array)
+                .map(|arr| arr.len())
+                .unwrap_or(0);
+            let ok = resp.get("success").and_then(Value::as_bool).unwrap_or(true)
+                && sync_error.is_none();
+            let mut item = json!({
+                "provider": plugin_id,
+                "providerLabel": plugin_id,
+                "channelId": "",
+                "accountId": account_id,
+                "kind": "plugin_account_catalog",
+                "ok": ok,
+                "count": count,
+            });
+            if let Some(err) = sync_error {
+                item["error"] = json!(err);
+            }
+            item
+        }
+        Ok(Err((status, Json(err)))) => {
+            let message = err
+                .get("error")
+                .and_then(Value::as_str)
+                .or_else(|| err.get("message").and_then(Value::as_str))
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("HTTP {}", status.as_u16()));
+            json!({
+                "provider": plugin_id, "providerLabel": plugin_id, "channelId": "",
+                "accountId": account_id, "kind": "plugin_account_catalog",
+                "ok": false, "count": 0, "error": message,
+            })
+        }
+        Err(_) => {
+            json!({
+                "provider": plugin_id, "providerLabel": plugin_id, "channelId": "",
+                "accountId": account_id, "kind": "plugin_account_catalog",
+                "ok": false, "count": 0,
+                "error": format!("插件模型目录刷新超时（{CHANNEL_FETCH_TIMEOUT_SECS}s）"),
+            })
+        }
+    }
+}
+
 /// POST /api/models/refresh —— 手动全量刷新模型清单（A2A 形状）。
 ///
 /// 两种模式：
@@ -323,21 +508,38 @@ pub async fn handle_refresh_models(
     let mut results: Vec<Value> = Vec::new();
     if !provider_entries.is_empty() {
         let all_channels = state.channel_store.list();
+        let plugin_pool = plugin_catalog_refresh_pool(&state);
         let mut targets: Vec<crate::channel::Channel> = Vec::new();
         let mut target_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut plugin_targets: Vec<PluginCatalogRefreshTarget> = Vec::new();
+        let mut plugin_target_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         let mut unmatched: Vec<String> = Vec::new();
         for entry in &provider_entries {
             let matched = match_channels_for_entry(&all_channels, entry);
-            if matched.is_empty() {
+            let plugin_matched: Vec<&PluginCatalogRefreshTarget> = plugin_pool
+                .iter()
+                .filter(|p| entry_matches_plugin_account(entry, &p.account_id, &p.plugin_id))
+                .collect();
+            if matched.is_empty() && plugin_matched.is_empty() {
                 let label = entry_label(entry);
                 if !label.is_empty() && !unmatched.contains(&label) {
                     unmatched.push(label);
                 }
-            } else {
-                for ch in matched {
-                    if target_ids.insert(ch.id.clone()) {
-                        targets.push(ch);
-                    }
+            }
+            for ch in matched {
+                if target_ids.insert(ch.id.clone()) {
+                    targets.push(ch);
+                }
+            }
+            for p in plugin_matched {
+                if plugin_target_ids.insert(p.account_id.clone()) {
+                    plugin_targets.push(PluginCatalogRefreshTarget {
+                        account_id: p.account_id.clone(),
+                        plugin_id: p.plugin_id.clone(),
+                        account_revision: p.account_revision,
+                        catalog_revision: p.catalog_revision,
+                    });
                 }
             }
         }
@@ -357,6 +559,30 @@ pub async fn handle_refresh_models(
             .await;
         ordered.sort_by_key(|(index, _)| *index);
         results = ordered.into_iter().map(|(_, item)| item).collect();
+
+        if !plugin_targets.is_empty() {
+            let plugin_tasks: Vec<_> = plugin_targets
+                .into_iter()
+                .enumerate()
+                .map(|(index, target)| {
+                    let state = state.clone();
+                    let headers = headers.clone();
+                    async move {
+                        (
+                            index,
+                            refresh_one_plugin_catalog(state, headers, target).await,
+                        )
+                    }
+                })
+                .collect();
+            let mut plugin_ordered: Vec<(usize, Value)> = futures::stream::iter(plugin_tasks)
+                .buffer_unordered(CHANNEL_FETCH_CONCURRENCY)
+                .collect()
+                .await;
+            plugin_ordered.sort_by_key(|(index, _)| *index);
+            results.extend(plugin_ordered.into_iter().map(|(_, item)| item));
+        }
+
         for label in &unmatched {
             results.push(json!({
                 "provider": label,
@@ -393,7 +619,7 @@ pub async fn handle_refresh_models(
             .count() as u64;
         let failed_channels = (results.len() as u64).saturating_sub(ok_channels);
         let msg = format!(
-            "渠道模型目录刷新完成：成功 {ok_channels} 家、失败 {failed_channels} 家（models.dev：{}）",
+            "模型目录刷新完成：成功 {ok_channels} 项、失败 {failed_channels} 项（models.dev：{}）",
             dev_message.unwrap_or_else(|| "skipped".to_string())
         );
         (

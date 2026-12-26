@@ -14,6 +14,7 @@ import {
   A2A_PROTOCOLS,
   defaultProtocolForChannelType,
   detectTrailingEndpoint,
+  isProtocolDispatchSupported,
   previewCustomEndpointUrl,
   protocolSpecOf,
   stripTrailingEndpoint,
@@ -262,6 +263,7 @@ export default function CustomProviderPanel({
       setChannelType('zai');
       return;
     }
+    if (!isProtocolDispatchSupported(val)) return;
     const spec = protocolSpecOf(val);
     setProtocol(spec.id);
     setChannelType(spec.channelType);
@@ -556,11 +558,19 @@ export default function CustomProviderPanel({
         <label className="pa-wiz-label" htmlFor="pa-custom-protocol">{t('协议')}</label>
         <select id="pa-custom-protocol" className="pa-input" value={protocol} disabled={disabled || busy}
           onChange={e => handleProtocolChange(e.target.value)}>
-          {A2A_PROTOCOLS.map(item => (
-            <option key={item.id} value={item.id}>{item.label}</option>
-          ))}
+          {A2A_PROTOCOLS.map(item => {
+            const supported = isProtocolDispatchSupported(item.id);
+            return (
+              <option key={item.id} value={item.id} disabled={!supported}>
+                {supported ? item.label : `${item.label} — ${t('网关暂不支持分发')}`}
+              </option>
+            );
+          })}
           <option value="zai">{t('智谱 Z.AI（zai）')}</option>
         </select>
+        <p className="pa-wiz-hint">
+          {t('Speech (TTS)、Gemini Speech、Images Edits 目前只在渠道上记录展示协议、不改变网关转发，已禁用选择以免保存无效配置。语音合成请直接使用网关音频模型接口（/v1/audio/speech）。')}
+        </p>
       </div>
 
       <div className="pa-wiz-field">

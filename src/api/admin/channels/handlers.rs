@@ -40,6 +40,58 @@ pub struct FetchModelsRequest {
     /// 免鉴权拉取（A2A noAuth）：true 时置空 api_key 且不回落存储渠道多 Key。
     #[serde(default, alias = "noAuth")]
     pub no_auth: Option<bool>,
+    /// 草稿态协议提示（A2A `protocol`）：channel_type 缺省时映射到渠道类型。
+    #[serde(default)]
+    pub protocol: Option<String>,
+    /// A2A `type` 字段：与 `protocol` 同作草稿态类型提示。
+    #[serde(default, rename = "type")]
+    pub type_hint: Option<String>,
+    /// 草稿态额外请求头：并入 quirks.headers 发往上游。
+    #[serde(default)]
+    pub headers: Option<serde_json::Map<String, Value>>,
+}
+
+/// 草稿态未给 `channel_type` 时，按 `type` / `protocol` 映射渠道类型（返回空串表示无法推断）。
+fn draft_channel_type_hint(
+    channel_type: &str,
+    kind: Option<&str>,
+    protocol: Option<&str>,
+) -> String {
+    if !channel_type.trim().is_empty() {
+        return channel_type.trim().to_string();
+    }
+    for raw in [kind, protocol].into_iter().flatten() {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "openai" | "openai_compatible" | "openai-compatible" | "openai_completions"
+            | "chat_completions" | "responses" => return "openai_compatible".to_string(),
+            "anthropic" | "messages" | "claude" => return "anthropic".to_string(),
+            "gemini" | "google" => return "gemini".to_string(),
+            _ => continue,
+        }
+    }
+    String::new()
+}
+
+fn upstream_fetch_error(
+    http_status_code: StatusCode,
+    summary: String,
+    body: &str,
+    upstream_status: u16,
+    content_type: &str,
+    secrets: &[String],
+) -> (StatusCode, Json<Value>) {
+    error_response(
+        &crate::api::admin::model_fetch_evidence::with_model_upstream_response(
+            &summary,
+            body,
+            upstream_status,
+            content_type,
+            secrets,
+            false,
+            true,
+        ),
+        http_status_code,
+    )
 }
 
 fn default_cleanup() -> bool {
@@ -499,6 +551,8 @@ pub async fn handle_patch_channel(
                 parsed.image_generation_sizes = ch.quirks.image_generation_sizes.clone();
             }
             ch.quirks = parsed;
+            super::validate_protocol_quirks(Some(&ch.quirks))
+                .map_err(|msg| error_response(&msg, StatusCode::BAD_REQUEST))?;
         } else if quirks.get("image_generation_sizes").is_some() {
             return Err(error_response(
                 "invalid image generation size declarations",
@@ -716,6 +770,115 @@ fn resolve_fetch_target(
     Ok((channel_type, base_url))
 }
 
+/// `POST /api/custom-providers/fetch-models`（A2A v3.7.6 契约）：服务端代拉上游模型清单预览。
+///
+/// 与 `/api/channels/fetch_models` 的关键差别：**从不落库**（不写 `discovered_models`、
+/// 不写模型启停 seed、不清理失效映射），与 A2A「拉回来并进编辑副本、用户确认后再保存」两步式一致。
+/// body：`{providerId}`（AIGX 对应渠道 id，不存在 404）或纯草稿 `{baseUrl, apiKey, channelType|type, protocol, headers, noAuth, quirks}`。
+/// 成功响应 `{success: true, data: {models, count}}`；上游失败错误文案携带脱敏后的原始响应证据。
+pub async fn handle_fetch_custom_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let config = verify_admin(&state, &headers).await?;
+    let text_field = |name: &str| {
+        body.get(name)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("")
+            .to_string()
+    };
+    let provider_id = text_field("providerId");
+    let stored_channel = if !provider_id.is_empty() {
+        Some(state.channel_store.get(&provider_id).ok_or_else(|| {
+            error_response(
+                &format!("自定义提供商不存在: {provider_id}"),
+                StatusCode::NOT_FOUND,
+            )
+        })?)
+    } else if !text_field("channelId").is_empty() || !text_field("channel_id").is_empty() {
+        let cid = if text_field("channelId").is_empty() {
+            text_field("channel_id")
+        } else {
+            text_field("channelId")
+        };
+        state.channel_store.get(&cid)
+    } else {
+        None
+    };
+    let no_auth = body.get("noAuth").and_then(Value::as_bool).unwrap_or(false)
+        || body
+            .get("no_auth")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let api_key = if no_auth {
+        String::new()
+    } else if !text_field("apiKey").is_empty() {
+        text_field("apiKey")
+    } else if !text_field("api_key").is_empty() {
+        text_field("api_key")
+    } else {
+        stored_channel
+            .as_ref()
+            .map(crate::api::openai::first_usable_key)
+            .unwrap_or_default()
+    };
+    let draft_type = draft_channel_type_hint(
+        &text_field("channel_type"),
+        Some(&text_field("channelType")),
+        body.get("protocol").and_then(Value::as_str),
+    );
+    let draft_type = if draft_type.is_empty() {
+        draft_channel_type_hint(
+            "",
+            Some(&text_field("type")),
+            body.get("protocol").and_then(Value::as_str),
+        )
+    } else {
+        draft_type
+    };
+    let base_body = text_field("baseUrl");
+    let base_url = if base_body.is_empty() {
+        text_field("base_url")
+    } else {
+        base_body
+    };
+    let (channel_type, base_url) =
+        resolve_fetch_target(&draft_type, &base_url, stored_channel.as_ref())
+            .map_err(|message| error_response(message, StatusCode::BAD_REQUEST))?;
+    if !base_url.trim().is_empty() {
+        if let Err(rej) =
+            crate::net_guard::validate_outbound_url(&base_url, config.usage.allow_internal_upstream)
+        {
+            return Err(error_response(&rej.message(), StatusCode::BAD_REQUEST));
+        }
+    }
+    let mut quirks = body
+        .get("quirks")
+        .and_then(|q| serde_json::from_value::<crate::channel::ChannelQuirks>(q.clone()).ok())
+        .or_else(|| stored_channel.as_ref().map(|ch| ch.quirks.clone()))
+        .unwrap_or_default();
+    if let Some(extra) = body.get("headers").and_then(Value::as_object) {
+        for (name, value) in extra {
+            let name = name.trim();
+            if name.is_empty() || value.is_null() {
+                continue;
+            }
+            if let Some(text) = value.as_str() {
+                quirks.headers.insert(name.to_string(), text.to_string());
+            }
+        }
+    }
+    let (url, models) =
+        fetch_upstream_models(&state, channel_type, &base_url, &api_key, &quirks).await?;
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "data": { "url": url, "models": models, "count": models.len() }
+    })))
+}
+
 pub async fn handle_fetch_channel_models(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -748,8 +911,13 @@ pub async fn handle_fetch_channel_models(
     };
     // 类型 / 地址：body 显式值优先，空则从存储渠道兜底；两者都给不出类型则 400
     // （`resolve_fetch_target` 的单测是本事故的根因回归护栏，见 SPEC §6.4）。
+    let draft_type = draft_channel_type_hint(
+        &body.channel_type,
+        body.type_hint.as_deref(),
+        body.protocol.as_deref(),
+    );
     let (channel_type, base_url) =
-        resolve_fetch_target(&body.channel_type, &body.base_url, stored_channel.as_ref())
+        resolve_fetch_target(&draft_type, &body.base_url, stored_channel.as_ref())
             .map_err(|message| error_response(message, StatusCode::BAD_REQUEST))?;
 
     // SSRF 防护（#17-① 收口）：本端点接受 body 任意 base_url 且会真实发起
@@ -789,6 +957,18 @@ pub async fn handle_fetch_channel_models(
             .map(|ch| ch.quirks.clone())
             .unwrap_or_default()
     };
+    let mut quirks = quirks;
+    if let Some(extra) = &body.headers {
+        for (name, value) in extra {
+            let name = name.trim();
+            if name.is_empty() || value.is_null() {
+                continue;
+            }
+            if let Some(text) = value.as_str() {
+                quirks.headers.insert(name.to_string(), text.to_string());
+            }
+        }
+    }
     let (url, models) = if !no_auth
         && body.api_key.is_empty()
         && stored_channel
@@ -1015,6 +1195,10 @@ pub async fn fetch_upstream_models(
 ) -> Result<(String, Vec<String>), (StatusCode, Json<Value>)> {
     // 复用 AppState 共享 http_client，避免每次新建 Client（连接池复用 + 减少开销）
     let client = state.http_client.clone();
+    let fetch_secrets = crate::api::admin::model_fetch_evidence::collect_model_fetch_secrets(
+        api_key,
+        &quirks.headers,
+    );
     let (url, models) = match channel_type {
         crate::channel::ChannelType::OpenaiCompatible => {
             let raw_base = base_url.trim().trim_end_matches('/');
@@ -1049,31 +1233,53 @@ pub async fn fetch_upstream_models(
                 }
             };
             let status = resp.status().as_u16();
+            let content_type = resp
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
             let text = crate::net_guard::read_text_bounded(resp, 8 * 1024 * 1024)
                 .await
                 .unwrap_or_default();
             if status == 401 || status == 403 {
-                return Err(error_response(
-                    &format!("Auth failed: HTTP {status} (invalid api key?)"),
+                return Err(upstream_fetch_error(
                     StatusCode::BAD_REQUEST,
+                    format!("Auth failed: HTTP {status} (invalid api key?)"),
+                    &text,
+                    status,
+                    &content_type,
+                    &fetch_secrets,
                 ));
             }
             if !(200..300).contains(&status) {
-                return Err(error_response(
-                    &format!("Upstream returned HTTP {status}"),
+                return Err(upstream_fetch_error(
                     StatusCode::BAD_GATEWAY,
+                    format!("Upstream returned HTTP {status}"),
+                    &text,
+                    status,
+                    &content_type,
+                    &fetch_secrets,
                 ));
             }
             let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
-                error_response(
-                    "Upstream returned non-JSON response",
+                upstream_fetch_error(
                     StatusCode::BAD_GATEWAY,
+                    "Upstream returned non-JSON response".to_string(),
+                    &text,
+                    status,
+                    &content_type,
+                    &fetch_secrets,
                 )
             })?;
             let models = parse_openai_model_ids(&json).ok_or_else(|| {
-                error_response(
-                    "Invalid upstream model list: expected data[].id",
+                upstream_fetch_error(
                     StatusCode::BAD_GATEWAY,
+                    "Invalid upstream model list: expected data[].id".to_string(),
+                    &text,
+                    status,
+                    &content_type,
+                    &fetch_secrets,
                 )
             })?;
             (url, models)
@@ -1100,25 +1306,43 @@ pub async fn fetch_upstream_models(
                     error_response(&format!("Request failed: {e}"), StatusCode::BAD_GATEWAY)
                 })?;
             let status = resp.status().as_u16();
+            let content_type = resp
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
             let text = crate::net_guard::read_text_bounded(resp, 8 * 1024 * 1024)
                 .await
                 .unwrap_or_default();
             if status == 401 || status == 403 {
-                return Err(error_response(
-                    &format!("Auth failed: HTTP {status} (invalid api key?)"),
+                return Err(upstream_fetch_error(
                     StatusCode::BAD_REQUEST,
+                    format!("Auth failed: HTTP {status} (invalid api key?)"),
+                    &text,
+                    status,
+                    &content_type,
+                    &fetch_secrets,
                 ));
             }
             if !(200..300).contains(&status) {
-                return Err(error_response(
-                    &format!("Upstream returned HTTP {status}"),
+                return Err(upstream_fetch_error(
                     StatusCode::BAD_GATEWAY,
+                    format!("Upstream returned HTTP {status}"),
+                    &text,
+                    status,
+                    &content_type,
+                    &fetch_secrets,
                 ));
             }
             let json: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
-                error_response(
-                    "Upstream returned non-JSON response",
+                upstream_fetch_error(
                     StatusCode::BAD_GATEWAY,
+                    "Upstream returned non-JSON response".to_string(),
+                    &text,
+                    status,
+                    &content_type,
+                    &fetch_secrets,
                 )
             })?;
             let models: Vec<String> = json
@@ -1874,5 +2098,48 @@ mod tests {
         assert_eq!(snake.base_url, "https://api.anthropic.com");
         assert!(!snake.cleanup);
         assert_eq!(snake.no_auth, None);
+    }
+
+    #[test]
+    fn draft_protocol_or_type_supplies_missing_channel_type() {
+        assert_eq!(
+            draft_channel_type_hint("", None, Some("openai")),
+            "openai_compatible"
+        );
+        assert_eq!(
+            draft_channel_type_hint("", Some("anthropic"), None),
+            "anthropic"
+        );
+        assert_eq!(
+            draft_channel_type_hint("gemini", Some("anthropic"), Some("openai")),
+            "gemini"
+        );
+        assert_eq!(draft_channel_type_hint("", None, Some("bogus")), "");
+        let parsed: FetchModelsRequest = serde_json::from_value(serde_json::json!({
+            "protocol": "anthropic",
+            "baseUrl": "https://api.anthropic.com",
+            "apiKey": "k",
+            "noAuth": false,
+            "headers": { "x-custom": "1", "Authorization": "Bearer draft-secret" }
+        }))
+        .unwrap();
+        assert_eq!(parsed.type_hint, None);
+        assert_eq!(parsed.protocol.as_deref(), Some("anthropic"));
+        assert_eq!(
+            parsed
+                .headers
+                .as_ref()
+                .and_then(|m| m.get("x-custom"))
+                .and_then(Value::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            draft_channel_type_hint(
+                &parsed.channel_type,
+                parsed.type_hint.as_deref(),
+                parsed.protocol.as_deref()
+            ),
+            "anthropic"
+        );
     }
 }

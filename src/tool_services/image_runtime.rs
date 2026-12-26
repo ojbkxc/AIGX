@@ -191,7 +191,13 @@ fn authorize(job: &ImageJob, ctx: &McpRequestContext<'_>) -> Result<(), ImageToo
         &ctx.owner,
         ctx.allowed_providers.as_deref(),
         ctx.allowed_models.as_deref(),
-    )
+    )?;
+    if let Some(key) = ctx.api_key {
+        if !key.allows_provider(&job.provider) {
+            return Err(ImageToolError::not_found("图片任务不存在或无权访问"));
+        }
+    }
+    Ok(())
 }
 
 /* ─── MCP 入口 ─────────────────────────────────────────────── */
@@ -316,6 +322,15 @@ async fn submit(
     // 网关 Key 的作用域（上游 `restrict_scope`）。
     if let Some(allowed) = &ctx.allowed_providers {
         if !allowed.is_empty() && !allowed.iter().any(|provider| provider == &target.provider) {
+            return Err(ImageToolError::new(
+                403,
+                "permission_denied",
+                "当前网关 Key 无权使用所选生图提供商",
+            ));
+        }
+    }
+    if let Some(key) = ctx.api_key {
+        if !key.allows_provider(&target.provider) {
             return Err(ImageToolError::new(
                 403,
                 "permission_denied",
@@ -1072,6 +1087,7 @@ mod tests {
                 client: &self.client,
                 base_url: "http://127.0.0.1".into(),
                 allowed_providers: None,
+                api_key: None,
                 allowed_models: None,
                 owner: "key-1".into(),
                 state: None,

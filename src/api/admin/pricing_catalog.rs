@@ -144,6 +144,9 @@ pub(super) fn sales_catalog(state: &AppState, prices: &[ModelPrice]) -> Vec<Sale
         .into_iter()
         .map(|m| m.alias)
         .chain(state.model_mapper.custom_models().into_iter().map(|m| m.id))
+        .chain(crate::api::openai::resolve::plugin_route_public_models(
+            state,
+        ))
     {
         let key = identity(&name);
         if !key.is_empty() {

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, ExternalLink, Gift, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, Gift, X } from 'lucide-react';
 import {
   claimCheckinVoucher,
   getActiveCheckinVoucher,
   type ClaimedVoucherRecord,
   type VoucherCampaign,
+  type VoucherHistoryItem,
 } from '../api/checkinVoucher';
 import { Button } from './ui';
 import { useToast } from './Toast';
@@ -65,6 +66,28 @@ export function safeVoucherImage(value: string): string {
   return '';
 }
 
+/** 组件内本地兜底过滤（兼容后端未返回 history 的旧响应或单测局部 mock）。 */
+function sanitizeHistory(raw: unknown): VoucherHistoryItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: VoucherHistoryItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const code = typeof obj.code === 'string' ? obj.code.trim() : '';
+    if (!code) continue;
+    const inviteUrl = typeof obj.inviteUrl === 'string' && safeVoucherHttps(obj.inviteUrl.trim())
+      ? obj.inviteUrl.trim()
+      : '';
+    items.push({
+      campaignId: typeof obj.campaignId === 'string' ? obj.campaignId : '',
+      code,
+      inviteUrl,
+      claimedAt: typeof obj.claimedAt === 'number' && Number.isFinite(obj.claimedAt) ? obj.claimedAt : 0,
+    });
+  }
+  return items;
+}
+
 /**
  * 签到中心右下角福利兑换码浮卡（对照 A2A v3.7.5 `checkin-voucher-card.tsx`）。
  * - 只有后端联网拉到官网有效活动（active=true 且兑换链接合法）才展示；离线/失败保持隐藏；
@@ -76,14 +99,18 @@ export default function CheckinVoucherCard(): JSX.Element | null {
   const addToast = useToast();
   const [campaign, setCampaign] = useState<VoucherCampaign | null>(null);
   const [claimed, setClaimed] = useState<ClaimedVoucherRecord | null>(null);
+  const [history, setHistory] = useState<VoucherHistoryItem[]>([]);
+  const [historyExpanded, setHistoryExpanded] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [claiming, setClaiming] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [failedImgs, setFailedImgs] = useState<Record<string, boolean>>({});
 
   const load = useCallback(async (): Promise<void> => {
     try {
       const res = await getActiveCheckinVoucher();
+      setHistory(sanitizeHistory(res?.history));
       const item = res?.campaign;
       if (
         !res?.active
@@ -93,17 +120,19 @@ export default function CheckinVoucherCard(): JSX.Element | null {
         || !safeVoucherHttps(item.inviteUrl)
       ) {
         setCampaign(null);
+        setDismissed(false);
         return;
       }
       if (isDismissed(item.id)) {
         setDismissed(true);
+        setCampaign(item);
         return;
       }
       setDismissed(false);
       setCampaign(item);
       setClaimed(res.claimed && typeof res.claimed.code === 'string' && res.claimed.code ? res.claimed : null);
     } catch {
-      // 离线或后端接口失败：保持隐藏，不展示任何占位/伪造活动
+      // 离线或后端接口失败：不展示伪造活动；已加载过的本地已领记录保留在内存里供回看
       setCampaign(null);
     }
   }, []);
@@ -114,6 +143,89 @@ export default function CheckinVoucherCard(): JSX.Element | null {
     window.addEventListener('wb:management-session-changed', onSession);
     return () => window.removeEventListener('wb:management-session-changed', onSession);
   }, [load]);
+
+  const handleCopyCode = async (code: string): Promise<void> => {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(code);
+      addToast(t('已复制兑换码'), 'success');
+      window.setTimeout(() => setCopiedCode((prev) => (prev === code ? null : prev)), 1800);
+    } catch {
+      addToast(t('复制失败，请手动选中复制'), 'warning');
+    }
+  };
+
+  // 活动已下线/拉不到活动、或活动卡已被收起时：保留已领取兑换码回看入口，避免资产找不回。
+  if ((!campaign || dismissed) && history.length > 0) {
+    const showList = !campaign || historyExpanded;
+    return (
+      <aside className="ck-voucher-card" aria-label={t('已领取兑换码')}>
+        <div className="ck-voucher-head">
+          <div className="ck-voucher-brand">
+            <span className="ck-voucher-logo-fallback" aria-hidden="true">
+              <Gift size={14} />
+            </span>
+            <span className="ck-voucher-name">{t('已领取兑换码')}</span>
+            <span className="ck-voucher-tag">{history.length}</span>
+          </div>
+          {campaign ? (
+            <button
+              type="button"
+              className="ck-voucher-close"
+              aria-label={showList ? t('收起') : t('展开')}
+              aria-expanded={showList}
+              onClick={() => setHistoryExpanded((prev) => !prev)}
+            >
+              {showList ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+          ) : null}
+        </div>
+        {showList ? (
+          <ul className="ck-voucher-history-list">
+            {history.map((item) => (
+              <li key={`${item.campaignId}:${item.code}`} className="ck-voucher-history-item">
+                <div className="ck-voucher-history-row">
+                  <code
+                    className="ck-voucher-history-code"
+                    onClick={() => void handleCopyCode(item.code)}
+                    title={t('点击复制')}
+                  >
+                    {item.code}
+                  </code>
+                  <button
+                    type="button"
+                    className="ck-voucher-copy"
+                    onClick={() => void handleCopyCode(item.code)}
+                    aria-label={`${t('复制')} ${item.code}`}
+                  >
+                    {copiedCode === item.code ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{copiedCode === item.code ? t('已复制') : t('复制')}</span>
+                  </button>
+                </div>
+                <div className="ck-voucher-history-meta">
+                  <span>
+                    {item.claimedAt > 0 ? new Date(item.claimedAt).toLocaleDateString() : ''}
+                  </span>
+                  {item.inviteUrl && safeVoucherHttps(item.inviteUrl) ? (
+                    <a
+                      className="ck-voucher-history-link"
+                      href={item.inviteUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <span>{t('去兑换')}</span>
+                      <ExternalLink size={11} />
+                    </a>
+                  ) : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </aside>
+    );
+  }
 
   if (!campaign || dismissed) return null;
 
@@ -128,11 +240,16 @@ export default function CheckinVoucherCard(): JSX.Element | null {
     try {
       const res = await claimCheckinVoucher(campaign.id);
       if (res?.claimed && typeof res.code === 'string' && res.code) {
-        setClaimed({
-          code: res.code,
-          inviteUrl: res.inviteUrl && safeVoucherHttps(res.inviteUrl) ? res.inviteUrl : campaign.inviteUrl,
-          claimedAt: Date.now(),
-        });
+        const claimedCode = res.code;
+        const claimedInvite = res.inviteUrl && safeVoucherHttps(res.inviteUrl)
+          ? res.inviteUrl
+          : campaign.inviteUrl;
+        const claimedAt = Date.now();
+        setClaimed({ code: claimedCode, inviteUrl: claimedInvite, claimedAt });
+        setHistory((prev) => [
+          { campaignId: campaign.id, code: claimedCode, inviteUrl: claimedInvite, claimedAt },
+          ...prev.filter((h) => h.campaignId !== campaign.id),
+        ]);
         addToast(t('兑换码已领取'), 'success');
       } else if (res?.soldOut) {
         addToast(res.message || t('当前兑换码已领完'), 'warning');

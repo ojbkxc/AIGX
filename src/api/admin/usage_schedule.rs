@@ -1,9 +1,12 @@
 //! 余额自动查询调度策略接口：`GET / PUT /api/usage-schedule`。
 //!
-//! 读写全局四组调度参数（调用后快速补查、空闲账号自动降频、已禁用账号策略、
-//! 同出口防风控错峰），保存后下一轮巡检（最多 60 秒内）立即生效。
-//! 请求/响应均为**扁平完整对象**（无 envelope，与 checkin `auto_state` 同风格），
-//! PUT 接受部分字段、全部校验通过才落盘，返回合并后的完整对象。
+//! **诚实口径（当前版本无运行期消费者）**：A2A 的这组全局策略由 `core/usage_query.rs`
+//! 定时巡检调用 `usage_query::schedule::select_due` 消费；AIGX 未移植该全局 sweep
+//! （AIGX 的按账号定时读额度由 `provider_accounts/usage_jobs.rs` 的独立按账号间隔驱动，
+//! 不读取本配置）。因此：
+//! - `GET` 保留只读回显（兼容存量 `config.toml` `[usage_schedule]` 段与读取方）；
+//! - `PUT` 对任何非空补丁一律返回 **400** 拒绝写入，绝不「保存成功但永不执行」；
+//!   空对象 `{}` / 空 body 作为无操作幂等回显当前配置。
 
 use axum::{
     body::Bytes,
@@ -14,9 +17,7 @@ use axum::{
 use serde_json::{json, Map, Value};
 
 use super::super::openai::AppState;
-use super::common::{
-    admin_id_from_session, error_response, record_audit, update_admin_config, verify_admin,
-};
+use super::common::{error_response, verify_admin};
 use crate::config::usage_schedule::{
     DisabledAccountScheduleMode, UsageSchedulePatch, UsageScheduleSettings,
     MAX_ACTIVE_RECHECK_SECONDS, MAX_ACTIVE_SETTLE_SECONDS, MAX_ACTIVE_WINDOW_MINUTES,
@@ -35,7 +36,8 @@ pub async fn handle_get_usage_schedule(
     Ok(Json(state_json(&settings)))
 }
 
-/// PUT /api/usage-schedule —— 允许部分字段或全量更新，全部校验通过后才落盘。
+/// PUT /api/usage-schedule —— 当前版本无全局 sweep 消费者：非空补丁一律 400 拒绝落盘，
+/// 空补丁幂等回显当前配置（不写盘、不记审计变更）。
 pub async fn handle_update_usage_schedule(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -60,31 +62,21 @@ pub async fn handle_update_usage_schedule(
     };
     let patch =
         patch_from(object).map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
-    let before = state.config_manager.get().await.usage_schedule;
-    if patch == UsageSchedulePatch::default() {
-        // 没有任何可应用字段：幂等回显当前值（与云端同口径）。
-        return Ok(Json(state_json(&before)));
+    ensure_patch_executable(&patch)
+        .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
+    let current = state.config_manager.get().await.usage_schedule;
+    Ok(Json(state_json(&current)))
+}
+
+/// 非空补丁在无消费者时拒绝应用（纯函数，便于单测锁死「不可保存假生效配置」）。
+fn ensure_patch_executable(patch: &UsageSchedulePatch) -> Result<(), String> {
+    if *patch == UsageSchedulePatch::default() {
+        return Ok(());
     }
-    // 在写锁内基于**当前**配置应用补丁并校验（避免并发改其他字段被旧快照覆盖）；
-    // 校验失败 → 400 且配置未动、未落盘。
-    let config = update_admin_config(&state, &headers, move |config| {
-        let next = config.usage_schedule.apply(patch);
-        next.validate()?;
-        config.usage_schedule = next;
-        Ok(())
-    })
-    .await?;
-    let after = config.usage_schedule;
-    let admin_id = admin_id_from_session(&state, &headers).await;
-    record_audit(
-        &state,
-        &admin_id,
-        "update_usage_schedule",
-        "usage-schedule",
-        Some(state_json(&before)),
-        Some(state_json(&after)),
-    );
-    Ok(Json(state_json(&after)))
+    Err(
+        "当前版本未接入全局额度自动查询巡检（调用后补查、空闲降频与错峰策略无定时消费者），不支持保存额度查询调度；按账号定时查询请在账号页配置"
+            .to_string(),
+    )
 }
 
 /// 严格解析部分更新补丁：出现即校验，非法类型/越界直接 400（中文消息）。
@@ -214,6 +206,30 @@ mod tests {
             patch_from(&Map::new()).unwrap(),
             UsageSchedulePatch::default()
         );
+    }
+
+    /// 无全局 sweep 消费者：即使是范围合法的非空补丁也必须拒绝写入；空补丁才允许幂等回显。
+    #[test]
+    fn non_empty_patch_is_rejected_without_consumer() {
+        let valid_nonempty = [
+            json!({ "activeRecheckEnabled": false }),
+            json!({ "activeWindowMinutes": 25 }),
+            json!({ "disabledMode": "skip" }),
+            json!({ "sharedEgressStaggerEnabled": true, "sharedEgressStaggerSeconds": 45 }),
+        ];
+        for value in valid_nonempty {
+            let patch = patch_from(value.as_object().unwrap()).expect("字段本身合法");
+            assert_ne!(patch, UsageSchedulePatch::default());
+            let message = ensure_patch_executable(&patch).expect_err("非空补丁必须拒绝");
+            assert!(
+                message.contains("未接入全局额度自动查询巡检"),
+                "提示应说明未接入：{message}"
+            );
+        }
+
+        assert!(ensure_patch_executable(&UsageSchedulePatch::default()).is_ok());
+        let noop = patch_from(&Map::new()).unwrap();
+        assert!(ensure_patch_executable(&noop).is_ok());
     }
 
     /// 边界值可保存；响应是扁平 camelCase 完整对象（无 envelope）。

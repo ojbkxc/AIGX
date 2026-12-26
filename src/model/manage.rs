@@ -618,6 +618,18 @@ fn is_account_channel(channel: &Channel) -> bool {
 
 // ── 聚合 ────────────────────────────────────────────────────────────
 
+/// 一条来自插件账号已发布线路的模型来源（纯数据，便于无 `sqlite-kv` 构建复用视图逻辑）。
+#[derive(Debug, Clone)]
+pub struct PluginPublishedSource {
+    /// 插件包 id（与 `ModelRules` provider 键、`allowed_providers` 过滤键一致）。
+    pub plugin_id: String,
+    pub public_model: String,
+    pub model_id: String,
+    pub account_id: String,
+    pub channel_id: String,
+    pub channel_name: String,
+}
+
 /// 构建统一模型视图。
 ///
 /// 只读：不改任何存储。调用方（HTTP handler）负责鉴权。
@@ -627,6 +639,19 @@ pub fn build_view(
     metadata: &ModelMetadataRegistry,
     pricing: &PricingStore,
     mapper: &ModelMapper,
+) -> ManageView {
+    build_view_with_plugin_published(channels, rules, metadata, pricing, mapper, &[])
+}
+
+/// `build_view` 扩展：把插件账号已发布且当前路由可用的公开模型并入 AIGX 统一模型管理，
+/// 与渠道模型共用同一套 `ModelRules` 启停、`model_mapper` 别名与分组统计。
+pub fn build_view_with_plugin_published(
+    channels: &[Channel],
+    rules: &ModelRules,
+    metadata: &ModelMetadataRegistry,
+    pricing: &PricingStore,
+    mapper: &ModelMapper,
+    plugin_published: &[PluginPublishedSource],
 ) -> ManageView {
     // (provider, model) → 行
     let mut rows: BTreeMap<(String, String), ManageModel> = BTreeMap::new();
@@ -716,6 +741,41 @@ pub fn build_view(
             .entry((entry.provider.clone(), entry.id.clone()))
             .or_insert_with(|| new_row(&entry.provider, &entry.id, metadata, pricing, mapper));
         merge_source(&mut row.source, "manual");
+    }
+
+    // 插件账号已发布线路：按 (plugin_id, public_model) 并入，停用状态完全交给 ModelRules。
+    for entry in plugin_published {
+        if entry.plugin_id.trim().is_empty() || entry.public_model.trim().is_empty() {
+            continue;
+        }
+        let row = rows
+            .entry((entry.plugin_id.clone(), entry.public_model.clone()))
+            .or_insert_with(|| {
+                new_row(
+                    &entry.plugin_id,
+                    &entry.public_model,
+                    metadata,
+                    pricing,
+                    mapper,
+                )
+            });
+        merge_source(&mut row.source, "remote");
+        let label = if entry.channel_name.trim().is_empty() {
+            entry.account_id.clone()
+        } else {
+            entry.channel_name.clone()
+        };
+        if !row.sources.iter().any(|s| {
+            s.kind == "account" && s.account_id.as_deref() == Some(entry.account_id.as_str())
+        }) {
+            row.sources.push(ModelSource {
+                kind: "account".to_string(),
+                channel_id: entry.channel_id.clone(),
+                name: label,
+                account_id: Some(entry.account_id.clone()),
+                supports_direct_model_test: Some(true),
+            });
+        }
     }
 
     // 启停状态 + 分组统计
@@ -1693,5 +1753,70 @@ mod auto_enable_tests {
             .unwrap();
         assert_eq!(n, 1);
         assert!(reloaded.default_enabled("openai_compatible", "brand-new"));
+    }
+
+    #[test]
+    fn plugin_published_rows_share_model_rules_and_dedupe_by_plugin_and_public_model() {
+        let store = temp_store("plugin-published-merge");
+        let rules = ModelRules::new(store.clone());
+        rules.load().unwrap();
+        let metadata = ModelMetadataRegistry::new(store.clone());
+        let pricing = PricingStore::new(store.clone());
+        let mapper = ModelMapper::new(store);
+        let entries = vec![
+            PluginPublishedSource {
+                plugin_id: "plug-pkg-1".into(),
+                public_model: "pub-claude".into(),
+                model_id: "claude-upstream".into(),
+                account_id: "acc-1".into(),
+                channel_id: "ch-route-1".into(),
+                channel_name: "Channel One".into(),
+            },
+            PluginPublishedSource {
+                plugin_id: "plug-pkg-1".into(),
+                public_model: "pub-claude".into(),
+                model_id: "claude-upstream".into(),
+                account_id: "acc-2".into(),
+                channel_id: "ch-route-1".into(),
+                channel_name: "Channel Two".into(),
+            },
+            PluginPublishedSource {
+                plugin_id: "plug-pkg-1".into(),
+                public_model: "pub-gpt".into(),
+                model_id: "gpt-upstream".into(),
+                account_id: "acc-1".into(),
+                channel_id: "ch-route-1".into(),
+                channel_name: "Channel One".into(),
+            },
+        ];
+        let mut view =
+            build_view_with_plugin_published(&[], &rules, &metadata, &pricing, &mapper, &entries);
+        assert_eq!(view.models.len(), 2);
+        let merged = view.models.iter().find(|m| m.id == "pub-claude").unwrap();
+        assert_eq!(merged.provider, "plug-pkg-1");
+        assert_eq!(
+            merged.sources.len(),
+            2,
+            "two accounts contribute two sources on one row"
+        );
+        assert!(merged.default_enabled && merged.enabled);
+
+        rules
+            .set_enabled("plug-pkg-1", "pub-claude", false)
+            .unwrap();
+        view =
+            build_view_with_plugin_published(&[], &rules, &metadata, &pricing, &mapper, &entries);
+        let disabled = view.models.iter().find(|m| m.id == "pub-claude").unwrap();
+        assert!(
+            !disabled.default_enabled && !disabled.enabled,
+            "ModelRules toggle drives plugin published row"
+        );
+        assert!(
+            view.models
+                .iter()
+                .find(|m| m.id == "pub-gpt")
+                .unwrap()
+                .enabled
+        );
     }
 }

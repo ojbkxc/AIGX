@@ -37,6 +37,7 @@ import {
   listTaskJobRuns,
   parseTaskPluginScript,
   patchTaskJob,
+  patchTaskPluginEnabled,
   previewTaskCron,
   previewTaskPlugin,
   runTaskJob,
@@ -175,6 +176,7 @@ export function ScheduledTasksPage(): JSX.Element {
   const [exportDialog, setExportDialog] = useState<ExportDialogState | null>(null);
   const [draftDeleteTarget, setDraftDeleteTarget] = useState<TaskPluginDraft | null>(null);
   const [busyDraftId, setBusyDraftId] = useState('');
+  const [busyPluginId, setBusyPluginId] = useState('');
   const [templateBusy, setTemplateBusy] = useState(false);
   const [templateNotice, setTemplateNotice] = useState<string | null>(null);
   const templateInputRef = useRef<HTMLInputElement | null>(null);
@@ -576,6 +578,24 @@ export function ScheduledTasksPage(): JSX.Element {
       });
     } catch (cause) {
       toast(formatError(cause), 'error');
+    }
+  })();
+
+  const handleTogglePluginEnabled = (plugin: TaskPlugin, enabled: boolean) => void (async () => {
+    setBusyPluginId(plugin.id);
+    try {
+      await patchTaskPluginEnabled(plugin.id, enabled);
+      toast(
+        enabled
+          ? t('已启用插件「{{name}}」', { name: plugin.name || plugin.id })
+          : t('已停用插件「{{name}}」', { name: plugin.name || plugin.id }),
+        'success',
+      );
+      await load();
+    } catch (cause) {
+      toast(formatError(cause), 'error');
+    } finally {
+      setBusyPluginId('');
     }
   })();
 
@@ -1040,6 +1060,8 @@ export function ScheduledTasksPage(): JSX.Element {
           onDeleteDraft={setDraftDeleteTarget}
           onExportPlugin={handleExportPlugin}
           busyDraftId={busyDraftId}
+          onToggleEnabled={handleTogglePluginEnabled}
+          busyPluginId={busyPluginId}
         />
       )}
 

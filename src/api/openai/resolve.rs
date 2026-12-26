@@ -1652,6 +1652,14 @@ fn plugin_registry(
 }
 
 #[cfg(feature = "sqlite-kv")]
+fn plugin_binding_rules_allowed(
+    rules: &crate::model::manage::ModelRules,
+    binding: &crate::bridge::plugin::PluginRouteBinding,
+) -> bool {
+    !rules.is_disabled(&binding.plugin_id, &binding.public_model)
+}
+
+#[cfg(feature = "sqlite-kv")]
 pub(crate) fn plugin_route_public_models(state: &AppState) -> Vec<String> {
     let Some(registry) = plugin_registry(state) else {
         return Vec::new();
@@ -1661,6 +1669,7 @@ pub(crate) fn plugin_route_public_models(state: &AppState) -> Vec<String> {
     };
     let mut models: Vec<String> = bindings
         .into_iter()
+        .filter(|binding| plugin_binding_rules_allowed(&state.model_rules, binding))
         .map(|binding| binding.public_model)
         .collect();
     models.sort_by_key(|model| model.to_ascii_lowercase());
@@ -1681,9 +1690,11 @@ pub(crate) fn plugin_route_eligible_model(state: &AppState, model: &str) -> bool
     let targets = selection_targets(&state.model_mapper, model);
     let names = plugin_route_names_for(model, &targets);
     names.iter().any(|name| {
-        registry
-            .published_bindings_for(name)
-            .is_ok_and(|bindings| !bindings.is_empty())
+        registry.published_bindings_for(name).is_ok_and(|bindings| {
+            bindings
+                .iter()
+                .any(|b| plugin_binding_rules_allowed(&state.model_rules, b))
+        })
     })
 }
 
@@ -1783,6 +1794,9 @@ fn build_plugin_candidates(
     bindings
         .into_iter()
         .filter_map(|binding| {
+            if !plugin_binding_rules_allowed(&state.model_rules, &binding) {
+                return None;
+            }
             if allowed_providers.is_some_and(|allowed| {
                 !allowed
                     .iter()

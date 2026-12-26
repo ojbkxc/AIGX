@@ -1462,7 +1462,8 @@ async fn query_single_account_usage(
                 let usage = &outcome.result["usage"];
                 let balance = usage["available"]
                     .as_f64()
-                    .or_else(|| usage["balance"].as_f64());
+                    .or_else(|| usage["balance"].as_f64())
+                    .or_else(|| usage["totalLeft"].as_f64());
                 if let Some(b) = balance.filter(|v| v.is_finite()) {
                     let unit = usage["unit"].as_str().unwrap_or("");
                     let _ = runtime_stats::record_balance_sample(
@@ -1471,6 +1472,7 @@ async fn query_single_account_usage(
                         now_ms(),
                         b,
                         unit,
+                        usage,
                     );
                 }
                 let mut row = serde_json::json!({
@@ -4078,6 +4080,53 @@ pub(crate) async fn metrics(State(state): State<AppState>, headers: HeaderMap) -
     }
     #[cfg(not(feature = "sqlite-kv"))]
     Err(unavailable())
+}
+
+// ─── GET /api/plugins/provider-accounts/credit-report ─────────────────────────
+
+/// 积分消耗「使用 vs 过期」按日拆分报表（A2A v3.7.6 `/api/stats/credits` 语义）。
+/// 只基于真实余额差值采样与过期归因，不按 0 伪造无数据的账号/自然日。
+pub(crate) async fn credit_report(
+    State(state): State<AppState>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Reply {
+    let _ = authorized(&state, &headers).await?;
+    let range = query.get("range").map(String::as_str).unwrap_or("7d");
+    let days = match range {
+        "7d" => 7u64,
+        "14d" => 14u64,
+        _ => {
+            return Err(error_response(
+                "range 仅支持 7d 或 14d",
+                StatusCode::BAD_REQUEST,
+            ))
+        }
+    };
+    #[cfg(feature = "sqlite-kv")]
+    {
+        use crate::plugin_package::provider_accounts::runtime_stats;
+        let store_state = state.alert_store.clone();
+        run(state, move |accounts| {
+            let now = now_ms();
+            let store = store_state.as_ref();
+            let mut rows = Vec::new();
+            for a in accounts.list(now)? {
+                let label = a
+                    .label()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| a.id().to_owned());
+                rows.push((a.id().to_owned(), label, a.provider().to_owned()));
+            }
+            Ok(runtime_stats::credit_expiry_report(store, &rows, days, now))
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = days;
+        Err(unavailable())
+    }
 }
 
 // ─── POST /api/plugins/provider-accounts/import-batch ─────────────────────────
