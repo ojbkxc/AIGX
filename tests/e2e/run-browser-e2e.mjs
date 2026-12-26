@@ -1036,8 +1036,11 @@ suite: try {
       }
     };
 
+    // The same counter has already observed exactly two explicit individual
+    // connectivity tests and two persisted job targets above (each checked).
+    // Keep the absolute baseline so unexpected dispatch is still detected.
     const attemptsBefore = await upstreamAttempts();
-    if (attemptsBefore !== 2 || await revokedTargetAttempts() !== 0) {
+    if (attemptsBefore !== 4 || await revokedTargetAttempts() !== 0) {
       die('夹具调用前首选与待停用渠道不应收到额外请求');
     }
     // Hold the fixture response while disabling the stale route and editing
