@@ -411,7 +411,7 @@ export default function Notify() {
                 />
                 <span className="toggle-label">{t('自动签到失败通知')}</span>
               </label>
-              <span className="form-hint">{t('自动签到失败时发送通知（触发点在签到域，开关保存后生效）')}</span>
+              <span className="form-hint">{t('自动签到失败时发送通知（仅定时/自动签到触发，手动签到不发；默认关闭，需总开关开启）')}</span>
             </div>
           </div>
         </div>

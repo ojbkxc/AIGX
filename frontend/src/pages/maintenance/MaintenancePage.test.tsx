@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MaintenancePage from './MaintenancePage';
 import type { MaintenanceDetailView, MaintenanceOverviewView } from '../../types/a2a';
 import MaintenanceDetailDialog from './MaintenanceDetailDialog';
+import { maintenanceMessage } from './format';
 
 const mocks = vi.hoisted(() => ({
   getMaintenanceOverview: vi.fn(),
@@ -332,5 +333,12 @@ describe('MaintenancePage（A2A 自动维护 1:1 面板）', () => {
     expect(screen.queryByRole('button', { name: '仅重试这一项' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '去账号页处理' }));
     expect(onAccount).toHaveBeenCalledWith('acc-bad');
+  });
+
+  it('maintenanceMessage localizes refresh-unconfirmed prefix and keeps error code suffix', () => {
+    const msg = '上次续期结果未确认，不会重放一次性刷新令牌；请到账号页重新登录（错误码：refresh_outcome_uncertain）';
+    const localized = maintenanceMessage((key) => `EN:${key}`, msg);
+    expect(localized.startsWith('EN:上次续期结果未确认')).toBe(true);
+    expect(localized.endsWith('（错误码：refresh_outcome_uncertain）')).toBe(true);
   });
 });
