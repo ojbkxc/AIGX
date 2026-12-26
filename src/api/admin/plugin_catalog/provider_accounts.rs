@@ -1136,6 +1136,8 @@ struct UsageSnapshotRow {
     reason: Option<String>,
     /// 有界字段：余额 / 单位 / 代次 / 检查时间。**不伪造读数**——不支持或没查到就留空。
     fields: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    daily_usage: Option<Value>,
 }
 
 /// 从落盘回执里挑出「最近一轮」并投影成对外形状。
@@ -1181,6 +1183,7 @@ fn latest_usage_round(
                 supported: row.supported,
                 reason: row.reason,
                 fields: Value::Object(fields),
+                daily_usage: None,
             }
         })
         .collect();
@@ -1316,6 +1319,7 @@ async fn query_single_account_usage(
         package_sha256: Some(lock.archive_sha256().to_owned()),
         source_lock: None,
     };
+    let started = now_ms();
     let call = ProviderAuthCall::new(
         binding,
         METHOD_USAGE_QUERY,
@@ -1323,12 +1327,20 @@ async fn query_single_account_usage(
         Duration::from_secs(15),
     );
     match invoke_provider_checkin_readonly(&lease, call).await {
-        Ok(outcome) => serde_json::json!({
-            "account_id": account.id(),
-            "provider": account.provider(),
-            "supported": true,
-            "usage": outcome.result,
-        }),
+        Ok(outcome) => {
+            let mut row = serde_json::json!({"account_id":account.id(),"provider":account.provider(),"supported":true,"usage":outcome.result});
+            let summary = UsageReceipt::project(account.generation(), started, now_ms(), &row);
+            if let Some(daily) = window_readings::daily_usage(
+                &row["usage"],
+                account.id(),
+                account.tenant_id(),
+                account.provider(),
+                &summary,
+            ) {
+                row["daily_usage"] = daily;
+            }
+            row
+        }
         Err(failure) => {
             let reason = match failure.code.as_str() {
                 "unsupported" | "no_method" | "method_not_found" => {
@@ -1490,6 +1502,13 @@ pub(crate) async fn account_usage(
         let key = usage_receipt_key(&account_id);
         let window_key = window_readings::key(&account_id);
         let windows = window_readings::project(&result);
+        let daily = window_readings::daily_usage(
+            &result["usage"],
+            account.id(),
+            account.tenant_id(),
+            account.provider(),
+            &receipt,
+        );
         result["window_readings"] = serde_json::json!(&windows);
         // Never retry the upstream request on a persistence failure. A newer
         // generation or later-started query always wins the receipt slot.
@@ -1507,7 +1526,8 @@ pub(crate) async fn account_usage(
                         return Ok((old, Vec::new()));
                     }
                 }
-                let detail = window_readings::WindowReceipt::new(receipt.clone(), windows);
+                let detail =
+                    window_readings::WindowReceipt::new(receipt.clone(), windows).with_daily(daily);
                 Ok((receipt, vec![(window_key, serde_json::to_value(detail)?)]))
             })?;
             Ok(serde_json::to_value(winner)?)
@@ -1567,7 +1587,7 @@ pub(crate) async fn usage_snapshot(
             // （`get` 里那条 generation 过滤）；损坏的回执只丢这一条，不因为
             // 一个账号的缓存坏了让整份快照不可读。
             let receipts: Vec<(String, String, UsageReceipt)> = rows
-                .into_iter()
+                .iter()
                 .filter(|account| wanted.as_deref().is_none_or(|id| account.id() == id))
                 .filter_map(|account| {
                     let key = usage_receipt_key(account.id());
@@ -1581,7 +1601,44 @@ pub(crate) async fn usage_snapshot(
                     })
                 })
                 .collect();
-            Ok::<_, anyhow::Error>(latest_usage_round(receipts, wanted.as_deref()))
+            let latest = receipts.iter().map(|(_, _, r)| r.started_at_ms).max();
+            let scopes: std::collections::HashMap<_, _> = rows
+                .iter()
+                .filter(|a| {
+                    a.status() == provider_accounts::Status::Active && a.credential_present()
+                })
+                .map(|a| (a.id(), a))
+                .collect();
+            let mut daily = std::collections::HashMap::new();
+            for (id, _, summary) in &receipts {
+                if Some(summary.started_at_ms) == latest
+                    && summary.started_at_ms > 0
+                    && summary.supported
+                {
+                    if let Some(value) = scopes.get(id.as_str()).and_then(|account| {
+                        store
+                            .get::<window_readings::WindowReceipt>(&window_readings::key(id))
+                            .ok()
+                            .flatten()
+                            .and_then(|w| {
+                                w.daily(
+                                    account.id(),
+                                    account.tenant_id(),
+                                    account.provider(),
+                                    account.generation(),
+                                    summary,
+                                )
+                            })
+                    }) {
+                        daily.insert(id.clone(), value);
+                    }
+                }
+            }
+            let (at, mut items) = latest_usage_round(receipts, wanted.as_deref());
+            for row in &mut items {
+                row.daily_usage = daily.remove(&row.account_id);
+            }
+            Ok::<_, anyhow::Error>((at, items))
         })
         .await
         .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?

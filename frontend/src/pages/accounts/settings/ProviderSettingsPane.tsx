@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { readCatalogSummary as validateCatalog, CATALOG_STATE_TEXT, type CatalogSummary } from '../../../api/pluginAccountCatalog';
 import { searchDestination } from '../../../lib/search-destinations';
 import Button from '../../../components/ui/Button';
+import { api } from '../../../api';
 import { apiExport } from './apiAccess';
 import { sourceLabel } from '../mappers';
 import type { Account } from '../types';
@@ -15,12 +16,14 @@ export default function ProviderSettingsPane({
   dirty,
   disabled,
   dirtyHint,
+  linkedAccountCount,
   onLinkCatalog,
 }: {
   account: Account;
   dirty: boolean;
   disabled: boolean;
   dirtyHint?: React.ReactNode;
+  linkedAccountCount?: number;
   onLinkCatalog: (account: Account) => void;
 }) {
   const { t } = useTranslation();
@@ -51,12 +54,9 @@ export default function ProviderSettingsPane({
       {catalogId && <CatalogReceipt key={JSON.stringify([account.tenant_id, account.id, account.generation, account.revision, catalogId])}
         catalogId={catalogId} disabled={disabled} />}
 
-      {channelPath && <section className="pa-field-group">
-        <h3>{t('供应渠道')}</h3>
-        <p>{t('渠道配置可能影响其他使用同一渠道的账号，此处不会更改共享配置。')}</p>
-        {dirty || disabled ? <span className="pa-muted">{t('管理供应商')}</span> :
-          <Link className="pa-link" to={channelPath}>{t('管理供应商')}</Link>}
-      </section>}
+      {channelPath && account.channel_id && <SharedChannelReceipt
+        key={JSON.stringify([account.id, account.revision, account.generation, account.tenant_id, account.provider, account.channel_id])}
+        count={linkedAccountCount} id={account.channel_id} provider={account.provider} path={channelPath} disabled={dirty || disabled} />}
       <p>{t('模型清单与映射在「模型管理」中维护。')}</p>
       <p>
         <Link className="pa-link" to="/routing?tab=proxy">{t('管理网络代理池')}</Link>
@@ -77,6 +77,59 @@ export default function ProviderSettingsPane({
       </div>
     </div>
   );
+}
+
+// A channel-backed plugin account must still match both the channel id and
+// its current plugin provider. Never render credentials, headers or a URL path
+// (even a path segment can be a token). This does not probe the endpoint.
+function SharedChannelReceipt({ id, provider, path, disabled, count }: {
+  id: string; provider: string; path: string; disabled: boolean; count?: number;
+}) {
+  const { t } = useTranslation();
+  const [result, setResult] = useState<{ origin: string } | null>(null);
+  const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle');
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  async function read() {
+    if (disabled || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setResult(null);
+    setState('loading');
+    try {
+      const res = await api.listChannels({exact_id: id}, controller.signal);
+      if (controller.signal.aborted) return;
+      const row = res.success && Array.isArray(res.data) && res.data.length === 1 ? res.data[0] : null;
+      if (!row || row.id !== id || row.channel_type !== 'plugin' || row.plugin_provider !== provider ||
+          typeof row.base_url !== 'string') throw new Error('Unconfirmed channel binding');
+      let origin = '';
+      if (row.base_url) {
+        const url = new URL(row.base_url);
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('Unsupported origin');
+        origin = url.origin;
+      }
+      setResult({origin});
+      setState('idle');
+    } catch {
+      if (!controller.signal.aborted) setState('error');
+    } finally {
+      request.current = null;
+    }
+  }
+  return <section className="pa-field-group" aria-label={t('供应渠道')}>
+    <h3>{t('供应渠道')}</h3>
+    <p>{t('渠道配置可能影响其他使用同一渠道的账号，此处不会更改共享配置。')}</p>
+    <Button type="button" size="sm" variant="outline" disabled={disabled || state === 'loading'} onClick={() => void read()}>{t('读取配置')}</Button>
+    {state === 'loading' && <p role="status">{t('读取中…')}</p>}
+    {state === 'error' && <p role="status">{t('加载失败')}</p>}
+    {result && <dl className="pa-row-detail">
+      <div><dt>{t('类型')}</dt><dd>plugin</dd></div>
+      {Number.isSafeInteger(count) && (count ?? 0) > 0 && <div><dt>{t('当前列表中绑定此渠道的账号数')}</dt><dd>{count}</dd></div>}
+      <div><dt>{t('主机')}</dt><dd>{result.origin || t('未配置')}</dd></div>
+    </dl>}
+    {disabled || state !== 'idle' ? <span className="pa-muted">{t('管理供应商')}</span> :
+      <Link className="pa-link" to={path}>{t('管理供应商')}</Link>}
+  </section>;
 }
 
 function CatalogReceipt({ catalogId, disabled }: { catalogId: string; disabled: boolean }) {

@@ -99,6 +99,44 @@ describe('private catalog model picker',()=>{
     expect(screen.queryByRole('button',{name:'保存模型草稿'})).toBeNull();
   });
 
+  it('shows exact published aliases only for their approved models, never equating saved and published',async()=>{
+    vi.mocked(getProviderAccount).mockResolvedValue(account);
+    const row = receipt(['alpha','beta'],3,'approved',true).catalog;
+    vi.mocked(request).mockResolvedValue({catalog:{...row,approved_model_ids:['alpha'],published_models:[
+      {account_id:enrollment,model_id:'alpha',public_model:'public-alpha'}]}});
+    render(<MemoryRouter><BuiltinAccountModelsPane account={account}/></MemoryRouter>);
+    const alpha = await screen.findByRole('checkbox',{name:'alpha'});
+    expect(alpha.closest('div')?.textContent).toContain('已审核 · 已发布：public-alpha');
+    expect(screen.getByRole('checkbox',{name:'beta'}).closest('div')?.textContent).toContain('未审核 · 未发布');
+    expect(screen.getByRole('link',{name:'public-alpha'}).getAttribute('href')).toBe('/model-manage?tab=review&account='+enrollment+'&model=public-alpha&fromProvider='+id);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects another account’s alias receipt rather than displaying it or enabling edits',async()=>{
+    vi.mocked(getProviderAccount).mockResolvedValue(account);
+    const row = receipt(['alpha'],3,'approved',true).catalog;
+    vi.mocked(request).mockResolvedValue({catalog:{...row,approved_model_ids:['alpha'],published_models:[
+      {account_id:id,model_id:'alpha',public_model:'foreign-alias'}]}});
+    render(<MemoryRouter><BuiltinAccountModelsPane account={account}/></MemoryRouter>);
+    await screen.findByRole('alert');
+    expect(screen.queryByText('foreign-alias')).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+
+  it('removes stale inspection-only candidates when a repeat inspection fails',async()=>{
+    vi.mocked(getProviderAccount).mockResolvedValue(account);
+    vi.mocked(request).mockResolvedValueOnce(receipt(['alpha'])).mockResolvedValueOnce(inspection)
+      .mockRejectedValueOnce(new Error('unavailable'));
+    render(<MemoryRouter><BuiltinAccountModelsPane account={account}/></MemoryRouter>);
+    await screen.findByRole('checkbox',{name:'alpha'});
+    fireEvent.click(screen.getByRole('button',{name:'检查账号模型'}));
+    await screen.findByRole('checkbox',{name:'beta'});
+    fireEvent.click(screen.getByRole('button',{name:'检查账号模型'}));
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('checkbox',{name:'beta'})).toBeNull();
+    expect(screen.getByRole('checkbox',{name:'alpha'})).toBeTruthy();
+  });
+
   it('rejects unsafe receipts, published drafts and oversized PUT bodies',async()=>{
     const draft={revision:2,enrollmentRevision:1,ids:['alpha'],state:'draft' as const,published:false};
     vi.mocked(getProviderAccount).mockResolvedValue(account);

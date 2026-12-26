@@ -37,12 +37,13 @@ export function AccountMobileFilters({ search, children, active, reset }: {
 }
 
 export function AccountMobileList({
-  groups, collapsed, pending, unsupported, totalFor, toggle, onGroupBatch, renderAccount,
+  groups, collapsed, pending, unsupported, totalFor, toggle, onGroupBatch, groupBalance, renderAccount,
   shownCount = 0, totalCount = 0, onLoadMore,
 }: {
   groups: Array<ProviderAccountRow<Account> & { pageMembers?: Account[] }>;
   collapsed: ReadonlySet<string>; pending: boolean;
   unsupported: ReadonlySet<string>; totalFor(provider: string): number;
+  groupBalance?: (provider: string) => ReactNode;
   onGroupBatch?: (provider: string) => void;
   toggle(provider: string): void; renderAccount(account: Account): ReactNode;
   shownCount?: number; totalCount?: number; onLoadMore?: () => void;
@@ -60,6 +61,7 @@ export function AccountMobileList({
         <ProviderIcon provider={group.provider} label={group.provider} className="pa-band-logo" />
         <strong>{group.provider}</strong><span className="pa-band-count">{group.accounts.length}{total > group.accounts.length && ` / ${total}`}</span>
       </button>
+        {groupBalance?.(group.provider)}
         {onGroupBatch && <Button size="xs" variant="outline" disabled={pending}
           aria-label={`${t('批量操作')} · ${group.provider}`}
           onClick={() => onGroupBatch(group.provider)}>{t('批量操作')}</Button>}

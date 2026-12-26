@@ -4,7 +4,7 @@ import { Eye, EyeOff, FileJson, Upload } from 'lucide-react';
 import Button from '../../../components/ui/Button';
 import * as accountApi from '../api';
 import { createProviderAccount, discoverLoginMethods, importCredential, startLogin, updateAccountLabel } from '../api';
-import { isLoginMethod, type Account, type LoginDiagnostic, type PreEnrollment } from '../types';
+import { isLoginMethod, type Account, type LoginMethodInfo, type LoginDiagnostic, type PreEnrollment } from '../types';
 import type { PluginSourceMatch } from '../../../api/pluginPreview';
 import LoginDiagnosticView from '../login/LoginDiagnosticView';
 import {
@@ -15,7 +15,7 @@ import {
   type ParsedCredentialFile,
 } from './builtinFileImport';
 import {
-  buildExpandedFields, executeBuiltinSubmission, FIELD_ERROR_KEYS, validateBuiltinValues, validateProxyDraft,
+  buildExpandedFields, executeBuiltinSubmission, isBuiltinMethodMatchedMethod, FIELD_ERROR_KEYS, validateBuiltinValues, validateProxyDraft,
   type BuiltinSubmitOutcome, type BuiltinSubmitPayload,
 } from './builtinSubmit';
 import AddWizardExtras, { defaultExtrasValue } from './AddWizardExtras';
@@ -34,6 +34,8 @@ export type BuiltinProviderFormProps = {
   tenant?: string;
   /** 提交前展示在表单内的补充说明（例如来源已选定）。 */
   disabled?: boolean;
+  declaredMethods?: LoginMethodInfo[];
+  onRetryDiscovery?: () => void;
   /** 外部接管提交：传了则由上层调接口，本组件只负责校验与组装 payload。 */
   onSubmit?: (payload: BuiltinSubmitPayload) => void | Promise<void>;
   /** 组件默认提交完成回调（未传 onSubmit 时走 api.ts 真实链路）。 */
@@ -94,7 +96,7 @@ const DEEPSEEK_TOKEN_KEYS = new Set(['userToken', 'token', 'accessToken', 'apiKe
  * - 底部备注名（maxLength 100）/ User-Agent / 代理 / 浏览器打开方式，提交 loading 防重复。
  */
 export default function BuiltinProviderForm({
-  providerId, pluginProviderId, lock, preEnrollment, tenant, disabled,
+  providerId, pluginProviderId, lock, preEnrollment, tenant, disabled, declaredMethods, onRetryDiscovery,
   onSubmit, onDone, onContinueLogin, externalLabel, externalGroup, proxySlot, renderProxyForm,
 }: BuiltinProviderFormProps) {
   const { t, i18n } = useTranslation();
@@ -131,6 +133,14 @@ export default function BuiltinProviderForm({
     if (isZcode && methodId === 'zcode-switch') return config.methods[0];
     return config.methods.find(m => m.id === methodId) ?? config.methods[0];
   }, [config, isZcode, methodId]);
+
+  const [methodChoice, setMethodChoice] = useState('');
+  const methodKey = (m: LoginMethodInfo) => JSON.stringify([providerId, methodId, m.method_index, m.kind, m.label]);
+  const needsDeclaration = currentMethod && (['web', 'oauth', 'sms', 'manual-import'].includes(currentMethod.loginKind)
+    || (currentMethod.loginKind === 'file-import' && !fileBase64 && !isZsb));
+  const compatible = needsDeclaration ? declaredMethods?.filter(m => isBuiltinMethodMatchedMethod(m, currentMethod)) : undefined;
+  const selectedMethod = compatible?.length === 1 ? compatible[0] : compatible?.find(m => methodKey(m) === methodChoice);
+  const needsChoice = compatible !== undefined && !selectedMethod;
 
   useEffect(() => {
     if (!config) return;
@@ -300,6 +310,12 @@ export default function BuiltinProviderForm({
           });
           continue;
         }
+        // This branch creates an account per parsed row. Check the declared
+        // method before the first write, just like the single-item form.
+        if (declaredMethods && !selectedMethod) {
+          results.push({name:item.name, ok:false, error:t('无法确认此账号的登录方式，未开始授权。')});
+          continue;
+        }
         let added = 0;
         let failedCount = 0;
         let firstErr = '';
@@ -311,6 +327,7 @@ export default function BuiltinProviderForm({
               configProvider: config.provider,
               provider: targetProvider,
               methodId: 'file',
+              ...(selectedMethod ? { declaredMethod: { method_index: selectedMethod.method_index, kind: selectedMethod.kind, label: selectedMethod.label } } : {}),
               fields: rec.fields,
               fileFields: rec.fields,
               fileName: item.name,
@@ -421,7 +438,7 @@ export default function BuiltinProviderForm({
   };
 
   const submit = async () => {
-    if (inFlight.current || disabled || isZcodeSwitchMode || currentMethod.disabled) return;
+    if (inFlight.current || disabled || needsChoice || isZcodeSwitchMode || currentMethod.disabled) return;
     setError('');
     setNotice('');
     setDiagnostic(null);
@@ -439,6 +456,7 @@ export default function BuiltinProviderForm({
         configProvider: config.provider,
         provider: (pluginProviderId ?? providerId).trim() || config.provider,
         methodId: currentMethod.id,
+        ...(selectedMethod ? { declaredMethod: { method_index: selectedMethod.method_index, kind: selectedMethod.kind, label: selectedMethod.label } } : {}),
         fields: mergedFields,
         ...(fileParsed && currentMethod.id === 'file' ? { fileFields: fileParsed.fields, fileName } : {}),
         ...(fileBase64 && currentMethod.id === 'file' ? { authFileB64: fileBase64, binary: true } : {}),
@@ -533,6 +551,18 @@ export default function BuiltinProviderForm({
           </button>
         )}
       </div>
+
+      {compatible && compatible.length > 1 && <label className="pa-wiz-field">
+        {t('登录方式')}
+        <select value={selectedMethod ? methodKey(selectedMethod) : ''} disabled={disabled || pending}
+          onChange={event => setMethodChoice(event.target.value)}>
+          <option value="">{t('请选择')}</option>
+          {compatible.map(m => <option key={m.method_index} value={methodKey(m)}>{m.label} (#{m.method_index})</option>)}
+        </select>
+      </label>}
+      {compatible?.length === 0 && <p role="status">{t('无法确认此账号的登录方式，未开始授权。')}
+        {onRetryDiscovery && <Button size="sm" variant="outline" disabled={disabled || pending} onClick={onRetryDiscovery}>{t('重试')}</Button>}
+      </p>}
 
       {isWorkbuddy && (
         <div className="pa-wiz-field" role="group" aria-label={t('WorkBuddy 版本')}>
@@ -781,7 +811,7 @@ export default function BuiltinProviderForm({
             : error ? <p role="alert" className="pa-wiz-error">{error}</p> : null}
 
           <div className="pa-wiz-actions">
-            <Button onClick={() => void submit()} loading={pending} disabled={disabled || fileReading || Boolean(currentMethod.disabled)}>
+            <Button onClick={() => void submit()} loading={pending} disabled={disabled || needsChoice || fileReading || Boolean(currentMethod.disabled)}>
               {submitLabel}
             </Button>
           </div>

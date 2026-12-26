@@ -9,6 +9,7 @@ export type PrivateCatalog = {
   ids: string[];
   state: 'not_staged' | 'draft' | 'approved' | 'revoked';
   published: boolean;
+  review?: { approved: string[]; aliases: Map<string, string[]> };
 };
 
 const bytes = new TextEncoder();
@@ -56,8 +57,33 @@ function parseCatalog(data: unknown, account: Account): PrivateCatalog {
       (row.catalog_revision === 0 && (row.model_ids.length || row.state !== 'not_staged' || row.published))) {
     throw new Error('Invalid private catalog receipt');
   }
+  // Older servers may omit both per-model projections. Never infer an
+  // individual model's review or publication from the whole catalog state.
+  let review: PrivateCatalog['review'];
+  if (row.approved_model_ids !== undefined || row.published_models !== undefined) {
+    if (!modelIds(row.approved_model_ids) || !Array.isArray(row.published_models) ||
+        row.published_models.length > 1024) throw new Error('Invalid model review receipt');
+    const staged = new Set(row.model_ids);
+    const approved = new Set(row.approved_model_ids);
+    if (row.approved_model_ids.some(id => !staged.has(id)) ||
+        (approved.size && row.state !== 'approved') ||
+        (row.published_models.length && (!row.published || row.state !== 'approved'))) {
+      throw new Error('Inconsistent model review receipt');
+    }
+    const aliases = new Map<string, string[]>();
+    const seen = new Set<string>();
+    for (const item of row.published_models) {
+      const entry = object(item);
+      if (!entry || entry.account_id !== row.account_id || typeof entry.model_id !== 'string' ||
+          !approved.has(entry.model_id) || typeof entry.public_model !== 'string' ||
+          !modelIds([entry.public_model]) || seen.has(entry.public_model)) throw new Error('Invalid published alias');
+      seen.add(entry.public_model);
+      aliases.set(entry.model_id, [...(aliases.get(entry.model_id) ?? []), entry.public_model]);
+    }
+    review = { approved: [...approved], aliases };
+  }
   return { revision: row.catalog_revision, enrollmentRevision: row.account_revision,
-    ids: row.model_ids, state: row.state, published: row.published };
+    ids: row.model_ids, state: row.state, published: row.published, ...(review ? { review } : {}) };
 }
 
 export async function readPrivateModels(signal: AbortSignal, account: Account): Promise<PrivateCatalog> {

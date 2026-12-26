@@ -1722,7 +1722,7 @@ fn paths_settings_ops() -> Value {
         },
         "/api/plugins/provider-accounts/provider-groups": {
             "get": op("插件", "读取管理员自定义的提供商分组与分组映射（仅展示设置，不影响路由）"),
-            "put": op_body("插件", "保存提供商分组与映射（最多 64 组、512 条映射；未知分组映射自动清理；颜色限定 blue/emerald/amber/violet/rose/slate）", "groups: [{id, name, color?}], assignments: {provider: group_id}")
+            "put": op_body("插件", "保存提供商分组与映射（最多 64 组、512 条映射；未知分组映射自动清理；颜色限定 blue/emerald/amber/violet/rose/slate）", "兼容旧格式 {groups: [{id, name, color?}], assignments: {provider: group_id}}；新客户端传 {expected: 原快照, value: 新快照}，并发修改返回 409")
         },
         "/api/plugins/provider-accounts/{id}/move": {
             "post": op_params("插件", "在同一提供商分组内与上方/下方相邻账号交换显示顺序（已到边界时返回原顺序）", &[path_param("id")])

@@ -38,6 +38,7 @@ export type BuiltinSubmitPayload = {
   /** 实际绑定的已安装插件 provider id（如 agent2api-wasm-codearts 或 codearts）。 */
   provider: string;
   methodId: BuiltinAddMethod['id'];
+  declaredMethod?: Pick<LoginMethodInfo, 'method_index' | 'kind' | 'label'>;
   /** 手工/文件字段（已展开 jsonExpand、填入备注名 name）。 */
   fields: Record<string, string>;
   /** 文件导入方式解析出的原始字段（如有）。 */
@@ -366,13 +367,17 @@ export async function executeBuiltinSubmission(
     discoverErr = err;
   }
   const methods = rawMethods ? rawMethods.filter(deps.isLoginMethod).filter(m => !m.unavailable_reason) : [];
-  const matched = methods
-    .filter(m => isBuiltinMethodMatchedMethod(m, target))
-    .sort((a, b) => {
-      const overlap = (m: LoginMethodInfo) => (m.prompts ?? []).filter(p => (rawFields[p.key] ?? '') !== '').length;
-      return overlap(b) - overlap(a);
-    });
-  const chosen = matched[0];
+  const matched = methods.filter(m => isBuiltinMethodMatchedMethod(m, target));
+  const requested = payload.declaredMethod;
+  const candidates = requested ? matched.filter(m => m.method_index === requested.method_index &&
+    m.kind === requested.kind && m.label === requested.label) : matched;
+  // An index alone can be reused after discovery changes. Never send credentials
+  // to an ambiguous method, or fall back to legacy login after an explicit choice.
+  const chosen = candidates.length === 1 ? candidates[0] : undefined;
+  if (!chosen && (requested || matched.length > 1)) {
+    notes.push('请在下方授权面板选择插件声明的登录方式。');
+    return { account: current, status: 'created_needs_login', notes };
+  }
   if (!chosen) {
     // Legacy WASM plugins (e.g. WorkBuddy) may not implement admin.action("auth.methods").
     // Fall back directly to login.start (without methodIndex) or file import (without methodIndex).

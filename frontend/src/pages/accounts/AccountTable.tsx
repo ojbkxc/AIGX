@@ -1,3 +1,4 @@
+import AccountDailyUsage from './AccountDailyUsage';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -15,6 +16,7 @@ import { useColumnResize } from '../../components/ui/useColumnResize';
 import { accountStatusLabel, dispatchReasonLabel } from '../../lib/pluginStatus';
 import { AccountWindowControls, accountPageWindow, useAccountWindow } from './AccountListControls';
 import ProviderIcon from './ProviderIcon';
+import GroupBalanceBadge, { savedGroupBalance } from './groups/GroupBalanceBadge';
 import { AccountMobileList, useAccountMobile } from './AccountMobileView';
 import { matchedUsage, usageSummary } from './safeUsageReadings';
 import { querySingleAccountUsage, type ProviderUsageItem } from './api';
@@ -42,7 +44,7 @@ const STATUS_TONE: Record<AccountStatus, 'success' | 'warning' | 'neutral' | 'da
  * AIGX 后端目前没有账号级代理字段与账号级限流快照：这两列照样渲染，
  * 但显示「—」并在 title 里说明原因——**不显示假 0**（0 会被读成「没有连接 / 没有限流」）。
  * 连接数已接真实接口：接口只列 active>0 的账号，不在列表里（或还没读到）就显示「—」+ 原因；
- * 今日消耗需要历史余额序列，后端没有，显示「—」+ 原因。
+ * 今日消耗只采用与本地日期一致的供应商日用量回执。
  * 余额列只在本次「查询余额」返回了该账号读数时显示读数，否则同样显示「—」。
  */
 export const ACCOUNT_TABLE_COLUMNS = ACCOUNT_TABLE_DEFS;
@@ -54,14 +56,7 @@ export const ACCOUNT_TABLE_COLUMN_NOTES: Record<string, string> = {
   connections: '此刻正在使用这个账号的请求数（含还在下发内容的流式请求）。读数来自接口，只在大于 0 时列出；没有读数时显示「—」',
   limits: '该账号的限制器规则与 RPM 策略。点击徽标查看限流明细、清除限制器规则',
   usage: '余额 / 积分读数，来自工具栏「查询余额」的结果；未查询或后端未返回时不显示数字',
-  dailyburn: '该账号今日累计消耗积分（基于余额快照分段统计）。当前后端只保存单条余额回执，没有历史序列，暂不支持',
-};
-
-/** AIGX 当前后端不提供的账号级字段：显示「—」+ 原因，绝不显示假 0。 */
-const UNSUPPORTED_ACCOUNT_COLUMN_REASON: Record<string, string> = {
-  proxy: '点击下拉可直接切换直连 / 代理池 / 轮询 / 自定义代理',
-  limits: '点击徽标查看限流明细、清除限制器规则',
-  dailyburn: '今日消耗需要历史余额序列，当前后端只保存单条余额回执，暂不支持',
+  dailyburn: '供应商报告的当日已用量，不是 AIGX 扣费。',
 };
 
 const columnKey = tableColcfgKey('plugin-provider-accounts');
@@ -457,7 +452,7 @@ function AccountTableRow({
       ? <span className="pa-muted" title={connectionsTitle}>{t('—')}</span>
       : <span className="pa-conn-count" title={connectionsTitle}>{connections}</span>,
     limits: <AccountLimitsCell account={account} disabled={pending} onClearLimits={on.onClearLimits ? async rules => { await on.onClearLimits?.(account, rules); } : undefined} />,
-    dailyburn: <span className="pa-muted" title={t(UNSUPPORTED_ACCOUNT_COLUMN_REASON.dailyburn)}>{t('暂不支持')}</span>,
+    dailyburn: <AccountDailyUsage account={account} row={receipt} />,
     usage: usageReading
       ? <span className="pa-usage-reading" title={usageReading}>{usageReading}</span>
       : <span className="pa-muted" title={usageEmptyTitle}>{t('—')}</span>,
@@ -531,7 +526,7 @@ function AccountTableRow({
 
 export default function AccountTable({
   rows, orderedRows = rows, windowScope = '', counts, pending, locale, handlers, loginPanelFor, unsupported, selected, collapsed,
-  usageRows = [], usageQueried = false, connections, connectionsError,
+  usageRows = [], balanceSnapshotRows = [], balanceSnapshotAt = null, usageQueried = false, connections, connectionsError,
 }: {
   rows: ProviderAccountRow<Account>[];
   orderedRows?: ProviderAccountRow<Account>[];
@@ -546,6 +541,8 @@ export default function AccountTable({
   collapsed: ReadonlySet<string>;
   /** 工具栏「查询余额」返回的、已按账号匹配过的读数（没有查询或后端不支持时为空）。 */
   usageRows?: readonly ProviderUsageItem[];
+  balanceSnapshotRows?: readonly ProviderUsageItem[];
+  balanceSnapshotAt?: number | null;
   /** 是否已经完成过一次「查询余额」（后端返回 supported）：区分「未查询」与「查了但没这个账号」。 */
   usageQueried?: boolean;
   /** 账号级活跃连接数读数（接口只列 active>0 的账号；`null` = 还没读到）。 */
@@ -554,6 +551,11 @@ export default function AccountTable({
   connectionsError?: number;
 }) {
   const { t } = useTranslation();
+  const balances = useMemo(() => new Map(rows.map(row => [row.provider, savedGroupBalance(row.accounts, balanceSnapshotRows, balanceSnapshotAt)])), [rows, balanceSnapshotRows, balanceSnapshotAt]);
+  const groupBalance = (provider: string) => {
+    const value = balances.get(provider);
+    return value ? <GroupBalanceBadge balance={value} snapshot /> : null;
+  };
   const usageByAccount = useMemo(() => new Map(usageRows.map(row => [row.account_id, row])), [usageRows]);
   // 读不到（尚未返回 / 请求失败）时整列都说「没有读数」，绝不把未知渲染成 0。
   const connectionsNote = connectionsError !== undefined
@@ -633,7 +635,7 @@ export default function AccountTable({
       {mobile && maskToggle}
       {mobile ? <AccountMobileList groups={pageRows} collapsed={collapsed} pending={pending} unsupported={unsupported}
         totalFor={provider => orderedRows.find(group => group.provider === provider)?.accounts.length ?? 0}
-        toggle={handlers.onToggleGroup} onGroupBatch={handlers.onGroupBatch}
+        groupBalance={groupBalance} toggle={handlers.onToggleGroup} onGroupBatch={handlers.onGroupBatch}
         shownCount={mobileShown}
         totalCount={displayTotal}
         onLoadMore={() => setMobileCursor({ scope: windowScope, count: mobileLimit + mobileStep })}
@@ -716,6 +718,7 @@ export default function AccountTable({
                         <strong>{row.provider}</strong>
                         <span className="pa-band-count" aria-hidden>{row.accounts.length}{total > row.accounts.length && ` / ${total}`}</span>
                       </button>
+                      {groupBalance(row.provider)}
                       {handlers.onGroupBatch && <Button size="xs" variant="outline" disabled={pending}
                         aria-label={`${t('批量操作')} · ${row.provider}`}
                         onClick={() => handlers.onGroupBatch?.(row.provider)}>{t('批量操作')}</Button>}
