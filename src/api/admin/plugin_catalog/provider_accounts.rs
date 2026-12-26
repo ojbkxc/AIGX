@@ -887,7 +887,34 @@ pub(crate) async fn list(
     {
         run(state, move |accounts| {
             let rows = accounts.list(now_ms())?;
-            Ok(list_view(&rows, &query))
+            let search = query.q.as_deref().is_some_and(|q| !q.trim().is_empty());
+            let search_profiles: Vec<_> = if search {
+                rows.iter()
+                    .filter_map(|row| accounts.display_profile(row))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let mut response = list_view(&rows, &query, &search_profiles);
+            let page_ids: std::collections::HashSet<&str> = response["accounts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| row["id"].as_str())
+                .collect();
+            let profiles: Vec<_> = if search {
+                search_profiles
+                    .into_iter()
+                    .filter(|profile| page_ids.contains(profile.account_id()))
+                    .collect()
+            } else {
+                rows.iter()
+                    .filter(|row| page_ids.contains(row.id()))
+                    .filter_map(|row| accounts.display_profile(row))
+                    .collect()
+            };
+            response["account_profiles"] = serde_json::json!(profiles);
+            Ok(response)
         })
         .await
     }
@@ -920,8 +947,9 @@ pub(crate) struct ListQuery {
 fn list_view(
     rows: &[crate::plugin_package::provider_accounts::AccountView],
     query: &ListQuery,
+    profiles: &[provider_accounts::AccountDisplayProfile],
 ) -> Value {
-    let (matched_ids, total) = filter_accounts(rows, query);
+    let (matched_ids, total) = filter_accounts(rows, query, profiles);
     let has_filter = has_filter(query);
     let paged = has_filter || query.limit.is_some() || query.offset.is_some();
     if !paged {
@@ -993,6 +1021,7 @@ fn status_label(status: crate::plugin_package::provider_accounts::Status) -> &'s
 fn filter_accounts<'a>(
     rows: &'a [crate::plugin_package::provider_accounts::AccountView],
     query: &ListQuery,
+    profiles: &[provider_accounts::AccountDisplayProfile],
 ) -> (Vec<&'a str>, usize) {
     use crate::plugin_package::provider_accounts::AccountView;
     let provider_filter = query
@@ -1021,9 +1050,13 @@ fn filter_accounts<'a>(
                         account.id(),
                         account.provider(),
                         status_label(account.status()),
+                        account.label().unwrap_or_default(),
                     ]
                     .iter()
                     .any(|field| field.to_lowercase().contains(keyword))
+                        || profiles
+                            .iter()
+                            .any(|profile| profile.matches_keyword(account, keyword))
                 })
         })
         .collect();
@@ -1041,6 +1074,13 @@ pub(crate) async fn selection(State(state): State<AppState>, request: Request) -
         let query: ListQuery = read_json(request, 4 * 1024).await?;
         run(state, move |accounts| {
             let rows = accounts.list(now_ms())?;
+            let profiles: Vec<_> = if query.q.as_deref().is_some_and(|q| !q.trim().is_empty()) {
+                rows.iter()
+                    .filter_map(|row| accounts.display_profile(row))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let page = list_view(
                 &rows,
                 &ListQuery {
@@ -1048,6 +1088,7 @@ pub(crate) async fn selection(State(state): State<AppState>, request: Request) -
                     offset: Some(0),
                     ..query
                 },
+                &profiles,
             );
             Ok(serde_json::json!({
                 "ids": page["matched_ids"].clone(),
@@ -1109,7 +1150,7 @@ pub(crate) async fn get(
             let responses_scope = "openai_responses_native_winner_body";
             let messages_scope = "anthropic_messages_native_winner_body";
             Ok(
-                serde_json::json!({"account": account, "usage_snapshot": receipt, "window_readings": window_readings,
+                serde_json::json!({"account": account, "account_profile": accounts.display_profile(&account), "usage_snapshot": receipt, "window_readings": window_readings,
                     "local_native_chat_winner_bodies": {"scope": chat_scope,
                         "local_instance_only": true, "count": body_count(chat_scope)},
                     "local_native_responses_winner_bodies": {"scope": responses_scope,
@@ -3656,7 +3697,7 @@ mod tests {
             provider: Some("provider-a".into()),
             ..Default::default()
         };
-        let (ids, total) = filter_accounts(&rows, &q);
+        let (ids, total) = filter_accounts(&rows, &q, &[]);
         assert_eq!(total, 2);
         assert_eq!(ids, vec![a1.as_str(), a2.as_str()]);
         // `all` is treated as no filter.
@@ -3666,6 +3707,7 @@ mod tests {
                 provider: Some("all".into()),
                 ..Default::default()
             },
+            &[],
         );
         assert_eq!(total, 3);
         assert_eq!(all.len(), 3);

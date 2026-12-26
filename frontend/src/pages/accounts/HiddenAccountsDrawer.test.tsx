@@ -73,3 +73,19 @@ it('refreshes plugin status in place and never claims success when it fails', as
   expect(onRefreshStatus).toHaveBeenCalledTimes(2);
   expect(screen.queryByText(/刷新插件状态失败/)).toBeNull();
 });
+
+it('uses real account profiles and preserves a masked account ordinal under a reason filter', () => {
+  const hidden = [
+    rows[0],
+    { account: account('exact-account-id', { display_profile: { nickname: 'Real hidden profile' } }), reason: 'disabled' as const },
+  ];
+  const onRefreshStatus = vi.fn();
+  const view = render(<HiddenAccountsNotice hidden={hidden} onRefreshStatus={onRefreshStatus} masked={false} />);
+  fireEvent.click(screen.getByRole('button', { name: /未显示账号/ }));
+  expect(screen.getByText('Real hidden profile')).toBeTruthy();
+  view.rerender(<HiddenAccountsNotice hidden={hidden} onRefreshStatus={onRefreshStatus} masked />);
+  expect(screen.queryByText('Real hidden profile')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /已停用/ }));
+  expect(screen.getByText('•••• · #2')).toBeTruthy();
+  expect(screen.queryByText('•••• · #1')).toBeNull();
+});

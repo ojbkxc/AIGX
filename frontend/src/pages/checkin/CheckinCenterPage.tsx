@@ -177,7 +177,7 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
                     {tab === 'records' ? t('返回签到记录') : t('返回签到中心')}
                   </Link>
                 </nav>
-                <h2 ref={detailHeading} tabIndex={fromRecords ? -1 : undefined}>{selected.plugin_id} · <code>{selected.account_id}</code></h2>
+                <h2 ref={detailHeading} tabIndex={fromRecords ? -1 : undefined}>{selected.current_display_name && <>{selected.current_display_name} · </>}{selected.plugin_id} · <code>{selected.account_id}</code></h2>
                 <PluginAccountCheckin key={selected.account_id + ':' + generation} accountId={selected.account_id} standalone
                   showPlan={tab === 'schedule'} showHistory={tab === 'records'} hostAvailable={index.hostAvailable}
                   onChanged={reloadIndexOnly} />

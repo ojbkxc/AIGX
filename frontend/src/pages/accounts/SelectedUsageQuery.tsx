@@ -4,22 +4,22 @@ import Button from '../../components/ui/Button';
 import { querySingleAccountUsage, type ProviderUsageItem } from './api';
 import { matchedUsage, usageSummary } from './safeUsageReadings';
 import DurableUsageJob from './DurableUsageJob';
-import { displayName } from './mappers';
+import { batchAccountName, readBatchAccountMask } from './batchAccountIdentity';
 import type { Account } from './types';
 
 type Reading = { id: string; kind: 'ok' | 'unsupported' | 'failed'; retryable?: boolean; row?: ProviderUsageItem };
 type Progress = { total: number; items: Reading[]; scope: string; stopped: boolean; running: boolean };
 type Run = { controller: AbortController; stop: boolean; scope: string };
 
-export default function SelectedUsageQuery({ accounts, disabled, onBusy }: {
-  accounts: Account[]; disabled: boolean; onBusy: (busy: boolean) => void;
+export default function SelectedUsageQuery({ accounts, disabled, masked = readBatchAccountMask(), ordinals, onBusy }: {
+  accounts: Account[]; disabled: boolean; masked?: boolean; ordinals?: ReadonlyMap<string, number>; onBusy: (busy: boolean) => void;
 }) {
   const {t} = useTranslation();
   const [durableBusy,setDurableBusy]=useState(false);
   const durableBusyChange=useCallback((busy:boolean)=>{setDurableBusy(busy);onBusy(busy);},[onBusy]);
   const eligible = accounts.filter(a => a.status === 'active' && a.credential.present);
   const scope = JSON.stringify(eligible.map(a => [a.id, a.tenant_id, a.provider, a.generation, a.revision]));
-  const names = new Map(eligible.map(a=>[a.id,displayName(a)]));
+  const names = new Map(eligible.map((a, i)=>[a.id,batchAccountName(a, masked, ordinals?.get(a.id) ?? i + 1)]));
   const latest = useRef(scope); latest.current = scope;
   const active = useRef<Run | null>(null);
   const [failedOnly,setFailedOnly]=useState(false);
@@ -92,7 +92,7 @@ export default function SelectedUsageQuery({ accounts, disabled, onBusy }: {
           onClick={()=>void start(true)}>{t('只重查已确认失败的账号')} ({failedIds.size})</Button>
       </>}
       {progress.items.length>0 && <details><summary>{t('查询详情')}</summary><ul>
-        {progress.items.filter(r=>!failedOnly || r.kind==='failed' || !progress.items.some(item=>item.kind==='failed')).map(r=><li key={r.id}>{names.get(r.id)} · <code>{r.id}</code> · {r.kind==='ok' && r.row ? usageSummary(r.row,t) : r.kind==='unsupported' ? t('不支持') : t('查询失败')}</li>)}
+        {progress.items.filter(r=>!failedOnly || r.kind==='failed' || !progress.items.some(item=>item.kind==='failed')).map(r=><li key={r.id}>{names.get(r.id)} · {!masked && <><code>{r.id}</code> · </>}{r.kind==='ok' && r.row ? usageSummary(r.row,t) : r.kind==='unsupported' ? t('不支持') : t('查询失败')}</li>)}
       </ul></details>}
     </div>}
     <DurableUsageJob accounts={accounts} disabled={disabled||!!progress?.running} onBusy={durableBusyChange} />

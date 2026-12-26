@@ -38,7 +38,8 @@ function baseAccount(extra: Partial<Account> = {}): Account {
     revision: 5,
     generation: 1,
     status: 'active',
-    email: 'user@example.com',
+    email: 'legacy@example.com',
+    display_profile: { email: 'user@example.com', nickname: 'Known Nick' },
     identity: 'uid-123',
     credential: { present: true, version: 2, updated_at_ms: 1700000000000, expires_at_ms: null },
     source_lock: { id: 'plug', version: '1', target: 'wasm32-unknown-unknown', catalog_sha256: 'a'.repeat(64), archive_sha256: 'b'.repeat(64), archive_bytes: 10 },
@@ -253,6 +254,17 @@ describe('AccountSettingsDialog (A2A full parity)', () => {
     await waitFor(() => expect(screen.getByText(/保存未生效或结果未确认/)).toBeInTheDocument());
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole('tab', { name: /基本信息/ })).toHaveAttribute('data-dirty', 'true');
+  });
+
+  it('keeps missing profile fields unknown on older servers instead of exposing identity or guessing email', () => {
+    renderDialog({}, { display_profile: undefined });
+    fireEvent.click(screen.getByRole('tab', { name: '凭据' }));
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('账号设置 · '+ACCOUNT_ID);
+    expect(screen.queryByText('uid-123')).not.toBeInTheDocument();
+    expect(screen.queryByText('legacy@example.com')).not.toBeInTheDocument();
+    expect(screen.getByText('邮箱').nextElementSibling).toHaveTextContent('—');
+    expect(screen.getByText('过期时间').nextElementSibling).toHaveTextContent('—');
+    expect(screen.getByText('账号 ID').nextElementSibling).toHaveTextContent(ACCOUNT_ID);
   });
 
   it('reveals credentials only after probe + password confirm and reports failure without fabricating secrets', async () => {

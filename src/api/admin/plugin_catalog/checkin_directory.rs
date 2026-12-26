@@ -3,7 +3,7 @@
 use crate::plugin_package::{
     account_registry::Account,
     checkin::{mapping_for_view, ProviderAccountMapping},
-    provider_accounts::{ProviderAccounts, Status},
+    provider_accounts::{AccountDisplayProfile, ProviderAccounts, Status},
 };
 use crate::storage::FileStore;
 use serde::Serialize;
@@ -40,13 +40,31 @@ pub(super) fn snapshot(
     enrollments: &[Account],
     now: u64,
 ) -> anyhow::Result<Snapshot> {
+    snapshot_with_profiles(store, data_dir, enrollments, now, None)
+}
+
+/// Only the admin check-in directory opts in to current saved identities.
+/// History and shared read models must not acquire names/emails implicitly.
+pub(super) fn snapshot_with_profiles(
+    store: &FileStore,
+    data_dir: &Path,
+    enrollments: &[Account],
+    now: u64,
+    mut profiles: Option<&mut Vec<AccountDisplayProfile>>,
+) -> anyhow::Result<Snapshot> {
     let by_id: BTreeMap<_, _> = enrollments.iter().map(|e| (e.id.as_str(), e)).collect();
     // list() reads and validates the book once, including uniqueness of each
     // enrollment binding. No token material, session challenge, network or writes.
-    let accounts = ProviderAccounts::new(store, data_dir.to_path_buf())?.list(now)?;
+    let providers = ProviderAccounts::new(store, data_dir.to_path_buf())?;
+    let accounts = providers.list(now)?;
     let mut rows = Vec::with_capacity(accounts.len());
     let mut mappings = BTreeMap::new();
     for account in accounts {
+        if let Some(output) = profiles.as_mut() {
+            if let Some(profile) = providers.display_profile(&account) {
+                output.push(profile);
+            }
+        }
         let lock = account.source_lock();
         let target = account.pre_enroll_account_id();
         let exact = target

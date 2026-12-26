@@ -28,10 +28,12 @@ export function usageSummary(row: ProviderUsageItem, t:(key:string)=>string): st
 }
 /** Never attribute a duplicate, foreign account, or mismatched provider response to a row. */
 export function matchedUsage(accounts:readonly Pick<Account,'id'|'provider'>[], rows: readonly ProviderUsageItem[]): ProviderUsageItem[] {
-  const providers=new Map(accounts.map(a=>[a.id,a.provider]));
+  const providers=new Map<string,string>();
+  const duplicateAccounts=new Set<string>();
+  for (const a of accounts) { if(providers.has(a.id)) duplicateAccounts.add(a.id); providers.set(a.id,a.provider); }
   const seen=new Set<string>(), ambiguous=new Set<string>();
   for (const r of rows) { if(seen.has(r.account_id)) ambiguous.add(r.account_id); seen.add(r.account_id); }
-  return rows.filter(r=>!ambiguous.has(r.account_id) && providers.has(r.account_id) && (!r.provider || r.provider===providers.get(r.account_id)));
+  return rows.filter(r=>!ambiguous.has(r.account_id) && !duplicateAccounts.has(r.account_id) && !!r.account_id && !!r.provider && r.provider===providers.get(r.account_id));
 }
 
 export type SavedUsageSnapshot = {generation:number; started_at_ms:number; checked_at_ms:number;

@@ -47,7 +47,7 @@ const TOY_REPLY = Buffer.from(JSON.stringify({
     state: 'done',
     account: {
       secret: { token: 'fixture-token' },
-      public: { name: 'Fixture' },
+      public: { name: 'Fixture Public Display' },
     },
     refreshed: true,
     count: 1,
@@ -901,6 +901,31 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(loggedIn.id, lifecycleAccount.id);
   const renewed = await renewAccount(loggedIn, 'provider renew');
   assert.equal(renewed.id, lifecycleAccount.id);
+  const displayList = await data('GET', '/api/plugins/provider-accounts');
+  const sameLabelProfiles = displayList.account_profiles.filter(row =>
+    [renewed.id, siblingAccount.id].includes(row.account_id));
+  assert.deepEqual(sameLabelProfiles, [{
+    account_id: renewed.id, tenant_id: renewed.tenant_id, provider: FIXTURE_PROVIDER,
+    revision: renewed.revision, generation: renewed.generation, name: 'Fixture Public Display',
+  }]);
+  const displayDetail = await data('GET', pendingPath);
+  assert.deepEqual(displayDetail.account_profile, sameLabelProfiles[0]);
+  const filteredProfiles = await data('GET', '/api/plugins/provider-accounts?q=Public%20Display');
+  const selectedProfiles = await data('POST', '/api/plugins/provider-accounts/selection', { q: 'Public Display' });
+  assert.ok(filteredProfiles.matched_ids.includes(renewed.id));
+  assert.ok(!filteredProfiles.matched_ids.includes(siblingAccount.id));
+  assert.deepEqual(selectedProfiles.ids, filteredProfiles.matched_ids);
+  assert.deepEqual(displayDetail.account, renewed);
+  for (const [indexPath, profileKey] of [
+    ['/api/plugins/checkins', 'account_profiles'],
+    ['/api/plugins/account-catalog', 'registry_profiles'],
+  ]) {
+    const displayIndex = await data('GET', indexPath);
+    const profiles = displayIndex[profileKey].filter(row => [renewed.id, siblingAccount.id].includes(row.account_id));
+    assert.deepEqual(profiles, sameLabelProfiles, 'all menus read the same current account profile; never borrow same-name sibling identity');
+    assertNoSecretLeak(JSON.stringify(profiles), 'cross-menu public profile');
+  }
+  assertNoSecretLeak(JSON.stringify(sameLabelProfiles), 'bound public account display profile');
   const linkPath = `/api/plugins/provider-accounts/${renewed.id}/catalog/link`;
   const staleLink = await request('POST', linkPath, { expected_revision: loggedIn.revision });
   assert.equal(staleLink.status, 409);

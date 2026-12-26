@@ -50,6 +50,25 @@ describe('provider account api', () => {
       await expect(linkPrivateCatalog(signal, original)).rejects.toThrow('Invalid private catalog link receipt');
     }
   });
+  it('joins only a unique current public profile and never accepts stale or foreign identity receipts', async () => {
+    const current = { ...receipt, status: 'active', credential: { ...receipt.credential, present: true } };
+    const profile = { account_id: current.id, tenant_id: current.tenant_id, provider: current.provider,
+      revision: current.revision, generation: current.generation, nickname: 'Alice', name: 'Provider Name', email: 'alice@example.test',
+      secret: 'never-accept' };
+    const signal = new AbortController().signal;
+    const read = async (profiles: unknown[]) => {
+      vi.stubGlobal('fetch', vi.fn(() => ok({ accounts: [current], account_profiles: profiles })));
+      return (await listProviderAccounts(signal)).accounts[0];
+    };
+    expect(await read([profile])).toEqual({ ...current, display_profile: { nickname: 'Alice', name: 'Provider Name', email: 'alice@example.test' } });
+    for (const profiles of [[{ ...profile, generation: current.generation + 1 }],
+      [{ ...profile, revision: current.revision + 1 }], [{ ...profile, tenant_id: 'other' }],
+      [{ ...profile, provider: 'other' }], [profile, profile], []]) {
+      expect(await read(profiles)).toEqual(current);
+    }
+    expect(await read([{ ...profile, name: 'sk-secret', nickname: 'Bearer secret', email: 'invalid' }])).toEqual(current);
+  });
+
   it('listProviderAccounts returns raw accounts from the data envelope', async () => {
     vi.stubGlobal('fetch', vi.fn(() => ok({ accounts: [{ id: 'x' }] })));
     const signal = new AbortController().signal;

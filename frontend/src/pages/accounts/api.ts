@@ -17,7 +17,7 @@ import { buildPluginRows, isProviderRow } from '../plugins/mappers';
 import {
   ACCOUNT_PATH, PRE_ENROLLMENTS_PATH, PROVIDER_ID, UUID,
   isAccount, isPreEnrollment, isSession, object,
-  type Account, type BatchActionKind, type BatchItemOutcome, type PreEnrollment, type ProviderOption, type Session,
+  type Account, type AccountDisplayProfile, type BatchActionKind, type BatchItemOutcome, type PreEnrollment, type ProviderOption, type Session,
 } from './types';
 
 export type ApiFailure = Error & { status?: number; blockers?: string[]; code?: string; detail?: string };
@@ -134,6 +134,52 @@ export async function accountRpmPolicy(signal: AbortSignal, id: string, change?:
   return {...policy, observation:{checkedAt:obs.checked_at_ms, counted:obs.counted_attempts}};
 }
 
+/** Preserve the old account envelope, projecting only profile strings from
+ * a single receipt with the exact current registry identity. Duplicate/stale
+ * receipts or an older server simply leave the account profile unavailable. */
+export function readDisplayProfileForIdentity(row: {
+  id: unknown; tenant_id: unknown; provider: unknown; revision: unknown; generation: unknown;
+}, receipts: readonly unknown[]): AccountDisplayProfile | undefined {
+  if (typeof row.id !== 'string' || !UUID.test(row.id) || typeof row.tenant_id !== 'string' ||
+      typeof row.provider !== 'string' || !PROVIDER_ID.test(row.provider) ||
+      typeof row.revision !== 'number' || !Number.isSafeInteger(row.revision) || row.revision < 1 ||
+      typeof row.generation !== 'number' || !Number.isSafeInteger(row.generation) || row.generation < 1) return undefined;
+  const matching = receipts.map(object).filter(receipt => receipt?.account_id === row.id);
+  if (matching.length !== 1) return undefined;
+  const receipt = matching[0]!;
+  if (receipt.tenant_id !== row.tenant_id || receipt.provider !== row.provider ||
+      receipt.revision !== row.revision || receipt.generation !== row.generation) return undefined;
+  const field = (value: unknown): string | undefined => {
+    if (typeof value !== 'string' || !value.trim() || value.length > 320 ||
+        Array.from(value).length > 128 || Array.from(value).some(char => {
+          const code = char.charCodeAt(0);
+          return code < 32 || (code >= 127 && code <= 159);
+        }) ||
+        /^(bearer |sk-|eyj)/i.test(value) || value.includes('://')) return undefined;
+    return value.trim();
+  };
+  const name = field(receipt.name);
+  const nickname = field(receipt.nickname);
+  const rawEmail = field(receipt.email);
+  const email = rawEmail && /^[^\s@]+@[^\s@]+$/.test(rawEmail) ? rawEmail : undefined;
+  return name || nickname || email ? { name, nickname, email } : undefined;
+}
+
+function attachDisplayProfile(account: unknown, receipts: readonly unknown[]): unknown {
+  const row = object(account);
+  if (!row) return account;
+  // Never keep arbitrary profile data injected into the account envelope.
+  const clean = { ...row };
+  delete clean.display_profile;
+  if (row.status === 'pending_login' || row.status === 'revoked' || object(row.credential)?.present !== true) return clean;
+  const profile = readDisplayProfileForIdentity({
+    id: row.id, tenant_id: row.tenant_id, provider: row.provider,
+    revision: row.revision, generation: row.generation,
+  }, receipts);
+  if (profile) clean.display_profile = profile;
+  return clean;
+}
+
 export async function listProviderAccounts(signal: AbortSignal, query?: {
   provider?: string; status?: string; q?: string; limit?: number; offset?: number;
 }): Promise<{ accounts: unknown[]; total?: number; matchedIds?: string[]; summary?: Record<string, unknown> }> {
@@ -149,7 +195,8 @@ export async function listProviderAccounts(signal: AbortSignal, query?: {
   const data = await call(signal, path);
   if (!Array.isArray(data.accounts)) throw new Error('Invalid account list');
   return {
-    accounts: data.accounts,
+    accounts: data.accounts.map(account => attachDisplayProfile(account,
+      Array.isArray(data.account_profiles) ? data.account_profiles : [])),
     total: typeof data.total === 'number' ? data.total : undefined,
     matchedIds: Array.isArray(data.matched_ids) ? data.matched_ids.filter((id): id is string => typeof id === 'string') : undefined,
     summary: object(data.summary),
@@ -525,7 +572,8 @@ export async function getProviderAccount(
   signal: AbortSignal,
   accountId: string,
 ): Promise<Account> {
-  const { account } = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(accountId)}`);
+  const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(accountId)}`);
+  const account = attachDisplayProfile(data.account, [data.account_profile]);
   if (!isAccount(account) || account.id !== accountId) throw new Error('Invalid account receipt');
   return account;
 }

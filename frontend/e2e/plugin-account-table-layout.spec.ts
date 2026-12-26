@@ -77,3 +77,61 @@ for (const theme of ['light', 'dark'] as const) {
     expect(writes).toBe(0);
   });
 }
+
+test('account identity cell uses current saved public profile and masks it on desktop and mobile', async ({ page, isMobile }) => {
+  await page.setViewportSize(isMobile ? { width: 390, height: 844 } : { width: 1280, height: 850 });
+  await loginAsAdmin(page);
+  const root = '/api/plugins/provider-accounts';
+  const provider = 'agent2api-wasm-codearts';
+  const tenant_id = 'default';
+  const source_lock = { id: provider, version: '1.0.0', target: 'wasm32-unknown-unknown',
+    catalog_sha256: 'a'.repeat(64), archive_sha256: 'b'.repeat(64), archive_bytes: 128 };
+  const accounts = [0, 1, 2].map(index => {
+    const id = `00000000-0000-4000-8000-00000000002${index}`;
+    return {
+      id, provider, tenant_id, source_lock, label: index === 1 ? '我的备注' : null,
+      revision: 2, generation: 2, status: 'active',
+      credential: { present: true, version: 2, updated_at_ms: 1700000000000, expires_at_ms: null },
+      dispatch: { eligible: true, reason: 'eligible', tenant_id, provider, generation: 2, account_id: id },
+      login_session: null, created_at_ms: 10 + index, updated_at_ms: 20 + index,
+    };
+  });
+  const account_profiles = accounts.map((a, index) => ({
+    account_id: a.id, tenant_id, provider, revision: a.revision, generation: index === 2 ? 1 : a.generation,
+    nickname: ['Alice Provider', 'Bob Provider', 'Stale Provider'][index],
+    email: ['alice@example.test', 'bob@example.test', 'stale@example.test'][index],
+  }));
+  let writes = 0;
+  await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?(?:\?.*)?$/, route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== 'GET') { writes++; return route.fulfill({ status: 405 }); }
+    const endpoints: Record<string, unknown> = {
+      [root]: { accounts, account_profiles },
+      [root + '/create-options']: { providers: [] },
+      [root + '/usage/snapshot']: { at: null, results: [] },
+      [root + '/connections']: { connections: [] },
+      [root + '/groups']: { groups: [] },
+      [root + '/provider-groups']: { groups: [], assignments: {} },
+    };
+    return path in endpoints ? route.fulfill({ json: { success: true, data: endpoints[path] } }) : route.fulfill({ status: 404 });
+  });
+  await page.goto('/channels?tab=provider-accounts');
+  const region = page.getByRole('region', { name: '账号', exact: true });
+  const row = (index: number) => region.locator(`[data-account-id="${accounts[index]!.id}"]`);
+  await expect(row(0).locator('.pa-acct-name')).toHaveText('Alice Provider');
+  await expect(row(0).getByText('alice@example.test', { exact: true })).toBeVisible();
+  await expect(row(1).locator('.pa-acct-name')).toHaveText('我的备注');
+  await expect(row(1).getByText('Bob Provider', { exact: true })).toBeVisible();
+  await expect(row(1).getByText('bob@example.test', { exact: true })).toBeVisible();
+  await expect(row(2).locator('.pa-acct-name')).toHaveText(accounts[2]!.id);
+  await expect(region.getByText('Stale Provider', { exact: true })).toHaveCount(0);
+  await expect(row(0).getByText('bob@example.test')).toHaveCount(0);
+  await region.getByRole('button', { name: '隐藏列表账号名' }).click();
+  await expect(region.getByText('Alice Provider', { exact: true })).toHaveCount(0);
+  await expect(region.getByText('bob@example.test', { exact: true })).toHaveCount(0);
+  await expect(row(0).locator('.pa-acct-name')).not.toHaveAttribute('title', /Alice/);
+  await region.getByRole('button', { name: '显示列表账号名' }).click();
+  await expect(row(0).locator('.pa-acct-name')).toHaveText('Alice Provider');
+  expect(writes).toBe(0);
+});

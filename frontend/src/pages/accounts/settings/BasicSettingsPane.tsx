@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import Switch from '../../../components/ui/Switch';
 import { authHeaders } from '../../../api/auth-session';
 import { ACCOUNT_CONCURRENCY_MAX } from '../configTypes';
-import { displayName, sourceLabel } from '../mappers';
+import { displayName } from '../mappers';
 import type { Account } from '../types';
 import type { SettingsDraft } from './draft';
 import { allowRouteSkipSupported } from './draft';
@@ -93,7 +93,6 @@ export default function BasicSettingsPane({
             value={draft.label}
             maxLength={100}
             disabled={disabled || account.status === 'revoked'}
-            placeholder={sourceLabel(account.source_lock)}
             onChange={event => onChange({ label: event.target.value })}
           />
           <small className="pa-muted">{t('留空即清除备注名。')}</small>

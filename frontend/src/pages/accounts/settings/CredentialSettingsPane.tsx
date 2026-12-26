@@ -124,8 +124,11 @@ export default function CredentialSettingsPane({
         <div><dt>{t('凭据')}</dt><dd>{view.kind === 'absent'
           ? t('尚未保存')
           : `${translateWithVars(t, '服务端保管 · 版本 {{version}}', { version: view.version })} · ${formatDateTime(view.updatedAtMs, i18n?.language || 'zh')}`}</dd></div>
-        <div><dt>{t('邮箱')}</dt><dd>{account.email || '—'}</dd></div>
-        <div><dt>{t('身份')}</dt><dd>{account.identity || account.email || <code>{account.id}</code>}</dd></div>
+        <div><dt>{t('邮箱')}</dt><dd>{account.display_profile?.email || '—'}</dd></div>
+        <div><dt>{t('昵称')}</dt><dd>{account.display_profile?.nickname || '—'}</dd></div>
+        <div><dt>{t('账号 ID')}</dt><dd><code>{account.id}</code></dd></div>
+        <div><dt>{t('过期时间')}</dt><dd>{account.credential.present && typeof account.credential.expires_at_ms === 'number'
+          ? formatDateTime(account.credential.expires_at_ms, i18n?.language || 'zh') : '—'}</dd></div>
       </dl>
 
       <section className="pa-field-group" aria-label={t('重新登录提示')}>

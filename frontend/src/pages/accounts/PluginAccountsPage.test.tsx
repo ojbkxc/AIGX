@@ -45,6 +45,7 @@ vi.mock('./api', () => ({
 }));
 vi.mock('../../components/plugins/PluginDetailLink', () => ({ default: () => null }));
 
+import { PLUGIN_ACCOUNTS } from '../../lib/storage-keys';
 import * as api from './api';
 import PluginAccountsPage from './PluginAccountsPage';
 import type { Account, AccountStatus } from './types';
@@ -61,7 +62,7 @@ const account = (id: string, provider: string, status: AccountStatus): Account =
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const renderPage = () => render(<MemoryRouter><PluginAccountsPage /></MemoryRouter>);
 
-afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { localStorage.removeItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe('PluginAccountsPage', () => {
   it('shows saved supplier presentation groups without conflating account labels, and clears a failed refresh', async () => {
@@ -733,4 +734,25 @@ describe('PluginAccountsPage', () => {
     expect(second?.textContent).toBe('—');
     expect(second?.firstElementChild?.getAttribute('title')).toBe('暂无活跃连接数读数');
   });
+});
+
+it('filters by a real profile in the account table but does not expose hidden identifiers to the search', async () => {
+  vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [
+    { ...account(id(1), 'WB', 'active'), label: '同名备注', display_profile: { email: 'first@example.com' } },
+    { ...account(id(2), 'Other', 'active'), label: '同名备注', display_profile: { email: 'second@example.com' } },
+  ] });
+  renderPage();
+  await screen.findByRole('button', { name: '批量操作 · WB' });
+  const resultIds = () => [...document.querySelectorAll('tr[data-account-id]')].map(row => row.getAttribute('data-account-id'));
+  const search = screen.getByLabelText('搜索账号');
+  fireEvent.change(search, { target: { value: 'SECOND@' } });
+  expect(resultIds()).toEqual([id(2)]);
+  fireEvent.click(screen.getByRole('button', { name: '隐藏列表账号名' }));
+  expect(resultIds()).toEqual([]);
+  fireEvent.change(search, { target: { value: 'Other' } });
+  expect(resultIds()).toEqual([id(2)]);
+  fireEvent.change(search, { target: { value: id(2) } });
+  expect(resultIds()).toEqual([]);
+  fireEvent.change(search, { target: { value: '#2' } });
+  expect(resultIds()).toEqual([id(2)]);
 });

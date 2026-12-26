@@ -5,7 +5,8 @@ import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import Select from '../../components/ui/Select';
 import BatchRpmPolicy from './BatchRpmPolicy';
-import { displayName } from './mappers';
+import { matchesAccount } from './mappers';
+import { batchAccountName, batchAccountProfile, matchesMaskedAccount, readBatchAccountMask } from './batchAccountIdentity';
 import type { Account, AccountStatus } from './types';
 
 export type BatchVerb = 'enable' | 'disable' | 'revoke' | 'renew' | 'refresh' | 'remove' | 'metadata';
@@ -43,11 +44,13 @@ const STATUS_ORDER: Array<{ key: AccountStatus; label: string; tone: 'success' |
  * 把参数表单照搬过来只会变成一堆禁用控件；这里用「动作胶囊 + 账号列表」把可用的路径
  * 收齐，其余动作与原因一起列出（用户能看出后端缺什么）。
  */
-export default function BatchActionsDialog({ accounts, selected, provider, defaultVerb = 'enable', busy, onClose, onRun }: {
+export default function BatchActionsDialog({ accounts, selected, provider, defaultVerb = 'enable', masked: maskProp, ordinals: accountOrdinals, busy, onClose, onRun }: {
   accounts: Account[];
   selected: ReadonlySet<string>;
   provider?: string;
   defaultVerb?: BatchVerb;
+  masked?: boolean;
+  ordinals?: ReadonlyMap<string, number>;
   busy: boolean;
   onClose: () => void;
   onRun: (verb: BatchVerb, targets: Account[]) => void;
@@ -64,12 +67,16 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
   const locked = busy || rpmBusy;
   const verbsAvailable = VERBS;
   const verbsUnavailable = UNAVAILABLE_VERBS;
+  const [storedMask] = useState(readBatchAccountMask);
+  const masked = maskProp ?? storedMask;
+  const ordinals = useMemo(() => accountOrdinals ?? new Map(accounts.map((account, i) => [account.id, i + 1])), [accounts, accountOrdinals]);
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return accounts.filter(account => !statusFilter || account.status === statusFilter)
-      .filter(account => !q || [account.id, account.label ?? '', account.provider, account.tenant_id]
-        .some(value => value.toLowerCase().includes(q)));
-  }, [accounts, statusFilter, query]);
+      .filter(account => !q || (masked
+        ? matchesMaskedAccount(account, q, ordinals.get(account.id))
+        : matchesAccount(account, { query: q })));
+  }, [accounts, statusFilter, query, masked, ordinals]);
   const targets = useMemo(() => shown.filter(account => chosen.has(account.id)), [shown, chosen]);
   const allPicked = shown.length > 0 && shown.every(account => chosen.has(account.id));
   const toggleAll = () => setChosen(current => {
@@ -118,7 +125,7 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
             {showList ? t('收起名单') : t('展开名单')}
           </Button>
           <label className="pa-search">
-            <input disabled={locked} value={query} placeholder={t('搜索账号 / 备注 / 提供商')} aria-label={t('搜索账号')}
+            <input disabled={locked} value={query} placeholder={masked ? t('搜索账号') : t('搜索账号 / 备注 / 提供商')} aria-label={t('搜索账号')}
               onChange={event => setQuery(event.target.value)} />
           </label>
           <Select disabled={locked} className="pa-input" aria-label={t('按状态筛选')} value={statusFilter}
@@ -137,7 +144,10 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
         <div id={listId} hidden={!showList}>
           {showList && (shown.length === 0 ? <p role="status">{t('没有匹配的账号')}</p> : (
             <ul className="pa-batchdlg-list">
-              {shown.map(account => <li key={account.id}>
+              {shown.map(account => {
+                const name = batchAccountName(account, masked, ordinals.get(account.id));
+                const profile = masked ? [] : batchAccountProfile(account, name);
+                return <li key={account.id}>
                 <label className="pa-inline-check">
                   <input type="checkbox" checked={chosen.has(account.id)} disabled={locked}
                     onChange={event => {
@@ -148,13 +158,14 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
                         return next;
                       });
                     }} />
-                  <strong>{displayName(account)}</strong> <span>{account.provider}</span> <code>{account.id}</code>
+                  <strong>{name}</strong> {profile.length > 0 && <span>{profile.join(' · ')}</span>} <span>{account.provider}</span> {!masked && <code>{account.id}</code>}
                 </label>
-              </li>)}
+              </li>;
+              })}
             </ul>
           ))}
         </div>
-        {verb === 'rpm' && <BatchRpmPolicy accounts={targets} disabled={busy} onBusy={setRpmBusy} />}
+        {verb === 'rpm' && <BatchRpmPolicy accounts={targets} masked={masked} ordinals={ordinals} disabled={busy} onBusy={setRpmBusy} />}
         {activeMeta.danger && (
           <p className="pa-batchdlg-danger" role="alert">
             <ShieldAlert size={14} aria-hidden />

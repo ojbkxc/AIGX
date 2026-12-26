@@ -340,6 +340,28 @@ describe('plugin registry accounts are not check-in enrollment IDs', () => {
     expect(within(screen.getByRole('complementary')).getByRole('button',{name:/fixture/})).toBeTruthy();
     expect(fetch.mock.calls.some(([url,options])=>url.includes('/run') || options?.method==='POST')).toBe(false);
   });
+  it('shows saved identity only for the exact registry revision, searches the profile, and never uses it as an action ID', async () => {
+    const receipt = {account_id:idA,tenant_id:'tenant-a',provider:'qoder',revision:5,generation:1,
+      name:'Real account', nickname:'Alice', email:'alice@example.test'};
+    const fetch = stub({...indexData([account(idB,'fixture')]), registry_accounts:[
+      registry({provider:'qoder',label:null}), registry({provider_account_id:idC,provider:'qoder',label:null,
+        binding_state:'unlinked',checkin_account_id:null, display_profile:{nickname:'Injected'}})
+    ],account_profiles:[receipt,{...receipt,account_id:idC,tenant_id:'other',nickname:'Wrong tenant'}]});
+    mount();
+    const region = await screen.findByRole('region',{name:'插件账号'});
+    expect(within(region).getByRole('link',{name:'alice@example.test'}).getAttribute('href')).toContain('registry_account='+idA);
+    expect(within(region).getByRole('link',{name:idC})).toBeTruthy();
+    // Executable center rows keep the distinct enrollment ID in their actions.
+    const actionLink = screen.getAllByRole('link').find(link =>
+      link.textContent?.includes('alice@example.test') && link.getAttribute('href')?.includes('account='+idB));
+    expect(actionLink).toBeTruthy();
+    expect(within(region).queryByText(/Injected|Wrong tenant/)).toBeNull();
+    fireEvent.change(within(region).getByRole('searchbox'),{target:{value:'Real account'}});
+    expect(within(region).getByRole('link',{name:'alice@example.test'})).toBeTruthy();
+    expect(within(region).queryByRole('link',{name:idC})).toBeNull();
+    expect(fetch.mock.calls.every(([url, options]) => ['/api/plugins/checkins','/api/plugins/checkins/schedules'].includes(url)
+      && (options?.method ?? 'GET') === 'GET')).toBe(true);
+  });
   it('drills down to the verified enrollment only, with no calls except the local index', async () => {
     const fetch = stub({...indexData([account(idB,'fixture')]), registry_accounts:[registry(),registry({provider_account_id:idC,label:'Other',binding_state:'unlinked',checkin_account_id:null})]});
     mount(focused);

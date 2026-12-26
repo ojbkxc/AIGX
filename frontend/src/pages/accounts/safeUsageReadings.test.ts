@@ -12,6 +12,8 @@ it('rejects foreign, provider-mismatched, duplicate identities',()=>{
   expect(matchedUsage([account],[row])).toEqual([row]);
   expect(matchedUsage([account],[{...row,provider:'wrong'},{...row,account_id:'foreign'}])).toEqual([]);
   expect(matchedUsage([account],[row,row])).toEqual([]);
+  for (const provider of [undefined,'']) expect(matchedUsage([account],[{...row,provider}])).toEqual([]);
+  expect(matchedUsage([account,{...account,provider:'other'}],[{...row,provider:'other'}])).toEqual([]);
 });
 
 it('binds saved readings to generation and timestamps without treating missing balance as zero',()=>{

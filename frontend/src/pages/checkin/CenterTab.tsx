@@ -68,7 +68,7 @@ function ParticipationSwitch({ row, onChanged, disabled }: {
     <Switch
       checked={enabled}
       disabled={busy || disabled}
-      ariaLabel={t('{{name}}参与签到开关', { name: row.plugin_id })}
+      ariaLabel={t('{{name}}参与签到开关', { name: row.current_display_name ?? row.plugin_id })}
       title={t('关闭后跳过定时与全部签到，仍可手动单签')}
       onChange={(next) => void toggle(next)}
     />
@@ -146,7 +146,7 @@ function AccountLine({ row, plugin, hostAvailable, onChanged }: {
   return <div className="ck-account-line">
     <PluginIcon pluginId={row.plugin_id} label={row.plugin_id} size={20} />
     <Link to={accountHref(row.account_id, plugin)} className="ck-account-name break-all underline">
-      {row.plugin_id} · <code>{row.account_id}</code>
+      {row.current_display_name && <>{row.current_display_name} · </>}{row.plugin_id} · <code>{row.account_id}</code>
     </Link>
     <span className="ck-account-hint" title={row.today ? `${row.today.day} · ${row.plan.timezone}` : undefined}>{checkinAccountStatusHint(derived, t)}</span>
     <Badge>{checkinCapabilityStateLabel(row.capability.state, t)}</Badge>
@@ -193,7 +193,7 @@ export default function CenterTab({ index, scoped, filter, monitor, onChanged }:
   const done = scoped.filter(accountIsDone).length;
   const filterText = query.trim().toLowerCase();
   const searched = scoped.filter(row =>
-    (!filterText || [row.account_id, row.plugin_id].some(value => value.toLowerCase().includes(filterText))) &&
+    (!filterText || [row.account_id, row.plugin_id, row.current_display_name].some(value => value?.toLowerCase().includes(filterText))) &&
     (outcome === 'all' || (row.today?.occurrence?.status ?? 'none') === outcome)
   );
   const visible = byStatus(searched, status, accountIsDone)

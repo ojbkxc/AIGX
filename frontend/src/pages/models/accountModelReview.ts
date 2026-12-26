@@ -89,7 +89,7 @@ function rowFromAccount(projection: AccountCatalogProjection): ReviewRow[] {
   const rows: ReviewRow[] = [];
   for (const account of projection.accounts) {
     const providerLabel = account.provider_label || account.provider;
-    const accountLabel = account.account_label || account.account_id;
+    const accountLabel = account.account_label || account.provider_account_id || account.account_id;
     const sourceId = account.source.source_id || account.provider;
     const sourceLabel = account.source.source_label || account.source.source_id || providerLabel;
     for (const model of account.models) {

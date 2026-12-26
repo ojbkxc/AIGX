@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Input, Select } from '../../components/ui';
 import { getCheckinPlanOverview, type OverviewGroup, type PlanOverview as Snapshot } from '../../api/checkinPlanOverview';
 import { registryWorkbenchHref } from '../../lib/registryCheckinNavigation';
+import { checkinSnapshotName } from '../../api/checkinRegistry';
 import type { CheckinIndex } from './types';
 import { formatTime } from './shared';
 
@@ -30,8 +31,9 @@ export default function PlanOverview({ index, scope }: { index: CheckinIndex; sc
       if (!controller.signal.aborted) setLoad({ index, scope, kind: 'error' });
     });
   };
+  const registryIndex = useMemo(() => new Map(index.registryAccounts?.map(row => [row.provider_account_id, row])), [index.registryAccounts]);
   const accountLabel = (a: OverviewGroup['accounts'][number]) =>
-    a.registry_account?.label || a.registry_account?.provider_account_id || a.account_id;
+    a.registry_account ? checkinSnapshotName(a.registry_account, registryIndex.get(a.registry_account.provider_account_id)) : a.account_id;
   const labels = {
     cron: t('签到计划（Cron）'), calendar_window: t('每日签到时段'), not_configured: t('未配置账号计划'),
     unknown: t('签到计划状态未知'), not_linked: t('未关联签到记录'), binding_mismatch: t('无法确认签到关联'),
@@ -105,7 +107,7 @@ export default function PlanOverview({ index, scope }: { index: CheckinIndex; sc
           <summary>{t('账号范围')}</summary>
           <ul className="ck-schedule-list">{accounts.map(a => <li key={a.registry_account?.provider_account_id ?? a.account_id} className="ck-schedule-line">
             <strong className="break-all">{accountLabel(a)}</strong>
-            {a.registry_account?.label && <code className="break-all">{a.registry_account.provider_account_id}</code>}
+            {a.registry_account && accountLabel(a) !== a.registry_account.provider_account_id && <code className="break-all">{a.registry_account.provider_account_id}</code>}
             <Badge tone={a.platform_relation === 'differs' || a.platform_relation === 'calendar_window' ? 'warning' : 'neutral'}>{relations[a.platform_relation]}</Badge>
             {a.plan_revision !== null && <small>rev {a.plan_revision}</small>}
             {snapshotValid(plugin, a) && <Link className="underline" to={'/channels/checkins?' + new URLSearchParams({

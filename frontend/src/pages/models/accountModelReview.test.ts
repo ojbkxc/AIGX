@@ -292,3 +292,26 @@ describe('review URL parsing and legacy focus resolution', () => {
       .toMatchObject({ kind: 'alias-missing' });
   });
 });
+
+describe('registry identity in the model review projection', () => {
+  it('joins a sealed profile to the exact registry account, never to its plugin or pre-enrollment UUID', async () => {
+    const { readAccountCatalogProjection } = await import('../../api/pluginAccountCatalog');
+    const registryId = '00000000-0000-4000-8000-000000000003';
+    const catalog = account(A1, {provider_account_id:registryId, provider_account_status:'active', tenant_id:'tenant',
+      models:[modelRow(A1, 'shared')]});
+    const row = {provider_account_id:registryId, tenant_id:'tenant', provider:'qoder', plugin_id:'demo',
+      revision:1, generation:2, label:null, status:'active', binding_state:'linked', catalog_account_id:A1};
+    const profile = {account_id:registryId, tenant_id:'tenant', provider:'qoder', revision:1, generation:2,
+      email:'q@example.test', name:'Q', nickname:'Nick'};
+    const read = (profiles: unknown[], label: string|null = null) => buildReviewIndex(readAccountCatalogProjection({
+      runner_ready:true, route_version:0, accounts:[catalog], aliases:[], registry_accounts:[{...row,label,
+        display_profile:{email:'injected@example.test'}}], registry_profiles:profiles,
+    })).rows[0];
+    expect(read([profile])).toMatchObject({accountLabel:'q@example.test', accountId:A1, providerAccountId:registryId});
+    expect(read([profile], '备注').accountLabel).toBe('备注');
+    for (const invalid of [[], [profile,profile], [{...profile, account_id:A1}], [{...profile, revision:2}],
+      [{...profile,tenant_id:'other'}], [{...profile,generation:1}], [{...profile,provider:'other'}]]) {
+      expect(read(invalid).accountLabel).toBe(registryId);
+    }
+  });
+});

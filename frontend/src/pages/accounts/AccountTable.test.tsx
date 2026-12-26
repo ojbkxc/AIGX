@@ -62,6 +62,30 @@ describe('AccountTable', () => {
     expect(screen.getByText('alice@internal')).toBeTruthy();
   });
 
+  it('shows the verified account nickname and separate email in the actual table cell instead of the plugin or channel identity', () => {
+    const first = base({ id: 'first', display_profile: { nickname: 'Original Alice', email: 'alice@example.test', name: 'Alice Provider' } });
+    const second = base({ id: 'second', label: 'My remark', display_profile: { nickname: 'Original Bob', email: 'bob@example.test' } });
+    const on = handlers();
+    const { container } = render(<MemoryRouter><AccountTable rows={[{ provider: 'CodeArts', accounts: [first, second] }]}
+      counts={counts} pending={false} locale="zh" handlers={on} loginPanelFor={() => null} unsupported={new Set()}
+      selected={new Set()} collapsed={new Set()} /></MemoryRouter>);
+    const a = container.querySelector<HTMLElement>('tr[data-account-id="first"]')!;
+    const b = container.querySelector<HTMLElement>('tr[data-account-id="second"]')!;
+    expect(a.querySelector('.pa-acct-name')?.textContent).toBe('Original Alice');
+    expect(b.querySelector('.pa-acct-name')?.textContent).toBe('My remark');
+    expect(within(a).getByText('alice@example.test')).toBeTruthy();
+    expect(within(b).getByText('bob@example.test')).toBeTruthy();
+    expect(within(b).queryByText('alice@example.test')).toBeNull();
+    expect(a.querySelector('.pa-acct-name')?.getAttribute('title')).toContain('Alice Provider');
+    fireEvent.click(within(b).getByRole('button', { name: '设置' }));
+    expect(on.onSettings).toHaveBeenCalledWith(second);
+    fireEvent.click(screen.getByRole('button', { name: '隐藏列表账号名' }));
+    try {
+      expect(container.textContent).not.toMatch(/Original Alice|alice@example.test|My remark|bob@example.test/);
+      for (const row of [a, b]) expect(row.querySelector('.pa-acct-name')?.getAttribute('title')).toBeNull();
+    } finally { fireEvent.click(screen.getByRole('button', { name: '显示列表账号名' })); }
+  });
+
   it('keeps same-plugin accounts distinct and opens the registry row, not the catalog enrollment', () => {
     const first = base({ id: '00000000-0000-4000-8000-000000000011', pre_enroll_account_id: '00000000-0000-4000-8000-000000000099' });
     const second = base({ id: '00000000-0000-4000-8000-000000000012', status: 'pending_login',

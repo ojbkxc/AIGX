@@ -37,6 +37,12 @@
 - **账号 → 共享供应商配置**：明确渠道 ID/读取时间/渠道记录更新时间、同租户同提供商在册关联量、相邻可信读取的可见字段差异。非原子快照、并非 CAS 或全渠道影响范围；不把密钥或隐藏配置当作未变化。原有渠道更新接口整条替换且无配置 CAS，故仍只从核实的入口进入实际渠道管理，未新增共享写接口。
 - 新的验收入口包括 `PlanOverview.test.tsx`、`ModelManage.batchTest.test.tsx`、`models-batch-test.spec.ts`、`plugin-account-checkin-link.spec.ts`，以及真实隔离后端 `tests/e2e/{plugin-lifecycle,run-browser-e2e}.mjs`。证据以本次提交 CI 结果为准，真实商业供应商、桌面独占宿主和跨实例逻辑并发/多规则等待仍未验收。
 
+## 账号真实公开资料与跨菜单显示修正
+
+- A2A 账号列的主名/邮箱来自实际账号公开资料，而 AIGX 原列表和多个确认框只显示备注、插件来源或内部 UUID。新的管理员只读投影 `account_profiles`（账号和签到列表）、`account_profile`（单账号）、`registry_profiles`（模型审核）从**同一个已保存规范化账号的 public 对象**选取 name/displayName、nickname 和 email。账号 ID、租户、provider、revision、generation 均须吻合；与凭据明文、原始 opaque identity、整份 public 内容分离，拒绝与 secret 重叠的值。撤销、旧代次、损坏或旧格式没有可信资料时用真实登记 UUID，不从插件名或同名账号猜测，不主动登录/刷新/执行任务。
+- 账号表、设置、筛选与批量目标、签到中心、模型目录使用共同展示名规则；管理员备注优先，公开资料次之，落到 UUID 仅代表缺资料。邮箱为副行，备注与真实昵称可同时核对。所有管理操作仍按精确 ID 而非名称，脱敏状态下表格和批量选中/预览使用一致序号。签到历史不会用今天的公开资料改写当时的身份。
+- 余额读数仅匹配唯一账号 ID 及真实 provider；缺失或不一致是无读数，不能挪用同名账号的读数。验收入口包括 `AccountTable.test.tsx`、`PluginAccountsPage.test.tsx`、`api.test.ts`、`CheckinCenterPage.test.tsx`、`accountModelReview.test.ts`、`plugin-account-table-layout.spec.ts` 及真实隔离 `plugin-lifecycle.mjs`。真实供应商未返回公开资料时不宣称 1:1。
+
 ## 每次跟进升级
 
 1. 在独立的只读 A2A 检出上选定新提交；记下完整 SHA、版本、上一基准和此次审查的 AIGX SHA。不要只看 tag、生成的压缩包或前端文件名。

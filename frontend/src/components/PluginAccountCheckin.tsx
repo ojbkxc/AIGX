@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Input, SkeletonList, Switch } from './ui';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
+import { displayName } from '../pages/accounts/mappers';
 import { readRegistryCheckins } from '../api/checkinRegistry';
 import { readSettings, type CheckinSettings } from '../api/checkinSettings';
 import CheckinActionStatus from './CheckinActionStatus';
@@ -44,6 +45,8 @@ type Plan = {
   updated_utc_ms: number | null;
 };
 type AccountView = {
+  /** Current admin-directory identity, never sourced from enrollment/history JSON. */
+  current_display_name?: string;
   account_id: string;
   plugin_id: string;
   plugin_version: string;
@@ -218,7 +221,9 @@ function readDetail(value: Record<string, unknown>): Detail {
 function readAccount(value: unknown): AccountView {
   const account = object(value);
   if (!account || !isAccountView(account)) throw new Error('Invalid plugin check-in account');
-  return account;
+  const clean = { ...account };
+  delete clean.current_display_name;
+  return clean;
 }
 
 function readRun(value: Record<string, unknown>): RunResult {
@@ -405,8 +410,18 @@ export async function fetchCheckinIndex(signal: AbortSignal) {
   // switch is on (the historical behaviour).
   const settings = data.settings === undefined ? { auto_enabled: true, updated_utc_ms: 0 } : readSettings(data.settings);
   if (!settings) throw new Error('Invalid upstream check-in settings');
-  return { accounts: data.accounts.map(readAccount), hostAvailable: data.host_available, settings,
-    ...(data.registry_accounts === undefined ? {} : { registryAccounts: readRegistryCheckins(data.registry_accounts) }) };
+  const registryAccounts = data.registry_accounts === undefined ? undefined : readRegistryCheckins(data.registry_accounts, data.account_profiles);
+  const linked = new Map(registryAccounts?.filter(row => row.binding_state === 'linked')
+    .map(row => [row.checkin_account_id, row]));
+  const accounts = data.accounts.map(readAccount);
+  if (new Set(accounts.map(row => row.account_id)).size !== accounts.length) throw new Error('Ambiguous check-in enrollment');
+  for (const enrollment of accounts) {
+    const member = linked.get(enrollment.account_id);
+    if (member?.plugin_id === enrollment.plugin_id) {
+      enrollment.current_display_name = displayName({ ...member, id: member.provider_account_id });
+    }
+  }
+  return { accounts, hostAvailable: data.host_available, settings, ...(registryAccounts ? { registryAccounts } : {}) };
 }
 
 /** Toggle the scheduler master switch. Mirrors GET/PUT /api/plugins/checkins/settings. */

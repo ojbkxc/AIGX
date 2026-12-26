@@ -753,11 +753,13 @@ mod enabled {
         let registry = Registry::new(store.as_ref()).map_err(|error| map_error(&error))?;
         let accounts = registry.list().map_err(|error| map_error(&error))?;
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let (registry_accounts, mut mappings) = directory::snapshot(
+        let mut profiles = Vec::new();
+        let (registry_accounts, mut mappings) = directory::snapshot_with_profiles(
             store.as_ref(),
             &state.data_dir,
             &accounts,
             u64::try_from(now_ms).unwrap_or(0),
+            Some(&mut profiles),
         )
         .map_err(|error| map_error(&error))?;
         let mut views = Vec::with_capacity(accounts.len());
@@ -778,6 +780,7 @@ mod enabled {
             "settings": settings,
             "accounts": views,
             "registry_accounts": registry_accounts,
+            "account_profiles": profiles,
         })))
     }
 

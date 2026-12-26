@@ -5,6 +5,7 @@ import { Badge, Button, Card, Input } from '../../components/ui';
 import type { RegistryCheckinAccount } from '../../api/checkinRegistry';
 import { registryCheckinHref, registryWorkbenchHref } from '../../lib/registryCheckinNavigation';
 import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificationLabel } from '../../lib/pluginStatus';
+import { displayName } from '../accounts/mappers';
 import type { CheckinAccount } from './types';
 import { formatShort } from './shared';
 
@@ -17,11 +18,11 @@ function RegistryLine({ row, enrollment, focused }: {
 }) {
   const { t } = useTranslation();
   const target = registryIdentity(row);
-  const label = row.label?.trim() || row.provider_account_id;
+  const label = displayName({ ...row, id: row.provider_account_id });
   const status = { pending_login: t('待登录'), active: t('已启用'), disabled: t('已停用'), revoked: t('已撤销') }[row.status];
   return <div className="ck-account-line">
     {focused ? <h2>{label}</h2> : <Link to={registryCheckinHref(target)} className="ck-account-name break-all underline">{label}</Link>}
-    {row.label?.trim() && <code className="break-all">{row.provider_account_id}</code>}
+    {label !== row.provider_account_id && <code className="break-all">{row.provider_account_id}</code>}
     <span>{row.provider}</span><Badge>{status}</Badge>
     {!enrollment ? <Badge>{row.binding_state === 'unlinked' ? t('未关联签到记录') : t('无法确认签到关联')}</Badge>
       : <>
@@ -47,7 +48,7 @@ export default function RegistryCheckinDirectory({ rows, enrollments, focused = 
   const [text, setText] = useState('');
   const [limit, setLimit] = useState(25);
   const query = text.trim().toLowerCase();
-  const matches = rows.filter(row => [row.label, row.provider_account_id, row.provider, row.plugin_id]
+  const matches = rows.filter(row => [row.label, row.display_profile?.name, row.display_profile?.nickname, row.display_profile?.email, row.provider_account_id, row.provider, row.plugin_id]
     .some(v => v?.toLowerCase().includes(query)));
   const records = new Map<string, CheckinAccount | null>();
   for (const e of enrollments) records.set(e.account_id, records.has(e.account_id) ? null : e);

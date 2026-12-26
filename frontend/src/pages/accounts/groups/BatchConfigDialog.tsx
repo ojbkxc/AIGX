@@ -1,3 +1,4 @@
+import { batchAccountName, maskedBatchAccountName, readBatchAccountMask } from '../batchAccountIdentity';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ShieldAlert } from 'lucide-react';
@@ -40,10 +41,6 @@ const ACTIONS: Array<{ value: BatchConfigAction; label: string }> = [
   { value: 'export', label: '导出选中账号' },
 ];
 
-function accountName(account: Account): string {
-  return account.label?.trim() || `${account.provider} · ${account.id.slice(0, 8)}`;
-}
-
 function errorText(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
   return typeof error === 'string' ? error : '未知错误';
@@ -80,6 +77,9 @@ export default function BatchConfigDialog({ open, accounts, onClose, onDone, all
   const [formError, setFormError] = useState('');
   const [confirmKind, setConfirmKind] = useState<'' | 'all-disabled' | 'revoke'>('');
 
+  const masked = readBatchAccountMask();
+  const ordinals = useMemo(() => new Map(accounts.map((account, i) => [account.id, i + 1])), [accounts]);
+  const accountName = (account: Account) => batchAccountName(account, masked, ordinals.get(account.id));
   const selectedIds = useMemo(() => new Set(accounts.map(account => account.id)), [accounts]);
 
   const checkAllEnabledDisappear = async (): Promise<boolean> => {
@@ -346,8 +346,8 @@ export default function BatchConfigDialog({ open, accounts, onClose, onDone, all
                 <li key={item.id} data-testid={`batch-result-${item.id}`} data-ok={item.ok}
                   style={{ color: item.ok ? undefined : 'var(--danger-color, #b91c1c)', padding: '2px 0' }}>
                   {item.ok
-                    ? t('{{name}}：成功', { name: item.name })
-                    : t('{{name}}：失败（{{reason}}）', { name: item.name, reason: item.reason || t('未知错误') })}
+                    ? t('{{name}}：成功', { name: masked ? maskedBatchAccountName(ordinals.get(item.id)) : item.name })
+                    : t('{{name}}：失败（{{reason}}）', { name: masked ? maskedBatchAccountName(ordinals.get(item.id)) : item.name, reason: item.reason || t('未知错误') })}
                 </li>
               ))}
             </ul>

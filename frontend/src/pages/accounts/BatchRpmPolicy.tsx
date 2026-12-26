@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import Button from '../../components/ui/Button';
 import { accountRpmPolicy, failureStatus } from './api';
-import { displayName } from './mappers';
+import { batchAccountName, readBatchAccountMask } from './batchAccountIdentity';
 import { UUID, type Account } from './types';
 
-type Props = { accounts: Account[]; disabled: boolean; onBusy: (value: boolean) => void };
+type Props = { accounts: Account[]; disabled: boolean; onBusy: (value: boolean) => void; masked?: boolean; ordinals?: ReadonlyMap<string, number> };
 type Policy = Awaited<ReturnType<typeof accountRpmPolicy>>;
 type Result = 'unlinked' | 'unsupported' | 'unreadable' | 'unchanged' | 'ready' | 'saved' | 'conflict' | 'unknown' | 'unsent';
 type Row = { account: Account; result: Result; policy?: Policy };
@@ -24,7 +24,9 @@ export default function BatchRpmPolicy(props: Props) {
   return <ScopedBatch key={key} {...props}/>;
 }
 
-function ScopedBatch({ accounts, disabled, onBusy }: Props) {
+function ScopedBatch({ accounts, disabled, onBusy, masked: maskProp, ordinals }: Props) {
+  const [storedMask] = useState(readBatchAccountMask);
+  const masked = maskProp ?? storedMask;
   const { t } = useTranslation();
   const [text, setText] = useState('');
   const [rows, setRows] = useState<Row[]>([]);
@@ -108,8 +110,8 @@ function ScopedBatch({ accounts, disabled, onBusy }: Props) {
     {running && <Button size="sm" variant="ghost" disabled={stopping} onClick={() => { stopped.current = true; setStopping(true); }}>
       {t('停止后续操作（已发出的请求仍会完成）')}
     </Button>}
-    {rows.length > 0 && <ul aria-live="polite">{rows.map(({ account, result, policy }) => <li key={account.id}>
-      <strong>{displayName(account)}</strong> · <code>{account.id}</code> · {policy &&
+    {rows.length > 0 && <ul aria-live="polite">{rows.map(({ account, result, policy }, index) => <li key={account.id}>
+      <strong>{batchAccountName(account, masked, ordinals?.get(account.id) ?? index + 1)}</strong> · {!masked && <><code>{account.id}</code> · </>}{policy &&
         <>{policy.max_rpm}{result !== 'unsupported' && result !== 'unchanged' && <> → {value}</>} RPM · </>}{t(messages[result])}
     </li>)}</ul>}
     {changes.length > 0 && <Button size="sm" disabled={disabled || running} onClick={() => void save()}>
