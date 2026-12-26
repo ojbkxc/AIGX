@@ -13,7 +13,7 @@ import { readQuotaWindows } from './readQuotaWindows';
 import { authHeaders, handleUnauthorized } from '../../api/auth-session';
 import { listPluginInstalls, listPluginSources } from '../../api/pluginCenter';
 import { isSourceEvidence, listPluginSourceLocks, sameEvidence, type PluginSourceMatch } from '../../api/pluginPreview';
-import { buildPluginRows, isProviderRow } from '../plugins/mappers';
+import { buildPluginRows } from '../plugins/mappers';
 import {
   ACCOUNT_PATH, PRE_ENROLLMENTS_PATH, PROVIDER_ID, UUID,
   isAccount, isPreEnrollment, isSession, object,
@@ -249,21 +249,28 @@ async function composeCreateProviders(signal: AbortSignal): Promise<ProviderOpti
     listPluginSourceLocks(signal),
     listPreEnrollments(signal),
   ]);
-  const installByPlugin = new Map(installs.map(item => [item.plugin_id, item]));
   const rows = buildPluginRows(sources, installs, []);
   const providers: ProviderOption[] = [];
   const seen = new Set<string>();
-  for (const row of rows) {
-    if (!isProviderRow(row) || row.installed !== true || !row.entryId || seen.has(row.entryId)) continue;
-    seen.add(row.entryId);
-    const sourceLocks = locks.filter(lock => lock.id === row.entryId);
-    const install = installByPlugin.get(row.entryId);
+  for (const install of installs) {
+    if (install.state === 'uninstalled' || seen.has(install.plugin_id)) continue;
+    // Match the backend create-options contract: an actually installed agent/web
+    // version determines the family, never a catalogue label or an orphan default.
+    const active = install.active_version ? install.versions[install.active_version] : undefined;
+    const record = active?.installed ? active : Object.keys(install.versions).sort().reverse()
+      .map(version => install.versions[version]).find(version => version.installed);
+    if (!record || (record.category !== 'agent' && record.category !== 'web')) continue;
+    seen.add(install.plugin_id);
+    const provider = install.plugin_id;
+    const matches = rows.filter(row => row.installed === true && row.entryId === provider
+      && row.family === record.category && row.sourceName === record.source_id && row.version === record.version);
+    const sourceLocks = locks.filter(lock => lock.id === provider);
     providers.push({
-      provider: row.entryId,
-      label: row.name,
-      version: install?.active_version ?? row.version,
-      family: row.family,
-      runtimeAuthorized: install?.runtime_authorized === true,
+      provider,
+      label: matches.length === 1 ? matches[0].name : provider,
+      version: record.version,
+      family: record.category,
+      runtimeAuthorized: install.runtime_authorized === true,
       sourceLocks,
       preEnrollments: preEnrollments.filter(pre => pre.status === 'pre_enrolled' &&
         sourceLocks.some(lock => sameEvidence(pre.source_lock, lock))),

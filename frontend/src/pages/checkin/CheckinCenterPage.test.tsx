@@ -171,6 +171,32 @@ describe('checkin center page (A2A 1:1, AIGX real data)', () => {
     expect(await screen.findByText(/^签到历史/)).toBeTruthy();
   });
 
+  it('opens the enrolled account from an async batch manual handoff without redirecting to other accounts', async () => {
+    const occurrence = { occurrence_day: '2026-12-23', due_utc_ms: 1, trigger: 'manual',
+      status: 'indeterminate', claimed_utc_ms: 1, started_utc_ms: 1, finished_utc_ms: null, verification: null };
+    const manual = account(idA, 'fixture', { latest: occurrence });
+    const fetch = vi.fn(async (path: string) => {
+      if (path === '/api/plugins/checkins') return reply(indexData([manual, account(idB, 'other')]));
+      if (path === '/api/plugins/checkins/accounts/' + idA) return reply({ account: manual, history: [] });
+      if (path === '/api/plugins/checkins/schedules') return reply({ mode: 'admin_upstream_checkin_platform_schedules', customer_checkin_separate: true, schedules: [] });
+      throw new Error('unexpected ' + path);
+    });
+    vi.stubGlobal('fetch', fetch);
+    mount('/channels/checkins?account=' + idA + '&batch=batch-1');
+    expect(await screen.findByText('待人工处理', { selector: '[data-checkin-status] *' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: '返回签到中心' }).getAttribute('href')).toBe('/channels/checkins');
+    expect(fetch.mock.calls.filter(([url]) => url.includes('/accounts/')).map(([url]) => url))
+      .toEqual(['/api/plugins/checkins/accounts/' + idA]);
+  });
+
+  it.each([idB + '&plugin=alpha', idA + '&plugin=beta'])('rejects an unknown or wrong-provider batch account %s without loading any account detail', async target => {
+    const fetch = stub(indexData([account(idA, 'alpha')]));
+    mount('/channels/checkins?account=' + target + '&batch=batch-1');
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('未找到该上游账号。');
+    expect(fetch.mock.calls.some(([url]) => url.includes('/accounts/'))).toBe(false);
+  });
+
   it('renders a pinned async batch view instead of the center when ?batch= is set', async () => {
     stub(indexData([account(idA, 'alpha')]));
     mount('/channels/checkins?batch=batch-1');
@@ -448,7 +474,7 @@ describe('plugin registry accounts are not check-in enrollment IDs', () => {
     expect(within(region).getByRole('link',{name:'前往账号页'}).getAttribute('href')).toBe('/channels?tab=provider-accounts&account='+idA+'&tenant=tenant-a&provider=provider-a&generation=1');
     expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/plugins/checkins']);
   });
-  it.each(['&generation=2','&provider=other','&tenant=other','&registry_account='+idC,'&account='+idB])('rejects ambiguous registry link %s', async extra=>{
+  it.each(['&generation=2','&provider=other','&tenant=other','&registry_account='+idC,'&account='+idB,'&batch=batch-1&account='+idB])('rejects ambiguous registry link %s', async extra=>{
     const fetch = stub({...indexData([account(idB,'fixture')]), registry_accounts:[registry()]});
     mount(focused+extra);
     expect(await screen.findByText('未找到匹配的插件账号，请返回账号页重新打开。')).toBeTruthy();

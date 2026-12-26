@@ -241,9 +241,27 @@ describe('installed-plugin create contract', () => {
         ],
       },
     }]);
+    const record = (version: string, category: string, installed = true) => ({
+      version, category, installed, source_id: 'fixture-source', source_revision: 1,
+      snapshot_revision: 1, catalog_sha256: sha, archive_sha256: sha, archive_bytes: 1,
+    });
+    // Directory rows and installation records are different evidence. A same-ID
+    // mirror, an orphan collector, and an approval-only plugin must not become choices.
+    const sources = await pluginCenterMocks.listPluginSources();
+    const mirror = { ...sources[0], id: 'other-source', snapshot: { ...sources[0].snapshot,
+      entries: [{ ...sources[0].snapshot.entries[0], name: 'Wrong source' }] } };
+    pluginCenterMocks.listPluginSources.mockResolvedValue([mirror, ...sources]);
     pluginCenterMocks.listPluginInstalls.mockResolvedValue([
-      { plugin_id: 'agent2api-wasm-codearts', revision: 1, state: 'enabled', active_version: '0.1.0-beta.2', runtime_authorized: true, versions: { '0.1.0-beta.2': { installed: true } } },
-      { plugin_id: 'collector', revision: 1, state: 'enabled', active_version: '1.0.0', runtime_authorized: true, versions: { '1.0.0': { installed: true } } },
+      { plugin_id: 'agent2api-wasm-codearts', revision: 1, state: 'enabled', active_version: '0.1.0-beta.2', runtime_authorized: true,
+        versions: { '0.1.0-beta.2': record('0.1.0-beta.2', 'agent') } },
+      { plugin_id: 'collector', revision: 1, state: 'enabled', active_version: '1.0.0', runtime_authorized: true,
+        versions: { '1.0.0': record('1.0.0', 'local_collector') } },
+      { plugin_id: 'orphan-collector', revision: 1, state: 'enabled', active_version: '1.0.0', runtime_authorized: true,
+        versions: { '1.0.0': record('1.0.0', 'local_collector') } },
+      { plugin_id: 'approved-provider', revision: 1, state: 'approved', active_version: null,
+        versions: { '1.0.0': record('1.0.0', 'agent', false) } },
+      { plugin_id: 'approved-collector', revision: 1, state: 'approved', active_version: null,
+        versions: { '1.0.0': record('1.0.0', 'local_collector', false), '2.0.0': record('2.0.0', 'local_collector', false) } },
     ]);
     const providers = await listCreateProviders(new AbortController().signal);
     expect(providers).toHaveLength(1);
