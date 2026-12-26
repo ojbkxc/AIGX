@@ -177,6 +177,10 @@ export function maintenanceMessage(t: T, message: string): string {
     '发现新版本（可前往插件页更新）': t('发现新版本（可前往插件页更新）'),
   };
   if (Object.prototype.hasOwnProperty.call(known, message)) return known[message];
+  const unconfirmedPrefix = '上次续期结果未确认，不会重放一次性刷新令牌；请到账号页重新登录';
+  if (message.startsWith(unconfirmedPrefix)) {
+    return t(unconfirmedPrefix) + message.slice(unconfirmedPrefix.length);
+  }
   if (message.startsWith('请求处于冷却期')) return message;
   return message;
 }

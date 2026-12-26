@@ -3,14 +3,14 @@
  *
  * 布局与交互照 A2A：
  * - 顶部 SegmentedControl 双 tab：定时任务（count）/ 任务插件（count）；右侧工具栏随 tab 切换
- *   （任务：搜索 + 插件筛选 + 新建任务；插件：搜索 + 安装任务插件 + 编写脚本任务[禁用+原因]）。
+ *   （任务：搜索 + 插件筛选 + 新建任务；插件：搜索 + 安装任务插件 + 编写脚本任务）。
  * - 定时任务 tab：6 列表格（任务与状态 / 执行计划 / 网络代理 / 最近执行 / 启用 / 操作），
  *   行动作：运行/停止、配置、记录、复制、删除；运行中任务每 2s 轮询刷新。
  * - 任务插件 tab：状态分段（全部/已安装/官方商店/可更新）+ 插件卡片（新建任务/插件页查看）。
  * - 弹窗：配置与操作任务（双栏 + TaskDynamicForm + 按钮动作/结果）、运行记录（最近 50 条）、删除确认。
- * - 数据全部来自真实 `/api/task-plugins`、`/api/task-jobs*`；AIGX 没有的能力（任务代理、远端商店、
- *   在线编写脚本、系统通知通道）禁用并说明原因，不伪造数据。脚本编辑器三页签
- *   （可视化 / 信息与权限 / 脚本代码）与沙箱试跑在 `ScheduledScriptDialog` 内完成。
+ * - 数据全部来自真实 `/api/task-plugins`、`/api/task-jobs*`；AIGX 没有的能力（任务网络代理池、远端商店、
+ *   未审批脚本试跑、脚本内 ctx.notify 通知桥与交互式验证码桥）禁用并说明具体缺哪一环，不伪造数据。
+ *   脚本编辑器三页签（可视化 / 信息与权限 / 脚本代码）在 `ScheduledScriptDialog` 内完成。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';

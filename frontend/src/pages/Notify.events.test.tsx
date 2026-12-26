@@ -56,4 +56,17 @@ describe('Notify events switches', () => {
     await waitFor(() => expect(apiMock.updateNotifyConfig).toHaveBeenCalled());
     expect(apiMock.updateNotifyConfig.mock.calls[0][0]).toMatchObject({ login_success: true });
   });
+
+  it('说明自动签到失败触发范围（手动不发、默认关闭）并保存 checkin_failure', async () => {
+    renderNotify();
+    await screen.findByLabelText('自动签到失败通知');
+    expect(screen.getByText('自动签到失败时发送通知（仅定时/自动签到触发，手动签到不发；默认关闭，需总开关开启）')).toBeTruthy();
+    const checkinToggle = screen.getByLabelText('自动签到失败通知') as HTMLInputElement;
+    expect(checkinToggle.checked).toBe(false);
+    fireEvent.click(checkinToggle);
+    await waitFor(() => expect(checkinToggle.checked).toBe(true));
+    fireEvent.click(screen.getByRole('button', { name: '保存通知配置' }));
+    await waitFor(() => expect(apiMock.updateNotifyConfig).toHaveBeenCalled());
+    expect(apiMock.updateNotifyConfig.mock.calls[0][0]).toMatchObject({ checkin_failure: true });
+  });
 });

@@ -7,8 +7,9 @@
 //! 安全边界：
 //! - 只读凭证元数据做临期判断，日志与消息不回 token；失败文案仅映射固定中文或
 //!   白名单驱动错误码 `SAFE_DRIVER_CODES`，不经上游自由文本；
-//! - 不自动禁用、删除或改启用账号；失效类失败（`invalid_credentials` / `forbidden`）
-//!   标 `invalid: true`，不进入后续自动/批量失败重试，引导到账号页重新登录；
+//! - 不自动禁用、删除或改启用账号；失效类失败（`invalid_credentials` / `forbidden`）及
+//!   一次性刷新结果未确认错误码（`is_refresh_unconfirmed_code`）标 `invalid: true`，
+//!   不进入后续自动/批量失败重试，引导到账号页重新登录；
 //! - `sqlite-kv` 未启用时如实返回明确错误（由 Recorder Drop 记中断失败），不伪造成功。
 
 use serde_json::json;
@@ -142,6 +143,19 @@ fn skipped_row(candidate: &CredentialCandidate, reason: &str, forced: bool) -> V
     row
 }
 
+/// 一次性刷新令牌续期结果未确认（禁止自动重放、需重新登录）错误码（A2A v3.7.5 `is_refresh_unconfirmed_code`）。
+#[cfg(feature = "sqlite-kv")]
+fn is_refresh_unconfirmed_code(code: &str) -> bool {
+    matches!(
+        code,
+        "accio_refresh_unconfirmed"
+            | "refresh_outcome_uncertain"
+            | "refresh_result_unconfirmed"
+            | "qoder_refresh_unconfirmed"
+            | "raccoon_refresh_unconfirmed"
+    )
+}
+
 /// `FlowError` → `(行状态, 安全文案, invalid 标记)`（不依赖上游自由文本，防泄密）。
 #[cfg(feature = "sqlite-kv")]
 fn classify_flow_error(
@@ -170,6 +184,13 @@ fn classify_flow_error(
         FlowError::Cancelled => ("failed", "凭证续期已取消".to_string(), false),
         FlowError::TimedOut => ("failed", "凭证续期超时，请稍后重试".to_string(), false),
         FlowError::Storage => ("failed", "账号凭证存储不可用".to_string(), false),
+        FlowError::DriverFailed { code } if is_refresh_unconfirmed_code(code) => (
+            "failed",
+            format!(
+                "上次续期结果未确认，不会重放一次性刷新令牌；请到账号页重新登录（错误码：{code}）"
+            ),
+            true,
+        ),
         FlowError::DriverFailed { code } => match *code {
             "unsupported" => (
                 "skipped",
@@ -486,6 +507,29 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn refresh_unconfirmed_codes_are_invalid_and_never_auto_retried() {
+        use crate::plugin_package::provider_accounts::FlowError;
+        for code in [
+            "accio_refresh_unconfirmed",
+            "refresh_outcome_uncertain",
+            "refresh_result_unconfirmed",
+            "qoder_refresh_unconfirmed",
+            "raccoon_refresh_unconfirmed",
+        ] {
+            assert!(is_refresh_unconfirmed_code(code));
+            let (status, message, invalid) = classify_flow_error(&FlowError::DriverFailed { code });
+            assert_eq!(status, "failed", "{code}");
+            assert!(invalid, "{code} 须标 invalid 阻止自动重试并引导重新登录");
+            assert!(message.contains("重新登录"), "{message}");
+        }
+        assert!(!is_refresh_unconfirmed_code("upstream_timeout"));
+        let (_, _, invalid) = classify_flow_error(&FlowError::DriverFailed {
+            code: "upstream_timeout",
+        });
+        assert!(!invalid, "普通超时仍是可重试失败");
     }
 
     #[test]
