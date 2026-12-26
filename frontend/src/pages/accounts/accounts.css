@@ -200,16 +200,16 @@
 }
 .pa-table thead th.ta-right { text-align: end; }
 .pa-table col[data-col="pick"] { width: 40px; }
-.pa-table col[data-col="order"] { width: 76px; }
+.pa-table col[data-col="order"] { width: 68px; }
 .pa-table col[data-col="account"] { width: auto; }
-.pa-table col[data-col="proxy"] { width: 140px; }
+.pa-table col[data-col="proxy"] { width: 104px; }
 .pa-table col[data-col="connections"] { width: 72px; }
-.pa-table col[data-col="status"] { width: 240px; }
-.pa-table col[data-col="limits"] { width: 120px; }
-.pa-table col[data-col="expiry"] { width: 140px; }
-.pa-table col[data-col="catalog"] { width: 130px; }
-.pa-table col[data-col="usage"] { width: 220px; }
-.pa-table col[data-col="actions"] { width: 320px; }
+.pa-table col[data-col="status"] { width: 108px; }
+.pa-table col[data-col="limits"] { width: 96px; }
+.pa-table col[data-col="expiry"] { width: 102px; }
+.pa-table col[data-col="catalog"] { width: 96px; }
+.pa-table col[data-col="usage"] { width: 118px; }
+.pa-table col[data-col="actions"] { width: 148px; }
 .pa-usage-reading { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .pa-table tr:last-child td { border-bottom: 0; }
 
@@ -427,15 +427,15 @@
 .pa-th-sort { display: inline-flex; align-items: center; gap: 2px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; padding: 0; }
 .pa-th-sort:hover { color: var(--text-main); }
 .pa-th-unavailable { margin-inline-start: 4px; font-size: 10px; font-weight: 400; color: var(--text-muted); }
-.pa-table col[data-col="limits"] { width: 100px; }
-.pa-table col[data-col="proxy"] { width: 118px; }
-.pa-table col[data-col="connections"] { width: 60px; }
-.pa-table col[data-col="usage"] { width: 150px; }
+.pa-table col[data-col="limits"] { width: 96px; }
+.pa-table col[data-col="proxy"] { width: 104px; }
+.pa-table col[data-col="connections"] { width: 72px; }
+.pa-table col[data-col="usage"] { width: 118px; }
 .pa-table col[data-col="dailyburn"] { width: 150px; }
-.pa-table col[data-col="status"] { width: 112px; }
-.pa-table col[data-col="expiry"] { width: 110px; }
+.pa-table col[data-col="status"] { width: 108px; }
+.pa-table col[data-col="expiry"] { width: 102px; }
 .pa-table col[data-col="catalog"] { width: 96px; }
-.pa-table col[data-col="actions"] { width: 250px; }
+.pa-table col[data-col="actions"] { width: 148px; }
 /* 列宽拖拽把手（照 Channels .ch-col-grip 口径） */
 .pa-table thead th { position: sticky; top: 0; }
 .pa-col-grip { position: absolute; inset-block: 0; inset-inline-end: 0; width: 8px; cursor: col-resize; touch-action: none; }
@@ -543,17 +543,17 @@
 
 
 /* 对齐修复（A2A 对齐）：table-layout: fixed 下各列严格按 colgroup 宽渲染、横向滚动不挤压弹性列 */
-.pa-table col[data-col="pick"] { width: 44px; }
-.pa-table col[data-col="order"] { width: 80px; }
-.pa-table col[data-col="proxy"] { width: 126px; }
-.pa-table col[data-col="connections"] { width: 84px; }
-.pa-table col[data-col="status"] { width: 124px; }
-.pa-table col[data-col="limits"] { width: 108px; }
-.pa-table col[data-col="expiry"] { width: 116px; }
-.pa-table col[data-col="catalog"] { width: 116px; }
-.pa-table col[data-col="usage"] { width: 150px; }
-.pa-table col[data-col="actions"] { width: 160px; }
-.pa-table th, .pa-table td { vertical-align: middle !important; padding: 8px; }
+.pa-table col[data-col="pick"] { width: 40px; }
+.pa-table col[data-col="order"] { width: 68px; }
+.pa-table col[data-col="proxy"] { width: 104px; }
+.pa-table col[data-col="connections"] { width: 72px; }
+.pa-table col[data-col="status"] { width: 108px; }
+.pa-table col[data-col="limits"] { width: 96px; }
+.pa-table col[data-col="expiry"] { width: 102px; }
+.pa-table col[data-col="catalog"] { width: 96px; }
+.pa-table col[data-col="usage"] { width: 118px; }
+.pa-table col[data-col="actions"] { width: 148px; }
+.pa-table th, .pa-table td { vertical-align: middle !important; padding: 7px 6px; }
 .pa-table thead th { overflow: hidden; text-overflow: ellipsis; }
 .pa-acct { align-items: flex-start; text-align: left; }
 .pa-toolbar-actions { align-items: center; justify-content: flex-end; }
@@ -584,8 +584,8 @@
 
 /* 行内操作：紧凑横排、不竖排成 4 行；超宽时由表格横向滚动 */
 .pa-table .cell-actions { position: relative; vertical-align: middle; }
-.pa-row-actions { display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: 6px; }
-.pa-row-actions .btn { flex: 0 0 auto; white-space: nowrap; padding-inline: 8px; font-size: 11.5px; }
+.pa-row-actions { display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: 5px; }
+.pa-row-actions .btn { flex: 0 0 auto; white-space: nowrap; padding-inline: 7px; font-size: 11.5px; }
 .pa-row-actions .pa-more { flex: 0 0 auto; }
 
 /* 账号列：单行省略、行高紧凑（与 A2A acct-row 一致），长 ID 不再把一行撑到 240px */

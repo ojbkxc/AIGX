@@ -651,7 +651,7 @@ export default function AccountTable({
       </div>
       <div className="pa-scroll">
         <table className="pa-table" style={{
-          minWidth: columns.reduce((sum, col) => sum + (colResize.effectiveWidth(col.key) ?? col.width ?? 220), 0),
+          minWidth: columns.reduce((sum, col) => sum + (colResize.effectiveWidth(col.key) ?? col.width ?? 200), 0),
         }}>
           <colgroup>
             {columns.map(column => <col data-col-key={column.key} data-col={column.key} key={column.key}
