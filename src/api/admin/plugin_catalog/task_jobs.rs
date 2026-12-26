@@ -199,6 +199,27 @@ pub(crate) async fn export_task_plugin(
     }
 }
 
+/// Export a task plugin as a re-importable ZIP package (`pack.json` + `script.js`
+/// + optional icon), mirroring A2A v3.7.5 `/api/task-plugins/{id}/export-zip`.
+/// Never includes job values, encrypted secrets or run history.
+pub(crate) async fn export_task_plugin_zip(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<ExportQuery>,
+    headers: HeaderMap,
+) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::export_task_plugin_zip(state, id, query.version)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, id, query.version);
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn activate_task_plugin_version(
     State(state): State<AppState>,
     Path((id, version)): Path<(String, String)>,
@@ -1239,6 +1260,156 @@ mod enabled {
         })))
     }
 
+    const MAX_TASK_EXPORT_ZIP_BYTES: usize = 2 * 1024 * 1024;
+
+    fn safe_export_zip_filename(id: &str, version: &str) -> String {
+        let clean = |raw: &str, fallback: &str| -> String {
+            let mut out = String::with_capacity(raw.len());
+            for ch in raw.chars() {
+                if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                    out.push(ch);
+                } else {
+                    out.push('-');
+                }
+            }
+            let trimmed = out.trim_matches(['.', '-']);
+            if trimmed.is_empty() {
+                fallback.to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        format!("{}-{}.zip", clean(id, "plugin"), clean(version, "0.0.0"))
+    }
+
+    /// Build a re-importable ZIP containing `pack.json`, `script.js` and optional
+    /// `icon.<ext>`. Matches both AIGX `scheduled_task.rs` package inspection and
+    /// A2A's task ZIP layout. Icon bytes are written once as a file (and cleared
+    /// from the script header) so scripts stay well under the script byte cap.
+    pub(super) fn build_task_export_zip(
+        view: &TaskPluginView,
+    ) -> Result<(String, Vec<u8>), String> {
+        use base64::Engine as _;
+        use std::io::Write as _;
+
+        let icon_raw = view.icon.trim();
+        let icon_entry: Option<(&'static str, Vec<u8>)> =
+            icon_raw.split_once(";base64,").and_then(|(prefix, b64)| {
+                let filename = match prefix {
+                    "data:image/png" => "icon.png",
+                    "data:image/webp" => "icon.webp",
+                    "data:image/svg+xml" => "icon.svg",
+                    _ => return None,
+                };
+                base64::engine::general_purpose::STANDARD
+                    .decode(b64.trim())
+                    .ok()
+                    .filter(|bytes| !bytes.is_empty() && bytes.len() <= 256 * 1024)
+                    .map(|bytes| (filename, bytes))
+            });
+
+        let mut script_view = view.clone();
+        if icon_entry.is_some() {
+            script_view.icon.clear();
+        }
+        let script = script_view.serialize_single_file();
+        let manifest = serde_json::to_vec_pretty(&json!({
+            "id": view.id,
+            "name": view.name,
+            "version": view.version,
+            "description": view.description,
+            "target": "task-script",
+            "category": "scheduled_task",
+            "entry": "script.js",
+        }))
+        .map_err(|error| format!("序列化 pack.json 失败：{error}"))?;
+
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            writer
+                .start_file("pack.json", options)
+                .map_err(|error| format!("写入 pack.json 失败：{error}"))?;
+            writer
+                .write_all(&manifest)
+                .map_err(|error| format!("写入 pack.json 内容失败：{error}"))?;
+            writer
+                .start_file("script.js", options)
+                .map_err(|error| format!("写入 script.js 失败：{error}"))?;
+            writer
+                .write_all(script.as_bytes())
+                .map_err(|error| format!("写入 script.js 内容失败：{error}"))?;
+            if let Some((icon_name, icon_bytes)) = icon_entry {
+                writer
+                    .start_file(icon_name, options)
+                    .map_err(|error| format!("写入图标失败：{error}"))?;
+                writer
+                    .write_all(&icon_bytes)
+                    .map_err(|error| format!("写入图标内容失败：{error}"))?;
+            }
+            writer
+                .finish()
+                .map_err(|error| format!("完成 ZIP 打包失败：{error}"))?;
+        }
+
+        let bytes = cursor.into_inner();
+        if bytes.is_empty() || bytes.len() > MAX_TASK_EXPORT_ZIP_BYTES {
+            return Err("导出 ZIP 超过 2 MB 上限".to_string());
+        }
+        Ok((safe_export_zip_filename(&view.id, &view.version), bytes))
+    }
+
+    pub(super) fn export_task_plugin_zip(
+        state: AppState,
+        id: String,
+        version: Option<String>,
+    ) -> Reply {
+        let store = drafts(&state);
+        let view = if let Some(record) = store.get(&id).map_err(|error| map_draft_error(&error))? {
+            let requested = version.unwrap_or_else(|| record.active_version.clone());
+            let Some(entry) = record.versions.get(&requested) else {
+                return Err(error_response(
+                    &format!("草稿版本「{requested}」不存在"),
+                    StatusCode::NOT_FOUND,
+                ));
+            };
+            TaskPluginView::parse_script(&entry.raw_script)
+                .map_err(|error| error_response(&error, StatusCode::UNPROCESSABLE_ENTITY))?
+        } else {
+            let enabled_plugins =
+                list_enabled_task_plugins(&tasks(&state)).map_err(|error| map_error(&error))?;
+            let Some(plugin) = enabled_plugins.iter().find(|item| item.view.id == id) else {
+                return Err(error_response(
+                    "未找到草稿或已启用任务插件",
+                    StatusCode::NOT_FOUND,
+                ));
+            };
+            if let Some(requested) = version.as_ref() {
+                if requested != &plugin.version {
+                    return Err(error_response(
+                        &format!("版本「{requested}」不是已启用的任务插件版本"),
+                        StatusCode::NOT_FOUND,
+                    ));
+                }
+            }
+            plugin.view.clone()
+        };
+        let version_value = view.version.clone();
+        let (filename, bytes) = build_task_export_zip(&view)
+            .map_err(|error| error_response(&error, StatusCode::BAD_REQUEST))?;
+        use base64::Engine as _;
+        let size = bytes.len();
+        let zip_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        Ok(no_store(json!({
+            "filename": filename,
+            "zipBase64": zip_base64,
+            "size": size,
+            "version": version_value,
+        })))
+    }
+
     pub(super) fn activate_task_plugin_version(
         state: AppState,
         actor: String,
@@ -1656,5 +1827,75 @@ mod tests {
         ] {
             assert!(parse_template_fields(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn task_export_zip_is_reimportable_and_strips_inline_icon() {
+        use crate::plugin_package::task_plugins::types::TaskPluginView;
+        use base64::Engine as _;
+        use std::io::Read as _;
+
+        const SCRIPT: &str = "/* @agent2api-task-plugin\n{\"id\":\"fixture-task\",\"name\":\"Fixture Task\",\"version\":\"1.2.3\",\"description\":\"fixture\",\"defaultCron\":\"5 6 * * *\",\"defaultTimezone\":\"UTC\",\"defaultTimeout\":45,\"permissions\":{\"domains\":[\"example.com\"],\"notify\":false,\"captcha\":false},\"fields\":[],\"actions\":[],\"statusFields\":[]}\n*/\nexport async function onSchedule(ctx) { return { message: \"ok\" }; }\n";
+        let mut view = TaskPluginView::parse_script(SCRIPT).unwrap();
+        let icon_bytes = b"fake-png-bytes";
+        view.icon = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(icon_bytes)
+        );
+
+        let (filename, bytes) = super::enabled::build_task_export_zip(&view).unwrap();
+        assert_eq!(filename, "fixture-task-1.2.3.zip");
+
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut pack_text = String::new();
+        archive
+            .by_name("pack.json")
+            .unwrap()
+            .read_to_string(&mut pack_text)
+            .unwrap();
+        let pack: serde_json::Value = serde_json::from_str(&pack_text).unwrap();
+        assert_eq!(pack["id"], "fixture-task");
+        assert_eq!(pack["version"], "1.2.3");
+        assert_eq!(pack["category"], "scheduled_task");
+        assert_eq!(pack["target"], "task-script");
+        assert_eq!(pack["entry"], "script.js");
+
+        let mut script_text = String::new();
+        archive
+            .by_name("script.js")
+            .unwrap()
+            .read_to_string(&mut script_text)
+            .unwrap();
+        assert!(
+            !script_text.contains("data:image/png"),
+            "icon must be stripped from script header"
+        );
+        let reparsed = TaskPluginView::parse_script(&script_text).unwrap();
+        assert_eq!(reparsed.id, "fixture-task");
+        assert_eq!(reparsed.version, "1.2.3");
+
+        let mut saved_icon = Vec::new();
+        archive
+            .by_name("icon.png")
+            .unwrap()
+            .read_to_end(&mut saved_icon)
+            .unwrap();
+        assert_eq!(saved_icon, icon_bytes);
+    }
+
+    #[test]
+    fn task_export_zip_without_icon_and_sanitized_filename() {
+        use crate::plugin_package::task_plugins::types::TaskPluginView;
+        const SCRIPT: &str = "/* @agent2api-task-plugin\n{\"id\":\"plain-task\",\"name\":\"Plain\",\"version\":\"0.1.0\"}\n*/\nexport async function onSchedule(ctx) { return {}; }\n";
+        let mut view = TaskPluginView::parse_script(SCRIPT).unwrap();
+        view.icon = String::new();
+        view.id = "  ../weird id  ".to_string();
+        let (filename, bytes) = super::enabled::build_task_export_zip(&view).unwrap();
+        assert!(!filename.contains('/') && !filename.contains('\\'));
+        assert!(!filename.contains(".."));
+        assert!(filename.ends_with(".zip"));
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        assert!(archive.by_name("icon.png").is_err());
+        assert!(archive.by_name("script.js").is_ok());
     }
 }

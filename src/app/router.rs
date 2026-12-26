@@ -1062,6 +1062,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             get(api::admin::plugin_catalog::task_jobs::export_task_plugin),
         )
         .route(
+            "/api/task-plugins/:id/export-zip",
+            get(api::admin::plugin_catalog::task_jobs::export_task_plugin_zip),
+        )
+        .route(
             "/api/task-plugins/:id/versions/:version/activate",
             post(api::admin::plugin_catalog::task_jobs::activate_task_plugin_version),
         )

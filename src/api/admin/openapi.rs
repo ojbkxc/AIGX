@@ -1893,6 +1893,9 @@ fn paths_settings_ops() -> Value {
         "/api/task-plugins/{id}/export": {
             "get": op_params("插件", "导出单文件任务脚本（仅头部声明与脚本体，不含任务参数、密钥、运行结果）", &[path_param("id"), query_param("version", "string", "草稿版本；省略时用活动版本")])
         },
+        "/api/task-plugins/{id}/export-zip": {
+            "get": op_params("插件", "导出可重新导入的任务插件 ZIP 包（pack.json + script.js + 可选图标，不含任务参数、密钥与运行记录）", &[path_param("id"), query_param("version", "string", "草稿版本；省略时用活动版本")])
+        },
         "/api/task-plugins/{id}/versions/{version}/activate": {
             "post": op_params("插件", "把草稿的指定版本设为当前版本（草稿仍不可运行）", &[path_param("id"), path_param("version")])
         },
@@ -2707,6 +2710,7 @@ mod tests {
         add("/api/task-plugins/{id}", &["put", "delete"]);
         add("/api/task-plugins/{id}/draft", &["get"]);
         add("/api/task-plugins/{id}/export", &["get"]);
+        add("/api/task-plugins/{id}/export-zip", &["get"]);
         add(
             "/api/task-plugins/{id}/versions/{version}/activate",
             &["post"],
