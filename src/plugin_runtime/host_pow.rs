@@ -14,7 +14,9 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
 pub(crate) const CAPABILITY: &str = "crypto.pow.v1";
+#[cfg(test)]
 pub(crate) const METHOD: &str = "crypto.pow.solve";
 
 const MAX_ITEMS: u64 = 100;
