@@ -9,6 +9,7 @@ const lock = { id: 'fixture-provider', version: '1.0.0', target: 'wasm32-unknown
 test('account menu: browse without writes, refresh expiry and confirm deletion of one selected row', async ({ page, isMobile }) => {
   await loginAsAdmin(page);
   const writes: string[] = [];
+  let sharedReads = 0;
   let listFailure = 0;
   let expectAction = false;
   let deleted = false;
@@ -49,6 +50,15 @@ test('account menu: browse without writes, refresh expiry and confirm deletion o
       const accounts = fixtureAccounts().filter(account => !deleted || account.id !== accountId);
       return route.fulfill({ json: { success: true, data: { accounts } } });
     }
+    if (path === root + '/' + accountId + '/shared-connection') {
+      sharedReads += 1;
+      return route.fulfill({json:{success:true,data:{
+        account_id:accountId, tenant_id:'default', provider, channel_id:'channel-fixture',
+        revision:sharedReads === 1 ? 1 : 2, generation:1, tenant_bound_accounts:1,
+        connection:{ origin:'https://fixture.invalid', declared_protocol:'responses', configured_headers:2,
+          configured_body_fields:0, body_mode:'default' },
+      }}});
+    }
     if (path === root + '/create-options') return route.fulfill({ json: { success: true, data: { providers: [] } } });
     // 账号页首屏并发读取的三个新接口（连接数 / 用量快照 / 自定义分组）：按真实契约给空读数。
     if (path === root + '/connections') return route.fulfill({ json: { success: true, data: { connections: [] } } });
@@ -66,6 +76,23 @@ test('account menu: browse without writes, refresh expiry and confirm deletion o
   await expect(band).toHaveAttribute('aria-expanded', 'true');
   const rowName = accounts.getByText('receipt-account-0', {exact:true});
   await expect(rowName).toBeVisible();
+  await accounts.locator(`[data-account-id="${accountId}"]`).getByRole('button',{name:'设置',exact:true}).click();
+  const settings = page.getByRole('dialog');
+  await settings.getByRole('tab',{name:'提供商'}).click();
+  const shared = settings.getByRole('region',{name:'供应渠道'});
+  await expect(shared.getByRole('link',{name:'管理供应商'})).toHaveCount(0);
+  expect(sharedReads).toBe(0);
+  await shared.getByRole('button',{name:'读取配置'}).click();
+  await expect(shared.getByText('https://fixture.invalid')).toBeVisible();
+  await expect(shared.getByText('OpenAI Responses')).toBeVisible();
+  await expect(shared.getByRole('link',{name:'管理供应商'})).toHaveAttribute('href','/channels?channel_id=channel-fixture');
+  await shared.getByRole('button',{name:'读取配置'}).click();
+  await expect(shared.getByText('加载失败')).toBeVisible();
+  await expect(shared.getByRole('link',{name:'管理供应商'})).toHaveCount(0);
+  await expect(shared.getByText('https://fixture.invalid')).toHaveCount(0);
+  expect(sharedReads).toBe(2);
+  await page.keyboard.press('Escape');
+  await expect(settings).toHaveCount(0);
   const hideNames = accounts.getByRole('button', {name:'隐藏列表账号名'});
   await hideNames.click();
   await expect(rowName).toHaveCount(0);

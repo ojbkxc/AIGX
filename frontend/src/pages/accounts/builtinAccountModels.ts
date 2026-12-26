@@ -9,6 +9,7 @@ export type PrivateCatalog = {
   ids: string[];
   state: 'not_staged' | 'draft' | 'approved' | 'revoked';
   published: boolean;
+  sync?: { state: 'manual' | 'fresh' | 'stale'; error: string | null };
   review?: { approved: string[]; aliases: Map<string, string[]> };
 };
 
@@ -43,6 +44,7 @@ async function verifyLinked(signal: AbortSignal, expected: Account) {
       !sameEvidence(current.source_lock, expected.source_lock)) {
     throw new Error('Account changed');
   }
+  return current;
 }
 
 function parseCatalog(data: unknown, account: Account): PrivateCatalog {
@@ -82,8 +84,19 @@ function parseCatalog(data: unknown, account: Account): PrivateCatalog {
     }
     review = { approved: [...approved], aliases };
   }
+  let sync: PrivateCatalog['sync'];
+  if (row.origin !== undefined || row.sync_state !== undefined || row.sync_error !== undefined) {
+    if (row.origin === 'manual_staging' && row.sync_state === 'manual' && row.sync_error === null) {
+      sync = { state: 'manual', error: null };
+    } else if (row.origin === 'plugin_sync' && row.catalog_revision > 0 && row.sync_state === 'fresh' && row.sync_error === null) {
+      sync = { state: 'fresh', error: null };
+    } else if (row.origin === 'plugin_sync' && row.catalog_revision > 0 && row.sync_state === 'stale' &&
+        typeof row.sync_error === 'string' && /^[a-z0-9_-]{1,64}$/.test(row.sync_error)) {
+      sync = { state: 'stale', error: row.sync_error };
+    } else throw new Error('Invalid catalog sync receipt');
+  }
   return { revision: row.catalog_revision, enrollmentRevision: row.account_revision,
-    ids: row.model_ids, state: row.state, published: row.published, ...(review ? { review } : {}) };
+    ids: row.model_ids, state: row.state, published: row.published, ...(sync ? { sync } : {}), ...(review ? { review } : {}) };
 }
 
 export async function readPrivateModels(signal: AbortSignal, account: Account): Promise<PrivateCatalog> {
@@ -138,4 +151,30 @@ export async function savePrivateModels(
     throw new Error('Unexpected private catalog result');
   }
   return saved;
+}
+
+export function canRefreshPrivateModels(account: Account, catalog: PrivateCatalog) {
+  const d = account.dispatch;
+  return !!catalog.sync && privateModelsEditable(catalog) && account.status === 'active' &&
+    account.credential.present && account.login_session?.phase !== 'pending' && d.eligible &&
+    d.account_id === account.id && d.tenant_id === account.tenant_id &&
+    d.provider === account.provider && d.generation === account.generation;
+}
+
+/** The operator chose replacement of this private draft; never publish or retry via a different endpoint. */
+export async function refreshPrivateModels(signal: AbortSignal, account: Account, catalog: PrivateCatalog) {
+  if (!canRefreshPrivateModels(account, catalog)) throw new Error('Refresh unavailable');
+  const path = catalogPath(account);
+  const current = await verifyLinked(signal, account);
+  if (!canRefreshPrivateModels(current, catalog) || current.credential.version !== account.credential.version) {
+    throw new Error('Account no longer eligible');
+  }
+  const result = parseCatalog(await request(signal, path + '/refresh', version(catalog)), account);
+  const sameIds = result.ids.length === catalog.ids.length && result.ids.every((id, i) => id === catalog.ids[i]);
+  if (!result.sync || result.sync.state === 'manual' || result.state !== 'draft' || result.published ||
+      (result.sync.state === 'stale' && !sameIds) ||
+      (result.revision !== catalog.revision + 1 && !(result.revision === catalog.revision &&
+        sameIds && catalog.state === result.state && result.sync.state === catalog.sync?.state &&
+        result.sync.error === catalog.sync.error))) throw new Error('Unexpected refresh receipt');
+  return result;
 }

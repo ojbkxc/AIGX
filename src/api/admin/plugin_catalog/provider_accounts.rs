@@ -4,6 +4,7 @@
 #[cfg(feature = "sqlite-kv")]
 mod daily_history;
 pub(crate) mod provider_groups;
+pub(crate) mod shared_connection;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod sorting;
 pub(crate) mod sorting_handlers;
@@ -1482,7 +1483,7 @@ pub(crate) async fn account_usage_history(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Reply {
-    authorized(&state, &headers).await?;
+    let actor = authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
     {
         let store = state.alert_store.clone();
@@ -1529,20 +1530,14 @@ pub(crate) async fn account_usage_history(
                                 account.generation(),
                                 now,
                                 slot,
-                            ) && !records.iter().any(|r| {
-                                r["checked_at_ms"].as_u64().is_some_and(|ms| {
-                                    daily_history::slot(ms) == slot && ms >= summary.checked_at_ms
-                                })
-                            }) {
-                                records.retain(|r| {
-                                    r["checked_at_ms"]
-                                        .as_u64()
-                                        .is_some_and(|ms| daily_history::slot(ms) != slot)
-                                });
-                                records.push(row);
+                            ) {
+                                daily_history::merge(&mut records, row);
                             }
                         }
                     }
+                }
+                for row in usage_jobs::recent_daily(&store, &account, &actor, now)? {
+                    daily_history::merge(&mut records, row);
                 }
                 records.sort_by_key(|row| std::cmp::Reverse(row["checked_at_ms"].as_u64()));
             }
@@ -1552,20 +1547,22 @@ pub(crate) async fn account_usage_history(
                     && current.tenant_id() == account.tenant_id()
                     && current.provider() == account.provider()
                     && current.credential_present() == account.credential_present()
-                    && current.status() == account.status(),
+                    && current.status() == account.status()
+                    && current.usage_revision() == account.usage_revision()
+                    && current.dispatch_eligible() == account.dispatch_eligible(),
                 "account changed while reading usage history"
             );
             Ok(
                 serde_json::json!({"account_id":account.id(), "tenant_id":account.tenant_id(),
                 "provider":account.provider(), "generation":account.generation(), "records":records,
-                "retention_days":daily_history::DAYS}),
+                "retention_days":daily_history::DAYS,"job_receipt_retention_ms": usage_jobs::JOB_RECEIPT_RETENTION_MS}),
             )
         })
         .await
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = id;
+        let _ = (id, actor);
         Err(unavailable())
     }
 }

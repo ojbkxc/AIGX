@@ -2,14 +2,12 @@ import {cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/r
 import {MemoryRouter} from 'react-router-dom';
 import {afterEach,expect,it,vi} from 'vitest';
 import AccountSettingsDialog from './AccountSettingsDialog';
-import { api } from '../../api';
-vi.mock('../../api',()=>({api:{listChannels:vi.fn()}}));
-import {getAccountDetailReadings,readCatalogSummary} from './api';
+import {getAccountDetailReadings,getSharedConnection,readCatalogSummary} from './api';
 import {usageWindowsOf} from './AccountSettingsPanes';
 import type {Account} from './types';
 vi.mock('./AccountUsageDetail',()=>({default:()=> <div>usage-detail-fixture</div>}));
 vi.mock('./api',()=>({
-  getAccountDetailReadings:vi.fn().mockResolvedValue({usage:null,bodyPhases:[],usageFields:null}),
+  getSharedConnection:vi.fn(), getAccountDetailReadings:vi.fn().mockResolvedValue({usage:null,bodyPhases:[],usageFields:null}),
   accountRpmPolicy:vi.fn(),accountUsageSchedule:vi.fn(),failureStatus:()=>undefined,
   readCatalogSummary:vi.fn().mockResolvedValue({models:2}),
 }));
@@ -222,30 +220,36 @@ it('opens only the explicitly bound shared channel and guards a dirty draft',()=
 it('reads only the exact bound channel on demand, hides URL secrets and rejects a changed binding',async()=>{
   const p=show();
   cleanup();
-  render(<MemoryRouter><AccountSettingsDialog {...p} linkedAccountCount={3} account={{...p.account,channel_id:'bound-channel'}} /></MemoryRouter>);
+  render(<MemoryRouter><AccountSettingsDialog {...p} account={{...p.account,channel_id:'bound-channel'}} /></MemoryRouter>);
   fireEvent.click(screen.getByRole('tab',{name:'提供商'}));
   const channel=within(screen.getByRole('region',{name:'供应渠道'}));
-  expect(api.listChannels).not.toHaveBeenCalled();
-  const data={id:'bound-channel',name:'route',channel_type:'plugin',plugin_provider:account.provider,
-    base_url:'https://operator:private@example.invalid/private-path?token=private-query#private-fragment',api_key:'private-key'};
-  vi.mocked(api.listChannels).mockResolvedValueOnce({success:true,data:[data]});
+  expect(getSharedConnection).not.toHaveBeenCalled();
+  const connection={origin:'https://example.invalid',declared_protocol:'responses',configured_headers:2,
+    configured_body_fields:0,body_mode:'default'};
+  const data={channel_id:'bound-channel',account_id:account.id,tenant_id:account.tenant_id,provider:account.provider,
+    revision:account.revision,generation:account.generation,tenant_bound_accounts:3,connection};
+  vi.mocked(getSharedConnection).mockResolvedValueOnce(data);
   fireEvent.click(channel.getByRole('button',{name:'读取配置'}));
   expect(await channel.findByText('https://example.invalid')).toBeTruthy();
+  expect(channel.getByText('OpenAI Responses')).toBeTruthy();
+  expect(channel.getByText('已配置的附加请求头数').nextElementSibling?.textContent).toBe('2');
+  expect(channel.getByText('已配置的附加请求体字段数').nextElementSibling?.textContent).toBe('0');
+  expect(channel.queryByText('请求体合并方式')).toBeNull();
   const link=channel.getByRole('link',{name:'管理供应商'});
   expect(link.getAttribute('href')).toBe('/channels?channel_id=bound-channel');
   expect(link.getAttribute('target')).toBe('_blank');
   expect(link.getAttribute('rel')).toContain('noopener');
-  vi.mocked(api.listChannels).mockResolvedValueOnce({success:true,data:[{...data,base_url:'https://updated.invalid'}]});
+  vi.mocked(getSharedConnection).mockResolvedValueOnce({...data, connection:{...connection,origin:'https://updated.invalid',configured_body_fields:1,body_mode:'override'}});
   fireEvent.click(channel.getByRole('button',{name:'读取配置'}));
   expect(await channel.findByText('https://updated.invalid')).toBeTruthy();
   expect(channel.queryByText('https://example.invalid')).toBeNull();
-  expect(channel.queryByText(/private|operator/)).toBeNull();
-  expect(channel.getByText('当前列表中绑定此渠道的账号数').nextElementSibling?.textContent).toBe('3');
-  expect(api.listChannels).toHaveBeenCalledWith({exact_id:'bound-channel'},expect.any(AbortSignal));
-  vi.mocked(api.listChannels).mockResolvedValueOnce({success:true,data:[{...data,plugin_provider:'different'}]});
+  expect(channel.getByText('覆盖同名字段')).toBeTruthy();
+  expect(channel.getByText('本租户绑定此渠道的在册账号数').nextElementSibling?.textContent).toBe('3');
+  expect(getSharedConnection).toHaveBeenCalledWith(expect.any(AbortSignal),account.id);
+  vi.mocked(getSharedConnection).mockResolvedValueOnce({...data,provider:'different'});
   fireEvent.click(channel.getByRole('button',{name:'读取配置'}));
   expect(await channel.findByText('加载失败')).toBeTruthy();
-  expect(channel.queryByText('https://example.invalid')).toBeNull();
+  expect(channel.queryByText('https://updated.invalid')).toBeNull();
   expect(channel.queryByRole('link',{name:'管理供应商'})).toBeNull();
 });
 

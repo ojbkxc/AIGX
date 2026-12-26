@@ -44,19 +44,21 @@ function HistoryPanel({ account, disabled }: Props) {
 
   return <section className="pa-section-block" aria-label={t('用量历史')}>
     <h3>{t('用量历史')}</h3>
-    <p>{t('按 UTC 观察日期显示每天最后一次已保存的单账号查询读数，不含未保存的全量查询或后台任务汇总。不是完整日消耗或 AIGX 账单，读取历史不会请求上游。')}</p>
+    <p>{t('每个 UTC 日期显示一条已保存的供应商读数。不含未保存的全量查询，不是完整日消耗或 AIGX 账单。读取历史不会请求上游。')}</p>
     <Button size="xs" variant="outline" disabled={disabled || state === 'loading'} onClick={() => void read()}>
       {t('读取用量历史')}
     </Button>
     {state === 'loading' && <p role="status">{t('读取中…')}</p>}
     {state === 'unavailable' && <p role="status">{t('此账号的用量历史暂不可用。')}</p>}
     {state === 'error' && <p role="alert">{t('读取失败，请稍后重试。')}</p>}
+    {typeof state === 'object' && state.kind === 'ready' && <p className="pa-muted">{state.includesJobReceipts
+      ? t('单账号读数最多覆盖最近 {{days}} 个 UTC 日期。你已保存的成功任务读数也会合并显示，但只在任务创建后的 24 小时内可查。缺失日期不补算。', { days: state.retentionDays })
+      : t('此服务器仅显示单账号查询保存的读数，最多覆盖最近 {{days}} 个 UTC 日期。缺失日期不补算。', { days: state.retentionDays })}</p>}
     {typeof state === 'object' && (state.kind === 'stale'
       ? <p role="alert">{t('账号已变化，无法确认历史归属。请刷新账号列表。')}</p>
       : state.records.length === 0
         ? <p role="status">{t('暂无已保存的用量历史。')}</p>
         : <>
-          <p className="pa-muted">{t('保留最近 {{days}} 个 UTC 日期，未采集的日期不补算。', { days: state.retentionDays })}</p>
           <ul className="pa-usage-list">
             {state.records.map(row => <li className="pa-usage-card" key={row.checked_at_ms}>
               <div className="pa-usage-card-head">

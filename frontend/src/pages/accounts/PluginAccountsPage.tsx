@@ -1590,9 +1590,6 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       />
       <AccountSettingsDialog
         account={settingsAccount}
-        linkedAccountCount={settingsAccount?.channel_id && state.kind === 'ready' && !state.stale
-          ? accounts.filter(row => row.channel_id === settingsAccount.channel_id && row.provider === settingsAccount.provider).length
-          : undefined}
         missing={Boolean(settingsFor && !settingsAccount)}
         pending={pending}
         groups={savedGroups}

@@ -89,6 +89,11 @@ async function call(signal: AbortSignal, path: string, body?: object, method?: s
   return data;
 }
 
+/** Account-selected, metadata-only preview. Do not fall back to a full channel read on older servers. */
+export async function getSharedConnection(signal: AbortSignal, accountId: string) {
+  return call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(accountId)}/shared-connection`);
+}
+
 /** Administrative usage jobs use the same scoped envelope, with retries controlled by the operator. */
 export async function usageJobRequest(signal: AbortSignal, jobId: string, action: 'start' | 'read' | 'cancel',
   accounts: readonly { id: string; revision: number; generation: number }[]) {
@@ -546,7 +551,7 @@ export async function getAccountDetailReadings(signal:AbortSignal, expected:Pick
   };
 }
 export type AccountUsageHistoryResult = { kind: 'stale' } | {
-  kind: 'ready'; records: DailyUsage[]; retentionDays: number;
+  kind: 'ready'; records: DailyUsage[]; retentionDays: number; includesJobReceipts: boolean;
 };
 
 /** Read the saved daily window observations for the exact current account generation. */
@@ -573,7 +578,10 @@ export async function getAccountUsageHistory(signal: AbortSignal, expected: Pick
     records.push(row);
     previousDay = day;
   }
-  return { kind: 'ready', records, retentionDays: data.retention_days };
+  if (data.job_receipt_retention_ms !== undefined && data.job_receipt_retention_ms !== 86_400_000) {
+    throw new Error('Invalid usage job retention');
+  }
+  return { kind: 'ready', records, retentionDays: data.retention_days, includesJobReceipts: data.job_receipt_retention_ms === 86_400_000 };
 }
 
 /** 设置/清空管理员备注名与自定义分组（PATCH /:id；空串与 null 等价于清空）。 */

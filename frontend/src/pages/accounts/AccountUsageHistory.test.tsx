@@ -29,6 +29,22 @@ describe('saved account usage history', () => {
       method: 'GET', credentials: 'same-origin', cache: 'no-store', body: undefined,
     }));
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(history.getByText(/此服务器仅显示单账号查询保存的读数/)).toBeTruthy();
+  });
+
+  it('discloses merged task readings only when supported, including empty and invalid receipts', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(apiResult([], { ...identity, job_receipt_retention_ms: 86400_000 }))
+      .mockResolvedValueOnce(apiResult([], { ...identity, job_receipt_retention_ms: '24h' }));
+    vi.stubGlobal('fetch', fetch);
+    render(<AccountUsageWindowPane account={account} />);
+    const read = screen.getByRole('button', { name: '读取用量历史' });
+    expect(screen.queryByText(/任务创建后的 24 小时/)).toBeNull();
+    fireEvent.click(read);
+    expect(await screen.findByText(/任务创建后的 24 小时/)).toBeTruthy();
+    expect(screen.getByText('暂无已保存的用量历史。')).toBeTruthy();
+    fireEvent.click(read);
+    expect((await screen.findByRole('alert')).textContent).toContain('读取失败');
+    expect(screen.queryByText(/任务创建后的 24 小时/)).toBeNull();
   });
 
   it('aborts on account scope change and does not display a late or foreign receipt', async () => {

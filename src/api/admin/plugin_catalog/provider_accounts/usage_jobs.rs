@@ -89,6 +89,9 @@ pub(crate) async fn remove_schedule(state: &AppState, account_id: &str) {
 }
 
 #[cfg(feature = "sqlite-kv")]
+pub(super) use job::{recent_daily, JOB_RECEIPT_RETENTION_MS};
+
+#[cfg(feature = "sqlite-kv")]
 mod job {
     use super::*;
     use crate::plugin_package::provider_accounts::{AccountView, Status};
@@ -98,7 +101,8 @@ mod job {
     const KEY: &str = "plugin:provider-usage-jobs:v1";
     const CAP: usize = 32;
     const MAX_RECORDS: usize = 128;
-    const DAY: u64 = 86_400_000;
+    pub(in super::super) const JOB_RECEIPT_RETENTION_MS: u64 = 86_400_000;
+    const DAY: u64 = JOB_RECEIPT_RETENTION_MS;
     const LEASE: u64 = 45_000;
     const DEADLINE: u64 = 600_000;
     #[derive(Debug, thiserror::Error)]
@@ -197,6 +201,9 @@ mod job {
         worker: String,
         lease_until: u64,
         job: Job,
+        // Private to the job ledger; never serialized by the public Job response.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        daily: std::collections::BTreeMap<String, Value>,
     }
     #[derive(Default, Deserialize, Serialize)]
     struct Ledger {
@@ -523,6 +530,7 @@ mod job {
             worker: claim,
             lease_until: now + LEASE,
             job: job.clone(),
+            daily: Default::default(),
         });
         Ok((job, true))
     }
@@ -612,6 +620,7 @@ mod job {
         now: u64,
         account_id: &str,
         outcome: Option<UsageReceipt>,
+        daily: Option<Value>,
     ) -> anyhow::Result<()> {
         if !active(&r.job) {
             return Ok(());
@@ -622,10 +631,29 @@ mod job {
             .iter_mut()
             .find(|i| i.pin.id == account_id && i.status == State::Running)
             .ok_or(Fault::Conflict)?;
-        if eligible(rows, &i.pin, Some(&r.tenant)).is_none() {
+        let account = eligible(rows, &i.pin, Some(&r.tenant));
+        if account.is_none() {
             i.mark(State::Skipped, Some("account_changed"));
         } else if let Some(ob) = outcome {
             if ob.supported {
+                if let (Some(a), Some(row)) = (account, daily) {
+                    let checked = ob.checked_at_ms;
+                    if row["checked_at_ms"].as_u64() == Some(checked)
+                        && row["started_at_ms"].as_u64() == Some(ob.started_at_ms)
+                        && ob.started_at_ms >= r.job.created_at_ms
+                        && daily_history::matches(
+                            &row,
+                            a.id(),
+                            a.tenant_id(),
+                            a.provider(),
+                            a.generation(),
+                            now,
+                            daily_history::slot(checked),
+                        )
+                    {
+                        r.daily.insert(account_id.to_owned(), row);
+                    }
+                }
                 i.mark(State::Succeeded, None);
                 i.balance = ob.balance;
                 i.unit = ob.unit;
@@ -648,6 +676,53 @@ mod job {
         }
         Ok(())
     }
+    /// Read-only: do not renew leases, prune/modify jobs, poll providers, or
+    /// reveal another administrator's manual or scheduled job receipts.
+    pub(in super::super) fn recent_daily(
+        store: &crate::storage::FileStore,
+        account: &AccountView,
+        actor: &str,
+        now: u64,
+    ) -> anyhow::Result<Vec<Value>> {
+        let Some(ledger) = store.get::<Ledger>(KEY)? else {
+            return Ok(Vec::new());
+        };
+        let mut rows = Vec::new();
+        for r in ledger.records {
+            if r.actor != actor
+                || r.tenant != account.tenant_id()
+                || now < r.job.created_at_ms
+                || now >= r.job.created_at_ms.saturating_add(DAY)
+                || !r.job.items.iter().any(|i| {
+                    i.status == State::Succeeded
+                        && eligible(std::slice::from_ref(account), &i.pin, Some(&r.tenant))
+                            .is_some()
+                })
+            {
+                continue;
+            }
+            if let Some(row) = r.daily.get(account.id()) {
+                if let Some(checked) = row["checked_at_ms"].as_u64() {
+                    if row["started_at_ms"]
+                        .as_u64()
+                        .is_some_and(|s| s >= r.job.created_at_ms)
+                        && daily_history::matches(
+                            row,
+                            account.id(),
+                            account.tenant_id(),
+                            account.provider(),
+                            account.generation(),
+                            now,
+                            daily_history::slot(checked),
+                        )
+                    {
+                        rows.push(row.clone());
+                    }
+                }
+            }
+        }
+        Ok(rows)
+    }
     async fn work(state: &AppState, id: String, worker: String) -> anyhow::Result<()> {
         loop {
             let (jid, token) = (id.clone(), worker.clone());
@@ -663,6 +738,7 @@ mod job {
             let Some(account) = account else {
                 return Ok(());
             };
+            let started = now_ms();
             let response = tokio::time::timeout(
                 std::time::Duration::from_secs(20),
                 query_single_account_usage(&account),
@@ -670,6 +746,8 @@ mod job {
             .await;
             let (jid, token) = (id.clone(), worker.clone());
             let account_id = account.id().to_owned();
+            let checked = now_ms();
+            let mut daily = None;
             let outcome = response.ok().map(|value| {
                 // Never count an absent/malformed reading or misattribute a
                 // receipt. A known unsupported response needs no usage object.
@@ -679,7 +757,16 @@ mod job {
                         .as_bool()
                         .is_some_and(|s| !s || value["usage"].is_object());
                 if valid {
-                    UsageReceipt::project(account.generation(), 0, 0, &value)
+                    let receipt =
+                        UsageReceipt::project(account.generation(), started, checked, &value);
+                    daily = window_readings::daily_usage(
+                        &value["usage"],
+                        account.id(),
+                        account.tenant_id(),
+                        account.provider(),
+                        &receipt,
+                    );
+                    receipt
                 } else {
                     UsageReceipt::project(
                         account.generation(),
@@ -695,7 +782,7 @@ mod job {
                     .iter_mut()
                     .find(|r| r.job.id == jid && r.worker == token)
                     .ok_or(Fault::Missing)?;
-                finish(r, rows, now, &account_id, outcome)
+                finish(r, rows, now, &account_id, outcome, daily)
             })
             .await?;
         }
@@ -889,7 +976,7 @@ mod job {
             transaction(&store,|l,rows|{create(l,rows)?;let r=&mut l.records[0];claim_next(r,rows,21)?;
                 cancel_record(r);let rev=r.job.revision;cancel_record(r);assert_eq!(r.job.revision,rev);
                 let ob=UsageReceipt::project(1,22,23,&json!({"supported":true,"usage":{"balance":12,"unit":"credits","secret":"private-marker"}}));
-                finish(r,rows,24,FIRST,Some(ob))?;assert_eq!(r.job.phase,Phase::Stopped);
+                finish(r,rows,24,FIRST,Some(ob),None)?;assert_eq!(r.job.phase,Phase::Stopped);
                 assert_eq!(r.job.items[0].balance,Some(12.into()));assert_eq!(r.job.items[1].status,State::Skipped);
                 assert!(!serde_json::to_string(&r.job)?.contains("private-marker"));Ok(())}).unwrap();
             fixture(&store, 2);
@@ -900,6 +987,63 @@ mod job {
                 Ok(())
             })
             .unwrap();
+        }
+        #[test]
+        fn history_only_joins_committed_actor_scoped_job_days() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = FileStore::open(dir.path().to_owned()).unwrap();
+            fixture(&store, 1);
+            let (account, other) = transaction(&store, |l, rows| {
+                create(l, rows)?;
+                let account = claim_next(&mut l.records[0], rows, 21)?.unwrap();
+                let other = eligible(rows, &pin(SECOND), Some("test")).unwrap().clone();
+                Ok((account, other))
+            })
+            .unwrap();
+            let publish = |l: &mut Ledger, rows: &[AccountView]| -> anyhow::Result<()> {
+                let result = json!({"supported":true, "usage":{"opaque":"private-marker",
+                    "windows":[{"window":"daily","used":0,"resetsAt":100,"unit":"credits"}]}});
+                let ob = UsageReceipt::project(1, 22, 23, &result);
+                let daily =
+                    window_readings::daily_usage(&result["usage"], FIRST, "test", "offline", &ob);
+                finish(&mut l.records[0], rows, 24, FIRST, Some(ob), daily)
+            };
+            let rollback: anyhow::Result<()> = transaction(&store, move |l, rows| {
+                publish(l, rows)?;
+                anyhow::bail!("simulated rollback")
+            });
+            assert!(rollback.is_err());
+            assert!(recent_daily(&store, &account, "actor", 25)
+                .unwrap()
+                .is_empty());
+            transaction(&store, publish).unwrap();
+            let zero = recent_daily(&store, &account, "actor", 25).unwrap();
+            assert_eq!(zero.len(), 1);
+            assert_eq!(zero[0]["used"], 0);
+            assert!(!zero[0].to_string().contains("private-marker"));
+            assert!(recent_daily(&store, &account, "other", 25)
+                .unwrap()
+                .is_empty());
+            assert!(recent_daily(&store, &other, "actor", 25)
+                .unwrap()
+                .is_empty());
+            assert!(recent_daily(&store, &account, "actor", 10 + DAY)
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                recent_daily(&store, &account, "actor", 9 + DAY)
+                    .unwrap()
+                    .len(),
+                1
+            );
+            fixture(&store, 2);
+            let rotated = transaction(&store, |_, rows| {
+                Ok(rows.iter().find(|a| a.id() == FIRST).unwrap().clone())
+            })
+            .unwrap();
+            assert!(recent_daily(&store, &rotated, "actor", 25)
+                .unwrap()
+                .is_empty());
         }
         #[test]
         fn uncommitted_result_is_not_reissued_or_presented_as_success() {
@@ -919,7 +1063,7 @@ mod job {
                     22,
                     &json!({"supported":true,"usage":{"balance":19}}),
                 );
-                finish(&mut l.records[0], rows, 22, FIRST, Some(receipt))?;
+                finish(&mut l.records[0], rows, 22, FIRST, Some(receipt), None)?;
                 anyhow::bail!("simulated receipt transaction failure");
             });
             assert!(write.is_err());
@@ -955,7 +1099,7 @@ mod job {
                     24,
                     &json!({"supported":true,"usage":{"balance":200}}),
                 );
-                finish(r, rows, 24, FIRST, Some(result))?;
+                finish(r, rows, 24, FIRST, Some(result), None)?;
                 assert_eq!(r.job.items[0].status, State::Skipped);
                 assert!(r.job.items[0].balance.is_none());
                 claim_next(r, rows, 25)?;
@@ -965,7 +1109,7 @@ mod job {
                     26,
                     &json!({"supported":false,"reason":"provider_usage_query_unsupported"}),
                 );
-                finish(r, rows, 26, SECOND, Some(unsupported))?;
+                finish(r, rows, 26, SECOND, Some(unsupported), None)?;
                 assert_eq!(r.job.items[1].status, State::Unsupported);
                 assert!(r.job.items[1].balance.is_none());
                 assert_eq!(r.job.phase, Phase::Completed);

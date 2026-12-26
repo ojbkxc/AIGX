@@ -29,7 +29,6 @@ import './accounts.css';
 
 export type AccountSettingsDialogProps = {
   account: Account | null;
-  linkedAccountCount?: number;
   pending: boolean;
   /** 已有自定义分组（供输入建议，不强制选择）。 */
   groups?: string[];
@@ -485,7 +484,6 @@ function SettingsDialogBody(props: AccountSettingsDialogProps & { account: Accou
               )}
               {pane === tab.id && tab.id === 'provider' && (
                 <ProviderSettingsPane
-                  linkedAccountCount={props.linkedAccountCount}
                   account={saved}
                   dirty={isDirty}
                   disabled={interactionBusy}

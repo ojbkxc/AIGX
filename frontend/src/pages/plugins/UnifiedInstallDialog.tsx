@@ -15,6 +15,7 @@ import {
 } from '../../api/pluginCenter';
 import { patchPluginSourceMeta } from '../../api/pluginExtras';
 import {
+  PREVIEW_FILE_LIMITS,
   previewPluginFile,
   savePluginReceipt,
   type PackagePreview,
@@ -31,12 +32,33 @@ export type UnifiedInstallTab = 'local' | 'remote';
 type QueuedFile = {
   key: string;
   file: File;
-  kind: 'zip' | 'script';
+  kind: ZipPreviewKind | 'script' | 'unknown';
+  rejected?: boolean;
+  saved?: boolean;
   status: 'idle' | 'working' | 'done' | 'error';
   message?: string;
   inspection?: PackagePreview;
   parsed?: TaskScriptParseResult;
 };
+
+// Same raw single-file cap (header + body) as task_plugins::types::MAX_RAW_FILE_BYTES.
+// The parser independently enforces the smaller 256 KiB script-body limit.
+const MAX_RAW_TASK_BYTES = 320 * 1024;
+
+function DeclaredScript({ result }: { result: TaskScriptParseResult }): JSX.Element {
+  const { t } = useTranslation();
+  const p = result.plugin;
+  return (
+    <div className="form-hint">
+      <strong>{p.id} v{p.version}</strong> · {p.defaultCron}
+      <dl aria-label={t('权限声明')}>
+        <dt>{t('域名')}</dt><dd>{p.domains.length ? p.domains.join(', ') : t('无')}</dd>
+        <dt>{t('通知')}</dt><dd>{p.declaresNotify ? t('是') : t('否')}</dd>
+        <dt>{t('验证码')}</dt><dd>{p.declaresCaptcha ? t('是') : t('否')}</dd>
+      </dl>
+    </div>
+  );
+}
 
 function errorStatusOf(error: unknown): number {
   return typeof error === 'object' && error !== null && 'status' in error
@@ -84,6 +106,7 @@ export function UnifiedInstallDialog({
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [remoteFeedback, setRemoteFeedback] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
 
+  const parseGeneration = useRef(0);
   const prefix = useId();
   const localTabRef = useRef<HTMLButtonElement>(null);
   const remoteTabRef = useRef<HTMLButtonElement>(null);
@@ -108,12 +131,16 @@ export function UnifiedInstallDialog({
     const additions: QueuedFile[] = [];
     for (const file of Array.from(fileList)) {
       const lower = file.name.toLowerCase();
-      const kind: 'zip' | 'script' = lower.endsWith('.zip') ? 'zip' : 'script';
+      const kind = lower.endsWith('.zip') ? zipKind : /\.(js|mjs|txt)$/.test(lower) ? 'script' : 'unknown';
+      const max = kind === 'script' ? MAX_RAW_TASK_BYTES : kind === 'unknown' ? 0 : PREVIEW_FILE_LIMITS[kind] * 1024 * 1024;
+      const issue = kind === 'unknown' ? t('检查失败，请确认文件格式有效。')
+        : file.size === 0 ? t('请选择非空且未超过各自大小限制的文件。')
+        : file.size > max ? t('文件大小超出限制（最大 {{n}} KB）', { n: max / 1024 }) : undefined;
       additions.push({
         key: `${file.name}:${file.size}:${file.lastModified}:${Math.random().toString(36).slice(2, 7)}`,
         file,
         kind,
-        status: 'idle',
+        status: issue ? 'error' : 'idle', rejected: Boolean(issue), message: issue,
       });
     }
     setQueue((prev) => [...prev, ...additions]);
@@ -126,11 +153,12 @@ export function UnifiedInstallDialog({
   };
 
   const inspectQueueItem = async (item: QueuedFile) => {
+    if (item.rejected || item.kind === 'unknown') return;
     setQueue((prev) => prev.map((q) => (q.key === item.key ? { ...q, status: 'working', message: undefined } : q)));
     try {
-      if (item.kind === 'zip') {
-        const res = await previewPluginFile(zipKind, item.file, '', new AbortController().signal);
-        if (res.kind === 'package' || res.kind === 'scheduled_task_script') {
+      if (item.kind !== 'script') {
+        const res = await previewPluginFile(item.kind, item.file, '', new AbortController().signal);
+        if (res.kind === 'package') {
           setQueue((prev) => prev.map((q) => (q.key === item.key ? {
             ...q,
             status: 'done',
@@ -165,34 +193,40 @@ export function UnifiedInstallDialog({
   };
 
   const handleSaveReceiptFor = (item: QueuedFile) => {
-    if (!item.inspection) return;
+    if (!item.inspection || item.saved || item.kind === 'script' || item.kind === 'unknown') return;
+    const digest = item.inspection.sha256;
+    const expectedKind = item.kind === 'package' ? 'provider_wasm' : item.kind;
     setQueue((prev) => prev.map((q) => (q.key === item.key ? { ...q, status: 'working' } : q)));
-    savePluginReceipt(zipKind, item.file, item.inspection.sha256, new AbortController().signal).then(
+    savePluginReceipt(item.kind, item.file, digest, new AbortController().signal).then(
       (receipt) => {
+        if (receipt.sha256.toLowerCase() !== digest.toLowerCase() || receipt.kind !== expectedKind || !receipt.expected_digest_matched) {
+          throw new Error('Receipt does not match inspected package');
+        }
         setQueue((prev) => prev.map((q) => (q.key === item.key ? {
           ...q,
           status: 'done',
+          saved: true,
           message: t('已保存检查回执：{{id}} v{{version}}', { id: receipt.id, version: receipt.version }),
         } : q)));
       },
-      () => {
-        setQueue((prev) => prev.map((q) => (q.key === item.key ? {
-          ...q,
-          status: 'error',
-          message: t('保存检查回执失败。'),
-        } : q)));
-      },
-    );
+    ).catch(() => {
+      setQueue((prev) => prev.map((q) => (q.key === item.key ? {
+        ...q,
+        status: 'error',
+        message: t('保存检查回执失败。'),
+      } : q)));
+    });
   };
 
   const handleImportDraftFor = (item: QueuedFile) => {
-    if (!item.parsed) return;
+    if (!item.parsed || item.saved) return;
     setQueue((prev) => prev.map((q) => (q.key === item.key ? { ...q, status: 'working' } : q)));
     importTaskPluginDraft(item.parsed.rawScript).then(
       (draft) => {
         setQueue((prev) => prev.map((q) => (q.key === item.key ? {
           ...q,
           status: 'done',
+          saved: true,
           message: t('已导入为停用草稿：{{id}}', { id: draft.id }),
         } : q)));
         onReload();
@@ -209,16 +243,22 @@ export function UnifiedInstallDialog({
 
   const handleParseText = () => {
     if (!rawScript.trim() || parsingScript) return;
+    const generation = ++parseGeneration.current;
+    if (new Blob([rawScript]).size > MAX_RAW_TASK_BYTES) {
+      setScriptMsg({ tone: 'alert', text: t('文件大小超出限制（最大 {{n}} KB）', { n: MAX_RAW_TASK_BYTES / 1024 }) });
+      return;
+    }
     setParsingScript(true);
     setParsedText(null);
     setScriptMsg(null);
     parseTaskPluginScript(rawScript).then(
       (res) => {
+        if (generation !== parseGeneration.current) return;
         setParsedText(res);
         setScriptMsg({ tone: 'status', text: t('脚本头部解析成功，请核对权限后导入。') });
       },
-      () => setScriptMsg({ tone: 'alert', text: t('脚本解析失败，请检查声明头部格式。') }),
-    ).finally(() => setParsingScript(false));
+      () => { if (generation === parseGeneration.current) setScriptMsg({ tone: 'alert', text: t('脚本解析失败，请检查声明头部格式。') }); },
+    ).finally(() => { if (generation === parseGeneration.current) setParsingScript(false); });
   };
 
   const handleImportText = () => {
@@ -227,6 +267,7 @@ export function UnifiedInstallDialog({
     setScriptMsg(null);
     importTaskPluginDraft(parsedText.rawScript).then(
       (draft) => {
+        setParsedText(null);
         setScriptMsg({ tone: 'status', text: t('已导入为停用草稿：{{id}}', { id: draft.id }) });
         onReload();
       },
@@ -362,24 +403,24 @@ export function UnifiedInstallDialog({
                   <div className="plugins-queue-head">
                     <span className="plugins-badges">
                       <strong>{item.file.name}</strong>
-                      <Badge tone="neutral">{item.kind === 'zip' ? 'ZIP' : 'JS'}</Badge>
+                      <Badge tone="neutral">{item.kind === 'script' ? 'JS' : item.kind === 'unknown' ? '—' : item.kind === 'package' ? 'provider_wasm' : item.kind}</Badge>
                       <Badge tone={item.status === 'done' ? 'success' : item.status === 'error' ? 'danger' : 'neutral'}>
                         {item.status === 'done' ? t('就绪') : item.status === 'error' ? t('失败') : item.status === 'working' ? t('处理中…') : t('待检查')}
                       </Badge>
                     </span>
                     <div className="plugins-badges">
-                      {!item.inspection && !item.parsed && (
+                      {!item.rejected && !item.inspection && !item.parsed && (
                         <Button size="xs" variant="primary" loading={item.status === 'working'} onClick={() => void inspectQueueItem(item)}>
-                          {item.kind === 'zip' ? t('离线检查') : t('解析脚本')}
+                          {item.kind === 'script' ? t('解析脚本') : t('离线检查')}
                         </Button>
                       )}
                       {item.inspection && item.inspection.layout === 'recognized' && (
-                        <Button size="xs" variant="outline" loading={item.status === 'working'} onClick={() => handleSaveReceiptFor(item)}>
+                        <Button size="xs" variant="outline" disabled={item.saved} loading={item.status === 'working'} onClick={() => handleSaveReceiptFor(item)}>
                           {t('保存检查回执')}
                         </Button>
                       )}
                       {item.parsed && (
-                        <Button size="xs" variant="primary" loading={item.status === 'working'} onClick={() => handleImportDraftFor(item)}>
+                        <Button size="xs" variant="primary" disabled={item.saved} loading={item.status === 'working'} onClick={() => handleImportDraftFor(item)}>
                           {t('导入为停用草稿')}
                         </Button>
                       )}
@@ -392,11 +433,7 @@ export function UnifiedInstallDialog({
                   {item.inspection && (
                     <p className="plugins-source-url" style={{ margin: 0 }}>SHA-256: <code>{item.inspection.sha256}</code></p>
                   )}
-                  {item.parsed && (
-                    <p className="form-hint" style={{ margin: 0 }}>
-                      {item.parsed.plugin.id} v{item.parsed.plugin.version} · {item.parsed.plugin.defaultCron}
-                    </p>
-                  )}
+                  {item.parsed && <DeclaredScript result={item.parsed} />}
                 </li>
               ))}
             </ul>
@@ -410,10 +447,12 @@ export function UnifiedInstallDialog({
               placeholder={t('粘贴 QuickJS 定时任务脚本源码…')}
               rows={5}
               value={rawScript}
-              onChange={(e) => { setRawScript(e.target.value); setParsedText(null); }}
+              disabled={importingScript}
+              onChange={(e) => { parseGeneration.current++; setParsingScript(false); setRawScript(e.target.value); setParsedText(null); setScriptMsg(null); }}
             />
+            {parsedText && <DeclaredScript result={parsedText} />}
             <div className="plugins-badges" style={{ marginTop: 6 }}>
-              <Button size="xs" variant="outline" loading={parsingScript} disabled={!rawScript.trim()} onClick={handleParseText}>
+              <Button size="xs" variant="outline" loading={parsingScript} disabled={!rawScript.trim() || importingScript} onClick={handleParseText}>
                 {t('解析脚本')}
               </Button>
               <Button size="xs" variant="primary" loading={importingScript} disabled={!parsedText} onClick={handleImportText}>

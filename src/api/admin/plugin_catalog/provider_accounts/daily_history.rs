@@ -42,6 +42,21 @@ pub(super) fn save(
     })
 }
 
+// Inputs have already passed scope and retention checks. Use the same
+// start-first winner rule as UsageReceipt; a slow older query cannot replace
+// a later-started query just because its response arrived last.
+pub(super) fn merge(records: &mut Vec<Value>, row: Value) {
+    let stamp = |r: &Value| (r["started_at_ms"].as_u64(), r["checked_at_ms"].as_u64());
+    let day = |r: &Value| r["checked_at_ms"].as_u64().map(|t| t / DAY_MS);
+    if let Some(old) = records.iter_mut().find(|old| day(old) == day(&row)) {
+        if stamp(&row) > stamp(old) {
+            *old = row;
+        }
+    } else {
+        records.push(row);
+    }
+}
+
 pub(super) fn matches(
     row: &Value,
     id: &str,
@@ -70,6 +85,20 @@ pub(super) fn matches(
 mod tests {
     use super::*;
 
+    #[test]
+    fn explicit_and_job_receipts_merge_by_start_not_completion_time() {
+        let row = |start, checked, used| json!({"started_at_ms":start, "checked_at_ms":checked, "used":used});
+        let winner = row(15, 18, 0);
+        let mut rows = vec![winner.clone()];
+        merge(&mut rows, row(12, 25, 9));
+        merge(&mut rows, row(15, 18, 5));
+        assert_eq!(rows, vec![winner]);
+        merge(&mut rows, row(16, 20, 1));
+        merge(&mut rows, row(DAY_MS, DAY_MS + 10, 3));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["used"], 1);
+        assert_eq!(rows[1]["used"], 3);
+    }
     #[test]
     fn winner_only_updates_its_slot_without_erasing_previous_days() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,3 +1,4 @@
+import { useDailyTableView } from './useDailyTableView';
 import AccountDailyUsage from './AccountDailyUsage';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
@@ -256,10 +257,12 @@ function expiryText(t: ReturnType<typeof useTranslation>['t'], expiry: ExpirySta
 
 function AccountTableRow({
   account, rank, groupSize, pending, locale, on, selected, loginPanel, columns, usageRow, usageQueried,
-  connections, connectionsNote, groupHead, namesHidden, compact = false,
+  connections, connectionsNote, groupHead, namesHidden, compact = false, sorted = false, onRead,
 }: {
   account: Account;
   compact?: boolean;
+  sorted?: boolean;
+  onRead: (account: Account, row: ProviderUsageItem) => void;
   namesHidden: boolean;
   groupHead?: string;
   rank: number;
@@ -291,7 +294,6 @@ function AccountTableRow({
   const enabled = account.status === 'active';
   const statusToggleable = account.status === 'active' || account.status === 'disabled';
   const request = useRef<AbortController | null>(null);
-  const [reading, setReading] = useState<{ value: ProviderUsageItem; baseline?: ProviderUsageItem } | null>(null);
   const [queryState, setQueryState] = useState<'idle' | 'loading' | 'error'>('idle');
   useEffect(() => () => { request.current?.abort(); }, []);
   const query = async () => {
@@ -303,7 +305,7 @@ function AccountTableRow({
       const result = await querySingleAccountUsage(controller.signal, account.id);
       if (controller.signal.aborted) return;
       if (!matchedUsage([account], [result]).length) throw new Error('Unexpected account');
-      setReading({ value: result, baseline: usageRow });
+      onRead(account, result);
       setQueryState('idle');
     } catch {
       if (!controller.signal.aborted) setQueryState('error');
@@ -311,7 +313,7 @@ function AccountTableRow({
       if (request.current === controller) request.current = null;
     }
   };
-  const receipt = reading && reading.baseline === usageRow ? reading.value : usageRow;
+  const receipt = usageRow;
   const usageReading = receipt ? usageSummary(receipt, t) : null;
   const usageEmptyTitle = usageQueried
     ? t('本次「查询余额」没有返回该账号的读数')
@@ -339,7 +341,7 @@ function AccountTableRow({
           />
     </>,
     order: <>
-          {on.onDropAt && <button type="button" className="pa-icon-btn pa-drag-grip"
+          {on.onDropAt && !sorted && <button type="button" className="pa-icon-btn pa-drag-grip"
             disabled={pending || groupSize < 2} title={t('拖动调整顺序（或聚焦后按上下方向键）')}
             aria-label={t('拖动调整顺序（或聚焦后按上下方向键）')}
             onKeyDown={event => {
@@ -387,12 +389,12 @@ function AccountTableRow({
 
           <span className="pa-rank" title={t('组内第 {{rank}} / {{size}} 个', { rank, size: groupSize })}>#{rank}</span>
           <span className="pa-order-btns">
-            <button type="button" className="pa-icon-btn" disabled={pending || rank <= 1}
+            <button type="button" className="pa-icon-btn" disabled={sorted || pending || rank <= 1}
               aria-label={t('上移 {{name}}', { name: rowName })}
               onClick={() => on.onMove(account.id, -1)}>
               <ArrowUp size={13} aria-hidden />
             </button>
-            <button type="button" className="pa-icon-btn" disabled={pending || rank >= groupSize}
+            <button type="button" className="pa-icon-btn" disabled={sorted || pending || rank >= groupSize}
               aria-label={t('下移 {{name}}', { name: rowName })}
               onClick={() => on.onMove(account.id, 1)}>
               <ArrowDown size={13} aria-hidden />
@@ -464,7 +466,7 @@ function AccountTableRow({
                 aria-label={t('查询该账号余额')} title={t('查询该账号余额')}
                 aria-busy={queryState === 'loading'} onClick={() => { void query(); }}>{t('余额')}</Button>}
             <Button size="xs" variant="outline" disabled={pending} onClick={() => on.onSettings(account)}>{t('设置')}</Button>
-            <AccountMoreMenu moveToFront={groupHead && groupHead !== account.id && on.onDropAt
+            <AccountMoreMenu moveToFront={!sorted && groupHead && groupHead !== account.id && on.onDropAt
               ? () => on.onDropAt?.(account.id, groupHead, false) : undefined} account={account} pending={pending} on={on}
               onCopyId={() => { void copyText(account.id).then(ok => on.onCopyId?.(account, ok)); }}
               extraItems={[
@@ -580,17 +582,19 @@ export default function AccountTable({
   const anchorRef = useRef<HTMLDivElement>(null);
   const mobile = useAccountMobile();
   const displayTotal = rows.reduce((n, group) => n + (collapsed.has(group.provider) ? 0 : group.accounts.length), 0);
-  const win = useAccountWindow(windowScope, displayTotal);
+  const columns = applyTableColumns(columnState, columnDefs);
+  const daily = useDailyTableView(rows, usageByAccount, mobile || columns.some(c => c.key === 'dailyburn'));
+  const pageScope = JSON.stringify([windowScope, daily.activeUnit]);
+  const win = useAccountWindow(pageScope, displayTotal);
   const mobileStep = 25;
-  const [mobileCursor, setMobileCursor] = useState({ scope: windowScope, count: mobileStep });
-  const mobileLimit = mobileCursor.scope === windowScope ? mobileCursor.count : mobileStep;
+  const [mobileCursor, setMobileCursor] = useState({ scope: pageScope, count: mobileStep });
+  const mobileLimit = mobileCursor.scope === pageScope ? mobileCursor.count : mobileStep;
   const mobileShown = Math.min(displayTotal, mobileLimit);
   const pageRows = mobile
-    ? accountPageWindow(rows, collapsed, 0, mobileShown)
-    : accountPageWindow(rows, collapsed, win.offset, win.end);
+    ? accountPageWindow(daily.groups, collapsed, 0, mobileShown)
+    : accountPageWindow(daily.groups, collapsed, win.offset, win.end);
   const matched = pageRows.flatMap(group => collapsed.has(group.provider) ? [] : group.pageMembers);
   const pickCount = matched.reduce((n, account) => n + Number(selected.has(account.id)), 0);
-  const columns = applyTableColumns(columnState, columnDefs);
   const unavailableMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const def of columnDefs) {
@@ -632,18 +636,23 @@ export default function AccountTable({
         <span> · {t('已停用')} {counts.disabled}</span>
         <span> · {t('已撤销')} {counts.revoked}</span>
       </p>
+      {!!daily.units.length && <label>{t('组内今日用量降序')} <select className="form-input pa-pager-select"
+        value={daily.activeUnit} onChange={event => daily.setUnit(event.target.value)}>
+        <option value="">{t('原有顺序')}</option>
+        {daily.units.map(unit => <option key={unit} value={unit}>{unit}</option>)}
+      </select></label>}
       {mobile && maskToggle}
       {mobile ? <AccountMobileList groups={pageRows} collapsed={collapsed} pending={pending} unsupported={unsupported}
         totalFor={provider => orderedRows.find(group => group.provider === provider)?.accounts.length ?? 0}
         groupBalance={groupBalance} toggle={handlers.onToggleGroup} onGroupBatch={handlers.onGroupBatch}
         shownCount={mobileShown}
         totalCount={displayTotal}
-        onLoadMore={() => setMobileCursor({ scope: windowScope, count: mobileLimit + mobileStep })}
+        onLoadMore={() => setMobileCursor({ scope: pageScope, count: mobileLimit + mobileStep })}
         renderAccount={account => <AccountTableRow key={JSON.stringify([account.tenant_id, account.provider, account.id, account.generation, account.revision])} compact namesHidden={namesHidden}
           account={account} rank={ranks.get(account.id)?.rank ?? 1} groupHead={ranks.get(account.id)?.first} groupSize={ranks.get(account.id)?.size ?? 1}
           pending={pending} locale={locale} on={handlers} selected={selected.has(account.id)}
           loginPanel={loginPanelFor(account)} columns={columns}
-          usageRow={usageByAccount.get(account.id)} usageQueried={usageQueried}
+          onRead={daily.save} sorted={!!daily.activeUnit} usageRow={daily.receipt(account)} usageQueried={usageQueried}
           connections={connections?.get(account.id)} connectionsNote={connectionsNote} />} /> : <>
       <div ref={anchorRef} style={{ position: 'relative', display: 'inline-block' }}>
         <Button size="sm" variant="outline" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(open => !open)}>{t('列设置')}</Button>
@@ -737,7 +746,7 @@ export default function AccountTable({
                       selected={selected.has(account.id)}
                       loginPanel={loginPanelFor(account)}
                       columns={columns}
-                      usageRow={usageByAccount.get(account.id)}
+                      onRead={daily.save} sorted={!!daily.activeUnit} usageRow={daily.receipt(account)}
                       usageQueried={usageQueried}
                       connections={connections?.get(account.id)}
                       connectionsNote={connectionsNote}

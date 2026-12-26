@@ -116,6 +116,40 @@ describe('AccountTable', () => {
     fireEvent.click(toggle);
   });
 
+  it('sorts only matching daily units without persisting group order; a real zero precedes missing', async () => {
+    const now = Date.now();
+    const end = new Date(now); end.setHours(24, 0, 0, 0);
+    const accounts = ['missing','other-unit','zero','largest'].map(id => base({ id }));
+    const receipt = (a: Account, used: number, unit = 'points') => ({ account_id: a.id, provider: a.provider,
+      supported: true, dailyUsage: { account_id: a.id, provider: a.provider, tenant_id: a.tenant_id,
+        generation: a.generation, started_at_ms: now, checked_at_ms: now, resets_at_ms: end.getTime(), used, unit } });
+    const on = { ...handlers(), onDropAt: vi.fn() };
+    const query = vi.spyOn(api, 'querySingleAccountUsage').mockResolvedValue(receipt(accounts[0]!, 99));
+    try {
+      const { container } = render(<MemoryRouter><AccountTable rows={[{ provider:'CodeArts', accounts }]}
+        usageRows={[receipt(accounts[1]!, 500, 'USD'), receipt(accounts[2]!, 0), receipt(accounts[3]!, 5)]}
+        counts={counts} pending={false} locale="zh" handlers={on} loginPanelFor={() => null}
+        unsupported={new Set()} selected={new Set()} collapsed={new Set()} /></MemoryRouter>);
+      const ids = () => Array.from(container.querySelectorAll<HTMLTableRowElement>('tr[data-account-id]'), r => r.dataset.accountId);
+      fireEvent.click(screen.getByRole('button', { name: '列设置' }));
+      const column = screen.getByRole('checkbox', { name: '显示：今日消耗' });
+      if (!(column as HTMLInputElement).checked) fireEvent.click(column);
+      const sort = screen.getByRole('combobox', { name: '组内今日用量降序' });
+      fireEvent.change(sort, { target: { value: 'points' } });
+      expect(ids()).toEqual(['largest','zero','missing','other-unit']);
+      expect(screen.queryByRole('button', { name: '拖动调整顺序（或聚焦后按上下方向键）' })).toBeNull();
+      expect(query).not.toHaveBeenCalled();
+      fireEvent.click(within(container.querySelector('tr[data-account-id="missing"]') as HTMLElement)
+        .getByRole('button', { name: '查询该账号余额' }));
+      await waitFor(() => expect(ids()).toEqual(['missing','largest','zero','other-unit']));
+      fireEvent.change(sort, { target: { value: '' } });
+      expect(ids()).toEqual(accounts.map(a => a.id));
+      expect(on.onMove).not.toHaveBeenCalled();
+      expect(on.onDropAt).not.toHaveBeenCalled();
+      fireEvent.click(column);
+    } finally { query.mockRestore(); }
+  });
+
   it('renders the A2A-style column set, group band and per-state row actions', () => {
     const on = handlers();
     const active = base({ id: 'a1', status: 'active' });
