@@ -154,7 +154,7 @@ export function parseProxyList(
         return;
       }
       if (existing.length + items.length >= PROXY_IMPORT_LIMIT) {
-        throw new Error(t('每次最多添加 {n} 条代理', { n: PROXY_IMPORT_LIMIT }));
+        throw new Error(t('每次最多添加 {{n}} 条代理', { n: PROXY_IMPORT_LIMIT }));
       }
       seen.add(key);
       items.push(proxy);

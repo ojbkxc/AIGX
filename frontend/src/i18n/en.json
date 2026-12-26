@@ -11423,7 +11423,6 @@
   "克隆密钥": "Clone key",
   "令牌已克隆": "Token cloned",
   "留空或 0 表示不限制": "Leave blank or enter 0 for unlimited",
-  "每次最多添加 {n} 条代理": "Add up to {n} proxies at a time",
   "每行一条代理地址，支持 http/socks5、user:password@ 认证与 {名称} 备注，最多 500 条。解析后可修改名称并测试。": "One proxy per line: http/socks5, user:password@ auth and {name} remark supported, up to 500 entries. After parsing you can rename and test them.",
   "排除 {{n}} 个路由组": "Exclude {{n}} routing groups",
   "排除 {{n}} 个模型": "Exclude {{n}} models",
@@ -11504,5 +11503,6 @@
   "确认后立即生效，执行结果会记录在这条消息里": "Takes effect immediately after confirmation; execution results are recorded in this message",
   "确认模式下工具先弹确认卡，等你确认后才执行；完全访问模式直接执行，结果回灌给模型继续回答。": "In confirm mode, tools first show a confirmation card and run only after you confirm; full mode runs them directly and feeds the results back to the model.",
   "未命名工具": "Unnamed tool",
-  "这一轮来回已达 12 次上限，我先停下等你指示": "This turn has reached the 12-round limit; I'm stopping and waiting for your instructions"
+  "这一轮来回已达 12 次上限，我先停下等你指示": "This turn has reached the 12-round limit; I'm stopping and waiting for your instructions",
+  "每次最多添加 {{n}} 条代理": "Add up to {{n}} proxies at a time"
 }
