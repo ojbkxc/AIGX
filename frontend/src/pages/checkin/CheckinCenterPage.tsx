@@ -5,7 +5,7 @@ import { Badge, Button, Card, EmptyState, SkeletonList, Tabs } from '../../compo
 import AsyncCheckinProgress from '../../components/AsyncCheckinProgress';
 import PluginAccountCheckin from '../../components/PluginAccountCheckin';
 import { readCheckinSchedule } from '../../components/PluginAccountCheckin';
-import { deriveCheckinAccountStatus } from '../../lib/checkinAccountStatus';
+import { deriveDailyCheckinStatus } from '../../lib/checkinAccountStatus';
 import { ProviderRail } from './ProviderRail';
 import CenterTab from './CenterTab';
 import RegistryCheckinDirectory from './RegistryCheckinDirectory';
@@ -55,7 +55,7 @@ function AutoBadge({ index, accounts }: { index: CheckinIndex | null; accounts: 
   if (enabledAccounts.length === 0) return <Badge>{t('自动执行已暂停')}</Badge>;
   const pendingPlatforms = new Set(
     enabledAccounts
-      .filter(row => deriveCheckinAccountStatus(row) !== 'done')
+      .filter(row => deriveDailyCheckinStatus(row) !== 'done')
       .map(row => row.plugin_id),
   );
   const pending = pendingPlatforms.size;

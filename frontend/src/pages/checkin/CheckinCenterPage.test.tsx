@@ -19,7 +19,7 @@ const account = (account_id: string, plugin_id: string, override: Record<string,
   account_id, account_revision: 1, account_active: true, plugin_id, plugin_version: '1',
   package_digest: 'a'.repeat(64), capability: { state: 'supported', reason: 'provider_declares_checkin', method: 'checkin.claim' },
   plan: { cron: '0 8 * * *', timezone: 'Asia/Shanghai', auto_enabled: false, revision: 0, exists: false, updated_utc_ms: null },
-  latest: null, history_count: 0, calendar_window: null, ...override,
+  today: { day: (override.latest as { occurrence_day?: string } | null)?.occurrence_day ?? '2026-12-23', occurrence: override.latest ?? null }, latest: null, history_count: 0, calendar_window: null, ...override,
 });
 const indexData = (accounts: unknown[]) => ({
   mode: 'admin_upstream_checkin', accounts, host_available: true, customer_checkin_separate: true,
@@ -115,6 +115,16 @@ describe('checkin center page (A2A 1:1, AIGX real data)', () => {
       expect(panel?.getAttribute('role')).toBe('tabpanel');
       expect(panel?.getAttribute('aria-labelledby')).toBe(tab.id);
     }
+  });
+
+  it('does not count a prior day confirmation as signed today', async () => {
+    const old = { occurrence_day: '2026-12-23', due_utc_ms: 1_800_000_000_000, trigger: 'manual',
+      status: 'confirmed', claimed_utc_ms: 1_800_000_000_000, started_utc_ms: null, finished_utc_ms: null, verification: null };
+    stub(indexData([account(idA, 'alpha', { latest: old, today: { day: '2026-12-24', occurrence: null } })]));
+    mount();
+    const rail = await screen.findByRole('complementary');
+    expect(within(rail).getByRole('button', { name: /alpha/ }).textContent).toContain('0/1');
+    expect(screen.getAllByText('待签').length).toBeGreaterThan(0);
   });
 
   it('unifies ProviderRail doneCount, AutoBadge platform count, and Stats/MakeupTab reconcile count', async () => {

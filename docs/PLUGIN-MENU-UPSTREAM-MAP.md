@@ -1,0 +1,36 @@
+# A2A 菜单移植：上游基准与升级验收
+
+**上游行为基准：** [Agent2API 3.7.6，da471ec](https://github.com/aimod-cc/Agent2API/tree/da471ecf86ad15583514fb209b19762161e138e3)。版本号相同也要比较提交。**本轮起点：** AIGX `5f3609a`；本文件随账号↔模型管理这一轮更新。不表示已发版、线上部署、所有供应商均可用或全部 1:1。
+
+本表对照的是用户在菜单里看到的内容、操作的前置条件和保存后的效果。AIGX 保留自己的存储、审批和网关权限；上游是只读行为参照，不用整目录覆盖。上游入口清单为 `desktop-tauri/ui/sidebar-layout.js`；表中上游 UI 文件简称均在 `desktop-tauri/ui-islands/src/islands/`。AIGX 页面路径集中在 [plugin-routes.ts](../frontend/src/lib/plugin-routes.ts)，管理端路由以 [router.rs](../src/app/router.rs) 为准。旧版对照见 [3.7.5 账号清单](PLUGIN-ACCOUNT-A2A-V375-MENU-CHECKLIST.md)、[3.7.4 兼容矩阵](PLUGIN-A2A-V374-FULL-GAP-MATRIX.md)。
+
+| 上游菜单 / 操作（追踪入口） | AIGX 对应入口、行为与证据 | 不可据此宣称已移植的部分 |
+|---|---|---|
+| **账号**：标题、增删、分组/筛选、列设置、排序、行操作；`accounts-page.tsx`、`accounts-columns.ts`、`accounts-table-row.tsx` | `/channels?tab=provider-accounts`；`frontend/src/pages/accounts/{PluginAccountsPage,AccountTable,AccountColumns}` 对接 `/api/plugins/provider-accounts`。名称/ID、凭据状态与到期、余额窗口、同单位今日读数和行操作兼容手机；看 `plugin-account-table-layout`、`plugin-account-daily-unit-sort` 浏览器用例。 | 展示顺序不是调度优先级，未读不是零；RPM 不等于逻辑并发，单机观测不等于跨实例限额。 |
+| **账号 → 添加 / 设置**：Agent、Web、API、授权、模型窗格；`add-account-modal.tsx`、`add-account-models-pane.tsx`、`accounts-settings-dialog.tsx` | `AddAccountDialog`、`LoginPanel`、`BuiltinAccountModelsPane`；发现当前插件声明的方式，显式确认后保存。见 `plugin-account-add-dialog`、`plugin-provider-accounts`。共享渠道预览只展示已保存摘要。 | 不承诺原生桌面窗口、系统凭据读取、真实供应商认证或任意账号代理；没有可信实现的选项不应伪装成可执行。 |
+| **模型管理**：目录、刷新、映射、批量设置/测试；`models-page.tsx`、`models-fetch-modal.tsx`、`models-batch-test-dialog.tsx` | `/model-manage?tab=catalog` 对应 `ModelManage.tsx`、`/api/models/manage`；账号目录审核在 `?tab=review`，对应 `models/ModelReviewPane.tsx`、`/api/plugins/account-catalog`。模型目录启停与账号私有草稿分开。验收：`models-batch-test`、`plugin-account-model-registry`。 | 上游 provider 级操作不能由任意同名账号推断；私有目录关联、暂存、审核、发布、可路由、客户可用是不同状态。新增账号不自动公开模型、改价格或执行测试。 |
+| **签到中心**：中心、计划、补签、记录；`checkin-page.tsx`、`checkin-center-tab.tsx`、`checkin-records-tab.tsx` | `/channels/checkins` → `frontend/src/pages/checkin/` 与 `/api/plugins/checkins`。已登记账号单独可见，只有与预登记精确匹配时显示对应记录；可查看计划、按真实能力执行。验收：`plugin-account-checkin-link`、`upstream-checkin-calendar`、`upstream-checkin-history`。 | 已登记不等于可签到；查看详情不会领用额度。供应商活动/福利展示不等于可执行，过去日期或结果未知不自动重复执行；与客户钱包签到分离。 |
+| **插件**：侧栏、清单、详情、来源、检查/审批/安装、升级/回滚；`plugins-page.tsx`、`plugins-navigation.ts`、`plugins-file-install.tsx` | `/plugin-workspace` 与 `/plugin-installations` → `frontend/src/pages/plugins/`；`/api/plugins/sources`、`/api/plugins/installs`。本地包检查须对应原包；脚本停用草稿不等于启用。验收：`plugin-workspace-navigation`、`plugin-local-import`、`plugin-source-discovery`。 | 本机桌面文件夹选择与浏览器文件导入不是同一能力；不可把目录可见、安装回执、签名审查或脚本检查误写成运行成功。 |
+| **插件 → 采集器；定时任务**：本地/远端目录、预览、调度/运行记录；`plugins-collectors-pane.tsx`、`scheduled-jobs-page.tsx` | `plugins/panes/{CollectorsPane,ScheduledPane}.tsx`、`ScheduledTasksPage.tsx`；`/api/plugins/collectors`、`/plugin-tasks`。验收：`CollectorsPane.test.tsx`、`plugin-task-instances`。 | Web 端不等于桌面双目标执行端；未提供的调度代理、宿主或权限不能靠前端开关实现。 |
+
+### 如何读验证状态
+
+- **已验证到指定边界**：AIGX `5f3609a` 的账号/签到批次本地 494 项组件、36 项桌面和手机浏览器用例通过；包括创建后出现在签到目录、同名账号不串号、空绑定不可执行，以及换代或删除后的处理。此数字不覆盖本表列出的所有运行时操作。
+- **本轮新增验收**：账号↔模型管理见 `frontend/e2e/plugin-account-model-registry.spec.ts`；同名未绑定与已绑定空目录必须各回各的账号，打开可读草稿不发布。该文件的存在不等于 CI 通过，验收以对应提交上的运行记录为准。
+- **部分或依赖宿主**：上表最后一列及旧清单的未核实项保留为差距。不因同名标签、同名路由或按钮可点击就改成“已完成”。
+
+**跨页身份契约。** 注册账号按 `id + tenant_id + provider + generation` 定位；预登记 UUID 是另一个命名空间，不能用备注、模型名、当前队首或提供商名替代。签到、模型审核都读取各自索引的只读 `registry_accounts`；只有可验证的预登记和来源锁才允许关联。未绑定者应可见但不借用同名账号的模型或记录；旧链接只在关系唯一且仍有效时恢复。验收应包括新建后尚未授权的账号、空私有草稿、换代、撤销、删除、双向返回以及页面打开时没有隐藏写操作。
+
+## 每次跟进升级
+
+1. 在独立的只读 A2A 检出上选定新提交；记下完整 SHA、版本、上一基准和此次审查的 AIGX SHA。不要只看 tag、生成的压缩包或前端文件名。
+2. 列出**全部**变更，再按表定位用户路径。特别留意新增页面、重命名、移动端独立组件、服务端能力/宿主、协议、默认值与 i18n。可在本地对比（不执行上游脚本）：
+   ```sh
+   OLD=da471ecf86ad15583514fb209b19762161e138e3
+   NEW=$(git -C ../A2A rev-parse HEAD)
+   git -C ../A2A diff --find-renames --name-status "$OLD" "$NEW"
+   git -C ../A2A diff --stat "$OLD" "$NEW" -- desktop-tauri/ui/sidebar-layout.js desktop-tauri/ui-islands/src desktop-tauri/mobile/src desktop-tauri/src-tauri desktop-tauri/i18n docs
+   ```
+3. 每项记「上游路径/版本 → AIGX 页面/API → 前置权限 → 成功、取消、失败和回读 → 证据/遗留」。按身份和状态而非原始响应外形适配；不能在当前宿主实现的标记原因，不以静态占位充数。
+4. 按 AGENTS.md 分别验证组件、桌面/手机 Playwright、真实隔离后端＋环回插件、路由清单、TypeScript 和 i18n；静态产物与源码同一提交。隔离浏览器通过只说明该旅程通过，不证明真实供应商可用。需修改依赖、权限、计费、破坏性格式或上线时按仓库规则单独确认。
+5. 将新 SHA、变更行、对应测试与实际 CI 链接一同提交；有未核对项就保留旧基准或注明仅覆盖哪些行。记录「提交」「CI」「正式发布」「部署」四种状态，不相互替代。

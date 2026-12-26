@@ -5,17 +5,20 @@
  */
 import { useId, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
+import { resolvePluginDetailTarget } from '../../lib/pluginDetailNavigation';
+import { PLUGIN_PAGES } from '../../lib/plugin-routes';
 import { Upload } from 'lucide-react';
 import { Badge, Button, Modal } from '../../components/ui';
 import {
-  refreshPluginSource,
+  listPluginSources, refreshPluginSource,
   savePluginSource,
   SOURCE_SIGNATURE_FORMATS,
-  type SourceSignatureFormat,
+  type SourceSignatureFormat, type PluginSource,
 } from '../../api/pluginCenter';
-import { patchPluginSourceMeta } from '../../api/pluginExtras';
+import { getPluginSourcesMeta, patchPluginSourceMeta } from '../../api/pluginExtras';
 import {
-  PREVIEW_FILE_LIMITS,
+  PREVIEW_FILE_LIMITS, listPluginSourceLocks, type PluginSourceMatch,
   previewPluginFile,
   savePluginReceipt,
   type PackagePreview,
@@ -26,6 +29,13 @@ import {
   parseTaskPluginScript,
   type TaskScriptParseResult,
 } from '../../api/taskPlugins';
+
+type SourceOutcome = {
+  saved: PluginSource;
+  name: string;
+  named: boolean;
+  refreshed: boolean;
+};
 
 export type UnifiedInstallTab = 'local' | 'remote';
 
@@ -39,6 +49,8 @@ type QueuedFile = {
   message?: string;
   inspection?: PackagePreview;
   parsed?: TaskScriptParseResult;
+  sourceMatch?: PluginSourceMatch;
+  sourceMessage?: string;
 };
 
 // Same raw single-file cap (header + body) as task_plugins::types::MAX_RAW_FILE_BYTES.
@@ -106,6 +118,8 @@ export function UnifiedInstallDialog({
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [remoteFeedback, setRemoteFeedback] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
 
+  const [outcome, setOutcome] = useState<SourceOutcome | null>(null);
+  const remoteLock = useRef(false);
   const parseGeneration = useRef(0);
   const prefix = useId();
   const localTabRef = useRef<HTMLButtonElement>(null);
@@ -199,7 +213,9 @@ export function UnifiedInstallDialog({
     setQueue((prev) => prev.map((q) => (q.key === item.key ? { ...q, status: 'working' } : q)));
     savePluginReceipt(item.kind, item.file, digest, new AbortController().signal).then(
       (receipt) => {
-        if (receipt.sha256.toLowerCase() !== digest.toLowerCase() || receipt.kind !== expectedKind || !receipt.expected_digest_matched) {
+        const manifest = item.kind === 'package' ? item.inspection?.pack
+          : item.kind === 'scheduled_task' ? item.inspection?.scheduledTask : item.inspection?.localCollector;
+        if (!manifest || receipt.id !== manifest.id || receipt.version !== manifest.version || receipt.sha256.toLowerCase() !== digest.toLowerCase() || receipt.kind !== expectedKind || !receipt.expected_digest_matched) {
           throw new Error('Receipt does not match inspected package');
         }
         setQueue((prev) => prev.map((q) => (q.key === item.key ? {
@@ -216,6 +232,24 @@ export function UnifiedInstallDialog({
         message: t('保存检查回执失败。'),
       } : q)));
     });
+  };
+
+  const findReceiptSource = async (item: QueuedFile) => {
+    const manifest = item.inspection?.pack;
+    if (!item.saved || item.status === 'working' || item.kind !== 'package' || !manifest) return;
+    const update = (patch: Partial<QueuedFile>) => setQueue(list => list.map(q => q.key === item.key ? { ...q, ...patch } : q));
+    update({ status: 'working', sourceMatch: undefined, sourceMessage: undefined });
+    const signal = new AbortController().signal;
+    try {
+      const locks = (await listPluginSourceLocks(signal)).filter(l => l.id === manifest.id && l.version === manifest.version
+        && l.archive_sha256 === item.inspection?.sha256.toLowerCase() && l.archive_bytes === item.file.size);
+      const lock = locks.length === 1 ? locks[0] : undefined;
+      const target = lock && resolvePluginDetailTarget(lock, await listPluginSources(signal));
+      update({ status: 'done', sourceMatch: target ? lock : undefined,
+        sourceMessage: target ? undefined : t('没有与此来源和归档匹配的记录') });
+    } catch {
+      update({ status: 'done', sourceMessage: t('来源与安装状态接口不可用，无法核对') });
+    }
   };
 
   const handleImportDraftFor = (item: QueuedFile) => {
@@ -282,50 +316,101 @@ export function UnifiedInstallDialog({
     ).finally(() => setImportingScript(false));
   };
 
-  const handleRemoteSubmit = (event: FormEvent) => {
+  const refreshSnapshot = async (source: PluginSource, signal: AbortSignal) => {
+    const result = await refreshPluginSource(source.id, source.revision, signal);
+    if (result.url !== source.url || result.revision !== source.revision ||
+        result.snapshot?.source_revision !== source.revision) throw new Error('Unexpected snapshot');
+  };
+
+  const handleRetry = async (step: 'name' | 'refresh') => {
+    if (!outcome || remoteLock.current) return;
+    remoteLock.current = true;
+    setRemoteBusy(true);
+    setRemoteFeedback(null);
+    const signal = new AbortController().signal;
+    try {
+      // Re-read the current source, never create it again, and do not use a
+      // newer revision for a different URL, signature policy or key set.
+      const matches = (await listPluginSources(signal)).filter(s => s.id === outcome.saved.id);
+      const current = matches[0];
+      if (matches.length !== 1 || current.url !== outcome.saved.url ||
+          current.signature_format !== outcome.saved.signature_format || current.trusted_keys.length !== 0) {
+        throw new Error('Source changed');
+      }
+      if (step === 'name') {
+        const meta = (await getPluginSourcesMeta(signal))[current.id];
+        // An uncertain write may already have succeeded; do not overwrite a
+        // different name subsequently chosen in another session.
+        if (meta?.displayName !== outcome.name) {
+          if (meta?.displayName) throw new Error('Name changed');
+          const renamed = await patchPluginSourceMeta(current.id, { displayName: outcome.name }, signal);
+          if (renamed.displayName !== outcome.name) throw new Error('Unexpected display name');
+        }
+        setOutcome({ ...outcome, named: true });
+      } else {
+        await refreshSnapshot(current, signal);
+        setOutcome({ ...outcome, refreshed: true });
+      }
+      onReload();
+    } catch {
+      setRemoteFeedback({ tone: 'alert', text: t('操作结果未确认，请刷新后核对。') });
+    } finally {
+      remoteLock.current = false;
+      setRemoteBusy(false);
+    }
+  };
+
+  const handleRemoteSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const raw = remoteUrl.trim();
-    if (!raw) return;
+    if (!raw || remoteLock.current) return;
     if (!raw.startsWith('https://')) {
-      if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw)) {
-        setRemoteFeedback({
-          tone: 'alert',
-          text: t('检测到 GitHub 仓库简写。请填写该仓库发布的 HTTPS catalog.json 目录地址以注册为插件源。'),
-        });
-      } else {
-        setRemoteFeedback({ tone: 'alert', text: t('插件源地址必须以 https:// 开头。') });
-      }
+      setRemoteFeedback({ tone: 'alert', text: /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw)
+        ? t('检测到 GitHub 仓库简写。请填写该仓库发布的 HTTPS catalog.json 目录地址以注册为插件源。')
+        : t('插件源地址必须以 https:// 开头。') });
+      return;
+    }
+    if (remoteFormat === 'a2a_task_v1') {
+      setRemoteFeedback({ tone: 'alert', text: t('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。') });
       return;
     }
     const slug = (remoteId.trim() || slugFromUrl(raw)).toLowerCase();
+    const name = remoteName.trim();
+    const signal = new AbortController().signal;
+    remoteLock.current = true;
     setRemoteBusy(true);
     setRemoteFeedback(null);
-    savePluginSource(slug, {
-      url: raw,
-      trusted_keys: [],
-      expected_revision: 0,
-      signature_format: remoteFormat,
-    }, new AbortController().signal).then(
-      async (saved) => {
-        if (remoteName.trim()) {
-          await patchPluginSourceMeta(slug, { displayName: remoteName.trim(), enabled: true }).catch(() => null);
-        }
-        await refreshPluginSource(slug, saved.revision, new AbortController().signal).catch(() => null);
-        setRemoteFeedback({ tone: 'status', text: t('已添加并尝试刷新插件源：{{id}}', { id: slug }) });
-        setRemoteUrl('');
-        setRemoteName('');
-        setRemoteId('');
-        onReload();
-      },
-      (error: unknown) => {
-        setRemoteFeedback({
-          tone: 'alert',
-          text: errorStatusOf(error) === 409
-            ? t('该插件源标识已存在，请更换标识或前往设置页刷新。')
-            : t('添加远程插件源失败，请检查地址与格式后重试。'),
-        });
-      },
-    ).finally(() => setRemoteBusy(false));
+    setOutcome(null);
+    try {
+      const saved = await savePluginSource(slug, {
+        url: raw, trusted_keys: [], expected_revision: 0, signature_format: remoteFormat,
+      }, signal);
+      if (saved.id !== slug || saved.url !== raw || saved.revision !== 1 || saved.trusted_keys.length ||
+          (saved.signature_format ?? 'detached_zip_sha256') !== remoteFormat) {
+        setRemoteFeedback({ tone: 'alert', text: t('核对返回了异常结果，请刷新后核对。') });
+        return;
+      }
+      let named = !name;
+      if (name) {
+        try { named = (await patchPluginSourceMeta(slug, { displayName: name }, signal)).displayName === name; }
+        catch { named = false; }
+      }
+      let refreshed = false;
+      try { await refreshSnapshot(saved, signal); refreshed = true; }
+      catch { /* Retain the successful create and independent name outcome. */ }
+      setOutcome({ saved, name, named, refreshed });
+      setRemoteUrl('');
+      setRemoteName('');
+      setRemoteId('');
+      onReload();
+    } catch (error) {
+      setRemoteFeedback({ tone: 'alert', text: errorStatusOf(error) === 409
+        ? t('该插件源标识已存在，请更换标识或前往设置页刷新。')
+        : t('未能确认是否保存，请先刷新状态。') });
+    } finally {
+      remoteLock.current = false;
+      setRemoteBusy(false);
+    }
   };
 
   return (
@@ -433,6 +518,14 @@ export function UnifiedInstallDialog({
                   {item.inspection && (
                     <p className="plugins-source-url" style={{ margin: 0 }}>SHA-256: <code>{item.inspection.sha256}</code></p>
                   )}
+                  {item.saved && item.inspection && <>
+                    <p className="form-hint">{t('检查回执仅待审核，不表示插件已安装、运行或通过来源验证。')}</p>
+                    {item.kind === 'package' && (item.sourceMatch
+                      ? <Link to={PLUGIN_PAGES.center} state={{ pluginSourceLock: item.sourceMatch }}>{t('查看插件详情')}</Link>
+                      : <Button size="xs" variant="outline" loading={item.status === 'working'}
+                          onClick={() => void findReceiptSource(item)}>{t('匹配来源')}</Button>)}
+                    {item.sourceMessage && <p role="status" className="form-hint">{item.sourceMessage}</p>}
+                  </>}
                   {item.parsed && <DeclaredScript result={item.parsed} />}
                 </li>
               ))}
@@ -511,10 +604,21 @@ export function UnifiedInstallDialog({
                 <option key={fmt} value={fmt}>{fmt}</option>
               ))}
             </select>
-            <Button type="submit" size="sm" variant="primary" loading={remoteBusy} disabled={!remoteUrl.trim()}>
+            <Button type="submit" size="sm" variant="primary" loading={remoteBusy} disabled={!remoteUrl.trim() || remoteFormat === 'a2a_task_v1'}>
               {t('添加并刷新')}
             </Button>
           </div>
+          {remoteFormat === 'a2a_task_v1' && <p className="form-hint">{t('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。')} <Link to={PLUGIN_PAGES.center}>{t('前往安装管理')}</Link></p>}
+          {outcome && <div role={outcome.named && outcome.refreshed ? 'status' : 'alert'}>
+            <strong>{t('已添加插件源：{{id}}', { id: outcome.saved.id })}</strong>
+            {outcome.name && <p>{t('来源名称')}：{outcome.name} · {outcome.named ? t('已保存') : t('未确认')}
+              {!outcome.named && <Button type="button" variant="outline" size="xs" disabled={remoteBusy}
+                onClick={() => void handleRetry('name')}>{t('重试保存')}</Button>}</p>}
+            <p>{outcome.refreshed ? t('已刷新目录快照：{{id}}', { id: outcome.saved.id })
+              : t('刷新插件源目录失败：{{id}}', { id: outcome.saved.id })}
+              {!outcome.refreshed && <Button type="button" variant="outline" size="xs" disabled={remoteBusy}
+                onClick={() => void handleRetry('refresh')}>{t('刷新目录')}</Button>}</p>
+          </div>}
           {remoteFeedback && (
             <p role={remoteFeedback.tone} className={remoteFeedback.tone === 'alert' ? 'plugins-detail-note' : 'form-hint'} style={{ margin: 0 }}>
               {remoteFeedback.text}

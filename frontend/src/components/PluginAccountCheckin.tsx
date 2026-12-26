@@ -6,7 +6,7 @@ import { readRegistryCheckins } from '../api/checkinRegistry';
 import { readSettings, type CheckinSettings } from '../api/checkinSettings';
 import CheckinActionStatus from './CheckinActionStatus';
 import CheckinCalendarWindow from './CheckinCalendarWindow';
-import { checkinAccountStatusHint, checkinAccountStatusLabel, deriveCheckinAccountStatus } from '../lib/checkinAccountStatus';
+import { checkinAccountStatusHint, checkinAccountStatusLabel, deriveDailyCheckinStatus } from '../lib/checkinAccountStatus';
 import './PluginAccountCheckin.css';
 
 const BASE = '/api/plugins/checkins';
@@ -56,6 +56,7 @@ type AccountView = {
   plan: Plan;
   calendar_window?: unknown;
   latest: Occurrence | null;
+  today?: { day: string; occurrence: Occurrence | null } | null;
   history_count: number;
 };
 type HistoryEvent = {
@@ -182,7 +183,11 @@ export function readCheckinSchedule(row: AccountView): {
 
 function isAccountView(value: unknown): value is AccountView {
   const row = object(value);
-  return !!row && typeof row.account_id === 'string' && typeof row.plugin_id === 'string' &&
+  const today = object(row?.today);
+  const validDay = !row || row.today === undefined || row.today === null || (!!today &&
+    typeof today.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(today.day) &&
+    (today.occurrence === null || (isOccurrence(today.occurrence) && today.occurrence.occurrence_day === today.day)));
+  return !!row && validDay && typeof row.account_id === 'string' && typeof row.plugin_id === 'string' &&
     typeof row.plugin_version === 'string' && typeof row.package_digest === 'string' &&
     typeof row.account_revision === 'number' && Number.isInteger(row.account_revision) &&
     row.account_revision > 0 && typeof row.account_active === 'boolean' &&
@@ -583,7 +588,7 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
 
   const supported = view?.capability.state === 'supported';
   const active = view?.account_active === true;
-  const derived = view ? deriveCheckinAccountStatus(view) : null;
+  const derived = view ? deriveDailyCheckinStatus(view) : null;
   const rawVisible = derived !== 'unsupported' && derived !== 'disabled';
   const unconfirmed = view?.latest?.status === 'started' || view?.latest?.status === 'indeterminate';
   const controlsDisabled = disabled || busy || loading;

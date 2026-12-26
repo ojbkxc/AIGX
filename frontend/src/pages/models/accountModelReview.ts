@@ -286,6 +286,7 @@ export function parseReviewUrl(params: URLSearchParams): ReviewUrlState {
   const models = params.getAll('model');
   const fromProviders = params.getAll('fromProvider');
   const invalid = accounts.length > 1 || models.length > 1
+    || (fromProviders.length > 0 && (accounts.length !== 1 || fromProviders.length !== 1 || !UUID.test(fromProviders[0])))
     || (accounts.length === 1 && !UUID.test(accounts[0]))
     || (models.length === 1 && (accounts.length !== 1 || models[0].length === 0 || models[0].length > 512));
   const account = accounts.length === 1 && UUID.test(accounts[0]) ? accounts[0] : null;
@@ -298,7 +299,7 @@ export function parseReviewUrl(params: URLSearchParams): ReviewUrlState {
       account: account ?? '',
       alias: params.get('alias') ?? '',
     },
-    focus: { account, alias, invalid: invalid && (accounts.length > 0 || models.length > 0), fromProvider },
+    focus: { account, alias, invalid, fromProvider },
   };
 }
 
@@ -327,7 +328,8 @@ export function resolveReviewFocus(index: ReviewIndex, focus: ReviewFocus): Focu
   }
   const account = index.accounts.get(focus.account);
   if (!account) return { kind: 'account-missing', account: focus.account };
-  if (account.account_status === 'revoked') return { kind: 'account-revoked', account: focus.account };
+  if (focus.fromProvider !== null && focus.fromProvider !== account.provider_account_id) return { kind: 'invalid' };
+  if (account.account_status === 'revoked' || account.provider_account_status === 'revoked') return { kind: 'account-revoked', account: focus.account };
   const accountRows = index.rows.filter((row) => row.accountId === focus.account);
   if (accountRows.length === 0) {
     // 账号存在但没有模型行（草稿为空）：仍算定位到账号，只是没有可审核行。

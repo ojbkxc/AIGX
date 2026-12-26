@@ -465,6 +465,14 @@ pub(crate) struct VerifyResult {
     pub(crate) slot_evidence: Option<&'static str>,
 }
 
+/// Observation as of the read, using the same account-local calendar day as
+/// a manual claim. A missing/obsolete authority is not evidence of a new day.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct TodayView {
+    pub(crate) day: String,
+    pub(crate) occurrence: Option<OccurrenceView>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct AccountCheckinView {
     pub(crate) account_id: String,
@@ -479,6 +487,7 @@ pub(crate) struct AccountCheckinView {
     pub(crate) capability: CapabilityView,
     pub(crate) plan: PlanView,
     pub(crate) latest: Option<OccurrenceView>,
+    pub(crate) today: Option<TodayView>,
     pub(crate) history_count: usize,
     #[cfg(feature = "sqlite-kv")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2231,7 +2240,7 @@ pub(crate) fn set_schedule(
         ledger.updated_utc_ms = now_ms;
         Ok(ledger.clone())
     })?;
-    Ok(view_from(&updated, &auth))
+    Ok(view_from(&updated, &auth, now_ms))
 }
 
 /// Toggle the administrator participation preference. Disabling skips the
@@ -2265,7 +2274,7 @@ pub(crate) fn set_participation(
         ledger.updated_utc_ms = now_ms;
         Ok(ledger.clone())
     })?;
-    Ok(view_from(&updated, &auth))
+    Ok(view_from(&updated, &auth, now_ms))
 }
 
 pub(crate) fn set_capability(
@@ -2306,10 +2315,40 @@ pub(crate) fn set_capability(
         ledger.updated_utc_ms = now_ms;
         Ok(ledger.clone())
     })?;
-    Ok(view_from(&updated, &auth))
+    Ok(view_from(&updated, &auth, now_ms))
 }
 
-fn view_from(ledger: &Ledger, authority: &AccountAuthority) -> AccountCheckinView {
+fn today_view(ledger: &Ledger, authority: &AccountAuthority, now_ms: i64) -> Option<TodayView> {
+    if ledger.account_id != authority.account_id
+        || ledger.plugin_id != authority.plugin_id
+        || ledger.plugin_version != authority.plugin_version
+        || ledger.package_digest != authority.package_digest
+        || ledger.provider_account_id.as_str()
+            != authority.provider_account_id.as_deref().unwrap_or_default()
+        || ledger.tenant_id != authority.tenant_id
+        || ledger.source_lock.as_str() != authority.source_lock.as_deref().unwrap_or_default()
+        || ledger.account_generation != authority.account_generation
+        || ledger.account_revision != authority.account_revision
+        || ledger.account_active != authority.active
+    {
+        return None;
+    }
+    let (day, _) = manual_occurrence(ledger.plan.as_ref(), now_ms).ok()?;
+    let occurrence = match ledger.occurrences.get(&day) {
+        Some(o)
+            if o.account_generation != authority.account_generation
+                || o.authority_revision != ledger.authority_revision
+                || o.package_digest != authority.package_digest
+                || o.occurrence_day != day =>
+        {
+            return None
+        }
+        item => item.map(OccurrenceView::from),
+    };
+    Some(TodayView { day, occurrence })
+}
+
+fn view_from(ledger: &Ledger, authority: &AccountAuthority, now_ms: i64) -> AccountCheckinView {
     let capability = capability_view(
         &authority.plugin_id,
         ledger.capability.as_ref(),
@@ -2337,6 +2376,7 @@ fn view_from(ledger: &Ledger, authority: &AccountAuthority) -> AccountCheckinVie
         capability,
         plan: plan_view(ledger.plan.as_ref(), allowed),
         latest,
+        today: today_view(ledger, authority, now_ms),
         history_count: ledger.history.len(),
         #[cfg(feature = "sqlite-kv")]
         calendar_window: None,
@@ -2508,6 +2548,14 @@ pub(crate) fn account_view(
     store: &FileStore,
     authority: &AccountAuthority,
 ) -> anyhow::Result<AccountCheckinView> {
+    account_view_at(store, authority, Utc::now().timestamp_millis())
+}
+
+pub(crate) fn account_view_at(
+    store: &FileStore,
+    authority: &AccountAuthority,
+    now_ms: i64,
+) -> anyhow::Result<AccountCheckinView> {
     anyhow::ensure!(valid_account_id(&authority.account_id), Refusal::Input);
     let ledger = match store.get::<Ledger>(&ledger_key(&authority.account_id))? {
         Some(ledger) => {
@@ -2516,7 +2564,7 @@ pub(crate) fn account_view(
         }
         None => Ledger::new(authority),
     };
-    let view = view_from(&ledger, authority);
+    let view = view_from(&ledger, authority, now_ms);
     #[cfg(feature = "sqlite-kv")]
     let view = {
         let mut view = view;
@@ -2972,6 +3020,52 @@ mod tests {
         )
         .unwrap();
         store
+    }
+
+    #[test]
+    fn today_is_separate_from_history_at_plan_midnight_and_fenced_to_live_authority() {
+        let mut auth = authority();
+        let mut ledger = Ledger::new(&auth);
+        let at = DateTime::parse_from_rfc3339("2026-12-26T15:59:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let day = "2026-12-26";
+        assert_eq!(manual_occurrence(None, at).unwrap().0, day);
+        claim_occurrence(&mut ledger, Trigger::Manual, day, at, at, None).unwrap();
+        ledger.occurrences.get_mut(day).unwrap().status = OccStatus::Confirmed;
+        assert_eq!(
+            today_view(&ledger, &auth, at)
+                .unwrap()
+                .occurrence
+                .unwrap()
+                .status,
+            OccStatus::Confirmed
+        );
+        let after = view_from(&ledger, &auth, at + 60_000);
+        assert_eq!(after.latest.unwrap().status, OccStatus::Confirmed);
+        let today = after.today.unwrap();
+        assert_eq!(today.day, "2026-12-27");
+        assert!(today.occurrence.is_none());
+
+        ledger.plan = Some(Plan {
+            cron: "0 8 * * *".into(),
+            timezone: "UTC".into(),
+            auto_enabled: false,
+            revision: 1,
+            updated_utc_ms: at,
+        });
+        assert_eq!(
+            today_view(&ledger, &auth, at + 60_000)
+                .unwrap()
+                .occurrence
+                .unwrap()
+                .status,
+            OccStatus::Confirmed
+        );
+        ledger.authority_revision += 1;
+        assert!(today_view(&ledger, &auth, at).is_none());
+        auth.account_generation += 1;
+        assert!(today_view(&ledger, &auth, at + 86_400_000).is_none());
     }
 
     #[test]

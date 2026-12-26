@@ -9,7 +9,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { registryCheckinHref } from '../../lib/registryCheckinNavigation';
+import { registryCheckinHref, registryModelReviewHref } from '../../lib/registryCheckinNavigation';
 import { useTranslation } from 'react-i18next';
 import { Search } from 'lucide-react';
 import Modal from '../../components/ui/Modal';
@@ -262,6 +262,7 @@ export default function AddAccountDialog({
   const currentAccount = activeReceipt && accounts.find(a => a.id === activeReceipt.id &&
     a.provider === activeReceipt.provider && a.tenant_id === activeReceipt.tenant_id &&
     sameEvidence(a.source_lock, activeReceipt.source_lock) && a.revision >= activeReceipt.revision);
+  const scopedAccount = currentAccount && currentAccount.generation === activeReceipt?.generation ? currentAccount : null;
   const configAccount = currentAccount ?? activeReceipt;
   const used = useMemo(() => new Set(accounts.map(account => account.pre_enroll_account_id)), [accounts]);
   const eligible: PreEnrollment[] = picked && lock
@@ -851,23 +852,22 @@ export default function AddAccountDialog({
             onSaving={setConfigSaving}
             providerLabel={activeHeaderName || undefined}
             useA2aPaneLabels={authIsWorkbuddy}
-            models={currentAccount?.pre_enroll_account_id ? <BuiltinAccountModelsPane account={currentAccount} disabled={authorization.busy || configSaving} onSaving={setConfigSaving}/> : configAccount?.pre_enroll_account_id ? <Link to={'/model-manage?tab=review&'+new URLSearchParams({
-              account: configAccount.pre_enroll_account_id, fromProvider: configAccount.id,
-            })}>{t('查看审核模型')}</Link> : currentAccount && onLinkCatalog ? <>
+            models={scopedAccount?.pre_enroll_account_id ? <BuiltinAccountModelsPane account={scopedAccount} disabled={authorization.busy || configSaving} onSaving={setConfigSaving}/> : scopedAccount && onLinkCatalog ? <>
               <p>{t('为此账号创建新的私有模型目录。保留现有凭据，不会启用插件或发布模型。')}</p>
               <Button variant="outline" size="sm" disabled={authorization.busy || configSaving ||
-                currentAccount.status === 'revoked' || currentAccount.login_session?.phase === 'pending'}
-                onClick={() => onLinkCatalog(currentAccount)}>{t('创建并关联模型目录')}</Button>
+                scopedAccount.status === 'revoked' || scopedAccount.login_session?.phase === 'pending'}
+                onClick={() => onLinkCatalog(scopedAccount)}>{t('创建并关联模型目录')}</Button>
             </> : <span>{t('未关联')}</span>}>
             <p>{t('账号已创建，尚未完成授权登录。')}</p>
             <p><strong>{t('账号')}</strong>：<code>{authorization.accountId}</code></p>
             {authorization.notice && <p role="status">{authorization.notice}</p>}
             {authorization.panel}
           </AddAccountConfigPanes>
-          {currentAccount && currentAccount.generation === activeReceipt?.generation && (
-            <Link className="pa-link" to={registryCheckinHref(currentAccount)} target="_blank" rel="noopener noreferrer">
-              {t('查看签到详情')}
-            </Link>
+          {scopedAccount && (
+            <div className="pa-login-actions">
+              <Link className="pa-link" to={registryCheckinHref(scopedAccount)} target="_blank" rel="noopener noreferrer">{t('查看签到详情')}</Link>
+              <Link className="pa-link" to={registryModelReviewHref(scopedAccount, scopedAccount.pre_enroll_account_id)} target="_blank" rel="noopener noreferrer">{t('打开模型管理（新窗口）')}</Link>
+            </div>
           )}
         </div>
       )}

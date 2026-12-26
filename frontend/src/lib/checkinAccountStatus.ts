@@ -16,10 +16,11 @@ export type CheckinAccountStatus =
   | 'failed'
   | 'pending'
   | 'disabled'
-  | 'unsupported';
+  | 'unsupported'
+  | 'unknown';
 
 export const CHECKIN_ACCOUNT_STATUSES: readonly CheckinAccountStatus[] = [
-  'done', 'processing', 'manual', 'failed', 'pending', 'disabled', 'unsupported',
+  'done', 'processing', 'manual', 'failed', 'pending', 'disabled', 'unsupported', 'unknown',
 ];
 
 export type CheckinStatusAccount = {
@@ -50,6 +51,17 @@ export function deriveCheckinAccountStatus(account: CheckinStatusAccount): Check
   return 'manual';
 }
 
+/** The legacy latest field is a historical observation, not a same-day
+ * receipt. With no day evidence a prior success must not be labelled today. */
+export function deriveDailyCheckinStatus(account: CheckinStatusAccount & {
+  today?: { occurrence: CheckinStatusAccount['latest'] } | null;
+}): CheckinAccountStatus {
+  if (!account.account_active) return 'disabled';
+  if (account.capability.state !== 'supported') return 'unsupported';
+  if (!account.today) return account.today === undefined && !account.latest ? 'pending' : 'unknown';
+  return deriveCheckinAccountStatus({ ...account, latest: account.today.occurrence });
+}
+
 export const CHECKIN_ACCOUNT_STATUS_TEXT: Record<CheckinAccountStatus, string> = {
   done: '已签',
   processing: '处理中',
@@ -57,6 +69,7 @@ export const CHECKIN_ACCOUNT_STATUS_TEXT: Record<CheckinAccountStatus, string> =
   failed: '失败',
   pending: '待签',
   disabled: '已撤销',
+  unknown: '状态未知',
   unsupported: '不适用',
 };
 
@@ -67,6 +80,7 @@ export const CHECKIN_ACCOUNT_STATUS_HINT: Record<CheckinAccountStatus, string> =
   failed: '上游拒绝',
   pending: '今日尚未签到',
   disabled: '账号已撤销',
+  unknown: '状态未知',
   unsupported: '不适用签到（能力未确认或不支持）',
 };
 

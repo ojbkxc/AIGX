@@ -62,7 +62,7 @@ describe('private catalog model picker',()=>{
     expect(request).toHaveBeenLastCalledWith(expect.any(AbortSignal),path,
       {expected_account_revision:1,expected_catalog_revision:2,model_ids:['alpha','beta']},'PUT');
     await waitFor(()=>expect(onSaving).toHaveBeenLastCalledWith(false));
-    expect(screen.getByRole('link',{name:'查看审核模型'}).getAttribute('href')).toContain('account='+enrollment+'&fromProvider='+id);
+    expect(screen.getByRole('link',{name:'查看审核模型'}).getAttribute('href')).toBe('/model-manage?tab=review&registry_account='+id+'&tenant=default&provider=provider&generation=2&catalog_account='+enrollment);
   });
 
   it('reviews additions and removals even when the search hides the removed row',async()=>{
@@ -108,7 +108,7 @@ describe('private catalog model picker',()=>{
     const alpha = await screen.findByRole('checkbox',{name:'alpha'});
     expect(alpha.closest('div')?.textContent).toContain('已审核 · 已发布：public-alpha');
     expect(screen.getByRole('checkbox',{name:'beta'}).closest('div')?.textContent).toContain('未审核 · 未发布');
-    expect(screen.getByRole('link',{name:'public-alpha'}).getAttribute('href')).toBe('/model-manage?tab=review&account='+enrollment+'&model=public-alpha&fromProvider='+id);
+    expect(screen.getByRole('link',{name:'public-alpha'}).getAttribute('href')).toBe('/model-manage?tab=review&registry_account='+id+'&tenant=default&provider=provider&generation=2&catalog_account='+enrollment+'&model=public-alpha');
     expect(request).toHaveBeenCalledTimes(1);
   });
 

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificationLabel } from '../../lib/pluginStatus';
 import {
-  checkinAccountStatusLabel, deriveCheckinAccountStatus, type CheckinAccountStatus,
+  checkinAccountStatusLabel, deriveCheckinAccountStatus, deriveDailyCheckinStatus, type CheckinAccountStatus,
 } from '../../lib/checkinAccountStatus';
 import type { CheckinIndex } from './types';
 
@@ -58,7 +58,7 @@ export function filterOptions(t: TFunction, labels: readonly [string, string, st
 
 /** 账号行的「今日已签」判据：每日签到 tab 的完成判定与徽标共用。 */
 export function accountIsDone(row: CheckinAccount): boolean {
-  return deriveCheckinAccountStatus(row) === 'done';
+  return deriveDailyCheckinStatus(row) === 'done';
 }
 
 /** 需要人工核对 / 补签的账号判据：总览「待核对」与「定时补签」列表共用同一口径。 */

@@ -42,6 +42,9 @@ import {
   summarizeReview,
   type ReviewRow,
 } from './accountModelReview';
+import ModelRegistryDirectory from './ModelRegistryDirectory';
+import { modelRegistryTarget } from '../../api/modelRegistryDirectory';
+import { registryAccountFromQuery, matchesRegistryTarget, registryWorkbenchHref } from '../../lib/registryCheckinNavigation';
 import './ModelReviewPane.css';
 
 type LoadState =
@@ -83,7 +86,7 @@ export default function ModelReviewPane(): JSX.Element {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
   const urlState = useMemo(() => parseReviewUrl(params), [params]);
-  const { filters, focus } = urlState;
+  const registryMode = ['registry_account', 'generation', 'tenant', 'catalog_account'].some(k => params.has(k));
 
   const keyId = params.get('key_id') ?? '';
   const group = params.get('group') ?? '';
@@ -149,25 +152,51 @@ export default function ModelReviewPane(): JSX.Element {
     return () => { active = false; };
   }, []);
 
+  const registry = load.kind === 'ready' ? load.projection.registry_accounts : undefined;
+  const scopedRow = useMemo(() => {
+    if (!registryMode || !registry || params.has('fromProvider') || params.has('source') || params.has('alias') ||
+      params.getAll('catalog_account').length > 1 || params.getAll('model').length > 1) return null;
+    const target = registryAccountFromQuery(params);
+    const row = target && registry.find(r => matchesRegistryTarget(modelRegistryTarget(r), target));
+    if (!row || (params.has('catalog_account') && row.catalog_account_id !== params.get('catalog_account')) ||
+      (params.has('model') && (!params.has('catalog_account') || !params.get('model') || params.get('model')!.length > 512))) return null;
+    return row;
+  }, [registryMode, registry, params]);
+  const { filters, focus } = useMemo(() => {
+    if (!registryMode) return urlState;
+    const account = scopedRow?.catalog_account_id ?? null;
+    return {
+      filters: { source: '', provider: '', account: account ?? '', alias: '' },
+      focus: { account, alias: params.get('model'), fromProvider: scopedRow?.provider_account_id ?? null, invalid: !scopedRow },
+    };
+  }, [params, scopedRow, registryMode, urlState]);
+
   const index = useMemo(() => (load.kind === 'ready' ? buildReviewIndex(load.projection) : null), [load]);
-  const focusRes = useMemo(() => (index ? resolveReviewFocus(index, focus) : null), [index, focus]);
+  const focusRes = useMemo(() => {
+    if (!index) return null;
+    if (!registryMode && registry && focus.fromProvider && !registry.some(r =>
+      r.provider_account_id === focus.fromProvider && r.binding_state === 'linked' && r.catalog_account_id === focus.account)) {
+      return { kind: 'invalid' as const };
+    }
+    return resolveReviewFocus(index, focus);
+  }, [index, focus, registry, registryMode]);
   const options = useMemo(
-    () => (index ? reviewFilterOptions(index.rows) : { sources: [], providers: [], accounts: [] }),
+    () => {
+      if (!index) return { sources: [], providers: [], accounts: [] };
+      return { ...reviewFilterOptions(index.rows), accounts: [...index.accounts.values()].map(a =>
+        ({ value: a.account_id, label: a.account_label || a.account_id })).sort((a,b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value)) };
+    },
     [index],
   );
 
   const visible = useMemo<ReviewRow[]>(() => {
-    if (!index || !focusRes) return [];
-    // 定位非法：不过滤到任何一条（提示明确，不自动落到第一条）。
-    const effectiveFilters = focusRes.kind === 'invalid'
-      ? { ...filters, account: '', alias: filters.alias }
-      : filters;
-    let list = filterReviewRows(index.rows, index, effectiveFilters);
+    if (!index || !focusRes || (registryMode && !scopedRow?.catalog_account_id) || (focusRes.kind !== 'none' && focusRes.kind !== 'resolved')) return [];
+    let list = filterReviewRows(index.rows, index, filters);
     if (focusRes.kind === 'resolved' && focusRes.alias !== null) {
       list = list.filter((row) => rowHasAlias(row, index, focusRes.alias as string));
     }
     return list;
-  }, [index, focusRes, filters]);
+  }, [index, focusRes, filters, registryMode, scopedRow]);
 
   const summary = useMemo(() => summarizeReview(visible), [visible]);
 
@@ -182,7 +211,7 @@ export default function ModelReviewPane(): JSX.Element {
   }, [setParams]);
 
   const clearFilters = useCallback(() => {
-    updateParams({ source: null, provider: null, account: null, model: null, fromProvider: null, alias: null });
+    updateParams({ source: null, provider: null, account: null, model: null, fromProvider: null, alias: null, registry_account: null, generation: null, tenant: null, catalog_account: null });
   }, [updateParams]);
 
   // 旧链接定位到唯一一行时聚焦（不做部分匹配；命中多行时交给列表）。
@@ -200,15 +229,18 @@ export default function ModelReviewPane(): JSX.Element {
 
   const openRow = useMemo(() => {
     if (!openKey || !index) return null;
-    return index.rows.find((row) => row.key === openKey) ?? null;
-  }, [openKey, index]);
+    return visible.find((row) => row.key === openKey) ?? null;
+  }, [openKey, index, visible]);
 
   const openAccount: AccountCatalogAccount | null = openRow && index
     ? index.accounts.get(openRow.accountId) ?? null : null;
 
   // 从账号页 / 路由页跳来：给一个回到对应账号的精准链接。
   const backToAccountHref = (() => {
-    if (focusRes?.kind !== 'resolved') return null;
+    if (registryMode || focusRes?.kind !== 'resolved') return null;
+    const linked = registry?.find(r => r.catalog_account_id === focusRes.account && r.binding_state === 'linked');
+    if (linked) return registryWorkbenchHref(modelRegistryTarget(linked));
+    if (registry !== undefined) return null;
     const providerAccount = focus.fromProvider ?? openAccount?.provider_account_id ?? null;
     const query = new URLSearchParams({ tab: 'provider-accounts', catalogAccount: focusRes.account });
     if (providerAccount) query.set('providerAccount', providerAccount);
@@ -230,7 +262,7 @@ export default function ModelReviewPane(): JSX.Element {
       </p>
 
       {/* 筛选条：来源 / 供应商 / 账号 / 公开别名（落 URL） */}
-      <div className="mr-filters" role="group" aria-label={t('按来源、供应商、账号与公开别名筛选')}>
+      {!registryMode && <div className="mr-filters" role="group" aria-label={t('按来源、供应商、账号与公开别名筛选')}>
         <label className="mr-filter">
           <span>{t('来源')}</span>
           <select
@@ -287,7 +319,7 @@ export default function ModelReviewPane(): JSX.Element {
             <Button variant="outline" size="sm" onClick={clearFilters}>{t('清除筛选')}</Button>
           )}
         </div>
-      </div>
+      </div>}
 
       {/* 测试 Key / 分组：给了才计算「对当前测试 Key 可用」 */}
       <div className="mr-testkey" role="group" aria-label={t('测试 Key 可用性')}>
@@ -367,6 +399,10 @@ export default function ModelReviewPane(): JSX.Element {
 
       {load.kind === 'ready' && index && (
         <>
+          {registry && ((!registryMode && focusRes?.kind === 'none' && !hasActiveReviewFilter(filters)) || scopedRow) &&
+            <ModelRegistryDirectory key={params.toString()} rows={scopedRow ? [scopedRow] : registry}
+              focused={!!scopedRow} reload={() => setReload(n => n + 1)} />}
+          {registryMode && !focusText && resolvedAlias === null && <Button size="xs" variant="outline" onClick={clearFilters}>{t('查看全部')}</Button>}
           <div className="mr-summary" aria-label={t('审核汇总')}>
             <Badge tone="neutral">{t('共 {{count}} 行', { count: summary.total })}</Badge>
             <Badge tone="info">{t('已审核 {{count}}', { count: summary.audited })}</Badge>
@@ -375,6 +411,9 @@ export default function ModelReviewPane(): JSX.Element {
             <span className="mr-muted">{t('路由快照版本 {{version}}', { version: load.projection.route_version })}</span>
           </div>
 
+          {focusRes?.kind === 'resolved' && focusRes.rows.length === 0 && index.accounts.has(focusRes.account) &&
+            <AccountCatalogEditor key={focusRes.account} account={toEditorAccount(index.accounts.get(focusRes.account)!)}
+              disabled={false} requestedAlias={null} onGone={() => setReload(n => n + 1)} />}
           {visible.length === 0 ? (
             <EmptyState
               message={t('当前筛选下没有账号模型行。')}

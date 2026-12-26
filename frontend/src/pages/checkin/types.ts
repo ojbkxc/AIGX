@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { BatchMonitor } from '../../api/checkinBatch';
 import { fetchCheckinIndex } from '../../components/PluginAccountCheckin';
 import type { RegistryCheckinAccount } from '../../api/checkinRegistry';
-import { deriveCheckinAccountStatus } from '../../lib/checkinAccountStatus';
+import { deriveDailyCheckinStatus } from '../../lib/checkinAccountStatus';
 
 export type CheckinIndex = Awaited<ReturnType<typeof fetchCheckinIndex>>;
 export type CheckinAccount = CheckinIndex['accounts'][number];
@@ -42,7 +42,7 @@ export function groupAccounts(accounts: readonly CheckinAccount[], registry?: re
       id,
       label: id,
       accounts: rows,
-      doneCount: rows.filter(row => deriveCheckinAccountStatus(row) === 'done').length,
+      doneCount: rows.filter(row => deriveDailyCheckinStatus(row) === 'done').length,
       totalCount: rows.length,
       ...(registry ? { registryCount: counts.get(id) ?? 0 } : {}),
     }))

@@ -9,7 +9,7 @@ import { restoreHiddenQueueSlots, useAccountPluginAvailability } from './Account
 import { HiddenAccountsNotice, requeryPluginInstalls } from './HiddenAccountsDrawer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { matchesRegistryTarget, registryAccountFromQuery, type RegistryCheckinTarget } from '../../lib/registryCheckinNavigation';
+import { legacyReviewReturn, matchesRegistryTarget, registryAccountFromQuery, type RegistryCheckinTarget } from '../../lib/registryCheckinNavigation';
 import { useTranslation } from 'react-i18next';
 import { Plus, RefreshCw, Search } from 'lucide-react';
 import Button from '../../components/ui/Button';
@@ -453,8 +453,9 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const handledDeepLinkRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const targetId = searchParams.get('account')?.trim() || null;
-    if (!targetId) {
+    const legacyReview = searchParams.has('catalogAccount') || searchParams.has('providerAccount');
+    const targetId = searchParams.get('account') ?? searchParams.get('catalogAccount') ?? searchParams.get('providerAccount');
+    if (targetId === null) {
       handledDeepLinkRef.current = null;
       return;
     }
@@ -464,8 +465,10 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     const scoped = ['tenant', 'provider', 'generation', 'registry_account'].some(key => searchParams.has(key));
     const target = scoped ? registryAccountFromQuery(searchParams, 'account') : null;
     const candidates = state.accounts.filter(account => account.id === targetId);
-    const matched = searchParams.getAll('account').length === 1 && candidates.length === 1
-      && (!scoped || (target && matchesRegistryTarget(candidates[0]!, target))) ? candidates[0] : null;
+    const unique = candidates.length === 1 && searchParams.getAll('account').length === 1 ? candidates[0] : null;
+    const isAccountRoute = !searchParams.has('catalog_account') && !searchParams.has('fromProvider');
+    const matched = legacyReview ? legacyReviewReturn(state.accounts, searchParams)
+      : unique && isAccountRoute && (!scoped || (target && matchesRegistryTarget(unique, target))) ? unique : null;
     if (matched) {
       setProviders(prev => (prev.length === 0 ? prev : []));
       setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false);
@@ -473,13 +476,13 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       setPresentationGroup('');
       setQuery('');
       setMobileFacets(noMobileFacets);
-      setSettingsFor(target ?? matched.id);
+      setSettingsFor(legacyReview ? { id: matched.id, tenant_id: matched.tenant_id, provider: matched.provider, generation: matched.generation } : target ?? matched.id);
     } else {
       setSettingsFor(null);
       toastRef.current(t('未找到目标账号：{{id}}', { id: targetId }), 'error');
     }
     const next = new URLSearchParams(searchParams);
-    for (const key of ['account', 'registry_account', 'tenant', 'provider', 'generation']) next.delete(key);
+    for (const key of ['account', 'registry_account', 'tenant', 'provider', 'generation', 'catalogAccount', 'providerAccount', 'catalog_account', 'fromProvider']) next.delete(key);
     setSearchParams(next, { replace: true });
   }, [state, searchParams, setSearchParams, t]);
 

@@ -12,7 +12,7 @@ import {
   CLIENT_PAGE_SIZES, TablePaginationFooter, usePageSize,
 } from '../../components/ui/TableShell';
 import { tablePageSizeKey } from '../../lib/storage-keys';
-import { CHECKIN_ACCOUNT_STATUSES, checkinAccountStatusHint, checkinAccountStatusLabel, deriveCheckinAccountStatus } from '../../lib/checkinAccountStatus';
+import { CHECKIN_ACCOUNT_STATUSES, checkinAccountStatusHint, checkinAccountStatusLabel, deriveDailyCheckinStatus } from '../../lib/checkinAccountStatus';
 import { checkinCapabilityStateLabel, checkinOccurrenceLabel, checkinVerificationLabel } from '../../lib/pluginStatus';
 import { participates, type CheckinAccount, type CheckinIndex } from './types';
 import { accountIsDone, accountStatusTone, formatShort, byStatus, useCheckinMobile, type StatusFilter } from './shared';
@@ -140,7 +140,7 @@ function AccountLine({ row, plugin, hostAvailable, onChanged }: {
   onChanged?: () => void;
 }) {
   const { t } = useTranslation();
-  const derived = deriveCheckinAccountStatus(row);
+  const derived = deriveDailyCheckinStatus(row);
   const rawVisible = derived !== 'unsupported' && derived !== 'disabled';
   const tone = accountStatusTone(derived);
   return <div className="ck-account-line">
@@ -148,12 +148,12 @@ function AccountLine({ row, plugin, hostAvailable, onChanged }: {
     <Link to={accountHref(row.account_id, plugin)} className="ck-account-name break-all underline">
       {row.plugin_id} · <code>{row.account_id}</code>
     </Link>
-    <span className="ck-account-hint">{checkinAccountStatusHint(derived, t)}</span>
+    <span className="ck-account-hint" title={row.today ? `${row.today.day} · ${row.plan.timezone}` : undefined}>{checkinAccountStatusHint(derived, t)}</span>
     <Badge>{checkinCapabilityStateLabel(row.capability.state, t)}</Badge>
     {!row.account_active && <Badge>{t('已撤销')}</Badge>}
     <ScheduleBadge row={row} />
-    {rawVisible && row.latest && <span className="ck-account-time">{formatShort(row.latest.claimed_utc_ms)} · {checkinOccurrenceLabel(row.latest.status, t)}</span>}
-    {rawVisible && row.latest?.verification && <span className="ck-account-time">{checkinVerificationLabel(row.latest.verification.outcome, t)}</span>}
+    {rawVisible && row.today?.occurrence && <span className="ck-account-time">{formatShort(row.today.occurrence.claimed_utc_ms)} · {checkinOccurrenceLabel(row.today.occurrence.status, t)}</span>}
+    {rawVisible && row.today?.occurrence?.verification && <span className="ck-account-time">{checkinVerificationLabel(row.today.occurrence.verification.outcome, t)}</span>}
     <Badge tone={tone === 'success' ? 'success' : tone === 'destructive' ? 'danger' : tone === 'warning' ? 'warning' : 'neutral'}>
       {checkinAccountStatusLabel(derived, t)}
     </Badge>
@@ -194,10 +194,10 @@ export default function CenterTab({ index, scoped, filter, monitor, onChanged }:
   const filterText = query.trim().toLowerCase();
   const searched = scoped.filter(row =>
     (!filterText || [row.account_id, row.plugin_id].some(value => value.toLowerCase().includes(filterText))) &&
-    (outcome === 'all' || (row.latest?.status ?? 'none') === outcome)
+    (outcome === 'all' || (row.today?.occurrence?.status ?? 'none') === outcome)
   );
   const visible = byStatus(searched, status, accountIsDone)
-    .filter(row => statusFilter === 'all' || deriveCheckinAccountStatus(row) === statusFilter);
+    .filter(row => statusFilter === 'all' || deriveDailyCheckinStatus(row) === statusFilter);
 
   // 分页切片：'all' 视为全量；越界钳回最后一页（照 TablePaginationFooter 口径）。
   const effectiveSize = pageSize === 'all' ? Math.max(1, visible.length) : pageSize;

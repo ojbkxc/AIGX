@@ -50,7 +50,7 @@ it('keeps AIGX-only provider facts inside the provider pane',()=>{
   const provider=screen.getByRole('tabpanel',{name:'提供商'});
   expect(within(provider).getByRole('link',{name:'管理网络代理池'}).getAttribute('href')).toBe('/routing?tab=proxy');
   expect(within(provider).getByText(/无法验证此账号是否经过指定代理/)).toBeTruthy();
-  expect(within(provider).getAllByRole('link',{name:'查看审核模型'})[0].getAttribute('href')).toContain('account=catalog');
+  expect(within(provider).getAllByRole('link',{name:'查看审核模型'})[0].getAttribute('href')).toBe('/model-manage?tab=review&registry_account=id&tenant=own&provider=test&generation=2&catalog_account=catalog');
 });
 
 it('renders real proxy form, limiter rules editor and export controls instead of read-only placeholders',()=>{

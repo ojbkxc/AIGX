@@ -1,23 +1,33 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { UnifiedInstallDialog } from './UnifiedInstallDialog';
 import type { TaskScriptParseResult } from '../../api/taskPlugins';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (s: string) => s }),
 }));
-const api = vi.hoisted(() => ({ preview: vi.fn(), save: vi.fn(), parse: vi.fn(), draft: vi.fn() }));
+const api = vi.hoisted(() => ({ locks: vi.fn(), sources: vi.fn(), saveSource: vi.fn(), refresh: vi.fn(), rename: vi.fn(), meta: vi.fn(), preview: vi.fn(), save: vi.fn(), parse: vi.fn(), draft: vi.fn() }));
 vi.mock('../../api/pluginPreview', async (original) => ({
-  ...await original<typeof import('../../api/pluginPreview')>(), previewPluginFile: api.preview, savePluginReceipt: api.save,
+  ...await original<typeof import('../../api/pluginPreview')>(), listPluginSourceLocks: api.locks, previewPluginFile: api.preview, savePluginReceipt: api.save,
 }));
 vi.mock('../../api/taskPlugins', () => ({ parseTaskPluginScript: api.parse, importTaskPluginDraft: api.draft }));
+vi.mock('../../api/pluginCenter', async original => ({
+  ...await original<typeof import('../../api/pluginCenter')>(), listPluginSources: api.sources,
+  savePluginSource: api.saveSource, refreshPluginSource: api.refresh,
+}));
+vi.mock('../../api/pluginExtras', () => ({ patchPluginSourceMeta: api.rename, getPluginSourcesMeta: api.meta }));
 const hash = 'a'.repeat(64);
 const parsed = (id: string) => ({
   rawScript: `normalized ${id}`,
   plugin: { id, version: '1', defaultCron: '0 9 * * *', domains: ['api.example.test'], declaresNotify: true, declaresCaptcha: false },
 } as TaskScriptParseResult);
-function mount() {
-  render(<UnifiedInstallDialog open onClose={vi.fn()} onReload={vi.fn()} />);
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="location">{JSON.stringify([location.pathname, location.state])}</output>;
+}
+function mount(remote = false) {
+  render(<MemoryRouter><LocationProbe /><UnifiedInstallDialog open initialTab={remote ? 'remote' : 'local'} onClose={vi.fn()} onReload={vi.fn()} /></MemoryRouter>);
   return screen.getByRole('dialog');
 }
 function select(dialog: HTMLElement, ...files: File[]) {
@@ -89,4 +99,80 @@ describe('unified local plugin import', () => {
     expect(api.draft).toHaveBeenCalledWith('normalized b');
     expect(draft.disabled).toBe(true);
   });
+});
+
+const source = { id: 'sample', url: 'https://example.test/catalog.json', signature_format: 'detached_zip_sha256', revision: 1, trusted_keys: [] };
+function fillSource(name: string) {
+  mount(true);
+  fireEvent.change(screen.getByLabelText('在线目录地址'), { target: { value: source.url } });
+  fireEvent.change(screen.getByLabelText('源标识'), { target: { value: source.id } });
+  fireEvent.change(screen.getByLabelText('来源名称'), { target: { value: name } });
+  fireEvent.click(screen.getByRole('button', { name: '添加并刷新' }));
+}
+describe('remote plugin source registration', () => {
+  it('retains the committed source and retries only the failed stage with a checked fresh revision', async () => {
+    api.saveSource.mockResolvedValue(source);
+    api.rename.mockRejectedValueOnce(new Error('uncertain')).mockResolvedValue({ displayName: 'Demo', enabled: false });
+    api.refresh.mockRejectedValueOnce(new Error('conflict'));
+    fillSource('Demo');
+    expect(await screen.findByText('已添加插件源：{{id}}')).toBeTruthy();
+    expect(screen.getByText(/Demo.*未确认/)).toBeTruthy();
+    expect(screen.getByText('刷新插件源目录失败：{{id}}')).toBeTruthy();
+    expect(api.rename).toHaveBeenCalledWith('sample', { displayName: 'Demo' }, expect.any(AbortSignal));
+    api.sources.mockResolvedValue([{ ...source, revision: 3 }]);
+    api.meta.mockResolvedValue({ sample: { enabled: false } });
+    fireEvent.click(screen.getByRole('button', { name: '重试保存' }));
+    expect(await screen.findByText(/Demo.*已保存/)).toBeTruthy();
+    expect(api.refresh).toHaveBeenCalledTimes(1);
+    api.refresh.mockResolvedValue({ ...source, revision: 3, snapshot: { source_revision: 3 } });
+    fireEvent.click(screen.getByRole('button', { name: '刷新目录' }));
+    expect(await screen.findByText('已刷新目录快照：{{id}}')).toBeTruthy();
+    expect(api.refresh).toHaveBeenLastCalledWith('sample', 3, expect.any(AbortSignal));
+    expect(api.saveSource).toHaveBeenCalledTimes(1);
+    expect(api.rename).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: '刷新目录' })).toBeNull();
+  });
+  it('does not retry against a changed URL or trust policy', async () => {
+    api.saveSource.mockResolvedValue(source);
+    api.refresh.mockRejectedValue(new Error());
+    fillSource('');
+    const retry = await screen.findByRole('button', { name: '刷新目录' });
+    api.sources.mockResolvedValue([{ ...source, revision: 2, url: 'https://another.test/catalog' }]);
+    fireEvent.click(retry);
+    expect(await screen.findByText('操作结果未确认，请刷新后核对。')).toBeTruthy();
+    expect(api.refresh).toHaveBeenCalledTimes(1);
+    expect(api.saveSource).toHaveBeenCalledTimes(1);
+  });
+  it('does not refresh or write a name after an unconfirmed registration', async () => {
+    api.saveSource.mockRejectedValue(Object.assign(new Error(), { status: 409 }));
+    fillSource('x');
+    expect(await screen.findByText('该插件源标识已存在，请更换标识或前往设置页刷新。')).toBeTruthy();
+    expect(api.rename).not.toHaveBeenCalled();
+    expect(api.refresh).not.toHaveBeenCalled();
+  });
+});
+it('hands off only a saved provider receipt with one exact lock and current catalog match', async () => {
+  const dialog = mount();
+  select(dialog, sample('demo.zip'));
+  const lock = { id:'demo', version:'1', archive_sha256:hash, catalog_sha256:'b'.repeat(64),
+    target:'wasm32-unknown-unknown', archive_bytes:3 };
+  api.preview.mockResolvedValue({ kind:'package', inspection:{ layout:'recognized', sha256:hash, pack:{ id:'demo',version:'1' } } });
+  fireEvent.click(screen.getByRole('button',{name:'离线检查'}));
+  const save = await screen.findByRole('button',{name:'保存检查回执'});
+  api.save.mockResolvedValue({kind:'provider_wasm',id:'demo',version:'1',sha256:hash,expected_digest_matched:true,state:'inspected_pending'});
+  fireEvent.click(save);
+  const match = await screen.findByRole('button',{name:'匹配来源'});
+  expect(api.locks).not.toHaveBeenCalled();
+  api.locks.mockResolvedValue([lock, { ...lock, catalog_sha256:'d'.repeat(64) }]);
+  fireEvent.click(match);
+  expect(await screen.findByText('没有与此来源和归档匹配的记录')).toBeTruthy();
+  expect(api.sources).not.toHaveBeenCalled();
+  api.locks.mockResolvedValue([lock]);
+  api.sources.mockResolvedValue([{...source,snapshot:{ source_revision:1,catalog_sha256:lock.catalog_sha256,
+    entries:[{id:'demo',releases:[{version:'1',target:lock.target,sha256:hash,size:3}]}] }}]);
+  fireEvent.click(match);
+  fireEvent.click(await screen.findByRole('link', {name:'查看插件详情'}));
+  expect(JSON.parse(screen.getByTestId('location').textContent!)).toEqual(['/plugin-installations', {pluginSourceLock:lock}]);
+  expect(api.save).toHaveBeenCalledTimes(1);
+  expect(api.refresh).not.toHaveBeenCalled();
 });

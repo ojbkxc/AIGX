@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { readCatalogSummary as validateCatalog, CATALOG_STATE_TEXT, type CatalogSummary } from '../../../api/pluginAccountCatalog';
+import { registryModelReviewHref } from '../../../lib/registryCheckinNavigation';
 import { searchDestination } from '../../../lib/search-destinations';
 import Button from '../../../components/ui/Button';
 import { readSharedConnection, type ConnectionScope, type SharedConnection } from './sharedConnection';
@@ -42,8 +43,8 @@ export default function ProviderSettingsPane({
         <div>
           <dt>{t('模型目录')}</dt>
           <dd>{account.pre_enroll_account_id
-            ? <Link className="pa-link" to={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</Link>
-            : t('未关联')}</dd>
+            ? <Link className="pa-link" to={registryModelReviewHref(account, account.pre_enroll_account_id)}>{t('查看审核模型')}</Link>
+            : <>{t('未关联')} · <Link className="pa-link" to={registryModelReviewHref(account)}>{t('查看模型管理')}</Link></>}</dd>
         </div>
       </dl>
 

@@ -79,6 +79,15 @@ describe('AccountTable', () => {
       expect(url.pathname).toBe('/channels/checkins');
       expect(url.searchParams.get('registry_account')).toBe(account.id);
       expect(url.searchParams.has('account')).toBe(false);
+      const catalog = within(row).getByRole('link', { name: account.pre_enroll_account_id ? '查看审核模型' : '查看模型管理' }) as HTMLAnchorElement;
+      const destination = new URL(catalog.href);
+      expect(destination.pathname).toBe('/model-manage');
+      expect(destination.searchParams.get('tab')).toBe('review');
+      expect(destination.searchParams.get('registry_account')).toBe(account.id);
+      expect(destination.searchParams.get('tenant')).toBe(account.tenant_id);
+      expect(destination.searchParams.get('provider')).toBe(account.provider);
+      expect(destination.searchParams.get('generation')).toBe(String(account.generation));
+      expect(destination.searchParams.get('catalog_account')).toBe(account.pre_enroll_account_id ?? null);
     }
     const firstRow = container.querySelector<HTMLElement>(`tr[data-account-id="${first.id}"]`)!;
     const details = firstRow.querySelector('details.pa-row-quota-details')!;
@@ -253,7 +262,7 @@ describe('AccountTable', () => {
     expect(on.onMove).toHaveBeenCalledWith('a1', 1);
     // 已关联模型目录显示链接
     expect(screen.getByRole('link', { name: '查看审核模型' }).getAttribute('href'))
-      .toBe('/model-manage?tab=review&account=p1&fromProvider=a2');
+      .toBe('/model-manage?tab=review&registry_account=a2&tenant=default&provider=CodeArts&generation=1&catalog_account=p1');
     fireEvent.click(screen.getByRole('button', { name: '列设置' }));
     expect((screen.getByRole('checkbox', { name: '显示：账号' }) as HTMLInputElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('checkbox', { name: '显示：有效期' }));

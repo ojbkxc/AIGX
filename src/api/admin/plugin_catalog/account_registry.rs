@@ -10,6 +10,10 @@ use std::collections::HashMap;
 use super::super::common::{error_response, verify_admin_principal};
 use crate::api::openai::AppState;
 
+#[cfg(feature = "sqlite-kv")]
+#[path = "model_directory.rs"]
+mod model_directory;
+
 type Reply =
     Result<([(axum::http::HeaderName, &'static str); 1], Json<Value>), (StatusCode, Json<Value>)>;
 
@@ -455,11 +459,7 @@ pub(crate) async fn unified_catalog(
                 store.as_ref(),
                 crate::crypto::secret::data_dir(),
             )?;
-            let mut out = Vec::new();
-            for view in accounts.list(now_ms)? {
-                out.push(serde_json::to_value(&view)?);
-            }
-            Ok::<_, anyhow::Error>(out)
+            accounts.list(now_ms)
         })
         .await
         .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?
@@ -467,17 +467,8 @@ pub(crate) async fn unified_catalog(
             Some(ProviderRefusal::Storage) => unavailable(),
             _ => registry_error(&error),
         })?;
-        let mut provider_by_pre_enroll: HashMap<String, Value> = HashMap::new();
-        for row in provider_accounts {
-            if let Some(pre) = row
-                .get("pre_enroll_account_id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                provider_by_pre_enroll.insert(pre.to_string(), row);
-            }
-        }
+        model_directory::attach(&mut data, &provider_accounts)
+            .map_err(|error| registry_error(&error))?;
 
         if let Some(accounts) = data.get_mut("accounts").and_then(Value::as_array_mut) {
             for account in accounts.iter_mut() {
@@ -486,11 +477,6 @@ pub(crate) async fn unified_catalog(
                 };
                 let provider = object
                     .get("provider")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let account_id = object
-                    .get("account_id")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
@@ -519,33 +505,6 @@ pub(crate) async fn unified_catalog(
                         if let Some(label) = source_label.clone() {
                             source.insert("source_label".to_string(), Value::String(label));
                         }
-                    }
-                }
-                if let Some(provider_account) = provider_by_pre_enroll.get(&account_id) {
-                    if let Some(id) = provider_account.get("id") {
-                        object.insert("provider_account_id".to_string(), id.clone());
-                    }
-                    if let Some(status) = provider_account.get("status") {
-                        object.insert("provider_account_status".to_string(), status.clone());
-                    }
-                    if let Some(label) = provider_account
-                        .get("label")
-                        .filter(|value| !value.is_null())
-                    {
-                        object.insert("account_label".to_string(), label.clone());
-                    }
-                    if let Some(tenant) = provider_account
-                        .get("tenant_id")
-                        .filter(|value| !value.is_null())
-                    {
-                        object.insert("tenant_id".to_string(), tenant.clone());
-                    }
-                    if let Some(eligible) = provider_account
-                        .get("dispatch")
-                        .and_then(|dispatch| dispatch.get("eligible"))
-                        .and_then(Value::as_bool)
-                    {
-                        object.insert("dispatch_eligible".to_string(), Value::Bool(eligible));
                     }
                 }
             }

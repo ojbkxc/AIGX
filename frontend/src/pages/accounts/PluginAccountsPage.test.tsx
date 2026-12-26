@@ -141,7 +141,7 @@ describe('PluginAccountsPage', () => {
     dialog=await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button',{name:'创建并关联模型目录'}));
     expect(await screen.findByRole('link',{name:'查看审核模型'})).toHaveProperty('pathname','/model-manage');
-    expect(screen.getByRole('link',{name:'查看审核模型'}).getAttribute('href')).toBe('/model-manage?tab=review&account='+id(33)+'&fromProvider='+b.id);
+    expect(screen.getByRole('link',{name:'查看审核模型'}).getAttribute('href')).toBe('/model-manage?tab=review&registry_account='+b.id+'&tenant=default&provider=WB&generation=1&catalog_account='+id(33));
     expect(api.linkPrivateCatalog).toHaveBeenCalledWith(expect.any(AbortSignal),b);
     expect(api.linkPrivateCatalog).toHaveBeenCalledTimes(1);
   });

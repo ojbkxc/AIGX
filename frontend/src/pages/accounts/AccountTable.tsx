@@ -1,5 +1,5 @@
 import { useDailyTableView } from './useDailyTableView';
-import { registryCheckinHref } from '../../lib/registryCheckinNavigation';
+import { registryCheckinHref, registryModelReviewHref } from '../../lib/registryCheckinNavigation';
 import AccountQuotaWindows from './AccountQuotaWindows';
 import { readQuotaWindows } from './readQuotaWindows';
 import AccountDailyUsage from './AccountDailyUsage';
@@ -454,10 +454,11 @@ function AccountTableRow({
     </>,
     catalog: <>
           {account.pre_enroll_account_id
-            ? <Link className="pa-link" to={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</Link>
+            ? <Link className="pa-link" to={registryModelReviewHref(account, account.pre_enroll_account_id)}>{t('查看审核模型')}</Link>
             : on.onLinkCatalog && account.status !== 'revoked' && !sessionPending
               ? <Button size="xs" variant="ghost" title={t('创建并关联模型目录')} disabled={pending} onClick={() => on.onLinkCatalog?.(account)}>{t('未关联')}</Button>
               : <span className="pa-muted">{t('未关联')}</span>}
+          {!account.pre_enroll_account_id && <Link className="pa-link" to={registryModelReviewHref(account)}>{t('查看模型管理')}</Link>}
     </>,
     proxy: <AccountProxyCell account={account} disabled={pending} onChangeProxy={async (target, proxy) => { await on.onSaveProxy?.(target, proxy); }} />,
     connections: connections === undefined || connections === null

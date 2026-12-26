@@ -290,14 +290,15 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
           <span className="ck-schedule-updated">{t('更新于 {{time}}', { time: formatTime(schedule.updated_utc_ms, i18n?.language) })} · rev {schedule.revision}</span>
         </div>
         <p className="ck-platform-summary">
-          {t('账号 {{total}} 个 · 已开启 {{enabled}} · 今日已签 {{done}} · 待人工 {{manual}} · 失败 {{failed}} · 待签 {{pending}}', {
+          {schedule.summary && schedule.summary.unknown_today !== undefined ? t('账号 {{total}} 个 · 已开启 {{enabled}} · 今日已签 {{done}} · 待人工 {{manual}} · 失败 {{failed}} · 待签 {{pending}}', {
             total: schedule.summary.accounts_total,
             enabled: schedule.summary.accounts_enabled,
             done: schedule.summary.done_today,
             manual: schedule.summary.manual_today,
             failed: schedule.summary.failed_today,
             pending: schedule.summary.pending_today,
-          })}
+          }) : t('状态未知')}
+          {Boolean(schedule.summary?.unknown_today) && <> · {t('状态未知')} {schedule.summary?.unknown_today}</>}
         </p>
         <div className="ck-platform-actions">
           <Switch checked={schedule.enabled} disabled={busy} ariaLabel={t('启停平台级计划 {{name}}', { name: schedule.plugin_id })}

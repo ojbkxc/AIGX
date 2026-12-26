@@ -1919,7 +1919,7 @@ fn paths_settings_ops() -> Value {
             "delete": op_params("插件", "清空任务运行记录", &[path_param("id")])
         },
         "/api/plugins/account-catalog": {
-            "get": op_params("插件", "统一账号级模型目录与发布/路由状态投影（含映射的供应商账号、插件来源元数据；可选 key_id/group 计算对当前测试 Key 的客户可用性）", &[
+            "get": op_params("插件", "统一账号级模型目录与发布/路由状态投影；registry_accounts 独立列出已登记的插件账号。仅预登记账号及完整来源锁匹配时关联目录；未关联账号不产生模型或路由。可选 key_id/group 计算客户可用性", &[
                 query_param("key_id", "string", "API Key 内部 id；给出时计算该 Key 的 customer_available / customer_reason_code"),
                 query_param("group", "string", "分组名；缺省用 Key 的 group（无 Key 时为 default）"),
             ])

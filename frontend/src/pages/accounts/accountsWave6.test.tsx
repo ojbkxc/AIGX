@@ -196,6 +196,17 @@ describe('Wave 6 Accounts parity fixes', () => {
     expect(api.startLogin).not.toHaveBeenCalled();
   });
 
+  it.each([['matched', ACCOUNT_ID, true], ['other row', '00000000-0000-4000-8000-000000000055', false]])(
+    'resolves the legacy catalog return by verified enrollment and registry ID: %s', async (_label,id,allowed) => {
+      const enrollment = '00000000-0000-4000-8000-0000000000bc';
+      vi.mocked(api.listProviderAccounts).mockResolvedValueOnce({accounts:[baseAccount({pre_enroll_account_id:enrollment})]});
+      render(<MemoryRouter initialEntries={['/channels?tab=provider-accounts&catalogAccount='+enrollment+'&providerAccount='+id]}>
+        <LocationProbe /><PluginAccountsPage />
+      </MemoryRouter>);
+      await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('?tab=provider-accounts'));
+      expect(Boolean(screen.queryByRole('dialog'))).toBe(allowed);
+      expect(api.linkPrivateCatalog).not.toHaveBeenCalled();
+    });
   it('renders proxy pool nodes (both prop-provided and lazy fetched) and saves selected pool_id', async () => {
     const onChangeProxy = vi.fn().mockResolvedValue(undefined);
     const poolAccount = baseAccount({ proxy: { mode: 'pool', pool_id: 'n-hk' } } as Partial<Account>);

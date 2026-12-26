@@ -25,7 +25,7 @@ const index = (accounts: CheckinAccount[]) => ({ accounts, hostAvailable: true }
 
 const summary = (over: Record<string, unknown> = {}) => ({
   accounts_total: 1, accounts_enabled: 1, done_today: 0, failed_today: 0,
-  manual_today: 0, pending_today: 1, last_activity_utc_ms: null, ...over,
+  manual_today: 0, pending_today: 1, unknown_today: 0, last_activity_utc_ms: null, ...over,
 });
 const schedule = (over: Record<string, unknown> = {}) => ({
   plugin_id: 'alpha', cron: '0 8 * * *', timezone: 'Asia/Shanghai', enabled: false,

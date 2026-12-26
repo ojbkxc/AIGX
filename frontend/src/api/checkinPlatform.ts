@@ -10,6 +10,7 @@ export type PlatformScheduleSummary = {
   failed_today: number;
   manual_today: number;
   pending_today: number;
+  unknown_today?: number;
   last_activity_utc_ms: number | null;
 };
 
@@ -21,7 +22,7 @@ export type PlatformSchedule = {
   revision: number;
   created_utc_ms: number;
   updated_utc_ms: number;
-  summary: PlatformScheduleSummary;
+  summary: PlatformScheduleSummary | null;
 };
 
 export type PlatformApplyResult = {
@@ -63,6 +64,7 @@ function readSummary(value: unknown): PlatformScheduleSummary | null {
   if (!row || !count(row.accounts_total) || !count(row.accounts_enabled)
       || !count(row.done_today) || !count(row.failed_today)
       || !count(row.manual_today) || !count(row.pending_today)
+      || (row.unknown_today !== undefined && !count(row.unknown_today))
       || !(row.last_activity_utc_ms === null || typeof row.last_activity_utc_ms === 'number')) return null;
   return {
     accounts_total: row.accounts_total,
@@ -71,6 +73,7 @@ function readSummary(value: unknown): PlatformScheduleSummary | null {
     failed_today: row.failed_today,
     manual_today: row.manual_today,
     pending_today: row.pending_today,
+    ...(count(row.unknown_today) ? { unknown_today: row.unknown_today } : {}),
     last_activity_utc_ms: row.last_activity_utc_ms,
   };
 }
@@ -82,7 +85,7 @@ function readSchedule(value: unknown): PlatformSchedule | null {
       || typeof row.enabled !== 'boolean' || !count(row.revision) || row.revision < 1
       || typeof row.created_utc_ms !== 'number' || typeof row.updated_utc_ms !== 'number') return null;
   const summary = readSummary(row.summary);
-  if (!summary) return null;
+  if (row.summary !== null && !summary) return null;
   return {
     plugin_id: row.plugin_id,
     cron: row.cron,

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
+import { registryModelReviewHref } from '../../lib/registryCheckinNavigation';
 import Button from '../../components/ui/Button';
 import {
   canRefreshPrivateModels, refreshPrivateModels, canSavePrivateModels, inspectPrivateModels, privateModelsEditable, readPrivateModels, savePrivateModels,
@@ -166,7 +167,7 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
   };
   return <section aria-label={t('账号私有模型目录')} className="pa-field">
     <p>{t('此处只管理本账号的私有模型草稿；暂存不代表审核、发布、上架或开放客户调用。')}</p>
-    <Link to={'/model-manage?'+new URLSearchParams({tab:'review',account:account.pre_enroll_account_id ?? '',fromProvider:account.id})}>
+    <Link to={registryModelReviewHref(account, account.pre_enroll_account_id)}>
       {t('查看审核模型')}
     </Link>
     <div className="pa-login-actions">
@@ -209,8 +210,7 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
           {catalog.review && savedIds.has(id) && <small>
             {catalog.review.approved.includes(id) ? t('已审核') : t('未审核')} · {catalog.review.aliases.has(id) ? <>
               {t('已发布')}：{catalog.review.aliases.get(id)?.map((alias, index) => <span key={alias}>{index ? ', ' : ''}
-                {blocked || dirty ? alias : <Link to={'/model-manage?'+new URLSearchParams({tab:'review',
-                  account:account.pre_enroll_account_id ?? '',model:alias,fromProvider:account.id})}>{alias}</Link>}
+                {blocked || dirty ? alias : <Link to={registryModelReviewHref(account, account.pre_enroll_account_id, alias)}>{alias}</Link>}
               </span>)}
             </> : t('未发布')}
           </small>}

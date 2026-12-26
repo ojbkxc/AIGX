@@ -747,7 +747,7 @@ mod enabled {
         for account in accounts {
             let mapping = mappings.remove(&account.id);
             let authority = authority_with_mapping(state, &account, mapping);
-            let view = checkin::account_view(store.as_ref(), &authority)
+            let view = checkin::account_view_at(store.as_ref(), &authority, now_ms)
                 .map_err(|error| map_error(&error))?;
             views.push(view);
         }
@@ -1352,7 +1352,7 @@ mod enabled {
     }
 
     /// Derived result summary for one plugin's accounts (never fabricated).
-    fn platform_summary(state: &AppState, plugin_id: &str, now_ms: i64) -> Value {
+    fn platform_summary(state: &AppState, plugin_id: &str, now_ms: i64) -> anyhow::Result<Value> {
         let store = state.alert_store.as_ref();
         let mut total = 0usize;
         let mut enabled = 0usize;
@@ -1363,56 +1363,58 @@ mod enabled {
         // Participation-off accounts are counted in `total` but excluded from
         // the enabled bucket, mirroring the daily snapshot's eligibility rule.
         let mut latest_ms: Option<i64> = None;
-        if let Ok(registry) = Registry::new(store) {
-            if let Ok(accounts) = registry.list() {
-                for account in accounts {
-                    let authority = account_authority(state, &account, now_ms);
-                    if authority.plugin_id != plugin_id {
-                        continue;
+        let mut unknown = 0usize;
+        let mut ineligible = 0usize;
+        let registry = Registry::new(store)?;
+        for account in registry.list()? {
+            if account.source_lock.id() != plugin_id {
+                continue;
+            }
+            let authority = account_authority(state, &account, now_ms);
+            let view = checkin::account_view_at(store, &authority, now_ms)?;
+            total += 1;
+            if view.plan.auto_enabled && view.checkin_enabled {
+                enabled += 1;
+            }
+            if let Some(latest) = &view.latest {
+                let at = latest.finished_utc_ms.unwrap_or(latest.claimed_utc_ms);
+                latest_ms = Some(latest_ms.map_or(at, |prior| prior.max(at)));
+            }
+            if !view.account_active || view.capability.state != "supported" {
+                ineligible += 1;
+                continue;
+            }
+            let Some(today) = view.today else {
+                unknown += 1;
+                continue;
+            };
+            match today.occurrence {
+                None => pending += 1,
+                Some(o) => match o.status {
+                    checkin::OccStatus::Rejected => failed += 1,
+                    checkin::OccStatus::Captcha => manual += 1,
+                    checkin::OccStatus::Confirmed => done += 1,
+                    _ if o
+                        .verification
+                        .is_some_and(|v| v.outcome == checkin::VerificationOutcome::CheckedIn) =>
+                    {
+                        done += 1
                     }
-                    let Ok(view) = checkin::account_view(store, &authority) else {
-                        continue;
-                    };
-                    total += 1;
-                    if view.plan.auto_enabled && view.checkin_enabled {
-                        enabled += 1;
-                    }
-                    match &view.latest {
-                        None => pending += 1,
-                        Some(occurrence) => {
-                            let at = occurrence
-                                .finished_utc_ms
-                                .unwrap_or(occurrence.claimed_utc_ms);
-                            latest_ms = Some(latest_ms.map_or(at, |prior| prior.max(at)));
-                            let verified_ok =
-                                occurrence
-                                    .verification
-                                    .as_ref()
-                                    .is_some_and(|verification| {
-                                        verification.outcome
-                                            == checkin::VerificationOutcome::CheckedIn
-                                    });
-                            if occurrence.status == checkin::OccStatus::Confirmed || verified_ok {
-                                done += 1;
-                            } else if occurrence.status == checkin::OccStatus::Rejected {
-                                failed += 1;
-                            } else {
-                                manual += 1;
-                            }
-                        }
-                    }
-                }
+                    _ => manual += 1,
+                },
             }
         }
-        serde_json::json!({
+        Ok(serde_json::json!({
             "accounts_total": total,
             "accounts_enabled": enabled,
             "done_today": done,
             "failed_today": failed,
             "manual_today": manual,
             "pending_today": pending,
+            "unknown_today": unknown,
+            "ineligible_today": ineligible,
             "last_activity_utc_ms": latest_ms,
-        })
+        }))
     }
 
     fn schedule_row(
@@ -1424,7 +1426,7 @@ mod enabled {
         if let Some(object) = row.as_object_mut() {
             object.insert(
                 "summary".to_owned(),
-                platform_summary(state, &schedule.plugin_id, now_ms),
+                platform_summary(state, &schedule.plugin_id, now_ms).unwrap_or(Value::Null),
             );
         }
         row

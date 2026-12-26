@@ -7,7 +7,7 @@ const row = (account_id: string, plugin_id: string, overrides: Record<string, un
   package_digest: 'a'.repeat(64),
   capability: { state: 'supported', reason: 'provider_declares_checkin', method: 'checkin.claim' },
   plan: { cron: '0 8 * * *', timezone: 'UTC', auto_enabled: false, revision: 0, exists: false, updated_utc_ms: null },
-  latest: null, history_count: 0, ...overrides,
+  today: { day: (overrides.latest as { occurrence_day?: string } | null)?.occurrence_day ?? '2026-12-23', occurrence: overrides.latest ?? null }, latest: null, history_count: 0, ...overrides,
 });
 const occurrence = (status: string, verification: string | null = null) => ({
   occurrence_day: '2026-12-19', due_utc_ms: 1, trigger: 'manual', status,
