@@ -19,11 +19,9 @@ use crate::storage::FileStore;
 
 pub const KV_IP_BLACKLIST_KEY: &str = "panelIpBlacklist";
 
-pub const DEFAULT_MAX_FAILURES: u32 = 5;
 pub const MIN_MAX_FAILURES: u32 = 1;
 pub const MAX_MAX_FAILURES: u32 = 100;
 
-pub const DEFAULT_BAN_MINUTES: u64 = 5;
 pub const MIN_BAN_MINUTES: u64 = 1;
 pub const MAX_BAN_MINUTES: u64 = 43_200; // 30 天
 

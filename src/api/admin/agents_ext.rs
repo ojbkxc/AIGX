@@ -1318,11 +1318,11 @@ fn restore_masked_fields(incoming: &mut Map<String, Value>, existing: Option<&Va
     let keys: Vec<String> = incoming.keys().cloned().collect();
     for key in keys {
         let lower = key.to_ascii_lowercase();
-        if lower.contains("token") || lower.contains("apikey") || lower.contains("api_key") {
-            if incoming.get(&key).and_then(Value::as_str) == Some("***") {
-                if let Some(old_v) = existing.get(&key) {
-                    incoming.insert(key, old_v.clone());
-                }
+        if (lower.contains("token") || lower.contains("apikey") || lower.contains("api_key"))
+            && incoming.get(&key).and_then(Value::as_str) == Some("***")
+        {
+            if let Some(old_v) = existing.get(&key) {
+                incoming.insert(key, old_v.clone());
             }
         }
     }

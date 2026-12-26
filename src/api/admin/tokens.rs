@@ -102,7 +102,11 @@ pub struct UpdateTokenRequest {
     pub max_concurrent: Option<Option<u32>>,
     /// 用量限额（三态，对齐 Agent2API v3.6.1）：键缺失 = 不动；`null`/全空 =
     /// 清空；对象 = 设置。`Option<Option<...>>` 表达「不改 / 清空 / 设置」。
-    #[serde(default, deserialize_with = "deserialize_usage_limit")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_usage_limit",
+        alias = "usageLimit"
+    )]
     pub usage_limit: Option<Option<Value>>,
 }
 

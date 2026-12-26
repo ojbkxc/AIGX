@@ -707,9 +707,9 @@ pub async fn handle_change_password(
 
 #[derive(Debug, Deserialize)]
 pub struct ChangeUsernameRequest {
-    #[serde(alias = "current_password")]
+    #[serde(alias = "currentPassword")]
     pub current_password: String,
-    #[serde(alias = "new_username")]
+    #[serde(alias = "newUsername")]
     pub new_username: String,
 }
 

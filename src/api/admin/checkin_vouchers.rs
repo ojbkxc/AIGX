@@ -68,7 +68,7 @@ fn invalidate_cached_active() {
 
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct ClaimVoucherBody {
-    #[serde(default, alias = "campaign_id")]
+    #[serde(default, alias = "campaignId")]
     pub campaign_id: String,
 }
 
