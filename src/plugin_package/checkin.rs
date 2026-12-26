@@ -2348,6 +2348,22 @@ fn today_view(ledger: &Ledger, authority: &AccountAuthority, now_ms: i64) -> Opt
     Some(TodayView { day, occurrence })
 }
 
+#[cfg(feature = "sqlite-kv")]
+fn saved_plan_evidence(ledger: &Ledger, authority: &AccountAuthority) -> Option<PlanView> {
+    let same_binding = ledger.account_id == authority.account_id
+        && ledger.plugin_id == authority.plugin_id
+        && ledger.plugin_version == authority.plugin_version
+        && ledger.package_digest == authority.package_digest
+        && ledger.account_revision == authority.account_revision
+        && ledger.account_active == authority.active
+        && ledger.account_generation == authority.account_generation.max(1)
+        && ledger.provider_account_id
+            == authority.provider_account_id.as_deref().unwrap_or_default()
+        && ledger.tenant_id == authority.tenant_id
+        && ledger.source_lock == authority.source_lock.as_deref().unwrap_or_default();
+    same_binding.then(|| plan_view(ledger.plan.as_ref(), true))
+}
+
 fn view_from(ledger: &Ledger, authority: &AccountAuthority, now_ms: i64) -> AccountCheckinView {
     let capability = capability_view(
         &authority.plugin_id,
@@ -2556,6 +2572,38 @@ pub(crate) fn account_view_at(
     authority: &AccountAuthority,
     now_ms: i64,
 ) -> anyhow::Result<AccountCheckinView> {
+    read_view_at(store, authority, now_ms, |_| ()).map(|(view, ())| view)
+}
+
+/// Return the normal effective view and saved cron intent from the same ledger
+/// read. A stale binding has no attributable plan, even if the text matches.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn account_view_with_saved_plan_at(
+    store: &FileStore,
+    authority: &AccountAuthority,
+    now_ms: i64,
+) -> anyhow::Result<(AccountCheckinView, Option<PlanView>)> {
+    let (view, saved) = read_view_at(store, authority, now_ms, |ledger| {
+        saved_plan_evidence(ledger, authority)
+    })?;
+    if view.plan.exists {
+        let plan = &view.plan;
+        let (cron, zone) =
+            normalized_schedule(&plan.cron, &plan.timezone).map_err(|_| Refusal::Corrupt)?;
+        anyhow::ensure!(
+            plan.revision > 0 && cron == plan.cron && zone == plan.timezone,
+            Refusal::Corrupt
+        );
+    }
+    Ok((view, saved))
+}
+
+fn read_view_at<T>(
+    store: &FileStore,
+    authority: &AccountAuthority,
+    now_ms: i64,
+    evidence: impl FnOnce(&Ledger) -> T,
+) -> anyhow::Result<(AccountCheckinView, T)> {
     anyhow::ensure!(valid_account_id(&authority.account_id), Refusal::Input);
     let ledger = match store.get::<Ledger>(&ledger_key(&authority.account_id))? {
         Some(ledger) => {
@@ -2571,7 +2619,7 @@ pub(crate) fn account_view_at(
         view.calendar_window = calendar_window::from_ledger(store, authority, &ledger)?;
         view
     };
-    Ok(view)
+    Ok((view, evidence(&ledger)))
 }
 
 pub(crate) fn history(
@@ -3003,6 +3051,56 @@ mod tests {
             ),
             manifest_requires: Vec::new(),
         }
+    }
+
+    #[cfg(feature = "sqlite-kv")]
+    #[test]
+    fn coverage_reads_saved_intent_once_without_creating_or_rebinding_a_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileStore::open(dir.path().to_owned()).unwrap();
+        let auth = authority();
+        let now = 1_800_000_000_000;
+        let key = ledger_key(&auth.account_id);
+        let (_, absent) = account_view_with_saved_plan_at(&store, &auth, now).unwrap();
+        assert!(!absent.unwrap().exists);
+        assert!(store.get::<Ledger>(&key).unwrap().is_none());
+
+        // Local fixture deliberately lacks capability: the raw saved switch
+        // is evidence of configuration, not permission to run a check-in.
+        let mut ledger = Ledger::new(&auth);
+        ledger.plan = Some(Plan {
+            cron: DEFAULT_CRON.into(),
+            timezone: DEFAULT_TIMEZONE.into(),
+            auto_enabled: true,
+            revision: 7,
+            updated_utc_ms: now,
+        });
+        store.put(&key, &ledger).unwrap();
+        let (view, saved) = account_view_with_saved_plan_at(&store, &auth, now).unwrap();
+        assert!(!view.plan.auto_enabled);
+        let saved = saved.unwrap();
+        assert!(saved.auto_enabled && saved.exists);
+        assert_eq!(saved.revision, 7);
+
+        let mut stale = auth.clone();
+        stale.tenant_id = "different".into();
+        assert!(account_view_with_saved_plan_at(&store, &stale, now)
+            .unwrap()
+            .1
+            .is_none());
+        stale = auth.clone();
+        stale.account_generation += 1;
+        assert!(account_view_with_saved_plan_at(&store, &stale, now)
+            .unwrap()
+            .1
+            .is_none());
+        let after = store.get::<Ledger>(&key).unwrap().unwrap();
+        assert_eq!(after.tenant_id, ledger.tenant_id);
+        assert_eq!(after.account_generation, ledger.account_generation);
+        assert!(after.history.is_empty() && after.occurrences.is_empty());
+
+        store.put(&key, &"corrupt").unwrap();
+        assert!(account_view_with_saved_plan_at(&store, &auth, now).is_err());
     }
 
     fn enabled_store(dir: &std::path::Path, authority: &AccountAuthority) -> FileStore {

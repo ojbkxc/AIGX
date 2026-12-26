@@ -208,6 +208,26 @@ describe('ScheduledPane', () => {
     expect(mocks.listTaskJobRuns).toHaveBeenCalledWith('j1', 10, expect.anything());
   });
 
+  it('retries the inline history without running the job or showing another job’s records', async () => {
+    mocks.listTaskPlugins.mockResolvedValue([plugin({ id: 'signin' })]);
+    mocks.listTaskJobs.mockResolvedValue([job({ id: 'j1', name: 'Alpha' })]);
+    mocks.listTaskJobRuns.mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce([{ id: 9, jobId: 'other', status: 'foreign receipt' }])
+      .mockResolvedValueOnce([]);
+    renderPane();
+    fireEvent.click(await screen.findByRole('button', { name: '运行记录' }));
+    const history = within(await screen.findByRole('region', { name: '运行记录' }));
+    await history.findByRole('alert');
+    expect(history.queryByText('暂无运行记录。')).toBeNull();
+    fireEvent.click(history.getByRole('button', { name: '重试' }));
+    await history.findByRole('alert');
+    expect(history.queryByText('foreign receipt')).toBeNull();
+    fireEvent.click(history.getByRole('button', { name: '重试' }));
+    await history.findByText('暂无运行记录。');
+    expect(mocks.listTaskJobRuns).toHaveBeenCalledTimes(3);
+    expect(mocks.runTaskJob).not.toHaveBeenCalled();
+  });
+
   it('shows an alert with status for non-503 failures', async () => {
     mocks.listTaskPlugins.mockResolvedValue([]);
     mocks.listTaskJobs.mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }));

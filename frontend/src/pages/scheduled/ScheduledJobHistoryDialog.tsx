@@ -12,6 +12,7 @@ export type ScheduledJobHistoryDialogProps = {
   job: TaskJob | null;
   runs: readonly TaskJobRun[];
   loading: boolean;
+  error: string | null;
   onClose: () => void;
   onRefresh: () => void;
   onClear: () => void;
@@ -25,6 +26,7 @@ export default function ScheduledJobHistoryDialog({
   job,
   runs,
   loading,
+  error,
   onClose,
   onRefresh,
   onClear,
@@ -44,8 +46,8 @@ export default function ScheduledJobHistoryDialog({
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <span className="scheduled-meta">{t('最多保留最近 50 条执行日志')}</span>
           <div style={{ display: 'flex', gap: 6 }}>
-            <Button size="xs" variant="outline" disabled={loading} onClick={onRefresh}>{t('刷新')}</Button>
-            <Button size="xs" variant="ghost" disabled={runs.length === 0 || loading} onClick={onClear}>
+            <Button size="xs" variant="outline" disabled={loading} onClick={onRefresh}>{error ? t('重试') : t('刷新')}</Button>
+            <Button size="xs" variant="ghost" disabled={runs.length === 0 || loading || !!error} onClick={onClear}>
               {t('清空记录')}
             </Button>
           </div>
@@ -53,6 +55,8 @@ export default function ScheduledJobHistoryDialog({
 
         {loading ? (
           <SkeletonList rows={3} />
+        ) : error ? (
+          <div className="scheduled-alert" role="alert">{error}</div>
         ) : runs.length === 0 ? (
           <div className="scheduled-empty" role="status">
             <div className="scheduled-empty-title">{t('暂无运行记录')}</div>

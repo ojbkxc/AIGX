@@ -82,7 +82,8 @@ export default function ScheduledPane({
   const [exportingId, setExportingId] = useState<string | null>(null);
   const [jobNotice, setJobNotice] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
   const [openRunsId, setOpenRunsId] = useState<string | null>(null);
-  const [runsByJob, setRunsByJob] = useState<Record<string, TaskJobRun[]>>({});
+  const [visibleRuns, setVisibleRuns] = useState<TaskJobRun[]>([]);
+  const [runsFailed, setRunsFailed] = useState(false);
   const [runsLoadingId, setRunsLoadingId] = useState<string | null>(null);
   const runsControllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
@@ -200,31 +201,38 @@ export default function ScheduledPane({
     ).finally(() => { if (mountedRef.current) setJobBusy(null); });
   };
 
-  const handleToggleRuns = (job: TaskJob) => {
-    if (openRunsId === job.id) {
-      runsControllerRef.current?.abort();
-      runsControllerRef.current = null;
-      setOpenRunsId(null);
-      return;
-    }
+  const readRuns = (job: TaskJob) => {
     runsControllerRef.current?.abort();
     const controller = new AbortController();
     runsControllerRef.current = controller;
     setOpenRunsId(job.id);
     setRunsLoadingId(job.id);
+    setVisibleRuns([]);
+    setRunsFailed(false);
     listTaskJobRuns(job.id, 10, controller.signal).then(
       (runs) => {
         if (!mountedRef.current || controller.signal.aborted) return;
-        setRunsByJob((prev) => ({ ...prev, [job.id]: runs }));
+        if (runs.some((run) => run.jobId !== job.id)) setRunsFailed(true);
+        else setVisibleRuns(runs);
       },
       () => {
         if (!mountedRef.current || controller.signal.aborted) return;
-        setJobNotice({ tone: 'alert', text: t('读取运行记录失败：{{name}}', { name: job.name }) });
+        setRunsFailed(true);
       },
     ).finally(() => {
       if (runsControllerRef.current === controller) runsControllerRef.current = null;
-      if (mountedRef.current) setRunsLoadingId((curr) => (curr === job.id ? null : curr));
+      if (mountedRef.current && !controller.signal.aborted) setRunsLoadingId(null);
     });
+  };
+
+  const handleToggleRuns = (job: TaskJob) => {
+    if (openRunsId !== job.id) return readRuns(job);
+    runsControllerRef.current?.abort();
+    runsControllerRef.current = null;
+    setOpenRunsId(null);
+    setRunsLoadingId(null);
+    setVisibleRuns([]);
+    setRunsFailed(false);
   };
 
   useEffect(() => {
@@ -502,13 +510,18 @@ export default function ScheduledPane({
                 </div>
                 {openRunsId === job.id && (
                   <div className="manage-row-meta" role="region" aria-label={t('运行记录')}>
+                    <Button size="xs" variant="outline" disabled={runsLoadingId === job.id} onClick={() => readRuns(job)}>
+                      {runsFailed ? t('重试') : t('刷新')}
+                    </Button>
                     {runsLoadingId === job.id ? (
                       <span>{t('加载中…')}</span>
-                    ) : (runsByJob[job.id] ?? []).length === 0 ? (
+                    ) : runsFailed ? (
+                      <span role="alert">{t('读取运行记录失败：{{name}}', { name: job.name })}</span>
+                    ) : visibleRuns.length === 0 ? (
                       <span>{t('暂无运行记录。')}</span>
                     ) : (
                       <ul className="manage-list">
-                        {(runsByJob[job.id] ?? []).map((run) => (
+                        {visibleRuns.map((run) => (
                           <li key={run.id} className="manage-row-meta">
                             <Badge tone={jobStatusTone(run.status)}>{run.status}</Badge>
                             {' · '}{fmt(run.startedAt)}

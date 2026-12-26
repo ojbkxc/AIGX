@@ -159,6 +159,8 @@ export function ScheduledTasksPage(): JSX.Element {
   const [historyJob, setHistoryJob] = useState<TaskJob | null>(null);
   const [runs, setRuns] = useState<TaskJobRun[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
+  const [runsError, setRunsError] = useState<string | null>(null);
+  const historyRead = useRef<{ jobId: string; controller: AbortController } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<TaskJob | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
@@ -193,6 +195,8 @@ export function ScheduledTasksPage(): JSX.Element {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      historyRead.current?.controller.abort();
+      historyRead.current = null;
       loadAbortRef.current?.abort();
       loadAbortRef.current = null;
     };
@@ -705,17 +709,35 @@ export function ScheduledTasksPage(): JSX.Element {
     }
   };
 
+  const closeHistory = () => {
+    historyRead.current?.controller.abort();
+    historyRead.current = null;
+    setHistoryJob(null);
+    setRuns([]);
+    setRunsError(null);
+    setRunsLoading(false);
+  };
+
   const openHistory = async (job: TaskJob) => {
+    historyRead.current?.controller.abort();
+    const controller = new AbortController();
+    historyRead.current = { jobId: job.id, controller };
     setHistoryJob(job);
+    setRuns([]);
+    setRunsError(null);
     setRunsLoading(true);
     try {
-      const list = await listTaskJobRuns(job.id, 50);
-      if (mountedRef.current) setRuns(list);
+      const list = await listTaskJobRuns(job.id, 50, controller.signal);
+      if (controller.signal.aborted) return;
+      if (list.some((run) => run.jobId !== job.id)) {
+        setRunsError(t('日志加载失败，请重试'));
+        return;
+      }
+      setRuns(list);
     } catch (cause) {
-      toast(formatError(cause), 'error');
-      if (mountedRef.current) setRuns([]);
+      if (!controller.signal.aborted) setRunsError(formatError(cause));
     } finally {
-      if (mountedRef.current) setRunsLoading(false);
+      if (!controller.signal.aborted) setRunsLoading(false);
     }
   };
 
@@ -768,14 +790,15 @@ export function ScheduledTasksPage(): JSX.Element {
     const target = historyJob;
     setConfirmState({
       title: t('清空运行记录'),
-      message: t('确定清空任务「{{name}}」的全部运行记录吗？此操作不可撤销。', { name: target.name }),
+      message: t('清除任务「{{name}}」已结束的运行记录？运行中的记录会保留。此操作不可撤销。', { name: target.name }),
       confirmText: t('确认清空'),
       danger: true,
       onConfirm: async () => {
         try {
           await clearTaskJobRuns(target.id);
-          if (mountedRef.current) setRuns([]);
-          toast(t('已清空运行记录'), 'success');
+          if (!mountedRef.current) return;
+          if (historyRead.current?.jobId === target.id) void openHistory(target);
+          toast(t('已清除已结束的运行记录'), 'success');
         } catch (cause) {
           throw new Error(formatError(cause));
         }
@@ -1032,7 +1055,8 @@ export function ScheduledTasksPage(): JSX.Element {
         job={historyJob}
         runs={runs}
         loading={runsLoading}
-        onClose={() => setHistoryJob(null)}
+        error={runsError}
+        onClose={closeHistory}
         onRefresh={() => { if (historyJob) void openHistory(historyJob); }}
         onClear={handleClearRuns}
       />

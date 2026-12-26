@@ -89,6 +89,10 @@ describe('CollectorsPane', () => {
     const run = screen.getByRole('button', { name: '运行采集' });
     expect((run as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText('不可用：无采集运行接口')).toBeTruthy();
+    fireEvent.click(within(row).getByRole('button', { name: '详情' }));
+    const stats = await screen.findByTestId('collector-detail-dialog');
+    expect(within(stats).getAllByText('—')).toHaveLength(3);
+    expect(mocks.previewLocalCollector).not.toHaveBeenCalled();
   });
 
   it('enables scan and preview when a collector runner is ready', async () => {
@@ -149,8 +153,13 @@ describe('CollectorsPane', () => {
     expect(await screen.findByText(/扫描完成：本次采集 7 条记录/)).toBeTruthy();
     expect(mocks.scanLocalCollector).toHaveBeenCalledWith('collector-one', {}, expect.anything());
 
-    fireEvent.click(screen.getByRole('button', { name: '预览' }));
-    expect(await screen.findByText(/预览成功（v0.1.0）/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '详情' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/扫描完成：本次采集 7 条记录/)).toBeTruthy();
+    expect(mocks.previewLocalCollector).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: '预览' }));
+    expect(await within(dialog).findByText(/预览成功（v0.1.0）/)).toBeTruthy();
+    expect(within(dialog).getByText(/"model": "demo"/)).toBeTruthy();
     expect(mocks.previewLocalCollector).toHaveBeenCalledWith('collector-one', 20, expect.anything());
   });
 

@@ -15,13 +15,21 @@ pub(super) struct DirectoryRow {
     provider_account_id: String,
     tenant_id: String,
     provider: String,
-    plugin_id: String,
+    pub(super) plugin_id: String,
     label: Option<String>,
     generation: u64,
     revision: u64,
     status: Status,
-    binding_state: &'static str,
-    checkin_account_id: Option<String>,
+    pub(super) binding_state: &'static str,
+    pub(super) checkin_account_id: Option<String>,
+}
+
+impl DirectoryRow {
+    /// A current display label is not historical identity or execution authority.
+    /// Only the source-lock-checked enrollment is allowed to own this label.
+    pub(super) fn into_enrollment_label(self) -> Option<(String, String)> {
+        Some((self.checkin_account_id?, self.label?))
+    }
 }
 
 type Snapshot = (Vec<DirectoryRow>, BTreeMap<String, ProviderAccountMapping>);
@@ -164,6 +172,13 @@ mod tests {
                 "revision": linked.usage_revision(), "generation": linked.generation(),
                 "status":"pending_login", "binding_state":"linked", "checkin_account_id":eid
             })
+        );
+
+        assert_eq!(
+            rows.into_iter()
+                .filter_map(DirectoryRow::into_enrollment_label)
+                .collect::<Vec<_>>(),
+            vec![(eid.to_owned(), "same label".to_owned())]
         );
 
         // Same package id/version/archive hash is insufficient when other lock

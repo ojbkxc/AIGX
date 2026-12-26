@@ -10,6 +10,7 @@ import {
 } from '../../api/checkinPlatform';
 import type { CheckinAccount, CheckinIndex } from './types';
 import { readMasterEnabled, participates } from './types';
+import PlatformPlanCoverage from './PlatformPlanCoverage';
 import CheckinMasterSwitch from './MasterSwitch';
 import { formatShort, formatTime } from './shared';
 
@@ -102,7 +103,9 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
       () => { if (!controller.signal.aborted) setPlatform({ kind: 'error' }); },
     );
     return () => controller.abort();
-  }, [reloadToken]);
+  // A page refresh supplies a new index. Re-read platform revisions too, so a
+  // coverage read rejected for an externally edited plan can recover.
+  }, [reloadToken, index]);
 
   const describeError = (error: unknown): string => {
     const status = statusOf(error);
@@ -239,7 +242,7 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
         {t('新建平台级计划')}
       </Button>
     </header>
-    <p className="ck-task-lead">{t('平台级计划按 provider 插件统一设置 cron、时区与启停，应用到该插件的账号；账号级时区、日期与版本校验保留，自动签到默认关闭。')}</p>
+    <p className="ck-task-lead">{t('保存平台计划时会尝试更新该插件当时符合条件的账号；后来添加的账号不会自动继承。可在「账号计划覆盖」核对每个账号。')}</p>
     {!masterOn && <p role="status" className="ck-warn">{t('自动执行总开关已关闭：计划配置保留，但不会按计划派发；开启总开关后恢复。手动单签与批量执行不受影响。')}</p>}
     {participationOff > 0 && <p role="status" className="ck-account-time">{t('{{n}} 个账号已关闭参与签到，定时与批量会跳过。', { n: participationOff })}</p>}
     {!index.hostAvailable && <p role="status" className="ck-warn">{t('运行器未就绪：不会执行签到')}</p>}
@@ -313,6 +316,8 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
           <Button size="xs" variant="ghost" disabled={busy} className="btn-danger-text"
             onClick={() => remove(schedule)}>{t('删除')}</Button>
         </div>
+        <PlatformPlanCoverage key={JSON.stringify([activePlugin, schedule.plugin_id, schedule.revision, reloadToken])}
+          schedule={schedule} index={index} />
         {detail?.plugin_id === schedule.plugin_id && (
           <div className="ck-platform-detail">
             {detail.kind === 'loading' && <p role="status">{t('加载中…')}</p>}

@@ -1270,6 +1270,22 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     cursor = page.next_cursor;
   }
   assert.deepEqual(traversed, pageKeys(unpaged.events), 'a tie on time must not drop or repeat events');
+  // Keyword matching precedes bounded pagination. The matching account need not
+  // be either the newest unfiltered row or the currently loaded account page.
+  const olderId = unpaged.events.find(e => e.account_id !== unpaged.events[0].account_id).account_id;
+  const byId = await readPage({ ...historyFilter, keyword: olderId.toUpperCase(), limit: 1 });
+  assert.equal(byId.events.length, 1);
+  assert.equal(byId.events[0].account_id, olderId);
+  const otherId = olderId === mappedPre.id ? unmappedPre.id : mappedPre.id;
+  assert.equal((await readPage({ ...historyFilter, account_id: otherId, keyword: olderId })).events.length, 0);
+  const localized = await readPage({ ...historyFilter, keyword: '能力声明', keyword_outcomes: 'capability_recorded', limit: 1 });
+  assert.deepEqual(pageKeys(localized.events), pageKeys(unpaged.events.slice(0, 1)));
+  assert.ok(localized.next_cursor);
+  const nextLocalized = await readPage({ ...historyFilter, keyword: '能力声明', keyword_outcomes: 'capability_recorded', limit: 1, ...localized.next_cursor });
+  assert.deepEqual(pageKeys(nextLocalized.events), pageKeys(unpaged.events.slice(1, 2)));
+  assert.equal((await readPage({ ...historyFilter, keyword: '%_' })).events.length, 0, 'wildcards stay literal');
+  assert.equal((await request('GET', `${historyIndex}?keyword=${'x'.repeat(129)}`)).status, 400);
+  assert.equal((await request('GET', `${historyIndex}?keyword_outcomes=confirmed`)).status, 400);
   const manualOnly = await readPage({ account_id: mappedPre.id, source: 'manual', outcome: 'confirmed' });
   assert.equal(manualOnly.events.length, 1);
   assert.equal(manualOnly.events[0].account_id, mappedPre.id);

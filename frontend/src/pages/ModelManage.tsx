@@ -457,7 +457,7 @@ export default function ModelManage(): JSX.Element {
   const [batchReport, setBatchReport] = useState('');
   const [batchReasoning, setBatchReasoning] = useState('');
   /** 批量测试 / 批量指纹检测弹窗（null = 未打开） */
-  const [batchTestMode, setBatchTestMode] = useState<BatchTestMode | null>(null);
+  const [batchSession, setBatchSession] = useState<{ mode: BatchTestMode; models: ManagedModel[]; hidden: ManagedModel[] } | null>(null);
 
   // 列配置已迁公共层（tableColumns v2：顺序/显隐/对齐/列宽统一记忆）。
   // 旧键一次性搬迁：mm-colcfg（数组：顺序+显隐+对齐）转 v1 形态喂公共层；
@@ -2300,6 +2300,17 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
 
       <ModelManageTabs active="catalog" />
 
+      {batchSession && (
+        <Suspense fallback={null}>
+          <ModelsBatchTestDialog
+            mode={batchSession.mode}
+            models={batchSession.models}
+            hiddenModels={batchSession.hidden}
+            onClose={() => setBatchSession(null)}
+          />
+        </Suspense>
+      )}
+
       {/* 错误条只在已有数据时置顶展示；无数据时下方渲染独立错误态（不显示空态） */}
       {error && filtered.length > 0 && <div className="error-message">{error}</div>}
 
@@ -2777,8 +2788,8 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                     size="sm"
                     id="btn-batch-test"
                     data-testid="batch-open-connectivity"
-                    disabled={selectedRows.length === 0}
-                    onClick={() => setBatchTestMode('connectivity')}
+                    disabled={selectedRows.length === 0 || batchSession !== null}
+                    onClick={() => setBatchSession({ mode: 'connectivity', models: [...selectedRows], hidden: [...hiddenSelected] })}
                   >
                     {t('批量测试')}
                   </Button>
@@ -2787,8 +2798,8 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
                     size="sm"
                     id="btn-batch-fingerprint"
                     data-testid="batch-open-fingerprint"
-                    disabled={selectedRows.length === 0}
-                    onClick={() => setBatchTestMode('fingerprint')}
+                    disabled={selectedRows.length === 0 || batchSession !== null}
+                    onClick={() => setBatchSession({ mode: 'fingerprint', models: [...selectedRows], hidden: [...hiddenSelected] })}
                   >
                     {t('批量指纹')}
                   </Button>
@@ -3672,19 +3683,6 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
               )}
               {batchReport && <div className="error-message">{batchReport}</div>}
       </Modal>
-
-      {/* ── 批量测试 / 批量指纹检测弹窗（对齐 Agent2API models-batch-test-dialog） ── */}
-      {batchTestMode && (
-        <Suspense fallback={null}>
-        <ModelsBatchTestDialog
-          key={batchTestMode}
-          mode={batchTestMode}
-          models={selectedRows}
-          hiddenModels={hiddenSelected}
-          onClose={() => setBatchTestMode(null)}
-        />
-        </Suspense>
-      )}
 
       {/* ── 单模型行为指纹检测 / 固化记录弹窗（对齐 Agent2API model-test-dialog）── */}
       {fpTarget && (

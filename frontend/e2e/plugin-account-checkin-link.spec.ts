@@ -58,6 +58,9 @@ test('new plugin account is visible in check-in by exact registry ID without sta
     const path = new URL(req.url()).pathname;
     if (path.startsWith('/v1/')) dataPlaneReads.push(path);
   });
+  let coverageReads = 0;
+  const plan = { plugin_id: provider, cron: '0 8 * * *', timezone: 'UTC', enabled: true,
+    revision: 1, created_utc_ms: 1, updated_utc_ms: 2, summary: null };
   let created = false;
   let deleted = false;
   // The same fixture inventory serves both indexes; browser navigation cannot
@@ -107,6 +110,15 @@ test('new plugin account is visible in check-in by exact registry ID without sta
       mode: 'admin_upstream_checkin', host_available: true, customer_checkin_separate: true,
       accounts: [checkinAccount], registry_accounts: visible().map(registry),
     });
+    if (path === checkins + '/schedules') return ok({
+      mode: 'admin_upstream_checkin_platform_schedules', customer_checkin_separate: true, schedules: [plan],
+    });
+    if (path === checkins + '/schedules/' + provider + '/results') {
+      coverageReads++;
+      return ok({ mode: 'admin_upstream_checkin_platform_schedule_results', customer_checkin_separate: true, schedule: plan,
+        coverage: visible().map(row => ({ registry_account: registry(row), account_id: row.pre_enroll_account_id ?? null,
+          state: row.pre_enroll_account_id ? 'not_configured' : 'not_linked', saved_plan: null })), results: [] });
+    }
     if (path.startsWith(checkins + '/accounts/')) detailReads.push(path);
     if (path === checkins + '/accounts/' + enrollmentId) return ok({ account: checkinAccount, history: [] });
     return route.fallback();
@@ -171,6 +183,24 @@ test('new plugin account is visible in check-in by exact registry ID without sta
   await expect(page.getByRole('heading', { name: '插件账号', exact: true })).toBeVisible();
   await expect(page.getByText(pendingId, { exact: true })).toBeVisible();
   await expect(page.getByText(linkedId, { exact: true })).toBeVisible();
+
+  // Existing platform plans do not automatically apply to new accounts. The
+  // two same-name rows must resolve to distinct IDs on both desktop and mobile.
+  await page.goto('/channels/checkins?tab=schedule&plugin=' + provider);
+  expect(coverageReads).toBe(0);
+  await page.getByRole('button', { name: '账号计划覆盖' }).click();
+  const coverage = page.getByRole('region', { name: '账号计划覆盖' });
+  const noBinding = coverage.getByRole('listitem').filter({ hasText: pendingId });
+  const newBinding = coverage.getByRole('listitem').filter({ hasText: linkedId });
+  await expect(noBinding).toContainText('未关联签到记录');
+  await expect(noBinding.getByRole('link', { name: '编辑账号签到计划' })).toHaveCount(0);
+  await expect(newBinding).toContainText('未配置账号计划');
+  await expect(newBinding.getByRole('link', { name: '编辑账号签到计划' })).toHaveAttribute('href',
+    '/channels/checkins?' + new URLSearchParams({ tab: 'schedule', plugin: provider, account: enrollmentId }));
+  await coverage.getByRole('searchbox').fill(pendingId);
+  await expect(coverage.getByRole('listitem')).toHaveCount(1);
+  expect(coverageReads).toBe(1);
+  expect(writes).toEqual(['POST ' + providerAccounts]);
 
   // A forged/stale generation cannot resolve from the display name or UUID alone.
   const stale = focused(linked);

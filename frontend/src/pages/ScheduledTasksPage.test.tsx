@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -465,7 +465,7 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '记录' }));
     expect(await screen.findByText(/运行记录 · 早间签到/)).toBeTruthy();
-    await waitFor(() => expect(mocks.listTaskJobRuns).toHaveBeenCalledWith('j1', 50));
+    await waitFor(() => expect(mocks.listTaskJobRuns).toHaveBeenCalledWith('j1', 50, expect.any(AbortSignal)));
     expect(await screen.findByText('[log] tick 1')).toBeTruthy();
     expect(screen.getByText('手动运行')).toBeTruthy();
     expect(screen.getByText('按钮 · Echo')).toBeTruthy();
@@ -474,8 +474,46 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     fireEvent.click(screen.getByRole('button', { name: '清空记录' }));
     expect(await screen.findByText('清空运行记录')).toBeTruthy();
     expect(mocks.clearTaskJobRuns).not.toHaveBeenCalled();
+    mocks.listTaskJobRuns.mockResolvedValueOnce([run({ id: 3, status: 'running', output: 'still in flight' })]);
     fireEvent.click(screen.getByRole('button', { name: '确认清空' }));
     await waitFor(() => expect(mocks.clearTaskJobRuns).toHaveBeenCalledWith('j1'));
+    await screen.findByText('still in flight');
+    expect(screen.queryByText('[log] tick 1')).toBeNull();
+  });
+
+  it('does not let a late response from a closed history dialog replace another job’s receipts', async () => {
+    mocks.getTaskJobsPayload.mockResolvedValue({ jobs: [job({ id: 'j1' }), job({ id: 'j2' })], proxies: [], proxySupported: false });
+    let finish!: (value: TaskJobRun[]) => void;
+    mocks.listTaskJobRuns.mockImplementationOnce(() => new Promise<TaskJobRun[]>((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce([run({ id: 2, jobId: 'j2', output: 'job two output' })]);
+    renderPage();
+    const first = (await screen.findByText('j1')).closest('tr')!;
+    fireEvent.click(within(first).getByRole('button', { name: '记录' }));
+    fireEvent.click(await screen.findByRole('button', { name: '完成' }));
+    const second = screen.getByText('j2').closest('tr')!;
+    fireEvent.click(within(second).getByRole('button', { name: '记录' }));
+    await screen.findByText('job two output');
+    await act(async () => { finish([run({ id: 1, output: 'late job one output' })]); });
+    expect(screen.queryByText('late job one output')).toBeNull();
+    expect(screen.getByText('job two output')).toBeTruthy();
+  });
+
+  it('distinguishes failed or mixed-job history responses from verified empty history; retry is read-only', async () => {
+    mocks.getTaskJobsPayload.mockResolvedValue({ jobs: [job({ id: 'j1' })], proxies: [], proxySupported: false });
+    mocks.listTaskJobRuns.mockRejectedValueOnce(new Error('读取超时'))
+      .mockResolvedValueOnce([run({ id: 3, jobId: 'other', output: 'wrong job receipt' })])
+      .mockResolvedValueOnce([]);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '记录' }));
+    await screen.findByText('读取超时');
+    expect(screen.queryByText('暂无运行记录')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await screen.findByText('日志加载失败，请重试');
+    expect(screen.queryByText('wrong job receipt')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await screen.findByText('暂无运行记录');
+    expect(mocks.clearTaskJobRuns).not.toHaveBeenCalled();
+    expect(mocks.runTaskJob).not.toHaveBeenCalled();
   });
 
   it('surfaces backend failures instead of an empty list', async () => {

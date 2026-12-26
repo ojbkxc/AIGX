@@ -1285,20 +1285,13 @@ mod enabled {
     /// force, and per-account refusals are reported as partial results.
     fn apply_platform_plan(
         state: &AppState,
-        plugin_id: &str,
-        cron: &str,
-        timezone: &str,
-        enabled: bool,
+        accounts: Vec<Account>,
+        schedule: &checkin_platform::PlatformSchedule,
         actor: &str,
         now_ms: i64,
     ) -> Vec<Value> {
         let store = state.alert_store.as_ref();
-        let Ok(registry) = Registry::new(store) else {
-            return Vec::new();
-        };
-        let Ok(accounts) = registry.list() else {
-            return Vec::new();
-        };
+        let plugin_id = schedule.plugin_id.as_str();
         let mut results = Vec::new();
         for account in accounts {
             let authority = account_authority(state, &account, now_ms);
@@ -1323,9 +1316,9 @@ mod enabled {
                 &authority,
                 ScheduleInput {
                     expected_plan_revision: current.plan.revision,
-                    cron: cron.to_owned(),
-                    timezone: timezone.to_owned(),
-                    auto_enabled: enabled,
+                    cron: schedule.cron.clone(),
+                    timezone: schedule.timezone.clone(),
+                    auto_enabled: schedule.enabled,
                 },
                 Some(actor.to_owned()),
                 now_ms,
@@ -1454,6 +1447,11 @@ mod enabled {
     ) -> Reply {
         let input: PlatformScheduleBody = read_json(request, 4 * 1024).await?;
         let now_ms = chrono::Utc::now().timestamp_millis();
+        // Resolve the fan-out targets before persisting intent: a registry
+        // failure must not commit a plan and report an empty successful apply.
+        let accounts = Registry::new(state.alert_store.as_ref())
+            .and_then(|registry| registry.list())
+            .map_err(|error| map_error(&error))?;
         let schedule = checkin_platform::create(
             state.alert_store.as_ref(),
             &input.plugin_id,
@@ -1463,15 +1461,7 @@ mod enabled {
             now_ms,
         )
         .map_err(|error| map_error(&error))?;
-        let results = apply_platform_plan(
-            &state,
-            &schedule.plugin_id,
-            &schedule.cron,
-            &schedule.timezone,
-            schedule.enabled,
-            &actor,
-            now_ms,
-        );
+        let results = apply_platform_plan(&state, accounts, &schedule, &actor, now_ms);
         Ok(no_store(serde_json::json!({
             "schedule": schedule_row(&state, &schedule, now_ms),
             "results": results,
@@ -1486,6 +1476,11 @@ mod enabled {
     ) -> Reply {
         let input: PlatformScheduleUpdateBody = read_json(request, 4 * 1024).await?;
         let now_ms = chrono::Utc::now().timestamp_millis();
+        // Resolve the fan-out targets before persisting intent: a registry
+        // failure must not commit a plan and report an empty successful apply.
+        let accounts = Registry::new(state.alert_store.as_ref())
+            .and_then(|registry| registry.list())
+            .map_err(|error| map_error(&error))?;
         let schedule = checkin_platform::update(
             state.alert_store.as_ref(),
             &plugin_id,
@@ -1496,19 +1491,33 @@ mod enabled {
             now_ms,
         )
         .map_err(|error| map_error(&error))?;
-        let results = apply_platform_plan(
-            &state,
-            &schedule.plugin_id,
-            &schedule.cron,
-            &schedule.timezone,
-            schedule.enabled,
-            &actor,
-            now_ms,
-        );
+        let results = apply_platform_plan(&state, accounts, &schedule, &actor, now_ms);
         Ok(no_store(serde_json::json!({
             "schedule": schedule_row(&state, &schedule, now_ms),
             "results": results,
         })))
+    }
+
+    // There is no record of which platform revision wrote an account plan.
+    // Equality is configuration evidence only, never ownership or eligibility.
+    fn coverage_state(
+        schedule: &checkin_platform::PlatformSchedule,
+        plan: Option<&checkin::PlanView>,
+        active_window: bool,
+    ) -> &'static str {
+        match plan {
+            None => "unknown",
+            Some(_) if active_window => "calendar_window",
+            Some(p) if !p.exists => "not_configured",
+            Some(p)
+                if p.cron == schedule.cron
+                    && p.timezone == schedule.timezone
+                    && p.auto_enabled == schedule.enabled =>
+            {
+                "matches"
+            }
+            Some(_) => "differs",
+        }
     }
 
     pub(super) fn platform_schedule_results(state: &AppState, plugin_id: &str) -> Reply {
@@ -1521,14 +1530,45 @@ mod enabled {
             .map_err(|error| map_error(&error))?
             .list()
             .map_err(|error| map_error(&error))?;
-        let mut results = Vec::new();
-        for account in accounts {
-            let authority = account_authority(state, &account, now_ms);
-            if authority.plugin_id != schedule.plugin_id {
+        let (registry_accounts, mut mappings) = directory::snapshot(
+            store,
+            &state.data_dir,
+            &accounts,
+            u64::try_from(now_ms).unwrap_or(0),
+        )
+        .map_err(|error| map_error(&error))?;
+        let mut linked = std::collections::BTreeMap::new();
+        let mut coverage = Vec::new();
+        for row in registry_accounts {
+            if row.plugin_id != schedule.plugin_id {
                 continue;
             }
-            let view =
-                checkin::account_view(store, &authority).map_err(|error| map_error(&error))?;
+            if let Some(id) = row.checkin_account_id.clone() {
+                linked.insert(id, row);
+            } else {
+                coverage.push(serde_json::json!({
+                    "account_id": null,
+                    "state": if row.binding_state == "unlinked" { "not_linked" } else { "binding_mismatch" },
+                    "saved_plan": null,
+                    "registry_account": row,
+                }));
+            }
+        }
+        let mut results = Vec::new();
+        for account in accounts {
+            if account.source_lock.id() != schedule.plugin_id {
+                continue;
+            }
+            let authority = authority_with_mapping(state, &account, mappings.remove(&account.id));
+            let (view, saved) = checkin::account_view_with_saved_plan_at(store, &authority, now_ms)
+                .map_err(|error| map_error(&error))?;
+            let saved = saved.as_ref();
+            coverage.push(serde_json::json!({
+                "account_id": account.id,
+                "registry_account": linked.remove(&account.id),
+                "state": coverage_state(&schedule, saved, view.calendar_window.as_ref().is_some_and(|w| w.enabled)),
+                "saved_plan": saved.filter(|p| p.exists),
+            }));
             let latest = view
                 .latest
                 .as_ref()
@@ -1546,6 +1586,7 @@ mod enabled {
             "mode": "admin_upstream_checkin_platform_schedule_results",
             "customer_checkin_separate": true,
             "schedule": schedule,
+            "coverage": coverage,
             "results": results,
         })))
     }
@@ -1768,6 +1809,48 @@ mod enabled {
             );
             let (status, _) = selection(request(&duplicate), true).await.unwrap_err();
             assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+
+        #[test]
+        fn coverage_compares_only_persisted_cron_intent_not_independent_revision_numbers() {
+            let schedule = checkin_platform::PlatformSchedule {
+                schema: 1,
+                plugin_id: "demo".into(),
+                cron: "0 8 * * *".into(),
+                timezone: "Asia/Shanghai".into(),
+                enabled: false,
+                revision: 12,
+                created_utc_ms: 1,
+                updated_utc_ms: 10,
+            };
+            let mut plan = checkin::PlanView {
+                cron: schedule.cron.clone(),
+                timezone: schedule.timezone.clone(),
+                auto_enabled: false,
+                revision: 3,
+                exists: true,
+                updated_utc_ms: Some(5),
+            };
+            assert_eq!(coverage_state(&schedule, None, false), "unknown");
+            assert_eq!(coverage_state(&schedule, Some(&plan), false), "matches");
+            assert_eq!(
+                coverage_state(&schedule, Some(&plan), true),
+                "calendar_window"
+            );
+            plan.exists = false;
+            assert_eq!(
+                coverage_state(&schedule, Some(&plan), false),
+                "not_configured"
+            );
+            plan.exists = true;
+            plan.auto_enabled = true;
+            assert_eq!(coverage_state(&schedule, Some(&plan), false), "differs");
+            plan.auto_enabled = false;
+            plan.timezone = "UTC".into();
+            assert_eq!(coverage_state(&schedule, Some(&plan), false), "differs");
+            plan.timezone = schedule.timezone.clone();
+            plan.cron = "0 9 * * *".into();
+            assert_eq!(coverage_state(&schedule, Some(&plan), false), "differs");
         }
 
         fn captcha_run_result() -> checkin::RunResult {
