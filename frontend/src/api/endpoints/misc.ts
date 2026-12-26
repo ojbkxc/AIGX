@@ -21,6 +21,11 @@ import type {
   ToolServiceItem,
   ToolVisionConfig,
   ToolVisionPayload,
+  CustomMcpPayload,
+  CustomMcpDetail,
+  CustomSkillDetail,
+  CustomSkillInspectResult,
+  CustomCrudResponse,
   ApiResponse,
   ManageView,
 } from '@/types';
@@ -113,8 +118,10 @@ export const endpoints = {
     request<ToolInstallInfo>('GET', `${API_BASE}/tools/install-info?service=${encodeURIComponent(service)}`),
   /** 安装 Skill 到本机客户端目录 → 裸 `{results}` */
   installToolSkill: (body: {
-    variant: string;
-    api_key_id: string;
+    service_id?: string;
+    package_name?: string;
+    variant?: string;
+    api_key_id?: string;
     clients: string[];
   }): Promise<{ results: ToolInstallOutcome[] }> =>
     request<{ results: ToolInstallOutcome[] }>('POST', `${API_BASE}/tools/install-skill`, body),
@@ -122,18 +129,38 @@ export const endpoints = {
   installToolMcp: (body: {
     service_id: string;
     mode?: string;
-    api_key_id: string;
+    api_key_id?: string;
     clients: string[];
     output_directory?: string;
     reference_directories?: string[];
   }): Promise<{ results: ToolInstallOutcome[] }> =>
     request<{ results: ToolInstallOutcome[] }>('POST', `${API_BASE}/tools/install-mcp`, body),
   /** 卸载 Skill → 裸 `{results}` */
-  uninstallToolSkill: (body: { service_id: string; clients: string[] }): Promise<{ results: ToolInstallOutcome[] }> =>
+  uninstallToolSkill: (body: { service_id: string; package_name?: string; clients: string[] }): Promise<{ results: ToolInstallOutcome[] }> =>
     request<{ results: ToolInstallOutcome[] }>('POST', `${API_BASE}/tools/uninstall-skill`, body),
   /** 卸载 MCP 配置 → 裸 `{results}` */
   uninstallToolMcp: (body: { service_id: string; clients: string[] }): Promise<{ results: ToolInstallOutcome[] }> =>
     request<{ results: ToolInstallOutcome[] }>('POST', `${API_BASE}/tools/uninstall-mcp`, body),
+
+  /* ── 自定义 MCP / 自定义 Skill（/api/tools/custom-*）── */
+  createCustomMcp: (body: CustomMcpPayload): Promise<CustomCrudResponse<CustomMcpDetail>> =>
+    request<CustomCrudResponse<CustomMcpDetail>>('POST', `${API_BASE}/tools/custom-mcps`, body),
+  getCustomMcp: (id: string): Promise<CustomCrudResponse<CustomMcpDetail>> =>
+    request<CustomCrudResponse<CustomMcpDetail>>('GET', `${API_BASE}/tools/custom-mcps/${encodeURIComponent(id)}`),
+  updateCustomMcp: (id: string, body: CustomMcpPayload): Promise<CustomCrudResponse<CustomMcpDetail>> =>
+    request<CustomCrudResponse<CustomMcpDetail>>('PUT', `${API_BASE}/tools/custom-mcps/${encodeURIComponent(id)}`, body),
+  deleteCustomMcp: (id: string, uninstallClients: boolean): Promise<{ success: boolean; uninstall_results?: ToolInstallOutcome[] }> =>
+    request('DELETE', `${API_BASE}/tools/custom-mcps/${encodeURIComponent(id)}${uninstallClients ? '?uninstall_clients=1' : ''}`),
+  inspectCustomSkill: (body: { format: 'zip' | 'markdown'; filename?: string; content_base64?: string; content_text?: string }): Promise<CustomSkillInspectResult> =>
+    request<CustomSkillInspectResult>('POST', `${API_BASE}/tools/custom-skills/inspect`, body),
+  createCustomSkill: (body: Record<string, unknown>): Promise<CustomCrudResponse<CustomSkillDetail>> =>
+    request<CustomCrudResponse<CustomSkillDetail>>('POST', `${API_BASE}/tools/custom-skills`, body),
+  getCustomSkill: (id: string): Promise<CustomCrudResponse<CustomSkillDetail>> =>
+    request<CustomCrudResponse<CustomSkillDetail>>('GET', `${API_BASE}/tools/custom-skills/${encodeURIComponent(id)}`),
+  updateCustomSkill: (id: string, body: Record<string, unknown>): Promise<CustomCrudResponse<CustomSkillDetail>> =>
+    request<CustomCrudResponse<CustomSkillDetail>>('PUT', `${API_BASE}/tools/custom-skills/${encodeURIComponent(id)}`, body),
+  deleteCustomSkill: (id: string, uninstallClients: boolean): Promise<{ success: boolean; uninstall_results?: ToolInstallOutcome[] }> =>
+    request('DELETE', `${API_BASE}/tools/custom-skills/${encodeURIComponent(id)}${uninstallClients ? '?uninstall_clients=1' : ''}`),
 
   /** 维护任务总览（两类任务 + 最新执行 + 执行记录分页） */
   getMaintenanceOverview: (params: MaintenanceQueryParams = {}, signal?: AbortSignal): Promise<ApiResponse<MaintenanceOverviewView>> => {

@@ -903,6 +903,35 @@ fn paths_tools_maintenance() -> Value {
         "/api/tools/mcp-bridge/vision.js": {
             "get": op("工具服务", "视觉桥接脚本（供客户端 MCP 配置引用；纯文本 JS）")
         },
+        // ── 工具服务：自定义 MCP 与自定义 Skill ──────────────────
+        "/api/tools/custom-mcps": {
+            "post": op_body("工具服务", "新增自定义 MCP（headers/env 值 AES 加密落盘，只回掩码）",
+                "{ server_name: string, name?: string, transport: string, url?: string, command?: string, args?: string[], headers?: object[], env?: object[] }")
+        },
+        "/api/tools/custom-mcps/{id}": {
+            "get": op("工具服务", "自定义 MCP 详情（headers/env 只回 masked_value 与脱敏配置示例）"),
+            "put": op_body("工具服务", "更新自定义 MCP（keep=true 保留原密文）",
+                "{ name?: string, transport: string, url?: string, command?: string, args?: string[], headers?: object[], env?: object[] }"),
+            "delete": op_params("工具服务", "删除自定义 MCP（可选同时从已接入客户端移除）", &[
+                query_param("uninstall_clients", "string", "1 时同时卸载客户端条目"),
+            ])
+        },
+        "/api/tools/custom-skills/inspect": {
+            "post": op_body("工具服务", "预解析上传的 Skill 包（ZIP ≤10MB 或 SKILL.md ≤1MB，返回文件清单与 frontmatter）",
+                "{ format: string, filename?: string, content_base64?: string, content_text?: string }")
+        },
+        "/api/tools/custom-skills": {
+            "post": op_body("工具服务", "上传并保存自定义 Skill 包",
+                "{ slug: string, name?: string, description?: string, version?: string, format: string, filename?: string, content_base64?: string, content_text?: string }")
+        },
+        "/api/tools/custom-skills/{id}": {
+            "get": op("工具服务", "自定义 Skill 详情（含包内文件清单与 SKILL.md 内容）"),
+            "put": op_body("工具服务", "更新自定义 Skill 元数据 / SKILL.md / 替换包",
+                "{ name?: string, description?: string, version?: string, skill_md?: string, replace_package?: object }"),
+            "delete": op_params("工具服务", "删除自定义 Skill（可选同时从已接入客户端移除）", &[
+                query_param("uninstall_clients", "string", "1 时同时卸载客户端目录"),
+            ])
+        },
         // ── 工具服务：图片生成配置 ─────────────────────────────────
         "/api/tools/image-generation/config": {
             "get": op("工具服务", "图片生成服务配置（provider/模型目录/账号池校验视图）"),
@@ -2867,6 +2896,11 @@ mod tests {
         add("/api/tools/uninstall-skill", &["post"]);
         add("/api/tools/uninstall-mcp", &["post"]);
         add("/api/tools/mcp-bridge/vision.js", &["get"]);
+        add("/api/tools/custom-mcps", &["post"]);
+        add("/api/tools/custom-mcps/{id}", &["delete", "get", "put"]);
+        add("/api/tools/custom-skills", &["post"]);
+        add("/api/tools/custom-skills/inspect", &["post"]);
+        add("/api/tools/custom-skills/{id}", &["delete", "get", "put"]);
         add(
             "/api/tools/image-generation/config",
             &["delete", "get", "put"],
@@ -3310,7 +3344,7 @@ mod tests {
             "破甲控制台改写试跑（dry-run：不落库、不计统计、不改数据面；接受 messages 数组旧形态，或图片单字符串 prompt + 可选 model/provider，后者按图片数据面同一治理链返回最终 prompt），属 /api/purge 配置页的保存前预演动作，不自描述",
         ),
         // ── 本机 Agent 接入（src/api/admin/agents.rs，v1.0.63）──────────
-        // 为什么整组豁免而不是文档化：这 10 条**以服务器本机的客户端配置文件为
+        // 为什么整组豁免而不是文档化：这 12 条**以服务器本机的客户端配置文件为
         // 操作对象**（读 Claude Code / Codex / OpenCode 的 settings.json、
         // config.toml，并在用户确认后写回），字段形状跟着各家客户端演进；
         // 更关键的是 apply 的响应里会带上**新签发的网关令牌**，写进公开自描述
@@ -3320,6 +3354,14 @@ mod tests {
         (
             "/api/agents",
             "本机 Agent 接入向导：探测**服务器本机**已装 CLI/桌面客户端并回读其配置，输出接线建议，随客户端形态演进，不自描述",
+        ),
+        (
+            "/api/agents/gateway-keys",
+            "客户端接入方案编辑器的网关 Key 下拉（只回 id/name/masked/allowedModels），属本机向导子资源，不自描述",
+        ),
+        (
+            "/api/agents/catalog",
+            "客户端接入方案编辑器用的启用模型目录投影（可按 Key 白名单过滤），随模型目录实时变动，不自描述",
         ),
         (
             "/api/agents/models",

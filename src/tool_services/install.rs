@@ -66,39 +66,41 @@ impl InstallOutcome {
     }
 }
 
-fn skill_dir(root: &Path, service: &str) -> PathBuf {
-    root.join(super::package_name(service))
+fn skill_dir(root: &Path, pkg: &str) -> PathBuf {
+    root.join(pkg)
 }
 
 /// Skill 落点：优先已存在的根目录，否则用首个默认根目录。
-fn skill_target(def: Target, service: &str) -> PathBuf {
+fn skill_target(def: Target, pkg: &str) -> PathBuf {
     let roots = def.skill_roots();
     let Some(first) = roots.first() else {
         return PathBuf::new();
     };
     roots
         .iter()
-        .map(|root| skill_dir(root, service))
+        .map(|root| skill_dir(root, pkg))
         .find(|path| path.exists())
-        .unwrap_or_else(|| skill_dir(first, service))
+        .unwrap_or_else(|| skill_dir(first, pkg))
 }
 
-/// 在客户端所有 Skill 根目录里找到「我们装的」目录（卸载用）。
-fn find_installed_skill(def: Target, service: &str) -> Option<PathBuf> {
-    def.skill_roots()
-        .iter()
-        .map(|root| skill_dir(root, service))
-        .find(|path| path.exists() && marker_is_ours(path, service))
-}
-
-fn marker_is_ours(target: &Path, service: &str) -> bool {
+fn marker_is_ours_for(target: &Path, service: &str, pkg: &str) -> bool {
+    if super::custom_skill::is_custom_skill_id(service) {
+        let Ok(bytes) = std::fs::read(target.join(super::custom_skill::MANAGED_MARKER_FILE)) else {
+            return false;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            return false;
+        };
+        return value.get("managed_by").and_then(Value::as_str) == Some("agent2api")
+            && value.get("slug").and_then(Value::as_str) == Some(pkg);
+    }
     let Ok(bytes) = std::fs::read(target.join("skill.json")) else {
         return false;
     };
     let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
         return false;
     };
-    value.get("name").and_then(Value::as_str) == Some(super::package_name(service))
+    value.get("name").and_then(Value::as_str) == Some(pkg)
 }
 
 fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
@@ -121,14 +123,24 @@ fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
 
 /* ─── Skill 目标 ───────────────────────────────────────────── */
 
-pub fn skill_targets(service: &str) -> Vec<Value> {
+pub fn skill_targets_for(service: &str, pkg: &str) -> Vec<Value> {
+    if pkg.is_empty() {
+        return Vec::new();
+    }
     let mut rows = Vec::new();
     for def in Target::ALL {
         if def.skill_roots().is_empty() {
             continue;
         }
-        let target = skill_target(def, service);
-        let installed = target.exists() && marker_is_ours(&target, service);
+        let roots = def.skill_roots();
+        let existing = roots
+            .iter()
+            .map(|root| skill_dir(root, pkg))
+            .find(|path| path.exists());
+        let target = existing.clone().unwrap_or_else(|| skill_target(def, pkg));
+        let installed = existing
+            .as_ref()
+            .is_some_and(|path| marker_is_ours_for(path, service, pkg));
         let config_exists = def.config_path().exists();
         rows.push(json!({
             "key": def.id(),
@@ -143,92 +155,225 @@ pub fn skill_targets(service: &str) -> Vec<Value> {
 }
 
 pub fn install_skill(
+    services: &super::ToolServices,
     service: &str,
     variant: &str,
     base_url: &str,
     api_key: &str,
     client_ids: &[String],
 ) -> Vec<InstallOutcome> {
-    let mut outcomes = Vec::new();
-    if service != super::WEB_SEARCH_SERVICE_ID {
+    let is_custom = super::custom_skill::is_custom_skill_id(service);
+    let pkg = super::package_name_owned(services, service);
+    let contents: Vec<(String, Vec<u8>)> = if is_custom {
+        let Some(record) = super::custom_skill::find(services, service) else {
+            return client_ids
+                .iter()
+                .map(|id| InstallOutcome::failed(id, id, "未找到该自定义 Skill"))
+                .collect();
+        };
+        let mut files = match super::custom_skill::read_package_files(&record.slug) {
+            Ok(files) => files,
+            Err(error) => {
+                return client_ids
+                    .iter()
+                    .map(|id| {
+                        let label = Target::parse(id)
+                            .map(|def| def.label())
+                            .unwrap_or(id.as_str());
+                        InstallOutcome::failed(id, label, error.clone())
+                    })
+                    .collect();
+            }
+        };
+        let marker = json!({
+            "managed_by": "agent2api",
+            "service_id": record.id,
+            "slug": record.slug,
+            "version": record.version,
+        });
+        files.push((
+            super::custom_skill::MANAGED_MARKER_FILE.into(),
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&marker).unwrap_or_default()
+            )
+            .into_bytes(),
+        ));
+        files
+    } else if service == super::PLUGIN_BUILDER_SERVICE_ID {
+        super::build_plugin_builder_skill_files()
+            .into_iter()
+            .map(|file| (file.path.to_string(), file.content.into_bytes()))
+            .collect()
+    } else if service == super::WEB_SEARCH_SERVICE_ID {
+        let files = super::build_skill_files(base_url, variant);
+        let mut items: Vec<(String, Vec<u8>)> = files
+            .into_iter()
+            .map(|file| (file.path.to_string(), file.content.into_bytes()))
+            .collect();
+        items.push((
+            ".agent2api.json".into(),
+            format!(
+                "{}\n",
+                serde_json::to_string_pretty(&json!({ "api_key": api_key })).unwrap_or_default()
+            )
+            .into_bytes(),
+        ));
+        items
+    } else {
         return client_ids
             .iter()
             .map(|id| InstallOutcome::failed(id, id, "该服务没有 Skill 安装包"))
             .collect();
-    }
-    let files = super::build_skill_files(base_url, variant);
-    let mut contents: Vec<(String, String)> = files
-        .into_iter()
-        .map(|file| (file.path.to_string(), file.content))
-        .collect();
-    contents.push((
-        ".agent2api.json".into(),
-        format!(
-            "{}\n",
-            serde_json::to_string_pretty(&json!({ "api_key": api_key })).unwrap_or_default()
-        ),
-    ));
+    };
 
+    install_skill_files(service, &pkg, &contents, is_custom, client_ids)
+}
+
+fn install_skill_files(
+    service: &str,
+    pkg: &str,
+    contents: &[(String, Vec<u8>)],
+    is_custom: bool,
+    client_ids: &[String],
+) -> Vec<InstallOutcome> {
+    let mut outcomes = Vec::new();
+    let mut written_paths = std::collections::HashSet::new();
     for client_id in client_ids {
         let Some(def) = Target::parse(client_id) else {
             outcomes.push(InstallOutcome::failed(client_id, client_id, "未知客户端"));
             continue;
         };
-        let target = skill_target(def, service);
-        match write_skill_pack(&target, &contents) {
-            Ok(()) => outcomes.push(InstallOutcome::ok(
+        if def.skill_roots().is_empty() {
+            outcomes.push(InstallOutcome::failed(
+                client_id,
+                def.label(),
+                "该客户端不支持 Skill 目录写入",
+            ));
+            continue;
+        }
+        let target = skill_target(def, pkg);
+        if written_paths.contains(&target) {
+            outcomes.push(InstallOutcome::ok(
                 client_id,
                 def.label(),
                 target.display().to_string(),
-            )),
+            ));
+            continue;
+        }
+        let clean_managed =
+            is_custom && target.exists() && marker_is_ours_for(&target, service, pkg);
+        match write_skill_pack(&target, contents, clean_managed) {
+            Ok(()) => {
+                written_paths.insert(target.clone());
+                outcomes.push(InstallOutcome::ok(
+                    client_id,
+                    def.label(),
+                    target.display().to_string(),
+                ));
+            }
             Err(error) => outcomes.push(InstallOutcome::failed(client_id, def.label(), error)),
         }
     }
     outcomes
 }
 
-fn write_skill_pack(target: &Path, files: &[(String, String)]) -> Result<(), String> {
+fn write_skill_pack(
+    target: &Path,
+    files: &[(String, Vec<u8>)],
+    clean_managed: bool,
+) -> Result<(), String> {
     if target.exists() && !target.is_dir() {
         return Err(format!("{} 已存在且不是目录", target.display()));
     }
+    if std::fs::symlink_metadata(target).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err("Skill 目录是链接，拒绝写入".into());
+    }
+    if clean_managed && target.exists() {
+        std::fs::remove_dir_all(target)
+            .map_err(|error| format!("清理旧版 Skill 目录失败：{error}"))?;
+    }
     std::fs::create_dir_all(target).map_err(|error| format!("创建 Skill 目录失败：{error}"))?;
     for (relative, content) in files {
-        let path = target.join(relative);
-        atomic_write(&path, content)?;
+        let rel = Path::new(relative);
+        if rel
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(format!("Skill 文件相对路径不安全：{relative}"));
+        }
+        let path = target.join(rel);
+        let text = std::str::from_utf8(content);
+        match text {
+            Ok(text) => atomic_write(&path, text)?,
+            Err(_) => {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|error| format!("创建子目录失败：{error}"))?;
+                }
+                std::fs::write(&path, content)
+                    .map_err(|error| format!("写入 {} 失败：{error}", path.display()))?;
+            }
+        }
     }
     Ok(())
 }
 
-pub fn uninstall_skill(service: &str, client_ids: &[String]) -> Vec<InstallOutcome> {
+pub fn uninstall_skill_by_package(
+    service: &str,
+    pkg: &str,
+    client_ids: &[String],
+) -> Vec<InstallOutcome> {
     let mut outcomes = Vec::new();
+    let mut removed_paths = std::collections::HashSet::new();
     for client_id in client_ids {
         let Some(def) = Target::parse(client_id) else {
             outcomes.push(InstallOutcome::failed(client_id, client_id, "未知客户端"));
             continue;
         };
-        let Some(target) = find_installed_skill(def, service) else {
-            outcomes.push(InstallOutcome::failed(client_id, def.label(), "未安装"));
-            continue;
-        };
-        if std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            outcomes.push(InstallOutcome::failed(
-                client_id,
-                def.label(),
-                "Skill 目录是链接，拒绝删除",
-            ));
-            continue;
+        let mut removed = Vec::new();
+        let mut had_failure = false;
+        for root in def.skill_roots() {
+            let target = skill_dir(&root, pkg);
+            if removed_paths.contains(&target) {
+                removed.push(target.display().to_string());
+                continue;
+            }
+            if !target.exists() || !marker_is_ours_for(&target, service, pkg) {
+                continue;
+            }
+            if std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                outcomes.push(InstallOutcome::failed(
+                    client_id,
+                    def.label(),
+                    "Skill 目录是链接，拒绝删除",
+                ));
+                had_failure = true;
+                continue;
+            }
+            match std::fs::remove_dir_all(&target) {
+                Ok(()) => {
+                    removed_paths.insert(target.clone());
+                    removed.push(target.display().to_string());
+                }
+                Err(error) => {
+                    outcomes.push(InstallOutcome::failed(
+                        client_id,
+                        def.label(),
+                        format!("删除失败：{error}"),
+                    ));
+                    had_failure = true;
+                }
+            }
         }
-        match std::fs::remove_dir_all(&target) {
-            Ok(()) => outcomes.push(InstallOutcome::ok(
+        if !removed.is_empty() {
+            outcomes.push(InstallOutcome::ok(
                 client_id,
                 def.label(),
-                target.display().to_string(),
-            )),
-            Err(error) => outcomes.push(InstallOutcome::failed(
-                client_id,
-                def.label(),
-                format!("删除失败：{error}"),
-            )),
+                removed.join(", "),
+            ));
+        } else if !had_failure {
+            outcomes.push(InstallOutcome::failed(client_id, def.label(), "未安装"));
         }
     }
     outcomes
@@ -303,12 +448,44 @@ fn installed_server(def: Target, name: &str) -> Result<bool, String> {
 }
 
 pub fn mcp_targets(service: &str) -> Vec<Value> {
-    let name = server_name(service);
+    mcp_targets_for(&server_name(service), None)
+}
+
+pub fn mcp_targets_for(
+    name: &str,
+    custom_transport: Option<super::custom_mcp::CustomMcpTransport>,
+) -> Vec<Value> {
+    if name.is_empty() {
+        return Vec::new();
+    }
     let mut rows = Vec::new();
     for def in Target::ALL {
+        let custom_note = custom_transport
+            .and_then(|transport| super::custom_mcp::client_support_note_for(name, transport, def));
         let Some(path) = def.mcp_path() else {
+            rows.push(json!({
+                "key": def.id(),
+                "label": def.label(),
+                "path": def.config_path().display().to_string(),
+                "detected": def.config_path().exists(),
+                "installed": false,
+                "supported": false,
+                "note": custom_note.unwrap_or_else(|| "该客户端暂不支持 MCP 配置写入".into()),
+            }));
             continue;
         };
+        if let Some(note) = custom_note {
+            rows.push(json!({
+                "key": def.id(),
+                "label": def.label(),
+                "path": path.display().to_string(),
+                "detected": def.config_path().exists(),
+                "installed": false,
+                "supported": false,
+                "note": note,
+            }));
+            continue;
+        }
         let installed = installed_server(def, name);
         rows.push(json!({
             "key": def.id(),
@@ -319,10 +496,11 @@ pub fn mcp_targets(service: &str) -> Vec<Value> {
             "supported": installed.is_ok(),
             "probe_failed": installed.is_err(),
             "note": match def {
-                Target::Codex => Some("写入 [mcp_servers.<name>]；Codex 需重启后生效。"),
-                Target::ClaudeCode => Some("写入用户级 ~/.claude.json 的 mcpServers；项目级 .mcp.json 不受影响。"),
-                Target::GeminiCli => Some("写入 settings.json 的 mcpServers；HTTP 服务使用 httpUrl 字段。"),
-                Target::Zcode => Some("写入 CLI 配置的 mcp.servers；不改模型提供商配置。"),
+                Target::Codex => Some("写入 [mcp_servers.<name>]；Codex 需重启后生效。".to_string()),
+                Target::ClaudeCode => Some("写入用户级 ~/.claude.json 的 mcpServers；项目级 .mcp.json 不受影响。".to_string()),
+                Target::GeminiCli => Some("写入 settings.json 的 mcpServers；HTTP 服务使用 httpUrl 字段。".to_string()),
+                Target::Zcode => Some("写入 CLI 配置的 mcp.servers；不改模型提供商配置。".to_string()),
+                Target::Dsh => custom_transport.map(|_| "写入 DSH settings 的 mcpServers，需重启 DSH 生效。".to_string()),
                 _ => None,
             },
         }));
@@ -423,6 +601,39 @@ fn remove_mcp_entry(def: Target, name: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+pub fn install_custom_mcp_spec(
+    spec: &super::custom_mcp::CustomMcpInstallSpec,
+    client_ids: &[String],
+) -> Vec<InstallOutcome> {
+    let mut outcomes = Vec::new();
+    for client_id in client_ids {
+        let Some(def) = Target::parse(client_id) else {
+            outcomes.push(InstallOutcome::failed(client_id, client_id, "未知客户端"));
+            continue;
+        };
+        if def.mcp_path().is_none() {
+            outcomes.push(InstallOutcome::failed(
+                client_id,
+                def.label(),
+                "该客户端不支持 MCP 配置写入",
+            ));
+            continue;
+        }
+        let config = match super::custom_mcp::build_client_entry_from_spec(spec, def) {
+            Ok(config) => config,
+            Err(error) => {
+                outcomes.push(InstallOutcome::failed(client_id, def.label(), error));
+                continue;
+            }
+        };
+        match write_mcp_entry(def, &spec.server_name, config) {
+            Ok(path) => outcomes.push(InstallOutcome::ok(client_id, def.label(), path)),
+            Err(error) => outcomes.push(InstallOutcome::failed(client_id, def.label(), error)),
+        }
+    }
+    outcomes
+}
+
 pub fn install_mcp(
     services: &super::ToolServices,
     service: &str,
@@ -432,6 +643,23 @@ pub fn install_mcp(
     client_ids: &[String],
     image_options: Option<&super::image_bridge::ImageBridgeOptions>,
 ) -> Vec<InstallOutcome> {
+    if let Some(custom) = super::custom_mcp::find(services, service) {
+        let spec = match super::custom_mcp::install_spec(&custom) {
+            Ok(spec) => spec,
+            Err(error) => {
+                return client_ids
+                    .iter()
+                    .map(|client_id| {
+                        let label = Target::parse(client_id)
+                            .map(|def| def.label())
+                            .unwrap_or(client_id.as_str());
+                        InstallOutcome::failed(client_id, label, error.clone())
+                    })
+                    .collect();
+            }
+        };
+        return install_custom_mcp_spec(&spec, client_ids);
+    }
     let name = server_name(service);
     let url = format!(
         "{}{}",
@@ -503,8 +731,7 @@ pub fn install_mcp(
     outcomes
 }
 
-pub fn uninstall_mcp(service: &str, client_ids: &[String]) -> Vec<InstallOutcome> {
-    let name = server_name(service);
+pub fn uninstall_mcp_by_name(name: &str, client_ids: &[String]) -> Vec<InstallOutcome> {
     let mut outcomes = Vec::new();
     for client_id in client_ids {
         let Some(def) = Target::parse(client_id) else {
@@ -524,6 +751,15 @@ pub fn uninstall_mcp(service: &str, client_ids: &[String]) -> Vec<InstallOutcome
         }
     }
     outcomes
+}
+
+/// 删除自定义 MCP / Skill 时用于一次性从所有已接入客户端移除。
+pub fn installed_client_ids(targets: &[Value]) -> Vec<String> {
+    targets
+        .iter()
+        .filter(|item| item.get("installed").and_then(Value::as_bool) == Some(true))
+        .filter_map(|item| item.get("key").and_then(Value::as_str).map(str::to_string))
+        .collect()
 }
 
 #[cfg(test)]

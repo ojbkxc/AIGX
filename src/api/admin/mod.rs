@@ -1,4 +1,5 @@
 pub mod agents; // 本机 Agent 客户端接入（对齐 A2A core/agents + /api/agents*）
+pub(crate) mod agents_ext;
 pub mod aliases; // A2A 兼容别名（/api/{timeouts,retry,cors} → 同一份配置）
 pub mod assistant;
 pub mod assistant_config; // 助手服务端配置（GET/PUT /api/assistant/config，服务端权威整块替换）
