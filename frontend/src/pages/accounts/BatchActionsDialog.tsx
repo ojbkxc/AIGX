@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, Lock, ShieldAlert } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import Select from '../../components/ui/Select';
+import BatchRpmPolicy from './BatchRpmPolicy';
 import { displayName } from './mappers';
 import type { Account, AccountStatus } from './types';
 
@@ -23,7 +24,6 @@ const VERBS: Array<{ value: BatchVerb; label: string; verb: string; danger?: boo
 const UNAVAILABLE_VERBS: Array<{ label: string; reason: string }> = [
   { label: '修改代理', reason: '账号代理配置接口尚未提供（A2A: accounts-proxy-form）' },
   { label: '并发上限', reason: '并发上限接口尚未提供（A2A: maxConcurrent PATCH）' },
-  { label: '请求速率', reason: '请求速率接口尚未提供（A2A: maxRpm / rpmWait PATCH）' },
   { label: '限制器', reason: '限制器规则接口尚未提供（A2A: /api/accounts/limiter-*）' },
   { label: '预热', reason: '账号预热接口尚未提供（A2A: accounts-warmup）' },
 ];
@@ -54,12 +54,14 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
 }) {
   const { t } = useTranslation();
   const listId = useId();
-  const [verb, setVerb] = useState<BatchVerb>(defaultVerb);
+  const [verb, setVerb] = useState<BatchVerb | 'rpm'>(defaultVerb);
   const [showList, setShowList] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'' | AccountStatus>('');
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState<Set<string>>(() => new Set(selected));
 
+  const [rpmBusy, setRpmBusy] = useState(false);
+  const locked = busy || rpmBusy;
   const verbsAvailable = VERBS;
   const verbsUnavailable = UNAVAILABLE_VERBS;
   const shown = useMemo(() => {
@@ -80,25 +82,27 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
   const canRun = !busy && targets.length > 0;
 
   return (
-    <Modal open onClose={() => { if (!busy) onClose(); }} title={[provider, t('批量操作 · 已选 {{count}} 个账号', { count: targets.length })].filter(Boolean).join(' · ')}
-      size="lg" disabledClose={busy}
+    <Modal open onClose={() => { if (!locked) onClose(); }} title={[provider, t('批量操作 · 已选 {{count}} 个账号', { count: targets.length })].filter(Boolean).join(' · ')}
+      size="lg" disabledClose={locked}
       footer={<>
-        <Button variant="outline" disabled={busy} onClick={onClose}>{t('取消')}</Button>
-        <Button variant={activeMeta.danger ? 'danger' : 'primary'} disabled={!canRun}
+        <Button variant="outline" disabled={locked} onClick={onClose}>{verb === 'rpm' ? t('关闭') : t('取消')}</Button>
+        {verb !== 'rpm' && <Button variant={activeMeta.danger ? 'danger' : 'primary'} disabled={!canRun}
           onClick={() => onRun(activeMeta.value, targets)}
           title={verb === 'metadata' ? t(activeMeta.label) : t('确认执行将弹出二次确认')}>
           {busy ? t('执行中…') : t('确认并执行')}
-        </Button>
+        </Button>}
       </>}>
       <div className="pa-batchdlg">
         <div className="pa-batchdlg-verbs" role="group" aria-label={t('批量动作')}>
           {verbsAvailable.map(item => (
             <button key={item.value} type="button" className={`pa-batchdlg-chip${verb === item.value ? ' is-active' : ''}`}
-              aria-pressed={verb === item.value} disabled={busy}
+              aria-pressed={verb === item.value} disabled={locked}
               onClick={() => setVerb(item.value)}>
               {t(item.label)}
             </button>
           ))}
+          <button type="button" className={`pa-batchdlg-chip${verb === 'rpm' ? ' is-active' : ''}`}
+            aria-pressed={verb === 'rpm'} disabled={locked} onClick={() => setVerb('rpm')}>{t('请求速率')}</button>
           {verbsUnavailable.map(item => (
             <button key={item.label} type="button" className="pa-batchdlg-chip is-unavailable"
               disabled title={`${t('不可用')}：${t(item.reason)}`}>
@@ -106,7 +110,7 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
             </button>
           ))}
         </div>
-        <p className="pa-muted">{t(activeMeta.note, { count: targets.length })}</p>
+        {verb !== 'rpm' && <p className="pa-muted">{t(activeMeta.note, { count: targets.length })}</p>}
 
         <div className="pa-batchdlg-toolbar">
           <Button size="sm" variant="ghost" aria-controls={listId} aria-expanded={showList} onClick={() => setShowList(value => !value)}>
@@ -114,16 +118,16 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
             {showList ? t('收起名单') : t('展开名单')}
           </Button>
           <label className="pa-search">
-            <input value={query} placeholder={t('搜索账号 / 备注 / 提供商')} aria-label={t('搜索账号')}
+            <input disabled={locked} value={query} placeholder={t('搜索账号 / 备注 / 提供商')} aria-label={t('搜索账号')}
               onChange={event => setQuery(event.target.value)} />
           </label>
-          <Select className="pa-input" aria-label={t('按状态筛选')} value={statusFilter}
+          <Select disabled={locked} className="pa-input" aria-label={t('按状态筛选')} value={statusFilter}
             onChange={event => setStatusFilter(event.target.value as '' | AccountStatus)}>
             <option value="">{t('全部状态')}</option>
             {STATUS_ORDER.map(item => <option key={item.key} value={item.key}>{t(item.label)}</option>)}
           </Select>
           <label className="pa-inline-check">
-            <input type="checkbox" checked={allPicked} disabled={busy || shown.length === 0}
+            <input type="checkbox" checked={allPicked} disabled={locked || shown.length === 0}
               ref={node => { if (node) node.indeterminate = !allPicked && targets.length > 0; }}
               onChange={toggleAll} aria-label={t('全选当前结果')} />
             {t('全选当前结果')}
@@ -135,7 +139,7 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
             <ul className="pa-batchdlg-list">
               {shown.map(account => <li key={account.id}>
                 <label className="pa-inline-check">
-                  <input type="checkbox" checked={chosen.has(account.id)} disabled={busy}
+                  <input type="checkbox" checked={chosen.has(account.id)} disabled={locked}
                     onChange={event => {
                       const checked = event.target.checked;
                       setChosen(previous => {
@@ -150,6 +154,7 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
             </ul>
           ))}
         </div>
+        {verb === 'rpm' && <BatchRpmPolicy accounts={targets} disabled={busy} onBusy={setRpmBusy} />}
         {activeMeta.danger && (
           <p className="pa-batchdlg-danger" role="alert">
             <ShieldAlert size={14} aria-hidden />

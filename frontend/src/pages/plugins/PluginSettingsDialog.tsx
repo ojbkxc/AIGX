@@ -30,6 +30,7 @@ import {
   type SourceMeta,
 } from '../../api/pluginExtras';
 import type { Resource } from './resourceTypes';
+import { PLUGIN_PAGES } from '../../lib/plugin-routes';
 import { snapshotEntries } from './mappers';
 
 export type PluginSettingsPaneId = 'capacity' | 'bun' | 'check' | 'channel' | 'automatic' | 'sources' | 'network';
@@ -266,6 +267,10 @@ export function PluginSettingsDialog({
       setFeedback({ tone: 'alert', text: t('插件源地址必须以 https:// 开头。') });
       return;
     }
+    if (newFormat === 'a2a_task_v1') {
+      setFeedback({ tone: 'alert', text: t('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。') });
+      return;
+    }
     const trustedKeys: Array<{ key_id: string; public_key: string }> = [];
     for (const rawLine of newKeysText.split('\n')) {
       const line = rawLine.trim();
@@ -289,16 +294,18 @@ export function PluginSettingsDialog({
       signature_format: newFormat,
     }, new AbortController().signal).then(
       async () => {
+        let named = !displayName;
         if (displayName) {
-          const meta = await patchPluginSourceMeta(id, { displayName, enabled: true }).catch(() => null);
-          if (meta) onSourceMetaChange(id, meta);
+          const meta = await patchPluginSourceMeta(id, { displayName }).catch(() => null);
+          if (meta) { onSourceMetaChange(id, meta); named = meta.displayName === displayName; }
         }
         setNewName('');
         setNewId('');
         setNewUrl('');
         setNewKeysText('');
         setAddingSource(false);
-        setFeedback({ tone: 'status', text: t('已添加插件源：{{id}}', { id }) });
+        setFeedback({ tone: named ? 'status' : 'alert', text: named ? t('已添加插件源：{{id}}', { id })
+          : t('已添加插件源：{{id}}', { id }) + ' · ' + t('来源名称') + '：' + t('未确认') });
         onReload();
       },
       (error: unknown) => {
@@ -644,8 +651,9 @@ export function PluginSettingsDialog({
                         <option key={fmt} value={fmt}>{fmt}</option>
                       ))}
                     </select>
+                    {newFormat === 'a2a_task_v1' && <p className="form-hint">{t('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。')} <Link to={PLUGIN_PAGES.center}>{t('前往安装管理')}</Link></p>}
                     <div className="plugins-badges">
-                      <Button type="submit" size="xs" variant="primary" loading={savingSource}>{t('保存')}</Button>
+                      <Button type="submit" size="xs" variant="primary" loading={savingSource} disabled={newFormat === 'a2a_task_v1'}>{t('保存')}</Button>
                       <Button type="button" size="xs" variant="ghost" disabled={savingSource} onClick={() => setAddingSource(false)}>{t('取消')}</Button>
                     </div>
                   </div>

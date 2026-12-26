@@ -174,7 +174,12 @@ test('add-account wizard shows provider icons, friendly label, header mark and k
   await expect(activePane.getByRole('checkbox',{name:'fixture-model-b'})).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
+  // Cross a full document reload: persisted pending account and its catalog must be
+  // reopened, never recreated by the add dialog or authorized by a catalog read.
+  await page.reload();
   const row = page.locator(`[data-account-id="${createdId}"]`);
+  await expect(row).toHaveCount(1);
+  await expect(row.getByText('待登录', {exact:true})).toBeVisible();
   await row.getByRole('button',{name:'设置',exact:true}).click();
   const settings = page.getByRole('dialog');
   await settings.getByRole('tab',{name:'提供商'}).click();
@@ -182,6 +187,7 @@ test('add-account wizard shows provider icons, friendly label, header mark and k
   await expect(reopened.getByRole('checkbox',{name:'fixture-model-a'})).toBeChecked();
   await expect(reopened.getByRole('checkbox',{name:'fixture-model-b'})).toHaveCount(0);
   expect(catalogWrites).toHaveLength(1);
+  expect(writes).toHaveLength(1);
 });
 
 // Static account menu requires the account API envelope, even when there are no installed plugins.
@@ -249,4 +255,57 @@ test('custom API model selection is included in the explicit supplier create pay
   const req = await requested;
   expect(req.postDataJSON()).toMatchObject({models:['fixture-selected'],channel_type:'openai_compatible'});
   await expect(dialog).toHaveCount(0);
+});
+
+test('account settings refreshes only the confirmed unpublished model draft for this account', async ({ page }) => {
+  await loginAsAdmin(page);
+  const current = { ...existingAccount, pre_enroll_account_id: preEnroll.id };
+  const catalogPath = `/api/plugins/accounts/pre-enrollments/${preEnroll.id}/catalog`;
+  let refreshes = 0;
+  const catalog = () => ({ account_id: preEnroll.id, account_revision: 1, catalog_revision: refreshes + 1,
+    source_lock: codeartsLock, state:'draft', published:false, model_ids:refreshes ? ['new-private'] : ['old-private'],
+    origin:refreshes ? 'plugin_sync' : 'manual_staging', sync_state:refreshes ? 'fresh' : 'manual', sync_error:null });
+  await page.route('**'+catalogPath, route => {
+    expect(route.request().method()).toBe('GET');
+    return route.fulfill({ json:{success:true,data:{catalog:catalog()}} });
+  });
+  await page.route('**'+catalogPath+'/refresh', route => {
+    expect(route.request().method()).toBe('POST');
+    expect(route.request().postDataJSON()).toEqual({expected_account_revision:1,expected_catalog_revision:1});
+    refreshes++;
+    return route.fulfill({ json:{success:true,data:{catalog:catalog()}} });
+  });
+  await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?(?:\?.*)?$/, route => {
+    expect(route.request().method()).toBe('GET');
+    const path = new URL(route.request().url()).pathname;
+    const rows: Record<string,unknown> = {
+      [accountRoot]:{accounts:[current]}, [accountRoot+'/'+current.id]:{account:current},
+      [accountRoot+'/groups']:{groups:[]}, [accountRoot+'/provider-groups']:{groups:[],assignments:{}},
+      [accountRoot+'/usage/snapshot']:{at:null,results:[]}, [accountRoot+'/connections']:{connections:[]},
+    };
+    return rows[path] ? route.fulfill({json:{success:true,data:rows[path]}}) : route.fulfill({status:404,json:{success:false}});
+  });
+  await page.goto('/plugins');
+  await page.getByRole('navigation',{name:'插件工作台'}).getByRole('link',{name:'账号',exact:true}).click();
+  const open = async () => {
+    await page.locator(`[data-account-id="${current.id}"]`).getByRole('button',{name:'设置',exact:true}).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('tab',{name:'提供商'}).click();
+    return dialog.getByRole('region',{name:'账号私有模型目录'});
+  };
+  const pane = await open();
+  await expect(pane.getByRole('checkbox',{name:'old-private'})).toBeChecked();
+  const refresh = pane.getByRole('button',{name:'从远端刷新草稿'});
+  await expect(refresh).toBeDisabled();
+  expect(refreshes).toBe(0);
+  await pane.getByRole('checkbox',{name:'确认从此账号的插件刷新并替换当前草稿，不审核或发布模型。'}).check();
+  await refresh.click();
+  await expect(pane.getByRole('checkbox',{name:'new-private'})).toBeChecked();
+  await expect(pane.getByRole('checkbox',{name:'old-private'})).toHaveCount(0);
+  await expect(refresh).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  const reopened = await open();
+  await expect(reopened.getByRole('checkbox',{name:'new-private'})).toBeChecked();
+  expect(refreshes).toBe(1);
 });

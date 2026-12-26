@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Input, SkeletonList, Switch } from './ui';
 import { authHeaders, handleUnauthorized } from '../api/auth-session';
+import { readRegistryCheckins } from '../api/checkinRegistry';
 import { readSettings, type CheckinSettings } from '../api/checkinSettings';
 import CheckinActionStatus from './CheckinActionStatus';
 import CheckinCalendarWindow from './CheckinCalendarWindow';
-import { checkinAccountStatusHint, checkinAccountStatusLabel, deriveCheckinAccountStatus } from '../lib/checkinAccountStatus';
+import { checkinAccountStatusHint, checkinAccountStatusLabel, deriveDailyCheckinStatus } from '../lib/checkinAccountStatus';
 import './PluginAccountCheckin.css';
 
 const BASE = '/api/plugins/checkins';
@@ -58,6 +59,7 @@ type AccountView = {
   today_day?: string;
   done_today?: boolean;
   account_label?: string | null;
+  today?: { day: string; occurrence: Occurrence | null } | null;
   history_count: number;
 };
 type HistoryEvent = {
@@ -188,7 +190,11 @@ export function readCheckinSchedule(row: AccountView): {
 
 function isAccountView(value: unknown): value is AccountView {
   const row = object(value);
-  return !!row && typeof row.account_id === 'string' && typeof row.plugin_id === 'string' &&
+  const today = object(row?.today);
+  const validDay = !row || row.today === undefined || row.today === null || (!!today &&
+    typeof today.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(today.day) &&
+    (today.occurrence === null || (isOccurrence(today.occurrence) && today.occurrence.occurrence_day === today.day)));
+  return !!row && validDay && typeof row.account_id === 'string' && typeof row.plugin_id === 'string' &&
     typeof row.plugin_version === 'string' && typeof row.package_digest === 'string' &&
     typeof row.account_revision === 'number' && Number.isInteger(row.account_revision) &&
     row.account_revision > 0 && typeof row.account_active === 'boolean' &&
@@ -409,7 +415,8 @@ export async function fetchCheckinIndex(signal: AbortSignal) {
   // switch is on (the historical behaviour).
   const settings = data.settings === undefined ? { auto_enabled: true, updated_utc_ms: 0 } : readSettings(data.settings);
   if (!settings) throw new Error('Invalid upstream check-in settings');
-  return { accounts: data.accounts.map(readAccount), hostAvailable: data.host_available, settings };
+  return { accounts: data.accounts.map(readAccount), hostAvailable: data.host_available, settings,
+    ...(data.registry_accounts === undefined ? {} : { registryAccounts: readRegistryCheckins(data.registry_accounts) }) };
 }
 
 /** Toggle the scheduler master switch. Mirrors GET/PUT /api/plugins/checkins/settings. */
@@ -591,7 +598,7 @@ export default function PluginAccountCheckin({ accountId, disabled = false, stan
 
   const supported = view?.capability.state === 'supported';
   const active = view?.account_active === true;
-  const derived = view ? deriveCheckinAccountStatus(view) : null;
+  const derived = view ? deriveDailyCheckinStatus(view) : null;
   const rawVisible = derived !== 'unsupported' && derived !== 'disabled';
   const unconfirmed = view?.latest?.status === 'started' || view?.latest?.status === 'indeterminate';
   const controlsDisabled = disabled || busy || loading;

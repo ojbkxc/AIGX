@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { readCatalogSummary as validateCatalog, CATALOG_STATE_TEXT, type CatalogSummary } from '../../../api/pluginAccountCatalog';
+import { registryModelReviewHref } from '../../../lib/registryCheckinNavigation';
 import { searchDestination } from '../../../lib/search-destinations';
 import Button from '../../../components/ui/Button';
-import { api } from '../../../api';
+import { readSharedConnection, type ConnectionScope, type SharedConnection } from './sharedConnection';
 import { apiExport } from './apiAccess';
 import { sourceLabel } from '../mappers';
 import type { Account } from '../types';
@@ -16,14 +17,12 @@ export default function ProviderSettingsPane({
   dirty,
   disabled,
   dirtyHint,
-  linkedAccountCount,
   onLinkCatalog,
 }: {
   account: Account;
   dirty: boolean;
   disabled: boolean;
   dirtyHint?: React.ReactNode;
-  linkedAccountCount?: number;
   onLinkCatalog: (account: Account) => void;
 }) {
   const { t } = useTranslation();
@@ -44,8 +43,8 @@ export default function ProviderSettingsPane({
         <div>
           <dt>{t('模型目录')}</dt>
           <dd>{account.pre_enroll_account_id
-            ? <Link className="pa-link" to={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</Link>
-            : t('未关联')}</dd>
+            ? <Link className="pa-link" to={registryModelReviewHref(account, account.pre_enroll_account_id)}>{t('查看审核模型')}</Link>
+            : <>{t('未关联')} · <Link className="pa-link" to={registryModelReviewHref(account)}>{t('查看模型管理')}</Link></>}</dd>
         </div>
       </dl>
 
@@ -56,7 +55,7 @@ export default function ProviderSettingsPane({
 
       {channelPath && account.channel_id && <SharedChannelReceipt
         key={JSON.stringify([account.id, account.revision, account.generation, account.tenant_id, account.provider, account.channel_id])}
-        count={linkedAccountCount} id={account.channel_id} provider={account.provider} path={channelPath} disabled={dirty || disabled} />}
+        scope={account} path={channelPath} disabled={dirty || disabled} />}
       <p>{t('模型清单与映射在「模型管理」中维护。')}</p>
       <p>
         <Link className="pa-link" to="/routing?tab=proxy">{t('管理网络代理池')}</Link>
@@ -82,11 +81,11 @@ export default function ProviderSettingsPane({
 // A channel-backed plugin account must still match both the channel id and
 // its current plugin provider. Never render credentials, headers or a URL path
 // (even a path segment can be a token). This does not probe the endpoint.
-function SharedChannelReceipt({ id, provider, path, disabled, count }: {
-  id: string; provider: string; path: string; disabled: boolean; count?: number;
+function SharedChannelReceipt({ scope, path, disabled }: {
+  scope: ConnectionScope; path: string; disabled: boolean;
 }) {
   const { t } = useTranslation();
-  const [result, setResult] = useState<{ origin: string } | null>(null);
+  const [result, setResult] = useState<SharedConnection | null>(null);
   const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle');
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -97,18 +96,11 @@ function SharedChannelReceipt({ id, provider, path, disabled, count }: {
     setResult(null);
     setState('loading');
     try {
-      const res = await api.listChannels({exact_id: id}, controller.signal);
+      const readFn = apiExport('getSharedConnection');
+      if (!readFn) throw new Error('Unavailable');
+      const data = await readFn(controller.signal, scope.id);
       if (controller.signal.aborted) return;
-      const row = res.success && Array.isArray(res.data) && res.data.length === 1 ? res.data[0] : null;
-      if (!row || row.id !== id || row.channel_type !== 'plugin' || row.plugin_provider !== provider ||
-          typeof row.base_url !== 'string') throw new Error('Unconfirmed channel binding');
-      let origin = '';
-      if (row.base_url) {
-        const url = new URL(row.base_url);
-        if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('Unsupported origin');
-        origin = url.origin;
-      }
-      setResult({origin});
+      setResult(readSharedConnection(data, scope));
       setState('idle');
     } catch {
       if (!controller.signal.aborted) setState('error');
@@ -124,11 +116,17 @@ function SharedChannelReceipt({ id, provider, path, disabled, count }: {
     {state === 'error' && <p role="status">{t('加载失败')}</p>}
     {result && <dl className="pa-row-detail">
       <div><dt>{t('类型')}</dt><dd>plugin</dd></div>
-      {Number.isSafeInteger(count) && (count ?? 0) > 0 && <div><dt>{t('当前列表中绑定此渠道的账号数')}</dt><dd>{count}</dd></div>}
+      <div><dt>{t('本租户绑定此渠道的在册账号数')}</dt><dd>{result.count}</dd></div>
       <div><dt>{t('主机')}</dt><dd>{result.origin || t('未配置')}</dd></div>
+      <div><dt>{t('配置中声明的协议')}</dt><dd>{result.protocol === 'other' ? t('其他') : result.protocol ?? t('未配置')}</dd></div>
+      <div><dt>{t('已配置的附加请求头数')}</dt><dd>{result.headers}</dd></div>
+      <div><dt>{t('已配置的附加请求体字段数')}</dt><dd>{result.fields}</dd></div>
+      {result.fields > 0 && <div><dt>{t('请求体合并方式')}</dt><dd>{result.mode === 'override'
+        ? t('覆盖同名字段') : result.mode === 'default' ? t('仅补充缺失字段') : t('其他')}</dd></div>}
     </dl>}
-    {disabled || state !== 'idle' ? <span className="pa-muted">{t('管理供应商')}</span> :
-      <Link className="pa-link" to={path}>{t('管理供应商')}</Link>}
+    {disabled || state !== 'idle' || !result ? <span className="pa-muted">{t('管理供应商')}</span> :
+      <Link className="pa-link" to={path} target="_blank" rel="noopener noreferrer">{t('管理供应商')}</Link>}
+    <p className="pa-muted">{t('只展示已保存的共享配置，不代表插件实际发出的请求。编辑请在新标签页打开渠道，保存后返回重新读取。')}</p>
   </section>;
 }
 

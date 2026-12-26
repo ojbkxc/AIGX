@@ -3,6 +3,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from 'i18next';
 import { i18nReady } from '../../i18n';
+import { registryWorkbenchHref } from '../../lib/registryCheckinNavigation';
 import AccountSettingsDialog from './AccountSettingsDialog';
 import AccountProxyCell from './cells/AccountProxyCell';
 import PluginAccountsPage from './PluginAccountsPage';
@@ -40,6 +41,7 @@ vi.mock('./api', () => ({
   batchAccounts: vi.fn(),
   listAccountConnections: vi.fn().mockResolvedValue([]),
   listAccountGroups: vi.fn().mockResolvedValue([]),
+  getProviderGroups: vi.fn().mockResolvedValue({groups:[],assignments:{}}),
   createAccountGroup: vi.fn(),
   updateAccountGroup: vi.fn(),
   deleteAccountGroup: vi.fn(),
@@ -173,6 +175,38 @@ describe('Wave 6 Accounts parity fixes', () => {
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('?tab=provider-accounts'));
   });
 
+  it.each([
+    ['matching', '', true],
+    ['other tenant', '&tenant=other', false],
+    ['other provider', '&provider=another', false],
+    ['rotated credentials', '&generation=2', false],
+    ['incomplete', '&generation=', false],
+    ['ambiguous namespace', '&registry_account=' + ACCOUNT_ID, false],
+  ])('opens only the matching registry row on return from check-in: %s', async (_name, override, allowed) => {
+    const row = baseAccount();
+    vi.mocked(api.listProviderAccounts).mockResolvedValueOnce({accounts:[row]});
+    const url = new URL(registryWorkbenchHref(row), 'https://local.invalid');
+    for (const [k, v] of new URLSearchParams(String(override))) url.searchParams.set(k, v);
+    render(<MemoryRouter initialEntries={[url.pathname + url.search]}>
+      <LocationProbe /><PluginAccountsPage />
+    </MemoryRouter>);
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('?tab=provider-accounts'));
+    expect(Boolean(screen.queryByRole('dialog'))).toBe(allowed);
+    expect(api.runAccountAction).not.toHaveBeenCalled();
+    expect(api.startLogin).not.toHaveBeenCalled();
+  });
+
+  it.each([['matched', ACCOUNT_ID, true], ['other row', '00000000-0000-4000-8000-000000000055', false]])(
+    'resolves the legacy catalog return by verified enrollment and registry ID: %s', async (_label,id,allowed) => {
+      const enrollment = '00000000-0000-4000-8000-0000000000bc';
+      vi.mocked(api.listProviderAccounts).mockResolvedValueOnce({accounts:[baseAccount({pre_enroll_account_id:enrollment})]});
+      render(<MemoryRouter initialEntries={['/channels?tab=provider-accounts&catalogAccount='+enrollment+'&providerAccount='+id]}>
+        <LocationProbe /><PluginAccountsPage />
+      </MemoryRouter>);
+      await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('?tab=provider-accounts'));
+      expect(Boolean(screen.queryByRole('dialog'))).toBe(allowed);
+      expect(api.linkPrivateCatalog).not.toHaveBeenCalled();
+    });
   it('renders proxy pool nodes (both prop-provided and lazy fetched) and saves selected pool_id', async () => {
     const onChangeProxy = vi.fn().mockResolvedValue(undefined);
     const poolAccount = baseAccount({ proxy: { mode: 'pool', pool_id: 'n-hk' } } as Partial<Account>);

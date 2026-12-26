@@ -3,7 +3,7 @@ import {
   CHECKIN_ACCOUNT_STATUSES,
   checkinAccountStatusHint,
   checkinAccountStatusLabel,
-  deriveCheckinAccountStatus,
+  deriveCheckinAccountStatus, deriveDailyCheckinStatus,
   type CheckinStatusAccount,
 } from './checkinAccountStatus';
 
@@ -31,6 +31,16 @@ describe('deriveCheckinAccountStatus', () => {
     expect(deriveCheckinAccountStatus(account({ capability: { state: 'unsupported' }, latest: latest('rejected') }))).toBe('unsupported');
     expect(deriveCheckinAccountStatus(account({ capability: { state: 'unknown' }, latest: latest('confirmed') }))).toBe('unsupported');
     expect(deriveCheckinAccountStatus(account({ capability: { state: 'unknown' }, latest: latest('indeterminate') }))).toBe('unsupported');
+  });
+
+  it('keeps prior results for history, but requires scoped day evidence for daily status', () => {
+    const yesterday = account({ latest: latest('confirmed') });
+    expect(deriveCheckinAccountStatus(yesterday)).toBe('done');
+    expect(deriveDailyCheckinStatus(yesterday)).toBe('unknown');
+    expect(deriveDailyCheckinStatus({ ...yesterday, today: null })).toBe('unknown');
+    expect(deriveDailyCheckinStatus({ ...yesterday, today: { occurrence: null } })).toBe('pending');
+    expect(deriveDailyCheckinStatus({ ...yesterday, today: { occurrence: latest('rejected') } })).toBe('failed');
+    expect(deriveDailyCheckinStatus({ ...yesterday, today: { occurrence: latest('confirmed') } })).toBe('done');
   });
 
   it('maps no history to pending', () => {
@@ -73,7 +83,7 @@ describe('deriveCheckinAccountStatus', () => {
   it('provides labels and hints for every derived status', () => {
     const t = (key: string) => key;
     expect(CHECKIN_ACCOUNT_STATUSES.map(status => checkinAccountStatusLabel(status, t))).toEqual([
-      '已签', '处理中', '待人工处理', '失败', '待签', '已撤销', '不适用',
+      '已签', '处理中', '待人工处理', '失败', '待签', '已撤销', '不适用', '状态未知',
     ]);
     expect(CHECKIN_ACCOUNT_STATUSES.map(status => checkinAccountStatusHint(status, t))).toEqual([
       '今日已签到成功',
@@ -83,6 +93,7 @@ describe('deriveCheckinAccountStatus', () => {
       '今日尚未签到',
       '账号已撤销',
       '不适用签到（能力未确认或不支持）',
+      '状态未知',
     ]);
   });
 });

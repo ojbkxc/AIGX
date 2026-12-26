@@ -316,7 +316,14 @@ export default function CollectorsPane({
     previewLocalCollector(pluginId, 20, controller.signal).then(
       (res) => {
         if (!mountedRef.current || controller.signal.aborted) return;
-        const text = JSON.stringify(res.preview, null, 2);
+        const text = res.plugin_id === pluginId ? JSON.stringify(res.preview, null, 2) : undefined;
+        if (text === undefined) {
+          setRowFeedback((prev) => ({
+            ...prev,
+            [pluginId]: { tone: 'alert', text: t('采集预览失败，请检查插件状态。') },
+          }));
+          return;
+        }
         setRowFeedback((prev) => ({
           ...prev,
           [pluginId]: {
@@ -454,7 +461,9 @@ export default function CollectorsPane({
 
       {detailRow && (
         <CollectorDetailDialog
+          key={detailRow.id}
           row={detailRow}
+          receipt={rowFeedback[detailRow.id]}
           installRecord={installRecordById.get(detailRow.id)}
           runtimeAvailable={runtime.kind === 'ready'}
           runtimeState={runtime.kind === 'ready' ? runtime.byId.get(detailRow.id) : undefined}
@@ -593,17 +602,24 @@ function CollectorRowItem({
         )}
       </div>
       {feedback && (
-        <div role={feedback.tone} className={feedback.tone === 'alert' ? 'manage-row-alert' : 'manage-row-meta'}>
-          <p style={{ margin: 0 }}>{feedback.text}</p>
-          {feedback.detail && <pre className="manage-preview-json">{feedback.detail}</pre>}
-        </div>
+        <CollectorReceipt receipt={feedback} />
       )}
     </li>
   );
 }
 
+function CollectorReceipt({ receipt }: { receipt: RowActionResult }): JSX.Element {
+  return (
+    <div role={receipt.tone} className={receipt.tone === 'alert' ? 'manage-row-alert' : 'manage-row-meta'}>
+      <p style={{ margin: 0 }}>{receipt.text}</p>
+      {receipt.detail && <pre className="manage-preview-json">{receipt.detail}</pre>}
+    </div>
+  );
+}
+
 function CollectorDetailDialog({
   row,
+  receipt,
   installRecord,
   runtimeAvailable,
   runtimeState,
@@ -615,6 +631,7 @@ function CollectorDetailDialog({
   onClose,
 }: {
   row: CollectorRow;
+  receipt?: RowActionResult;
   installRecord?: PluginInstall;
   runtimeAvailable: boolean;
   runtimeState?: LocalCollectorRuntime;
@@ -672,15 +689,15 @@ function CollectorDetailDialog({
       <div className="plugins-collector-stats" data-testid="collector-detail-dialog">
         <div className="plugins-stat-tile">
           <span className="plugins-stat-label">{t('授权目录数')}</span>
-          <strong className="plugins-stat-value">{roots.length}</strong>
+          <strong className="plugins-stat-value">{runtimeState?.allowed_roots?.length ?? '—'}</strong>
         </div>
         <div className="plugins-stat-tile">
           <span className="plugins-stat-label">{t('已采集记录')}</span>
-          <strong className="plugins-stat-value">{runtimeState?.total_items ?? 0}</strong>
+          <strong className="plugins-stat-value">{runtimeState?.total_items ?? '—'}</strong>
         </div>
         <div className="plugins-stat-tile">
           <span className="plugins-stat-label">{t('扫描次数')}</span>
-          <strong className="plugins-stat-value">{runtimeState?.total_scans ?? 0}</strong>
+          <strong className="plugins-stat-value">{runtimeState?.total_scans ?? '—'}</strong>
         </div>
       </div>
 
@@ -730,6 +747,7 @@ function CollectorDetailDialog({
         </div>
       )}
 
+      {receipt && <CollectorReceipt receipt={receipt} />}
       {feedback && (
         <p role={feedback.tone} className={feedback.tone === 'alert' ? 'plugins-detail-note' : 'form-hint'}>
           {feedback.text}

@@ -40,7 +40,7 @@ function ScopedPolicy({account,disabled,onSaving}:Props) {
       if(ctl.signal.aborted)return;
       setPolicy(null);setText('');
       const code=failureStatus(error);
-      setNotice(code===404||code===405?'当前部署不支持此 RPM 策略。':(code===409 || code===422)?'账号未关联或策略已变化。请刷新账号并重新核对。':
+      setNotice(error instanceof Error && error.message==='Invalid RPM policy receipt' ? '无法核实此账号的 RPM 策略回执。请重新读取，不会自动重试。' : code===404||code===405?'当前部署不支持此 RPM 策略。':(code===409 || code===422)?'账号未关联或策略已变化。请刷新账号并重新核对。':
         write?'提交未确认。请重新读取，不会自动重试。':'无法读取 RPM 策略。');
     }finally{
       if(!ctl.signal.aborted){setBusy(false);if(write)onSaving(false);}

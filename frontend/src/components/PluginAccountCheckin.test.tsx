@@ -29,7 +29,7 @@ function view(overrides: Record<string, unknown> = {}) {
       exists: false,
       updated_utc_ms: null,
     },
-    latest: null,
+    today: { day: (overrides.latest as { occurrence_day?: string } | null)?.occurrence_day ?? '2026-12-23', occurrence: overrides.latest ?? null }, latest: null,
     history_count: 0,
     ...overrides,
   };

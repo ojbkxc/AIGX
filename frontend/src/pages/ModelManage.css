@@ -3517,3 +3517,14 @@ body.mm-colset-dragging {
     min-height: 44px;
   }
 }
+
+.mm-bt-session {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  padding: .6rem .8rem;
+  margin-bottom: .75rem;
+  border: 1px solid var(--border-color);
+  border-radius: .5rem;
+}

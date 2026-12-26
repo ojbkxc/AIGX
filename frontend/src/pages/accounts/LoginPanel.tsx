@@ -18,6 +18,7 @@ import LoginCaptchaWidget from './login/LoginCaptchaWidget';
 import LoginDiagnosticView from './login/LoginDiagnosticView';
 import SearchableSelect from './login/SearchableSelect';
 import SecretTextarea from './login/SecretTextarea';
+import { useDeclaredPrompts } from './login/useDeclaredPrompts';
 import './accounts.css';
 import QRCode from 'react-qr-code';
 
@@ -307,7 +308,8 @@ function MethodPicker({
   const { t } = useTranslation();
   const [selectedIndex, setSelectedIndex] = useState(String(methods[0]?.method_index ?? ''));
   const [inputs, setInputs] = useState<Record<string, string>>({});
-  const [dynamicPromptsOverride, setDynamicPromptsOverride] = useState<LoginMethodPrompt[] | null>(null);
+  const fileRead = useRef({ revision: 0 });
+  const [readingFile, setReadingFile] = useState(false);
   const [browserChoice, setBrowserChoice] = useState<'external' | 'embedded'>('external');
   const [noAutoOpen, setNoAutoOpen] = useState(false);
   const [pickedFile, setPickedFile] = useState<LoginFilePayload | null>(null);
@@ -316,28 +318,16 @@ function MethodPicker({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const selectedRaw = methods.find(method => String(method.method_index) === selectedIndex);
-  const selected = selectedRaw
-    ? (dynamicPromptsOverride ? { ...selectedRaw, prompts: dynamicPromptsOverride } : selectedRaw)
-    : undefined;
+  const { selected, blocked, failed, edited, reset, retry } = useDeclaredPrompts(selectedRaw, onRefreshPrompts);
 
   useEffect(() => {
-    setDynamicPromptsOverride(null);
     setPickedFile(null);
+    setReadingFile(false);
     setBundlePassword('');
     setFileError('');
-  }, [selectedIndex]);
-
-  useEffect(() => {
-    if (!selectedRaw?.dynamic_prompts || !onRefreshPrompts) return;
-    const timer = window.setTimeout(() => {
-      void onRefreshPrompts(selectedRaw.method_index, inputs)
-        .then(next => {
-          if (next) setDynamicPromptsOverride(next);
-        })
-        .catch(() => { /* keep existing prompts */ });
-    }, 180);
-    return () => window.clearTimeout(timer);
-  }, [selectedRaw?.dynamic_prompts, selectedRaw?.method_index, inputs, onRefreshPrompts]);
+    const guard = fileRead.current;
+    return () => { guard.revision++; };
+  }, [selectedRaw]);
 
   if (!selected) return null;
   const prompts = visiblePrompts(selected, inputs);
@@ -345,35 +335,58 @@ function MethodPicker({
   const payload = methodInputs(selected, inputs);
   const unsupported = selected.kind === 'desktop' && !!selected.prompts?.length;
 
-  const handleFileSelected = async (file: File | undefined) => {
-    if (!file || !selected.file) return;
+  const clearFile = () => {
+    fileRead.current.revision++;
+    setPickedFile(null);
+    setReadingFile(false);
     setFileError('');
+    setBundlePassword('');
+  };
+  const handleFileSelected = async (file: File | undefined) => {
+    if (!file || !selected.file || disabled || unavailable || unsupported) return;
+    const ticket = ++fileRead.current.revision;
+    const field = selected.file.field;
+    setPickedFile(null);
+    setBundlePassword('');
+    setFileError('');
+    setReadingFile(false);
+    if (field) setInputs(current => changePrompt(selected, current, field, ''));
     if (file.size > selected.file.max_bytes) {
       setFileError(t('文件大小超出限制（最大 {{n}} KB）', { n: Math.ceil(selected.file.max_bytes / 1024) }));
       return;
     }
-    if (selected.file.binary) {
-      const buf = await file.arrayBuffer();
-      setPickedFile({ base64: arrayBufferToBase64(buf), fileName: file.name });
-    } else {
-      const text = await file.text();
-      setPickedFile({ content: text, fileName: file.name });
-      if (!selected.file.binary && selected.file.field) {
-        setInputs(current => changePrompt(selected, current, selected.file!.field, text));
+    setReadingFile(true);
+    try {
+      const result: LoginFilePayload = selected.file.binary
+        ? { base64: arrayBufferToBase64(await file.arrayBuffer()), fileName: file.name }
+        : { content: await file.text(), fileName: file.name };
+      if (ticket !== fileRead.current.revision) return;
+      setPickedFile(result);
+      if (result.content !== undefined && field) {
+        const content = result.content;
+        setInputs(current => changePrompt(selected, current, field, content));
       }
+    } catch {
+      if (ticket === fileRead.current.revision) setFileError(t('读取文件失败，请重试'));
+    } finally {
+      if (ticket === fileRead.current.revision) setReadingFile(false);
     }
   };
 
+  const unavailableInput = blocked || readingFile || !!fileError;
   const submit = () => {
-    if (disabled || unavailable || unsupported) return;
+    if (disabled || unavailable || unsupported || unavailableInput) return;
     if (selected.file && pickedFile && onImportFile) {
       const finalFile = pickedFile.fileName.toLowerCase().endsWith('.zsb')
         ? { ...pickedFile, bundlePassword }
         : pickedFile;
-      onImportFile(accountId, selected, finalFile, inputs);
+      onImportFile(accountId, selected, finalFile, Object.fromEntries(
+        prompts.filter(p => Object.prototype.hasOwnProperty.call(inputs, p.key)).map(p => [p.key, inputs[p.key]]),
+      ));
       return;
     }
     if (!payload) return;
+    reset();
     setInputs({});
     if (selected.kind === 'api' || selected.kind === 'desktop') onImport(accountId, selected, payload);
     else {
@@ -391,13 +404,18 @@ function MethodPicker({
   return (
     <section className="pa-login-panel-inner" aria-label={t('选择登录方式')}>
       <Select label={t('登录方式')} value={selectedIndex} disabled={disabled}
-        onChange={event => { setInputs({}); setSelectedIndex(event.target.value); }}>
+        onChange={event => { reset(); setInputs({}); setSelectedIndex(event.target.value); }}>
         {methods.map(method => (
           <option key={method.method_index} value={String(method.method_index)}>
             {method.label}{method.unavailable_reason ? ` · ${t('不可用')}` : ''}
           </option>
         ))}
       </Select>
+      {selected.dynamic_prompts && !unavailable && blocked && (
+        failed ? <div role="alert">{t('无法确认此账号的登录方式，未开始授权。')}
+          {onRefreshPrompts && <Button size="sm" variant="outline" disabled={disabled} onClick={retry}>{t('重试读取方式')}</Button>}
+        </div> : <p role="status">{t('正在读取该插件支持的登录方式…')}</p>
+      )}
       {selected.instructions && <p className="pa-wrap">{selected.instructions}</p>}
       {unavailable && <p role="alert">{unavailable}</p>}
       {unsupported && <p role="alert">{t('无法确认此账号的登录方式，未开始授权。')}</p>}
@@ -433,7 +451,7 @@ function MethodPicker({
       {!unavailable && !unsupported && selected.kind === 'sms' && selected.sms && (
         <SmsPreStartForm
           config={selected.sms}
-          disabled={disabled}
+          disabled={disabled || unavailableInput}
           onSend={(values, captcha) => onStart(accountId, selected, values, { captcha })}
         />
       )}
@@ -465,6 +483,13 @@ function MethodPicker({
           <Button size="sm" variant="outline" disabled={disabled} onClick={() => fileInputRef.current?.click()}>
             {t('选择文件')}
           </Button>
+          {(pickedFile || readingFile || fileError) && (
+            <Button size="sm" variant="ghost" disabled={disabled} onClick={() => {
+              clearFile();
+              const field = selected.file?.field;
+              if (field) setInputs(current => changePrompt(selected, current, field, ''));
+            }}>{t('取消选择')}</Button>
+          )}
           {isZsb && (
             <label className="pa-field">
               <span>{t('.zsb 加密包口令')}</span>
@@ -486,7 +511,17 @@ function MethodPicker({
         const id = `pa-method-${accountId}-${selected.method_index}-${prompt.key}`;
         const value = promptValue(prompt, inputs);
         const onValueChange = (next: string) => {
-          setInputs(current => changePrompt(selected, current, prompt.key, next));
+          if (selected.file?.field === prompt.key) clearFile();
+          const values = changePrompt(selected, inputs, prompt.key, next);
+          if (!prompt.secret && edited(values)) {
+            // A different public selector may change or remove credential fields.
+            // Keep only non-secret selectors; never carry an old credential into the next form.
+            clearFile();
+            for (const field of prompts) {
+              if (field.secret || field.key === selected.file?.field) delete values[field.key];
+            }
+          }
+          setInputs(values);
         };
         return (
           <label key={prompt.key} htmlFor={id} className="pa-field">
@@ -532,12 +567,12 @@ function MethodPicker({
       })}
       <div className="pa-login-actions">
         {selected.kind === 'oauth' && (
-          <Button size="sm" disabled={disabled || !!unavailable || unsupported || !payload} onClick={submit}>
+          <Button size="sm" disabled={disabled || !!unavailable || unsupported || unavailableInput || !payload} onClick={submit}>
             {t('开始登录')}
           </Button>
         )}
         {(selected.kind === 'api' || selected.kind === 'desktop') && (
-          <Button size="sm" disabled={disabled || !!unavailable || unsupported || (!payload && !canSubmitFile)} onClick={submit}>
+          <Button size="sm" disabled={disabled || !!unavailable || unsupported || unavailableInput || (pickedFile ? !canSubmitFile : !payload)} onClick={submit}>
             {selected.kind === 'desktop' ? t('导入桌面端登录态') : t('导入凭据')}
           </Button>
         )}

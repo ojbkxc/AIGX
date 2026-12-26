@@ -6,15 +6,18 @@
  */
 import { useId, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
+import { resolvePluginDetailTarget } from '../../lib/pluginDetailNavigation';
+import { PLUGIN_PAGES } from '../../lib/plugin-routes';
 import { Upload } from 'lucide-react';
 import { Badge, Button, Modal } from '../../components/ui';
 import {
-  refreshPluginSource,
+  listPluginSources, refreshPluginSource,
   savePluginSource,
   SOURCE_SIGNATURE_FORMATS,
-  type SourceSignatureFormat,
+  type SourceSignatureFormat, type PluginSource,
 } from '../../api/pluginCenter';
-import { patchPluginSourceMeta } from '../../api/pluginExtras';
+import { getPluginSourcesMeta, patchPluginSourceMeta } from '../../api/pluginExtras';
 import {
   previewLocalZip,
   previewRemotePackage,
@@ -22,6 +25,7 @@ import {
   type LocalPackagePreviewResult,
 } from '../../api/localInstall';
 import {
+  PREVIEW_FILE_LIMITS, listPluginSourceLocks, type PluginSourceMatch,
   previewPluginFile,
   savePluginReceipt,
   type PackagePreview,
@@ -34,20 +38,50 @@ import {
 } from '../../api/taskPlugins';
 import { LocalInstallPreviewPanel } from './LocalInstallPreviewPanel';
 
+type SourceOutcome = {
+  saved: PluginSource;
+  name: string;
+  named: boolean;
+  refreshed: boolean;
+};
+
 export type UnifiedInstallTab = 'local' | 'remote';
 type RemoteIntent = 'auto' | 'package' | 'source';
 
 type QueuedFile = {
   key: string;
   file: File;
-  kind: 'zip' | 'script';
+  kind: ZipPreviewKind | 'script' | 'unknown';
+  rejected?: boolean;
+  saved?: boolean;
   status: 'idle' | 'working' | 'done' | 'error';
   message?: string;
   inspection?: PackagePreview;
   parsed?: TaskScriptParseResult;
   localPreview?: LocalPackagePreviewResult;
   installedResult?: LocalInstallResult;
+  sourceMatch?: PluginSourceMatch;
+  sourceMessage?: string;
 };
+
+// Same raw single-file cap (header + body) as task_plugins::types::MAX_RAW_FILE_BYTES.
+// The parser independently enforces the smaller 256 KiB script-body limit.
+const MAX_RAW_TASK_BYTES = 320 * 1024;
+
+function DeclaredScript({ result }: { result: TaskScriptParseResult }): JSX.Element {
+  const { t } = useTranslation();
+  const p = result.plugin;
+  return (
+    <div className="form-hint">
+      <strong>{p.id} v{p.version}</strong> · {p.defaultCron}
+      <dl aria-label={t('权限声明')}>
+        <dt>{t('域名')}</dt><dd>{p.domains.length ? p.domains.join(', ') : t('无')}</dd>
+        <dt>{t('通知')}</dt><dd>{p.declaresNotify ? t('是') : t('否')}</dd>
+        <dt>{t('验证码')}</dt><dd>{p.declaresCaptcha ? t('是') : t('否')}</dd>
+      </dl>
+    </div>
+  );
+}
 
 function errorStatusOf(error: unknown): number {
   return typeof error === 'object' && error !== null && 'status' in error
@@ -99,6 +133,9 @@ export function UnifiedInstallDialog({
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [remoteFeedback, setRemoteFeedback] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
 
+  const [outcome, setOutcome] = useState<SourceOutcome | null>(null);
+  const remoteLock = useRef(false);
+  const parseGeneration = useRef(0);
   const prefix = useId();
   const localTabRef = useRef<HTMLButtonElement>(null);
   const remoteTabRef = useRef<HTMLButtonElement>(null);
@@ -123,12 +160,16 @@ export function UnifiedInstallDialog({
     const additions: QueuedFile[] = [];
     for (const file of Array.from(fileList)) {
       const lower = file.name.toLowerCase();
-      const kind: 'zip' | 'script' = lower.endsWith('.zip') ? 'zip' : 'script';
+      const kind = lower.endsWith('.zip') ? zipKind : /\.(js|mjs|txt)$/.test(lower) ? 'script' : 'unknown';
+      const max = kind === 'script' ? MAX_RAW_TASK_BYTES : kind === 'unknown' ? 0 : PREVIEW_FILE_LIMITS[kind] * 1024 * 1024;
+      const issue = kind === 'unknown' ? t('检查失败，请确认文件格式有效。')
+        : file.size === 0 ? t('请选择非空且未超过各自大小限制的文件。')
+        : file.size > max ? t('文件大小超出限制（最大 {{n}} KB）', { n: max / 1024 }) : undefined;
       additions.push({
         key: `${file.name}:${file.size}:${file.lastModified}:${Math.random().toString(36).slice(2, 7)}`,
         file,
         kind,
-        status: 'idle',
+        status: issue ? 'error' : 'idle', rejected: Boolean(issue), message: issue,
       });
     }
     setQueue((prev) => [...prev, ...additions]);
@@ -141,11 +182,12 @@ export function UnifiedInstallDialog({
   };
 
   const inspectQueueItem = async (item: QueuedFile) => {
+    if (item.rejected || item.kind === 'unknown') return;
     setQueue((prev) => prev.map((q) => (q.key === item.key ? { ...q, status: 'working', message: undefined } : q)));
     try {
-      if (item.kind === 'zip') {
-        const res = await previewPluginFile(zipKind, item.file, '', new AbortController().signal);
-        if (res.kind === 'package' || res.kind === 'scheduled_task_script') {
+      if (item.kind !== 'script') {
+        const res = await previewPluginFile(item.kind, item.file, '', new AbortController().signal);
+        if (res.kind === 'package') {
           setQueue((prev) => prev.map((q) => (q.key === item.key ? {
             ...q,
             status: 'done',
@@ -204,34 +246,60 @@ export function UnifiedInstallDialog({
   };
 
   const handleSaveReceiptFor = (item: QueuedFile) => {
-    if (!item.inspection) return;
+    if (!item.inspection || item.saved || item.kind === 'script' || item.kind === 'unknown') return;
+    const digest = item.inspection.sha256;
+    const expectedKind = item.kind === 'package' ? 'provider_wasm' : item.kind;
     setQueue((prev) => prev.map((q) => (q.key === item.key ? { ...q, status: 'working' } : q)));
-    savePluginReceipt(zipKind, item.file, item.inspection.sha256, new AbortController().signal).then(
+    savePluginReceipt(item.kind, item.file, digest, new AbortController().signal).then(
       (receipt) => {
+        const manifest = item.kind === 'package' ? item.inspection?.pack
+          : item.kind === 'scheduled_task' ? item.inspection?.scheduledTask : item.inspection?.localCollector;
+        if (!manifest || receipt.id !== manifest.id || receipt.version !== manifest.version || receipt.sha256.toLowerCase() !== digest.toLowerCase() || receipt.kind !== expectedKind || !receipt.expected_digest_matched) {
+          throw new Error('Receipt does not match inspected package');
+        }
         setQueue((prev) => prev.map((q) => (q.key === item.key ? {
           ...q,
           status: 'done',
+          saved: true,
           message: t('已保存检查回执：{{id}} v{{version}}', { id: receipt.id, version: receipt.version }),
         } : q)));
       },
-      () => {
-        setQueue((prev) => prev.map((q) => (q.key === item.key ? {
-          ...q,
-          status: 'error',
-          message: t('保存检查回执失败。'),
-        } : q)));
-      },
-    );
+    ).catch(() => {
+      setQueue((prev) => prev.map((q) => (q.key === item.key ? {
+        ...q,
+        status: 'error',
+        message: t('保存检查回执失败。'),
+      } : q)));
+    });
+  };
+
+  const findReceiptSource = async (item: QueuedFile) => {
+    const manifest = item.inspection?.pack;
+    if (!item.saved || item.status === 'working' || item.kind !== 'package' || !manifest) return;
+    const update = (patch: Partial<QueuedFile>) => setQueue(list => list.map(q => q.key === item.key ? { ...q, ...patch } : q));
+    update({ status: 'working', sourceMatch: undefined, sourceMessage: undefined });
+    const signal = new AbortController().signal;
+    try {
+      const locks = (await listPluginSourceLocks(signal)).filter(l => l.id === manifest.id && l.version === manifest.version
+        && l.archive_sha256 === item.inspection?.sha256.toLowerCase() && l.archive_bytes === item.file.size);
+      const lock = locks.length === 1 ? locks[0] : undefined;
+      const target = lock && resolvePluginDetailTarget(lock, await listPluginSources(signal));
+      update({ status: 'done', sourceMatch: target ? lock : undefined,
+        sourceMessage: target ? undefined : t('没有与此来源和归档匹配的记录') });
+    } catch {
+      update({ status: 'done', sourceMessage: t('来源与安装状态接口不可用，无法核对') });
+    }
   };
 
   const handleImportDraftFor = (item: QueuedFile) => {
-    if (!item.parsed) return;
+    if (!item.parsed || item.saved) return;
     setQueue((prev) => prev.map((q) => (q.key === item.key ? { ...q, status: 'working' } : q)));
     importTaskPluginDraft(item.parsed.rawScript).then(
       (draft) => {
         setQueue((prev) => prev.map((q) => (q.key === item.key ? {
           ...q,
           status: 'done',
+          saved: true,
           message: t('已导入为停用草稿：{{id}}', { id: draft.id }),
         } : q)));
         onReload();
@@ -248,16 +316,22 @@ export function UnifiedInstallDialog({
 
   const handleParseText = () => {
     if (!rawScript.trim() || parsingScript) return;
+    const generation = ++parseGeneration.current;
+    if (new Blob([rawScript]).size > MAX_RAW_TASK_BYTES) {
+      setScriptMsg({ tone: 'alert', text: t('文件大小超出限制（最大 {{n}} KB）', { n: MAX_RAW_TASK_BYTES / 1024 }) });
+      return;
+    }
     setParsingScript(true);
     setParsedText(null);
     setScriptMsg(null);
     parseTaskPluginScript(rawScript).then(
       (res) => {
+        if (generation !== parseGeneration.current) return;
         setParsedText(res);
         setScriptMsg({ tone: 'status', text: t('脚本头部解析成功，请核对权限后导入。') });
       },
-      () => setScriptMsg({ tone: 'alert', text: t('脚本解析失败，请检查声明头部格式。') }),
-    ).finally(() => setParsingScript(false));
+      () => { if (generation === parseGeneration.current) setScriptMsg({ tone: 'alert', text: t('脚本解析失败，请检查声明头部格式。') }); },
+    ).finally(() => { if (generation === parseGeneration.current) setParsingScript(false); });
   };
 
   const handleImportText = () => {
@@ -266,6 +340,7 @@ export function UnifiedInstallDialog({
     setScriptMsg(null);
     importTaskPluginDraft(parsedText.rawScript).then(
       (draft) => {
+        setParsedText(null);
         setScriptMsg({ tone: 'status', text: t('已导入为停用草稿：{{id}}', { id: draft.id }) });
         onReload();
       },
@@ -291,8 +366,9 @@ export function UnifiedInstallDialog({
 
   const runRemotePreview = async () => {
     const raw = remoteUrl.trim();
-    if (!raw || remoteBusy) return;
+    if (!raw || remoteBusy || remoteLock.current) return;
     setRemoteBusy(true);
+    setRemotePreview(null);
     setRemoteFeedback(null);
     try {
       const res = await previewRemotePackage(raw, remotePin, new AbortController().signal);
@@ -307,48 +383,105 @@ export function UnifiedInstallDialog({
     }
   };
 
-  const handleRemoteSubmit = (event: FormEvent) => {
+  const refreshSnapshot = async (source: PluginSource, signal: AbortSignal) => {
+    const result = await refreshPluginSource(source.id, source.revision, signal);
+    if (result.url !== source.url || result.revision !== source.revision ||
+        result.snapshot?.source_revision !== source.revision) throw new Error('Unexpected snapshot');
+  };
+
+  const handleRetry = async (step: 'name' | 'refresh') => {
+    if (!outcome || remoteLock.current) return;
+    remoteLock.current = true;
+    setRemoteBusy(true);
+    setRemoteFeedback(null);
+    const signal = new AbortController().signal;
+    try {
+      const matches = (await listPluginSources(signal)).filter(s => s.id === outcome.saved.id);
+      const current = matches[0];
+      if (matches.length !== 1 || current.url !== outcome.saved.url ||
+          current.signature_format !== outcome.saved.signature_format || current.trusted_keys.length !== 0) {
+        throw new Error('Source changed');
+      }
+      if (step === 'name') {
+        const meta = (await getPluginSourcesMeta(signal))[current.id];
+        if (meta?.displayName !== outcome.name) {
+          if (meta?.displayName) throw new Error('Name changed');
+          const renamed = await patchPluginSourceMeta(current.id, { displayName: outcome.name }, signal);
+          if (renamed.displayName !== outcome.name) throw new Error('Unexpected display name');
+        }
+        setOutcome({ ...outcome, named: true });
+      } else {
+        await refreshSnapshot(current, signal);
+        setOutcome({ ...outcome, refreshed: true });
+      }
+      onReload();
+    } catch {
+      setRemoteFeedback({ tone: 'alert', text: t('操作结果未确认，请刷新后核对。') });
+    } finally {
+      remoteLock.current = false;
+      setRemoteBusy(false);
+    }
+  };
+
+  const handleRemoteSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const raw = remoteUrl.trim();
-    if (!raw || remoteBusy) return;
     const wantPackage = remoteIntent === 'package' || (remoteIntent === 'auto' && !isCatalogJsonUrl(raw));
     if (wantPackage) {
-      void runRemotePreview();
+      if (remoteBusy || remoteLock.current) return;
+      await runRemotePreview();
       return;
     }
+    if (!raw || remoteLock.current) return;
     if (!raw.startsWith('https://')) {
-      setRemoteFeedback({ tone: 'alert', text: t('插件源地址必须以 https:// 开头。') });
+      setRemoteFeedback({ tone: 'alert', text: /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw)
+        ? t('检测到 GitHub 仓库简写。请填写该仓库发布的 HTTPS catalog.json 目录地址以注册为插件源。')
+        : t('插件源地址必须以 https:// 开头。') });
+      return;
+    }
+    if (remoteFormat === 'a2a_task_v1') {
+      setRemoteFeedback({ tone: 'alert', text: t('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。') });
       return;
     }
     const slug = (remoteId.trim() || slugFromUrl(raw)).toLowerCase();
+    const name = remoteName.trim();
+    const signal = new AbortController().signal;
+    remoteLock.current = true;
     setRemoteBusy(true);
     setRemoteFeedback(null);
-    savePluginSource(slug, {
-      url: raw,
-      trusted_keys: [],
-      expected_revision: 0,
-      signature_format: remoteFormat,
-    }, new AbortController().signal).then(
-      async (saved) => {
-        if (remoteName.trim()) {
-          await patchPluginSourceMeta(slug, { displayName: remoteName.trim(), enabled: true }).catch(() => null);
-        }
-        await refreshPluginSource(slug, saved.revision, new AbortController().signal).catch(() => null);
-        setRemoteFeedback({ tone: 'status', text: t('已添加并尝试刷新插件源：{{id}}', { id: slug }) });
-        setRemoteUrl('');
-        setRemoteName('');
-        setRemoteId('');
-        onReload();
-      },
-      (error: unknown) => {
-        setRemoteFeedback({
-          tone: 'alert',
-          text: errorStatusOf(error) === 409
-            ? t('该插件源标识已存在，请更换标识或前往设置页刷新。')
-            : t('添加远程插件源失败，请检查地址与格式后重试。'),
-        });
-      },
-    ).finally(() => setRemoteBusy(false));
+    setOutcome(null);
+    try {
+      const saved = await savePluginSource(slug, {
+        url: raw, trusted_keys: [], expected_revision: 0, signature_format: remoteFormat,
+      }, signal);
+      if (typeof saved.id !== 'string' || !saved.id || typeof saved.revision !== 'number' ||
+          (saved.url !== undefined && saved.url !== raw) ||
+          (saved.trusted_keys !== undefined && saved.trusted_keys.length !== 0) ||
+          (saved.signature_format !== undefined && saved.signature_format !== remoteFormat)) {
+        setRemoteFeedback({ tone: 'alert', text: t('核对返回了异常结果，请刷新后核对。') });
+        return;
+      }
+      let named = !name;
+      if (name) {
+        try { named = (await patchPluginSourceMeta(slug, { displayName: name }, signal)).displayName === name; }
+        catch { named = false; }
+      }
+      let refreshed = false;
+      try { await refreshSnapshot(saved, signal); refreshed = true; }
+      catch { /* Retain the successful create and independent name outcome. */ }
+      setOutcome({ saved, name, named, refreshed });
+      setRemoteUrl('');
+      setRemoteName('');
+      setRemoteId('');
+      onReload();
+    } catch (error) {
+      setRemoteFeedback({ tone: 'alert', text: errorStatusOf(error) === 409
+        ? t('该插件源标识已存在，请更换标识或前往设置页刷新。')
+        : t('未能确认是否保存，请先刷新状态。') });
+    } finally {
+      remoteLock.current = false;
+      setRemoteBusy(false);
+    }
   };
 
   return (
@@ -440,13 +573,13 @@ export function UnifiedInstallDialog({
                   <div className="plugins-queue-head">
                     <span className="plugins-badges">
                       <strong>{item.file.name}</strong>
-                      <Badge tone="neutral">{item.kind === 'zip' ? 'ZIP' : 'JS'}</Badge>
+                      <Badge tone="neutral">{item.kind === 'script' ? 'JS' : item.kind === 'unknown' ? '—' : item.kind === 'package' ? 'provider_wasm' : item.kind}</Badge>
                       <Badge tone={item.status === 'done' ? 'success' : item.status === 'error' ? 'danger' : 'neutral'}>
                         {item.status === 'done' ? t('就绪') : item.status === 'error' ? t('失败') : item.status === 'working' ? t('处理中…') : t('待检查')}
                       </Badge>
                     </span>
                     <div className="plugins-badges">
-                      {item.kind === 'zip' && (
+                      {item.kind === 'package' && !item.rejected && (
                         <Button
                           size="xs"
                           variant="primary"
@@ -456,18 +589,18 @@ export function UnifiedInstallDialog({
                           {item.localPreview ? t('重新预览安装') : t('预览并安装')}
                         </Button>
                       )}
-                      {!item.inspection && !item.parsed && (
+                      {!item.rejected && !item.inspection && !item.parsed && (
                         <Button size="xs" variant="outline" loading={item.status === 'working'} onClick={() => void inspectQueueItem(item)}>
-                          {item.kind === 'zip' ? t('离线检查') : t('解析脚本')}
+                          {item.kind === 'script' ? t('解析脚本') : t('离线检查')}
                         </Button>
                       )}
                       {item.inspection && item.inspection.layout === 'recognized' && (
-                        <Button size="xs" variant="outline" loading={item.status === 'working'} onClick={() => handleSaveReceiptFor(item)}>
+                        <Button size="xs" variant="outline" disabled={item.saved} loading={item.status === 'working'} onClick={() => handleSaveReceiptFor(item)}>
                           {t('保存检查回执')}
                         </Button>
                       )}
                       {item.parsed && (
-                        <Button size="xs" variant="primary" loading={item.status === 'working'} onClick={() => handleImportDraftFor(item)}>
+                        <Button size="xs" variant="primary" disabled={item.saved} loading={item.status === 'working'} onClick={() => handleImportDraftFor(item)}>
                           {t('导入为停用草稿')}
                         </Button>
                       )}
@@ -480,11 +613,6 @@ export function UnifiedInstallDialog({
                   {item.inspection && (
                     <p className="plugins-source-url" style={{ margin: 0 }}>SHA-256: <code>{item.inspection.sha256}</code></p>
                   )}
-                  {item.parsed && (
-                    <p className="form-hint" style={{ margin: 0 }}>
-                      {item.parsed.plugin.id} v{item.parsed.plugin.version} · {item.parsed.plugin.defaultCron}
-                    </p>
-                  )}
                   {item.localPreview && (
                     <LocalInstallPreviewPanel
                       result={item.localPreview}
@@ -496,6 +624,15 @@ export function UnifiedInstallDialog({
                       }}
                     />
                   )}
+                  {item.saved && item.inspection && <>
+                    <p className="form-hint">{t('检查回执仅待审核，不表示插件已安装、运行或通过来源验证。')}</p>
+                    {item.kind === 'package' && (item.sourceMatch
+                      ? <Link to={PLUGIN_PAGES.center} state={{ pluginSourceLock: item.sourceMatch }}>{t('查看插件详情')}</Link>
+                      : <Button size="xs" variant="outline" loading={item.status === 'working'}
+                          onClick={() => void findReceiptSource(item)}>{t('匹配来源')}</Button>)}
+                    {item.sourceMessage && <p role="status" className="form-hint">{item.sourceMessage}</p>}
+                  </>}
+                  {item.parsed && <DeclaredScript result={item.parsed} />}
                 </li>
               ))}
             </ul>
@@ -509,10 +646,12 @@ export function UnifiedInstallDialog({
               placeholder={t('粘贴 QuickJS 定时任务脚本源码…')}
               rows={5}
               value={rawScript}
-              onChange={(e) => { setRawScript(e.target.value); setParsedText(null); }}
+              disabled={importingScript}
+              onChange={(e) => { parseGeneration.current++; setParsingScript(false); setRawScript(e.target.value); setParsedText(null); setScriptMsg(null); }}
             />
+            {parsedText && <DeclaredScript result={parsedText} />}
             <div className="plugins-badges" style={{ marginTop: 6 }}>
-              <Button size="xs" variant="outline" loading={parsingScript} disabled={!rawScript.trim()} onClick={handleParseText}>
+              <Button size="xs" variant="outline" loading={parsingScript} disabled={!rawScript.trim() || importingScript} onClick={handleParseText}>
                 {t('解析脚本')}
               </Button>
               <Button size="xs" variant="primary" loading={importingScript} disabled={!parsedText} onClick={handleImportText}>
@@ -600,12 +739,26 @@ export function UnifiedInstallDialog({
                   <option key={fmt} value={fmt}>{fmt}</option>
                 ))}
               </select>
-              <Button type="submit" size="sm" variant="primary" loading={remoteBusy} disabled={!remoteUrl.trim()}>
+              <Button type="submit" size="sm" variant="primary" loading={remoteBusy}
+                disabled={!remoteUrl.trim() || ((remoteIntent === 'source' || (remoteIntent === 'auto' && isCatalogJsonUrl(remoteUrl.trim()))) && remoteFormat === 'a2a_task_v1')}>
                 {remoteIntent === 'source' || (remoteIntent === 'auto' && isCatalogJsonUrl(remoteUrl.trim()))
                   ? t('添加并刷新')
                   : t('预览远程安装包')}
               </Button>
             </div>
+            {(remoteIntent === 'source' || (remoteIntent === 'auto' && isCatalogJsonUrl(remoteUrl.trim()))) && remoteFormat === 'a2a_task_v1' && (
+              <p className="form-hint">{t('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。')} <Link to={PLUGIN_PAGES.center}>{t('前往安装管理')}</Link></p>
+            )}
+            {outcome && <div role={outcome.named && outcome.refreshed ? 'status' : 'alert'}>
+              <strong>{t('已添加插件源：{{id}}', { id: outcome.saved.id })}</strong>
+              {outcome.name && <p>{t('来源名称')}：{outcome.name} · {outcome.named ? t('已保存') : t('未确认')}
+                {!outcome.named && <Button type="button" variant="outline" size="xs" disabled={remoteBusy}
+                  onClick={() => void handleRetry('name')}>{t('重试保存')}</Button>}</p>}
+              <p>{outcome.refreshed ? t('已刷新目录快照：{{id}}', { id: outcome.saved.id })
+                : t('刷新插件源目录失败：{{id}}', { id: outcome.saved.id })}
+                {!outcome.refreshed && <Button type="button" variant="outline" size="xs" disabled={remoteBusy}
+                  onClick={() => void handleRetry('refresh')}>{t('刷新目录')}</Button>}</p>
+            </div>}
             {remoteFeedback && (
               <p role={remoteFeedback.tone} className={remoteFeedback.tone === 'alert' ? 'plugins-detail-note' : 'form-hint'} style={{ margin: 0 }}>
                 {remoteFeedback.text}

@@ -146,6 +146,8 @@ describe('AddAccountDialog (installed plugins picker)', () => {
       accountId: receipt.id, busy: false, notice: '', panel: <p>fixture method picker</p>,
     }} />));
     expect(screen.getByText('fixture method picker')).toBeTruthy();
+    expect(screen.queryByRole('link', {name:'查看签到详情'})).toBeNull();
+    expect(screen.queryByRole('link', {name:'打开模型管理（新窗口）'})).toBeNull();
     expect(screen.getByText(receipt.id)).toBeTruthy();
     expect(screen.queryByRole('button', { name: '创建账号' })).toBeNull();
     expect(api.createProviderAccount).toHaveBeenCalledTimes(1);
@@ -155,12 +157,24 @@ describe('AddAccountDialog (installed plugins picker)', () => {
     const latest = { ...receipt, revision:2 };
     const view = (accounts: Account[]) => wrap(<AddAccountDialog {...props} accounts={accounts}
       authorization={{ accountId:receipt.id, busy:false, notice:'', panel:<p>fixture method picker</p> }} />);
+    rerender(view([{...latest,tenant_id:'other'}]));
+    expect(screen.queryByRole('link', {name:'查看签到详情'})).toBeNull();
+    expect(screen.queryByRole('link', {name:'打开模型管理（新窗口）'})).toBeNull();
+    rerender(view([{...latest,generation:2}]));
+    expect(screen.queryByRole('link', {name:'查看签到详情'})).toBeNull();
+    expect(screen.queryByRole('link', {name:'打开模型管理（新窗口）'})).toBeNull();
     rerender(view([latest]));
+    const checkin = screen.getByRole('link', {name:'查看签到详情'});
+    expect(checkin.getAttribute('href')).toBe('/channels/checkins?registry_account='+receipt.id+'&tenant=default&provider=codearts&generation=1');
+    expect(checkin.getAttribute('target')).toBe('_blank');
+    const models = screen.getByRole('link', {name:'打开模型管理（新窗口）'});
+    expect(models.getAttribute('href')).toBe('/model-manage?tab=review&registry_account='+receipt.id+'&tenant=default&provider=codearts&generation=1');
+    expect(models.getAttribute('target')).toBe('_blank');
     fireEvent.click(screen.getByRole('button',{ name:'创建并关联模型目录' }));
     expect(props.onLinkCatalog).toHaveBeenCalledWith(latest);
     rerender(view([{...latest, revision:3, pre_enroll_account_id:uuid(35)}]));
     expect(screen.getByRole('link',{ name:'查看审核模型' }).getAttribute('href')).toBe(
-      '/model-manage?tab=review&account='+uuid(35)+'&fromProvider='+receipt.id);
+      '/model-manage?tab=review&registry_account='+receipt.id+'&tenant=default&provider=codearts&generation=1&catalog_account='+uuid(35));
     expect(api.createProviderAccount).toHaveBeenCalledTimes(1);
   });
 

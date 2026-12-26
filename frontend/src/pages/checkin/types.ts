@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { BatchMonitor } from '../../api/checkinBatch';
 import { fetchCheckinIndex } from '../../components/PluginAccountCheckin';
-import { deriveCheckinAccountStatus } from '../../lib/checkinAccountStatus';
+import type { RegistryCheckinAccount } from '../../api/checkinRegistry';
+import { deriveDailyCheckinStatus } from '../../lib/checkinAccountStatus';
 
 export type CheckinIndex = Awaited<ReturnType<typeof fetchCheckinIndex>>;
 export type CheckinAccount = CheckinIndex['accounts'][number];
@@ -21,23 +22,29 @@ export function participates(row: CheckinAccount): boolean {
 export type CheckinTabKey = 'center' | 'schedule' | 'makeup' | 'records';
 export const CHECKIN_TABS: readonly CheckinTabKey[] = ['center', 'schedule', 'makeup', 'records'];
 
-export type ProviderGroup = { id: string; label: string; accounts: CheckinAccount[]; doneCount: number; totalCount: number };
+export type ProviderGroup = { id: string; label: string; accounts: CheckinAccount[]; doneCount: number; totalCount: number; registryCount?: number };
 
 /** 按插件（provider）分组，照 A2A daily.providers 口径；空组排在最后。 */
-export function groupAccounts(accounts: readonly CheckinAccount[]): ProviderGroup[] {
+export function groupAccounts(accounts: readonly CheckinAccount[], registry?: readonly RegistryCheckinAccount[]): ProviderGroup[] {
   const map = new Map<string, CheckinAccount[]>();
   for (const row of accounts) {
     const list = map.get(row.plugin_id);
     if (list) list.push(row);
     else map.set(row.plugin_id, [row]);
   }
+  const counts = new Map<string, number>();
+  for (const row of registry ?? []) {
+    if (!map.has(row.plugin_id)) map.set(row.plugin_id, []);
+    counts.set(row.plugin_id, (counts.get(row.plugin_id) ?? 0) + 1);
+  }
   return [...map.entries()]
     .map(([id, rows]) => ({
       id,
       label: id,
       accounts: rows,
-      doneCount: rows.filter(row => deriveCheckinAccountStatus(row) === 'done').length,
+      doneCount: rows.filter(row => deriveDailyCheckinStatus(row) === 'done').length,
       totalCount: rows.length,
+      ...(registry ? { registryCount: counts.get(id) ?? 0 } : {}),
     }))
     .sort((a, b) => a.label.localeCompare(b.label))
     .sort((a, b) => Number(a.totalCount === 0) - Number(b.totalCount === 0));
@@ -54,7 +61,7 @@ export function useCheckinIndex() {
     setFailed(false);
     fetchCheckinIndex(controller.signal).then(value => {
       if (!controller.signal.aborted) setIndex(value);
-    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    }).catch(() => { if (!controller.signal.aborted) { setIndex(null); setFailed(true); } });
     return () => controller.abort();
   }, [generation, refreshSeq]);
   // 后台定时/批次执行期间页面状态自动对齐（仅页面可见时 15s 轻轮询，走 refreshSeq 不重挂详情、不清提示）。

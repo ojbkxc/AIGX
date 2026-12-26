@@ -62,6 +62,45 @@ describe('AccountTable', () => {
     expect(screen.getByText('alice@internal')).toBeTruthy();
   });
 
+  it('keeps same-plugin accounts distinct and opens the registry row, not the catalog enrollment', () => {
+    const first = base({ id: '00000000-0000-4000-8000-000000000011', pre_enroll_account_id: '00000000-0000-4000-8000-000000000099' });
+    const second = base({ id: '00000000-0000-4000-8000-000000000012', status: 'pending_login',
+      credential: { present: false, version: null, updated_at_ms: null, expires_at_ms: null } });
+    const fetch = vi.fn(); vi.stubGlobal('fetch', fetch);
+    const { container } = render(<MemoryRouter><AccountTable rows={[{ provider: 'CodeArts', accounts: [first, second] }]}
+      counts={counts} pending={false} locale="zh" handlers={handlers()} loginPanelFor={() => null} unsupported={new Set()}
+      selected={new Set()} collapsed={new Set()} usageRows={[{ account_id:first.id,provider:first.provider,supported:true,
+        usage:{ windows:[{window:'weekly',remaining:0,unit:'credits',details:'do-not-display'}] } }]} /></MemoryRouter>);
+    for (const account of [first, second]) {
+      const row = container.querySelector<HTMLElement>(`tr[data-account-id="${account.id}"]`)!;
+      expect(row.querySelector('.pa-acct-name')?.textContent).toBe(account.id);
+      const link = within(row).getByRole('link', { name: '查看签到详情' }) as HTMLAnchorElement;
+      const url = new URL(link.href);
+      expect(url.pathname).toBe('/channels/checkins');
+      expect(url.searchParams.get('registry_account')).toBe(account.id);
+      expect(url.searchParams.has('account')).toBe(false);
+      const catalog = within(row).getByRole('link', { name: account.pre_enroll_account_id ? '查看审核模型' : '查看模型管理' }) as HTMLAnchorElement;
+      const destination = new URL(catalog.href);
+      expect(destination.pathname).toBe('/model-manage');
+      expect(destination.searchParams.get('tab')).toBe('review');
+      expect(destination.searchParams.get('registry_account')).toBe(account.id);
+      expect(destination.searchParams.get('tenant')).toBe(account.tenant_id);
+      expect(destination.searchParams.get('provider')).toBe(account.provider);
+      expect(destination.searchParams.get('generation')).toBe(String(account.generation));
+      expect(destination.searchParams.get('catalog_account')).toBe(account.pre_enroll_account_id ?? null);
+    }
+    const firstRow = container.querySelector<HTMLElement>(`tr[data-account-id="${first.id}"]`)!;
+    const details = firstRow.querySelector('details.pa-row-quota-details')!;
+    fireEvent.click(within(details as HTMLElement).getByText('明细'));
+    expect(within(details as HTMLElement).getByText('每周')).toBeTruthy();
+    expect(within(details as HTMLElement).getByText('0 credits')).toBeTruthy();
+    const pending = container.querySelector<HTMLElement>(`tr[data-account-id="${second.id}"]`)!;
+    expect(within(pending).getByText('未保存凭据')).toBeTruthy();
+    expect(pending.querySelector('details.pa-row-quota-details')).toBeNull();
+    expect(container.textContent).not.toContain('do-not-display');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('moves focus through enabled row-menu actions and returns to the trigger on Escape', () => {
     render(<MemoryRouter><AccountTable rows={[{ provider: 'CodeArts', accounts: [base({id:'a1'})] }]}
       counts={counts} pending={false} locale="zh" handlers={handlers()} loginPanelFor={() => null} unsupported={new Set()}
@@ -116,6 +155,40 @@ describe('AccountTable', () => {
     fireEvent.click(toggle);
   });
 
+  it('sorts only matching daily units without persisting group order; a real zero precedes missing', async () => {
+    const now = Date.now();
+    const end = new Date(now); end.setHours(24, 0, 0, 0);
+    const accounts = ['missing','other-unit','zero','largest'].map(id => base({ id }));
+    const receipt = (a: Account, used: number, unit = 'points') => ({ account_id: a.id, provider: a.provider,
+      supported: true, dailyUsage: { account_id: a.id, provider: a.provider, tenant_id: a.tenant_id,
+        generation: a.generation, started_at_ms: now, checked_at_ms: now, resets_at_ms: end.getTime(), used, unit } });
+    const on = { ...handlers(), onDropAt: vi.fn() };
+    const query = vi.spyOn(api, 'querySingleAccountUsage').mockResolvedValue(receipt(accounts[0]!, 99));
+    try {
+      const { container } = render(<MemoryRouter><AccountTable rows={[{ provider:'CodeArts', accounts }]}
+        usageRows={[receipt(accounts[1]!, 500, 'USD'), receipt(accounts[2]!, 0), receipt(accounts[3]!, 5)]}
+        counts={counts} pending={false} locale="zh" handlers={on} loginPanelFor={() => null}
+        unsupported={new Set()} selected={new Set()} collapsed={new Set()} /></MemoryRouter>);
+      const ids = () => Array.from(container.querySelectorAll<HTMLTableRowElement>('tr[data-account-id]'), r => r.dataset.accountId);
+      fireEvent.click(screen.getByRole('button', { name: '列设置' }));
+      const column = screen.getByRole('checkbox', { name: '显示：今日消耗' });
+      if (!(column as HTMLInputElement).checked) fireEvent.click(column);
+      const sort = screen.getByRole('combobox', { name: '组内今日用量降序' });
+      fireEvent.change(sort, { target: { value: 'points' } });
+      expect(ids()).toEqual(['largest','zero','missing','other-unit']);
+      expect(screen.queryByRole('button', { name: '拖动调整顺序（或聚焦后按上下方向键）' })).toBeNull();
+      expect(query).not.toHaveBeenCalled();
+      fireEvent.click(within(container.querySelector('tr[data-account-id="missing"]') as HTMLElement)
+        .getByRole('button', { name: '查询该账号余额' }));
+      await waitFor(() => expect(ids()).toEqual(['missing','largest','zero','other-unit']));
+      fireEvent.change(sort, { target: { value: '' } });
+      expect(ids()).toEqual(accounts.map(a => a.id));
+      expect(on.onMove).not.toHaveBeenCalled();
+      expect(on.onDropAt).not.toHaveBeenCalled();
+      fireEvent.click(column);
+    } finally { query.mockRestore(); }
+  });
+
   it('renders the A2A-style column set, group band and per-state row actions', () => {
     const on = handlers();
     const active = base({ id: 'a1', status: 'active' });
@@ -154,14 +227,14 @@ describe('AccountTable', () => {
     expect(band.querySelector('.pa-band-logo img')?.getAttribute('src')).toBe('/providers/codearts.png');
     fireEvent.click(band);
     expect(on.onToggleGroup).toHaveBeenCalledWith('CodeArts');
-    // 行首名称 = 来源标识（无备注名）；勾选列已选
+    // 来源仍然可见，未命名的账号以各自的登记 ID 区分。
     expect(screen.getAllByText('agent2api-wasm-codearts · 0.1.0').length).toBeGreaterThan(0);
     const pickBoxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
     expect(pickBoxes[0].checked).toBe(true);
     // 状态开关：active → 停用；disabled → 启用
-    fireEvent.click(screen.getByRole('switch', { name: '停用 agent2api-wasm-codearts · 0.1.0' }));
+    fireEvent.click(screen.getByRole('switch', { name: '停用 a1' }));
     expect(on.onToggleStatus).toHaveBeenCalledWith(active, false);
-    fireEvent.click(screen.getByRole('switch', { name: '启用 agent2api-wasm-codearts · 0.1.0' }));
+    fireEvent.click(screen.getByRole('switch', { name: '启用 a2' }));
     expect(on.onToggleStatus).toHaveBeenCalledWith(disabled, true);
     // 操作列对齐 A2A：行内平铺「余额 / 设置 / ⋯」，登录 / 续期 / 重查 / 详情 / 撤销 / 删除收进 ⋯ 菜单
     const firstRowMore = screen.getAllByRole('button', { name: '更多操作' })[0];
@@ -189,7 +262,7 @@ describe('AccountTable', () => {
     expect(on.onMove).toHaveBeenCalledWith('a1', 1);
     // 已关联模型目录显示链接
     expect(screen.getByRole('link', { name: '查看审核模型' }).getAttribute('href'))
-      .toBe('/model-manage?tab=review&account=p1&fromProvider=a2');
+      .toBe('/model-manage?tab=review&registry_account=a2&tenant=default&provider=CodeArts&generation=1&catalog_account=p1');
     fireEvent.click(screen.getByRole('button', { name: '列设置' }));
     expect((screen.getByRole('checkbox', { name: '显示：账号' }) as HTMLInputElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('checkbox', { name: '显示：有效期' }));

@@ -85,6 +85,9 @@ export default function ModelsBatchTestDialog({
   const [skipNonChat, setSkipNonChat] = useState(true);
 
   const [running, setRunning] = useState(false);
+  const [minimized, setMinimized] = useState(false);
+  const restoreButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (minimized) restoreButton.current?.focus(); }, [minimized]);
   const [connMap, setConnMap] = useState<Record<string, ConnItemState>>({});
   const [fpMap, setFpMap] = useState<Record<string, FpItemState>>({});
   const [bankStatus, setBankStatus] = useState<FingerprintBankStatus | null>(null);
@@ -193,7 +196,7 @@ export default function ModelsBatchTestDialog({
   };
 
   async function runConnectivity(targets: ManagedModel[]): Promise<void> {
-    if (!targets.length || running) return;
+    if (!targets.length || running || abortRef.current) return;
     const timeoutSecs = validateTimeout();
     if (timeoutSecs === null) return;
 
@@ -293,7 +296,7 @@ export default function ModelsBatchTestDialog({
             [key]: { status: 'fail', detail: errorMessage(err) },
           }));
         } finally {
-          activeCountRef.current = Math.max(0, activeCountRef.current - 1);
+          if (!isStale()) activeCountRef.current = Math.max(0, activeCountRef.current - 1);
         }
       }
     };
@@ -311,7 +314,7 @@ export default function ModelsBatchTestDialog({
   }
 
   async function runFingerprint(targets: ManagedModel[]): Promise<void> {
-    if (!targets.length || running) return;
+    if (!targets.length || running || abortRef.current) return;
     if (fpUnavailable) {
       addToast(fpUnavailable, 'error');
       return;
@@ -413,7 +416,7 @@ export default function ModelsBatchTestDialog({
               if (!firstErr) firstErr = errorMessage(err);
               outputs.push({ text: '', expected_count: challenge.expected_count });
             } finally {
-              activeCountRef.current = Math.max(0, activeCountRef.current - 1);
+              if (!isStale()) activeCountRef.current = Math.max(0, activeCountRef.current - 1);
             }
           }
 
@@ -517,6 +520,9 @@ export default function ModelsBatchTestDialog({
           </Button>
         </>
       )}
+      <Button variant="outline" size="sm" data-testid="batch-minimize" onClick={() => setMinimized(true)}>
+        {t('收起')}
+      </Button>
       <Button variant="ghost" size="sm" data-testid="batch-close" onClick={handleClose}>
         {running ? t('关闭并中止') : t('关闭')}
       </Button>
@@ -525,14 +531,29 @@ export default function ModelsBatchTestDialog({
 
   return (
     <>
+      {minimized && (
+        <section className="mm-bt-session" aria-label={title} data-testid="batch-session">
+          <strong>{title}</strong>
+          <span role="status">
+            {running ? t('进行中') : (connStats.aborted + fpStats.aborted > 0 ? t('已中止') : finishedCount > 0 ? t('已完成') : t('待测试'))}
+            {' · '}{finishedCount}/{models.length}{failCount > 0 && ` · ${t('失败 {{n}}', { n: failCount })}`}
+          </span>
+          <button type="button" className="btn btn-sm" ref={restoreButton} onClick={() => setMinimized(false)}>
+            {t('查看本页批测')}
+          </button>
+        </section>
+      )}
       <Modal
-        open
+        open={!minimized}
         onClose={handleClose}
         size="xl"
         title={title}
         footer={footer}
       >
         <div className="mm-bt" data-testid="batch-test-dialog">
+          <p className="mm-dialog-note">
+            {t('收起后可在本页继续查看。离开模型目录或刷新页面会停止排队并清除结果；已发送的上游请求可能仍会完成。')}
+          </p>
           <p className="mm-dialog-note" data-testid="batch-diagnostic-scope">
             {t('诊断结果不会更改模型或客户别名。如需调整，请回到模型管理，核实后再操作。')}
           </p>

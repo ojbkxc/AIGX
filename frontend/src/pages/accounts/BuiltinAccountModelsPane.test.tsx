@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import BuiltinAccountModelsPane from './BuiltinAccountModelsPane';
 import type { Account } from './types';
-import { readPrivateModels, inspectPrivateModels, savePrivateModels, canSavePrivateModels } from './builtinAccountModels';
+import { readPrivateModels, inspectPrivateModels, savePrivateModels, refreshPrivateModels, canSavePrivateModels } from './builtinAccountModels';
 import { getProviderAccount } from './api';
 import { request } from '../../api/pluginRouteNetwork';
 
@@ -62,7 +62,7 @@ describe('private catalog model picker',()=>{
     expect(request).toHaveBeenLastCalledWith(expect.any(AbortSignal),path,
       {expected_account_revision:1,expected_catalog_revision:2,model_ids:['alpha','beta']},'PUT');
     await waitFor(()=>expect(onSaving).toHaveBeenLastCalledWith(false));
-    expect(screen.getByRole('link',{name:'查看审核模型'}).getAttribute('href')).toContain('account='+enrollment+'&fromProvider='+id);
+    expect(screen.getByRole('link',{name:'查看审核模型'}).getAttribute('href')).toBe('/model-manage?tab=review&registry_account='+id+'&tenant=default&provider=provider&generation=2&catalog_account='+enrollment);
   });
 
   it('reviews additions and removals even when the search hides the removed row',async()=>{
@@ -108,7 +108,7 @@ describe('private catalog model picker',()=>{
     const alpha = await screen.findByRole('checkbox',{name:'alpha'});
     expect(alpha.closest('div')?.textContent).toContain('已审核 · 已发布：public-alpha');
     expect(screen.getByRole('checkbox',{name:'beta'}).closest('div')?.textContent).toContain('未审核 · 未发布');
-    expect(screen.getByRole('link',{name:'public-alpha'}).getAttribute('href')).toBe('/model-manage?tab=review&account='+enrollment+'&model=public-alpha&fromProvider='+id);
+    expect(screen.getByRole('link',{name:'public-alpha'}).getAttribute('href')).toBe('/model-manage?tab=review&registry_account='+id+'&tenant=default&provider=provider&generation=2&catalog_account='+enrollment+'&model=public-alpha');
     expect(request).toHaveBeenCalledTimes(1);
   });
 
@@ -135,6 +135,66 @@ describe('private catalog model picker',()=>{
     await screen.findByRole('alert');
     expect(screen.queryByRole('checkbox',{name:'beta'})).toBeNull();
     expect(screen.getByRole('checkbox',{name:'alpha'})).toBeTruthy();
+  });
+
+  it('replaces only the private draft after separate confirmation and a fresh eligibility check',async()=>{
+    const catalog = { ...receipt(['alpha']).catalog, origin:'manual_staging',sync_state:'manual',sync_error:null };
+    vi.mocked(getProviderAccount).mockResolvedValue(account);
+    vi.mocked(request).mockResolvedValueOnce({catalog}).mockResolvedValueOnce({catalog:{
+      ...catalog,model_ids:['beta'],catalog_revision:3,origin:'plugin_sync',sync_state:'fresh',
+    }});
+    render(<MemoryRouter><BuiltinAccountModelsPane account={account}/></MemoryRouter>);
+    const refresh = await screen.findByRole('button',{name:'从远端刷新草稿'}) as HTMLButtonElement;
+    expect(refresh.disabled).toBe(true);
+    fireEvent.click(refresh);
+    expect(request).toHaveBeenCalledTimes(1);
+    const confirm = screen.getByRole('checkbox',{name:'确认从此账号的插件刷新并替换当前草稿，不审核或发布模型。'});
+    fireEvent.click(confirm);
+    fireEvent.click(screen.getByRole('checkbox',{name:'alpha'}));
+    expect(refresh.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button',{name:'放弃修改'}));
+    expect(refresh.disabled).toBe(true);
+    fireEvent.click(confirm);
+    fireEvent.click(refresh);
+    await screen.findByRole('checkbox',{name:'beta'});
+    expect(screen.queryByRole('checkbox',{name:'alpha'})).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith(expect.any(AbortSignal),path+'/refresh',
+      {expected_account_revision:1,expected_catalog_revision:2});
+    expect(refresh.disabled).toBe(true);
+  });
+
+  it('keeps the last IDs on failed refresh; permits an identical repeated stale receipt, never retries automatically',async()=>{
+    const catalog={...receipt(['alpha']).catalog,origin:'plugin_sync',sync_state:'fresh',sync_error:null};
+    const stale={...catalog,catalog_revision:3,sync_state:'stale',sync_error:'upstream_unreachable'};
+    vi.mocked(getProviderAccount).mockResolvedValue(account);
+    vi.mocked(request).mockResolvedValueOnce({catalog}).mockResolvedValueOnce({catalog:stale}).mockResolvedValueOnce({catalog:stale});
+    render(<MemoryRouter><BuiltinAccountModelsPane account={account}/></MemoryRouter>);
+    const refresh=await screen.findByRole('button',{name:'从远端刷新草稿'});
+    for(const times of [2,3]){
+      fireEvent.click(screen.getByRole('checkbox',{name:'确认从此账号的插件刷新并替换当前草稿，不审核或发布模型。'}));
+      fireEvent.click(refresh);
+      await screen.findByText('未取得最新模型，请查看同步状态。');
+      expect(screen.getByRole('checkbox',{name:'alpha'})).toBeTruthy();
+      expect(screen.queryByText('upstream_unreachable')).toBeNull();
+      expect(request).toHaveBeenCalledTimes(times);
+    }
+  });
+
+  it('refuses changed eligibility before POST and rejects fabricated or unexpectedly published refresh results',async()=>{
+    const draft={revision:2,enrollmentRevision:1,ids:['alpha'],state:'draft' as const,published:false,
+      sync:{state:'fresh' as const,error:null}};
+    vi.mocked(getProviderAccount).mockResolvedValueOnce({...account,dispatch:{...account.dispatch,eligible:false}});
+    await expect(refreshPrivateModels(signal,account,draft)).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+    vi.mocked(getProviderAccount).mockResolvedValue(account);
+    const valid={...receipt(['alpha'],3).catalog,origin:'plugin_sync',sync_state:'fresh',sync_error:null};
+    for (const changed of [{catalog_revision:2,model_ids:['changed']},{sync_state:'stale',sync_error:'timeout',model_ids:[]},
+      {published:true},{origin:'manual_staging'},{account_id:id},{sync_state:'fresh',sync_error:'unexpected'},{catalog_revision:5}]) {
+      vi.mocked(request).mockResolvedValueOnce({catalog:{...valid,...changed}});
+      await expect(refreshPrivateModels(signal,account,draft)).rejects.toThrow();
+    }
+    expect(request).toHaveBeenCalledTimes(7);
   });
 
   it('rejects unsafe receipts, published drafts and oversized PUT bodies',async()=>{

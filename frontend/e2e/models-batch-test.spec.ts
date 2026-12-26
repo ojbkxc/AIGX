@@ -96,6 +96,36 @@ const KEY_ALPHA = 'openai_compatible|alpha-model';
 const KEY_BETA = 'openai_compatible|beta-model';
 
 test.describe('模型批量测试与指纹检测', () => {
+  test('collapsed batch keeps its original models and results only on this page', async ({ page, pageErrors }) => {
+    await setup(page);
+    let calls = 0;
+    await page.route('**/api/models/test', route => {
+      calls++;
+      return route.fulfill({ json: { success: true, data: { ok: true } } });
+    });
+    await page.getByLabel('选择 alpha-model', { exact: true }).check();
+    await page.getByTestId('batch-open-connectivity').click();
+    const dialog = page.getByRole('dialog', { name: '批量模型测试（连通性）' });
+    await dialog.getByTestId('batch-run').click();
+    await expect(dialog.getByTestId(`batch-status-${KEY_ALPHA}`)).toHaveText('通过');
+    await dialog.getByTestId('batch-minimize').click();
+    const capsule = page.getByTestId('batch-session');
+    await expect(capsule.getByRole('status')).toHaveText('已完成 · 1/1');
+    await page.getByLabel('选择 alpha-model', { exact: true }).uncheck();
+    await page.getByLabel('选择 beta-model', { exact: true }).check();
+    await expect(page.getByTestId('batch-open-connectivity')).toBeDisabled();
+    await capsule.getByRole('button').click();
+    await expect(dialog.getByTestId(`batch-status-${KEY_ALPHA}`)).toHaveText('通过');
+    await expect(dialog.getByTestId(`batch-status-${KEY_BETA}`)).toHaveCount(0);
+    await dialog.getByTestId('batch-minimize').click();
+    await page.reload();
+    await expect(page.getByLabel('选择 beta-model', { exact: true })).toBeVisible();
+    await expect(capsule).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+    expect(calls).toBe(1);
+    expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+  });
+
   test('connectivity: shows upstream vs alias, wires options, and retries failed models only', async ({ page, pageErrors, isMobile }) => {
     test.skip(Boolean(isMobile), 'desktop project covers this flow');
     await setup(page);

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
+import { registryModelReviewHref } from '../../lib/registryCheckinNavigation';
 import Button from '../../components/ui/Button';
 import {
-  canSavePrivateModels, inspectPrivateModels, privateModelsEditable, readPrivateModels, savePrivateModels,
+  canRefreshPrivateModels, refreshPrivateModels, canSavePrivateModels, inspectPrivateModels, privateModelsEditable, readPrivateModels, savePrivateModels,
   type PrivateCatalog,
 } from './builtinAccountModels';
-import { CATALOG_STATE_TEXT } from '../../api/pluginAccountCatalog';
+import { CATALOG_STATE_TEXT, SYNC_STATE_TEXT } from '../../api/pluginAccountCatalog';
 import type { Account } from './types';
 
 type Props = { account: Account; disabled?: boolean; onSaving?: (busy: boolean) => void };
@@ -29,6 +30,7 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [confirm, setConfirm] = useState(false);
+  const [refreshConfirmed, setRefreshConfirmed] = useState(false);
   const requestRef = useRef<AbortController>();
   const savingRef = useRef(false);
   const onSavingRef = useRef(onSaving);
@@ -38,6 +40,7 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
     setCatalog(receipt);
     setSelected(new Set(receipt.ids));
     setConfirm(false);
+    setRefreshConfirmed(false);
   };
   const reload = async (signal: AbortSignal) => {
     // A fresh read may reveal loss of access or a replaced account. Do not
@@ -46,6 +49,7 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
     setCandidateIds([]);
     setSelected(new Set());
     setConfirm(false);
+    setRefreshConfirmed(false);
     const receipt = await readPrivateModels(signal, account);
     if (!signal.aborted) {
       setCandidateIds([]);
@@ -81,6 +85,7 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
     const controller = new AbortController();
     requestRef.current = controller;
     setBusy(true);
+    setRefreshConfirmed(false);
     setError('');
     setNotice('');
     if (saving) {
@@ -120,6 +125,7 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
   const blocked = disabled || busy;
   const change = (ids: string[], next: boolean) => {
     setConfirm(false);
+    setRefreshConfirmed(false);
     setSelected(previous => {
       const copy = new Set(previous);
       for (const id of ids) { if (next) copy.add(id); else copy.delete(id); }
@@ -137,6 +143,17 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
       }
     });
   };
+  const refresh = () => {
+    if (!catalog || dirty || !refreshConfirmed || !canRefreshPrivateModels(account, catalog)) return;
+    run(async signal => {
+      const receipt = await refreshPrivateModels(signal, account, catalog);
+      if (!signal.aborted) {
+        accept(receipt);
+        setCandidateIds([]);
+        setNotice(receipt.sync?.state === 'fresh' ? t('同步最新') : t('未取得最新模型，请查看同步状态。'));
+      }
+    }, true);
+  };
   const save = () => {
     if (!catalog || !dirty || !editable || !confirm || !canSavePrivateModels(catalog, wanted)) return;
     run(async signal => {
@@ -150,7 +167,7 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
   };
   return <section aria-label={t('账号私有模型目录')} className="pa-field">
     <p>{t('此处只管理本账号的私有模型草稿；暂存不代表审核、发布、上架或开放客户调用。')}</p>
-    <Link to={'/model-manage?'+new URLSearchParams({tab:'review',account:account.pre_enroll_account_id ?? '',fromProvider:account.id})}>
+    <Link to={registryModelReviewHref(account, account.pre_enroll_account_id)}>
       {t('查看审核模型')}
     </Link>
     <div className="pa-login-actions">
@@ -166,6 +183,13 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
     {catalog && <>
       {!editable && <p role="status">{t('已审核、已发布或当前不可修改的目录请前往模型审核。')}</p>}
       <p>{t('目录修订')}：{catalog.revision} · {t(CATALOG_STATE_TEXT[catalog.state])} · {t(catalog.published ? '已发布' : '未发布')}</p>
+      {catalog.sync && <p>{t('同步状态')}：{t(SYNC_STATE_TEXT[catalog.sync.state])}</p>}
+      {canRefreshPrivateModels(account, catalog) && <fieldset disabled={blocked || dirty}>
+        <legend>{t('更新此账号的私有草稿')}</legend>
+        <label><input type="checkbox" checked={refreshConfirmed}
+          onChange={event => setRefreshConfirmed(event.target.checked)} /> {t('确认从此账号的插件刷新并替换当前草稿，不审核或发布模型。')}</label>
+        <Button variant="outline" size="sm" disabled={blocked || dirty || !refreshConfirmed} onClick={refresh}>{t('从远端刷新草稿')}</Button>
+      </fieldset>}
       <label>{t('搜索模型')}<input className="pa-input" value={query} onChange={event => setQuery(event.target.value)} /></label>
       <label>{t('暂存筛选')}<select className="pa-input" value={filter} onChange={event => setFilter(event.target.value as typeof filter)}>
         <option value="all">{t('全部')}</option>
@@ -186,8 +210,7 @@ function ModelsPane({ account, disabled, onSaving }: Props) {
           {catalog.review && savedIds.has(id) && <small>
             {catalog.review.approved.includes(id) ? t('已审核') : t('未审核')} · {catalog.review.aliases.has(id) ? <>
               {t('已发布')}：{catalog.review.aliases.get(id)?.map((alias, index) => <span key={alias}>{index ? ', ' : ''}
-                {blocked || dirty ? alias : <Link to={'/model-manage?'+new URLSearchParams({tab:'review',
-                  account:account.pre_enroll_account_id ?? '',model:alias,fromProvider:account.id})}>{alias}</Link>}
+                {blocked || dirty ? alias : <Link to={registryModelReviewHref(account, account.pre_enroll_account_id, alias)}>{alias}</Link>}
               </span>)}
             </> : t('未发布')}
           </small>}

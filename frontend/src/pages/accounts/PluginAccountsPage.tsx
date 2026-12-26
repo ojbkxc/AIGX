@@ -9,6 +9,7 @@ import { restoreHiddenQueueSlots, useAccountPluginAvailability } from './Account
 import { HiddenAccountsNotice, requeryPluginInstalls } from './HiddenAccountsDrawer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { legacyReviewReturn, matchesRegistryTarget, registryAccountFromQuery, type RegistryCheckinTarget } from '../../lib/registryCheckinNavigation';
 import { useTranslation } from 'react-i18next';
 import { Plus, RefreshCw, Search } from 'lucide-react';
 import Button from '../../components/ui/Button';
@@ -21,9 +22,9 @@ import {
   runAccountAction, startLogin, stepSession, updateAccountMeta, type ProviderUsageItem,
   refreshProviderAccount, refreshExpiringAccounts, exportAccountFiles,
   probeRevealCredentials, revealCredentials, getUsageSnapshot, type RevealedCredential,
-  listAccountConnections, listAccountGroups, refreshLoginPrompts, type AccountGroup, type StepAction, type UsageSnapshot,
+  listAccountConnections, listAccountGroups, getProviderGroups, refreshLoginPrompts, type ProviderGroups, type AccountGroup, type StepAction, type UsageSnapshot,
 } from './api';
-import { isLoginMethod, readAccountList, type Account, type BatchActionKind, type LoginMethodPrompt, type Session } from './types';
+import { isLoginMethod, readAccountList, UUID, type Account, type BatchActionKind, type LoginMethodPrompt, type Session } from './types';
 import {
   customGroups, displayName, formatDateTime, groupByProvider, hiddenSelectionIds, matchesAccount, moveToAccountAnchor, moveWithinProviderGroup,
   rowsByProvider, selectionSummary, statusCounts,
@@ -42,6 +43,7 @@ import AccountSettingsDialog from './AccountSettingsDialog';
 import AddAccountDialog from './AddAccountDialog';
 import BatchActionsDialog from './BatchActionsDialog';
 import GroupSettingsDialog from './GroupSettingsDialog';
+import { validProviderGroups } from './groups/ProviderGroupsPanel';
 import RevealCredentialsDialog from './RevealCredentialsDialog';
 import { declaredMethodList, type DeclaredMethod } from './addAccountDeclaredFields';
 import LoginPanel, { type LoginFilePayload, type LoginPanelState } from './LoginPanel';
@@ -149,6 +151,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const [failedUsageOnly, setFailedUsageOnly] = useState(false);
   const [rpmFacet, setRpmFacet] = useState<RpmFacet>('all');
   const [groupFilter, setGroupFilter] = useState('');
+  const [presentationGroup, setPresentationGroup] = useState('');
+  const [providerGroups, setProviderGroups] = useState<ProviderGroups | null>(null);
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState(false);
   const [selectedUsageBusy, setSelectedUsageBusy] = useState(false);
@@ -169,7 +173,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [login, setLogin] = useState<LoginPanelState>({ kind: 'idle' });
   const [smsReceipts, setSmsReceipts] = useState<Record<string, number>>({});
-  const [settingsFor, setSettingsFor] = useState<string | null>(null);
+  const [settingsFor, setSettingsFor] = useState<string | RegistryCheckinTarget | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const controller = useRef<AbortController | null>(null);
@@ -248,6 +252,16 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       rows => { if (!signal.aborted && token === reloadToken.current) setAccountGroups(rows); },
       () => { /* 分组名建议读不到就不建议；分组管理弹窗会自己拉并如实报错 */ },
     );
+    void getProviderGroups(signal).then(value => {
+      if (signal.aborted || token !== reloadToken.current || checkAccess()) return;
+      if (!validProviderGroups(value)) throw new Error('Invalid presentation groups');
+      setProviderGroups(value);
+      setPresentationGroup(id => value.groups.some(group => group.id === id) ? id : '');
+    }).catch(() => {
+      if (signal.aborted || token !== reloadToken.current || checkAccess()) return;
+      setProviderGroups(null);
+      setPresentationGroup('');
+    });
     try {
       const { accounts } = await listProviderAccounts(signal);
       const parsed = readAccountList(accounts);
@@ -270,7 +284,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
         setLogin({ kind: 'idle' });
         if (!retain) {
           setUsage({ kind: 'idle' }); setLastBatch(null); setNotice(''); setSelected(new Set());
-          setAccountGroups([]); setExistingProviders([]); setSmsReceipts({});
+          setAccountGroups([]); setProviderGroups(null); setPresentationGroup(''); setExistingProviders([]); setSmsReceipts({});
         }
       }
     }
@@ -360,12 +374,15 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const tableUsageRows = usage.kind === 'supported' ? usageRows : snapshotRows;
   const tableUsageQueried = usage.kind === 'supported' || snapshotRows.length > 0;
   const inGroup = useMemo(() => shown.filter(a => inAccountGroup(a.group, groupFilter)), [shown, groupFilter]);
-  const groups = useMemo(() => groupByProvider(inGroup), [inGroup]);
+  const inPresentationGroup = useMemo(() => inGroup.filter(account => !presentationGroup ||
+    (providerGroups && Object.prototype.hasOwnProperty.call(providerGroups.assignments, account.provider) &&
+      providerGroups.assignments[account.provider] === presentationGroup)), [inGroup, presentationGroup, providerGroups]);
+  const groups = useMemo(() => groupByProvider(inPresentationGroup), [inPresentationGroup]);
   const savedGroups = useMemo(() => [...new Set([...customGroups(shown), ...accountGroups.map(g => g.name)])].sort((a, b) => a.localeCompare(b)), [shown, accountGroups]);
-  const facetMatches = useMemo(() => inGroup.filter(account =>
+  const facetMatches = useMemo(() => inPresentationGroup.filter(account =>
     (!providers.length || providers.includes(account.provider)) &&
     matchesAccount(account, { query })),
-    [inGroup, providers, query]);
+    [inPresentationGroup, providers, query]);
   const now = useExpiryClock(facetMatches);
   const facetCounts = useMemo(() => ({
     ...statusCounts(facetMatches),
@@ -426,7 +443,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const selection = useMemo(() => selectionSummary(visible, selected), [visible, selected]);
   const hiddenSelected = useMemo(() => hiddenSelectionIds(visible, selected), [visible, selected]);
   const settingsAccount = useMemo(
-    () => accounts.find(account => account.id === settingsFor) ?? null,
+    () => accounts.find(account => typeof settingsFor === 'string' ? account.id === settingsFor
+      : settingsFor !== null && matchesRegistryTarget(account, settingsFor)) ?? null,
     [accounts, settingsFor],
   );
 
@@ -435,35 +453,45 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const handledDeepLinkRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const targetId = searchParams.get('account')?.trim() || null;
-    const providerAccountId = searchParams.get('providerAccount')?.trim() || null;
-    const catalogAccountId = searchParams.get('catalogAccount')?.trim() || null;
-    if (!targetId && !providerAccountId && !catalogAccountId) {
+    const hasCatalogAccount = searchParams.has('catalogAccount');
+    const legacyReview = hasCatalogAccount || searchParams.has('providerAccount');
+    const targetId = searchParams.get('account') ?? searchParams.get('catalogAccount') ?? searchParams.get('providerAccount');
+    if (targetId === null) {
       handledDeepLinkRef.current = null;
       return;
     }
-    const linkKey = `${targetId ?? ''}|${providerAccountId ?? ''}|${catalogAccountId ?? ''}`;
-    if (state.kind !== 'ready' || handledDeepLinkRef.current === linkKey) return;
-    handledDeepLinkRef.current = linkKey;
-    const matched = targetId
-      ? state.accounts.find(account => account.id === targetId)
-      : providerAccountId
-        ? state.accounts.find(account => account.id === providerAccountId)
-        : state.accounts.find(account =>
-            account.pre_enroll_account_id === catalogAccountId || account.id === catalogAccountId);
+    const link = searchParams.toString();
+    if (state.kind !== 'ready' || state.stale || handledDeepLinkRef.current === link) return;
+    handledDeepLinkRef.current = link;
+    const scoped = ['tenant', 'provider', 'generation', 'registry_account'].some(key => searchParams.has(key));
+    const target = scoped ? registryAccountFromQuery(searchParams, 'account') : null;
+    const candidates = state.accounts.filter(account => account.id === targetId);
+    const unique = candidates.length === 1 && searchParams.getAll('account').length === 1 ? candidates[0] : null;
+    const isAccountRoute = !searchParams.has('catalog_account') && !searchParams.has('fromProvider');
+    // Ours also emits bare ?providerAccount=<id> links; keep main's stricter verified-enrollment
+    // resolution whenever catalogAccount or any scoped account parameter is present.
+    const providerOnly = legacyReview && !hasCatalogAccount
+      && searchParams.getAll('providerAccount').length === 1
+      && UUID.test(searchParams.get('providerAccount') ?? '')
+      && !['account', 'registry_account', 'catalog_account', 'tenant', 'provider', 'generation', 'fromProvider'].some(key => searchParams.has(key));
+    const providerMatches = providerOnly ? state.accounts.filter(account => account.id === targetId) : [];
+    const matched = legacyReview
+      ? (providerOnly && providerMatches.length === 1 ? providerMatches[0] : legacyReviewReturn(state.accounts, searchParams))
+      : (unique && isAccountRoute && (!scoped || (target && matchesRegistryTarget(unique, target))) ? unique : null);
     if (matched) {
       setProviders(prev => (prev.length === 0 ? prev : []));
       setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false);
       setGroupFilter('');
+      setPresentationGroup('');
       setQuery('');
-      setSettingsFor(matched.id);
+      setMobileFacets(noMobileFacets);
+      setSettingsFor(legacyReview ? { id: matched.id, tenant_id: matched.tenant_id, provider: matched.provider, generation: matched.generation } : target ?? matched.id);
     } else {
-      toastRef.current(t('未找到目标账号：{{id}}', { id: targetId || providerAccountId || catalogAccountId }), 'error');
+      setSettingsFor(null);
+      toastRef.current(t('未找到目标账号：{{id}}', { id: targetId }), 'error');
     }
     const next = new URLSearchParams(searchParams);
-    next.delete('account');
-    next.delete('providerAccount');
-    next.delete('catalogAccount');
+    for (const key of ['account', 'registry_account', 'tenant', 'provider', 'generation', 'catalogAccount', 'providerAccount', 'catalog_account', 'fromProvider']) next.delete(key);
     setSearchParams(next, { replace: true });
   }, [state, searchParams, setSearchParams, t]);
 
@@ -1232,7 +1260,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
 
   const allCollapsed = rows.length > 0 && rows.every(row => collapsed.has(row.provider));
   const locale = i18n.language || 'zh';
-  const filterActive = failedUsageOnly || rpmFacet !== 'all' || mobileFacetCount > 0 || provider !== '' || status !== '' || groupFilter !== '' || query.trim() !== '';
+  const filterActive = failedUsageOnly || rpmFacet !== 'all' || mobileFacetCount > 0 || provider !== '' || status !== '' || groupFilter !== '' || presentationGroup !== '' || query.trim() !== '';
 
   const accountSearch = (<label className="pa-search">
           <Search size={14} aria-hidden />
@@ -1267,6 +1295,16 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
         onClick={() => void rpmEvidence.read()}>{t('读取筛选范围的 RPM')}</Button>
       {rpmEvidence.tooMany && <small>{t('请先将范围缩小到 32 个可读取账号以内。')}</small>}
     </div>
+    {state.kind === 'ready' && !!providerGroups?.groups.length && <label className="pa-provider-presentation">
+      <span>{t('供应商展示分组')}</span>
+      <select className="pa-input" value={presentationGroup}
+        onChange={event => { setPresentationGroup(event.target.value); setProviders([]); }}>
+        <option value="">{t('全部')}</option>
+        {providerGroups.groups.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}
+      </select>
+      {presentationGroup && <span aria-hidden="true" className="pa-provider-presentation-dot"
+        data-color={providerGroups.groups.find(group => group.id === presentationGroup)?.color} />}
+    </label>}
     <AccountGroupFacet names={savedGroups} rows={shown} value={groupFilter}
       onChange={value => { setGroupFilter(value); setProviders([]); }} />
 
@@ -1287,7 +1325,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     <AccountTable
       rows={rows}
       orderedRows={orderedRows}
-      windowScope={JSON.stringify([failedUsageOnly, rpmFacet, providers, status, groupFilter, query, mobile && mobileFacets])}
+      windowScope={JSON.stringify([failedUsageOnly, rpmFacet, providers, status, groupFilter, presentationGroup, query, mobile && mobileFacets])}
       counts={counts}
       pending={pending || !!state.stale}
       locale={locale}
@@ -1362,8 +1400,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
         <HiddenAccountsNotice hidden={hidden} onRefreshStatus={requeryPluginInstalls} />
       )}
 
-      {mobile ? <AccountMobileFilters search={accountSearch} active={Number(providers.length > 0) + Number(!!status) + Number(!!groupFilter) + Number(rpmFacet !== 'all') + Number(failedUsageOnly) + mobileFacetCount}
-        reset={() => { setProviders([]); setGroupFilter(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setMobileFacets(noMobileFacets); }}>
+      {mobile ? <AccountMobileFilters search={accountSearch} active={Number(providers.length > 0) + Number(!!status) + Number(!!groupFilter) + Number(!!presentationGroup) + Number(rpmFacet !== 'all') + Number(failedUsageOnly) + mobileFacetCount}
+        reset={() => { setProviders([]); setGroupFilter(''); setPresentationGroup(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setMobileFacets(noMobileFacets); }}>
         {accountFilters}
         <AccountMobileEvidenceFilters facets={mobileFacets} onChange={setMobileFacets} />
       </AccountMobileFilters> : <div className="pa-filters">{accountSearch}{accountFilters}</div>}
@@ -1475,7 +1513,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
             </>
           )}
           {filterActive && (
-            <Button size="xs" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }}>
+            <Button size="xs" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setGroupFilter(''); setPresentationGroup(''); setQuery(''); setMobileFacets(noMobileFacets); }}>
               {t('清除筛选')}
             </Button>
           )}
@@ -1528,7 +1566,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       {state.kind === 'ready' && (
         accounts.length === 0 ? (
           mobile ? <AccountMobileEmpty empty onAdd={() => setAddOpen(true)} hasFilter={filterActive}
-              onReset={() => { setProvider(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }} />
+              onReset={() => { setProvider(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setGroupFilter(''); setPresentationGroup(''); setQuery(''); setMobileFacets(noMobileFacets); }} />
             : (
           <div className="pa-empty">
             <p>{t('暂无账号，请点击右上角「添加账号」')}</p>
@@ -1537,12 +1575,12 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
             )
         ) : visible.length === 0 ? (
           mobile ? <AccountMobileEmpty empty={false} onAdd={() => setAddOpen(true)} hasFilter={filterActive}
-              onReset={() => { setProvider(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }} />
+              onReset={() => { setProvider(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setGroupFilter(''); setPresentationGroup(''); setQuery(''); setMobileFacets(noMobileFacets); }} />
             : (
           <div className="pa-empty" role="status">
             <p>{hidden.length && !shown.length ? t('当前没有可显示的插件账号，请查看未显示的插件账号。') : t('当前筛选条件下没有账号')}</p>
             {filterActive && (
-              <Button size="sm" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setGroupFilter(''); setQuery(''); setMobileFacets(noMobileFacets); }}>
+              <Button size="sm" variant="ghost" onClick={() => { setProvider(''); setStatus(''); setRpmFacet('all'); setFailedUsageOnly(false); setGroupFilter(''); setPresentationGroup(''); setQuery(''); setMobileFacets(noMobileFacets); }}>
                 {t('清除筛选')}
               </Button>
             )}
@@ -1603,9 +1641,6 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       />
       <AccountSettingsDialog
         account={settingsAccount}
-        linkedAccountCount={settingsAccount?.channel_id && state.kind === 'ready' && !state.stale
-          ? accounts.filter(row => row.channel_id === settingsAccount.channel_id && row.provider === settingsAccount.provider).length
-          : undefined}
         missing={Boolean(settingsFor && !settingsAccount)}
         pending={pending}
         groups={savedGroups}
@@ -1628,7 +1663,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
         open={groupSettingsOpen}
         onFilterProviders={ids => {
           if (!ids.length) return;
-          setProviders(ids); setGroupFilter(''); setGroupSettingsOpen(false);
+          setProviders(ids); setPresentationGroup(''); setGroupSettingsOpen(false);
         }}
         pending={pending}
         groups={{

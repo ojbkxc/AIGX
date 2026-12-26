@@ -190,6 +190,10 @@ pub(crate) async fn detail(
 }
 
 #[cfg(feature = "sqlite-kv")]
+#[path = "checkin_directory.rs"]
+mod directory;
+
+#[cfg(feature = "sqlite-kv")]
 #[path = "checkin_history.rs"]
 mod history_page;
 
@@ -600,25 +604,32 @@ mod enabled {
     /// (id/generation/source-lock evidence) come only from local approved
     /// metadata and the sealed account store; browser input never grants them.
     fn account_authority(state: &AppState, account: &Account, now_ms: i64) -> AccountAuthority {
+        let mapping = checkin::resolve_provider_account(
+            state.alert_store.as_ref(),
+            &state.data_dir,
+            &account.id,
+            account.source_lock.id(),
+            account.source_lock.version(),
+            account.source_lock.archive_sha256(),
+            u64::try_from(now_ms).unwrap_or(0),
+        );
+        authority_with_mapping(state, account, mapping)
+    }
+
+    fn authority_with_mapping(
+        state: &AppState,
+        account: &Account,
+        mapping: Option<checkin::ProviderAccountMapping>,
+    ) -> AccountAuthority {
         let plugin_id = account.source_lock.id().to_owned();
         let plugin_version = account.source_lock.version().to_owned();
         let package_digest = account.source_lock.archive_sha256().to_owned();
-        let store = state.alert_store.as_ref();
         let manifest_requires = checkin::manifest_requires_for(
-            store,
+            state.alert_store.as_ref(),
             &state.data_dir,
             &plugin_id,
             &plugin_version,
             &package_digest,
-        );
-        let mapping = checkin::resolve_provider_account(
-            store,
-            &state.data_dir,
-            &account.id,
-            &plugin_id,
-            &plugin_version,
-            &package_digest,
-            u64::try_from(now_ms).unwrap_or(0),
         );
         let (provider_account_id, tenant_id, account_generation, source_lock) = match mapping {
             Some(mapping) => (
@@ -742,10 +753,18 @@ mod enabled {
             labels
         })
         .unwrap_or_default();
+        let (registry_accounts, mut mappings) = directory::snapshot(
+            store.as_ref(),
+            &state.data_dir,
+            &accounts,
+            u64::try_from(now_ms).unwrap_or(0),
+        )
+        .map_err(|error| map_error(&error))?;
         let mut views = Vec::with_capacity(accounts.len());
         for account in accounts {
-            let authority = account_authority(state, &account, now_ms);
-            let view = checkin::account_view(store.as_ref(), &authority)
+            let mapping = mappings.remove(&account.id);
+            let authority = authority_with_mapping(state, &account, mapping);
+            let view = checkin::account_view_at(store.as_ref(), &authority, now_ms)
                 .map_err(|error| map_error(&error))?;
             let mut value = serde_json::to_value(&view).map_err(|_| unavailable())?;
             if let Some(obj) = value.as_object_mut() {
@@ -768,6 +787,7 @@ mod enabled {
             "host_available": checkin::host().available(),
             "settings": settings,
             "accounts": views,
+            "registry_accounts": registry_accounts,
         })))
     }
 
@@ -1292,20 +1312,13 @@ mod enabled {
     /// force, and per-account refusals are reported as partial results.
     fn apply_platform_plan(
         state: &AppState,
-        plugin_id: &str,
-        cron: &str,
-        timezone: &str,
-        enabled: bool,
+        accounts: Vec<Account>,
+        schedule: &checkin_platform::PlatformSchedule,
         actor: &str,
         now_ms: i64,
     ) -> Vec<Value> {
         let store = state.alert_store.as_ref();
-        let Ok(registry) = Registry::new(store) else {
-            return Vec::new();
-        };
-        let Ok(accounts) = registry.list() else {
-            return Vec::new();
-        };
+        let plugin_id = schedule.plugin_id.as_str();
         let mut results = Vec::new();
         for account in accounts {
             let authority = account_authority(state, &account, now_ms);
@@ -1330,9 +1343,9 @@ mod enabled {
                 &authority,
                 ScheduleInput {
                     expected_plan_revision: current.plan.revision,
-                    cron: cron.to_owned(),
-                    timezone: timezone.to_owned(),
-                    auto_enabled: enabled,
+                    cron: schedule.cron.clone(),
+                    timezone: schedule.timezone.clone(),
+                    auto_enabled: schedule.enabled,
                 },
                 Some(actor.to_owned()),
                 now_ms,
@@ -1359,7 +1372,7 @@ mod enabled {
     }
 
     /// Derived result summary for one plugin's accounts (never fabricated).
-    fn platform_summary(state: &AppState, plugin_id: &str, now_ms: i64) -> Value {
+    fn platform_summary(state: &AppState, plugin_id: &str, now_ms: i64) -> anyhow::Result<Value> {
         let store = state.alert_store.as_ref();
         let mut total = 0usize;
         let mut enabled = 0usize;
@@ -1370,52 +1383,58 @@ mod enabled {
         // Participation-off accounts are counted in `total` but excluded from
         // the enabled bucket, mirroring the daily snapshot's eligibility rule.
         let mut latest_ms: Option<i64> = None;
-        if let Ok(registry) = Registry::new(store) {
-            if let Ok(accounts) = registry.list() {
-                for account in accounts {
-                    let authority = account_authority(state, &account, now_ms);
-                    if authority.plugin_id != plugin_id {
-                        continue;
+        let mut unknown = 0usize;
+        let mut ineligible = 0usize;
+        let registry = Registry::new(store)?;
+        for account in registry.list()? {
+            if account.source_lock.id() != plugin_id {
+                continue;
+            }
+            let authority = account_authority(state, &account, now_ms);
+            let view = checkin::account_view_at(store, &authority, now_ms)?;
+            total += 1;
+            if view.plan.auto_enabled && view.checkin_enabled {
+                enabled += 1;
+            }
+            if let Some(latest) = &view.latest {
+                let at = latest.finished_utc_ms.unwrap_or(latest.claimed_utc_ms);
+                latest_ms = Some(latest_ms.map_or(at, |prior| prior.max(at)));
+            }
+            if !view.account_active || view.capability.state != "supported" {
+                ineligible += 1;
+                continue;
+            }
+            let Some(today) = view.today else {
+                unknown += 1;
+                continue;
+            };
+            match today.occurrence {
+                None => pending += 1,
+                Some(o) => match o.status {
+                    checkin::OccStatus::Rejected => failed += 1,
+                    checkin::OccStatus::Captcha => manual += 1,
+                    checkin::OccStatus::Confirmed => done += 1,
+                    _ if o
+                        .verification
+                        .is_some_and(|v| v.outcome == checkin::VerificationOutcome::CheckedIn) =>
+                    {
+                        done += 1
                     }
-                    let Ok(view) = checkin::account_view(store, &authority) else {
-                        continue;
-                    };
-                    total += 1;
-                    if view.plan.auto_enabled && view.checkin_enabled {
-                        enabled += 1;
-                    }
-                    let today_day = checkin::local_today_day(&view.plan.timezone, now_ms);
-                    match &view.latest {
-                        None => pending += 1,
-                        Some(occurrence) => {
-                            let at = occurrence
-                                .finished_utc_ms
-                                .unwrap_or(occurrence.claimed_utc_ms);
-                            latest_ms = Some(latest_ms.map_or(at, |prior| prior.max(at)));
-                            // 「今日已签」必须落在今日本地日：昨天签过的账号今日仍算待签。
-                            if checkin::is_done_on_day(occurrence, &today_day) {
-                                done += 1;
-                            } else if occurrence.occurrence_day != today_day {
-                                pending += 1;
-                            } else if occurrence.status == checkin::OccStatus::Rejected {
-                                failed += 1;
-                            } else {
-                                manual += 1;
-                            }
-                        }
-                    }
-                }
+                    _ => manual += 1,
+                },
             }
         }
-        serde_json::json!({
+        Ok(serde_json::json!({
             "accounts_total": total,
             "accounts_enabled": enabled,
             "done_today": done,
             "failed_today": failed,
             "manual_today": manual,
             "pending_today": pending,
+            "unknown_today": unknown,
+            "ineligible_today": ineligible,
             "last_activity_utc_ms": latest_ms,
-        })
+        }))
     }
 
     fn schedule_row(
@@ -1427,7 +1446,7 @@ mod enabled {
         if let Some(object) = row.as_object_mut() {
             object.insert(
                 "summary".to_owned(),
-                platform_summary(state, &schedule.plugin_id, now_ms),
+                platform_summary(state, &schedule.plugin_id, now_ms).unwrap_or(Value::Null),
             );
         }
         row
@@ -1455,6 +1474,11 @@ mod enabled {
     ) -> Reply {
         let input: PlatformScheduleBody = read_json(request, 4 * 1024).await?;
         let now_ms = chrono::Utc::now().timestamp_millis();
+        // Resolve the fan-out targets before persisting intent: a registry
+        // failure must not commit a plan and report an empty successful apply.
+        let accounts = Registry::new(state.alert_store.as_ref())
+            .and_then(|registry| registry.list())
+            .map_err(|error| map_error(&error))?;
         let schedule = checkin_platform::create(
             state.alert_store.as_ref(),
             &input.plugin_id,
@@ -1464,15 +1488,7 @@ mod enabled {
             now_ms,
         )
         .map_err(|error| map_error(&error))?;
-        let results = apply_platform_plan(
-            &state,
-            &schedule.plugin_id,
-            &schedule.cron,
-            &schedule.timezone,
-            schedule.enabled,
-            &actor,
-            now_ms,
-        );
+        let results = apply_platform_plan(&state, accounts, &schedule, &actor, now_ms);
         Ok(no_store(serde_json::json!({
             "schedule": schedule_row(&state, &schedule, now_ms),
             "results": results,
@@ -1487,6 +1503,11 @@ mod enabled {
     ) -> Reply {
         let input: PlatformScheduleUpdateBody = read_json(request, 4 * 1024).await?;
         let now_ms = chrono::Utc::now().timestamp_millis();
+        // Resolve the fan-out targets before persisting intent: a registry
+        // failure must not commit a plan and report an empty successful apply.
+        let accounts = Registry::new(state.alert_store.as_ref())
+            .and_then(|registry| registry.list())
+            .map_err(|error| map_error(&error))?;
         let schedule = checkin_platform::update(
             state.alert_store.as_ref(),
             &plugin_id,
@@ -1497,19 +1518,33 @@ mod enabled {
             now_ms,
         )
         .map_err(|error| map_error(&error))?;
-        let results = apply_platform_plan(
-            &state,
-            &schedule.plugin_id,
-            &schedule.cron,
-            &schedule.timezone,
-            schedule.enabled,
-            &actor,
-            now_ms,
-        );
+        let results = apply_platform_plan(&state, accounts, &schedule, &actor, now_ms);
         Ok(no_store(serde_json::json!({
             "schedule": schedule_row(&state, &schedule, now_ms),
             "results": results,
         })))
+    }
+
+    // There is no record of which platform revision wrote an account plan.
+    // Equality is configuration evidence only, never ownership or eligibility.
+    fn coverage_state(
+        schedule: &checkin_platform::PlatformSchedule,
+        plan: Option<&checkin::PlanView>,
+        active_window: bool,
+    ) -> &'static str {
+        match plan {
+            None => "unknown",
+            Some(_) if active_window => "calendar_window",
+            Some(p) if !p.exists => "not_configured",
+            Some(p)
+                if p.cron == schedule.cron
+                    && p.timezone == schedule.timezone
+                    && p.auto_enabled == schedule.enabled =>
+            {
+                "matches"
+            }
+            Some(_) => "differs",
+        }
     }
 
     pub(super) fn platform_schedule_results(state: &AppState, plugin_id: &str) -> Reply {
@@ -1522,14 +1557,45 @@ mod enabled {
             .map_err(|error| map_error(&error))?
             .list()
             .map_err(|error| map_error(&error))?;
-        let mut results = Vec::new();
-        for account in accounts {
-            let authority = account_authority(state, &account, now_ms);
-            if authority.plugin_id != schedule.plugin_id {
+        let (registry_accounts, mut mappings) = directory::snapshot(
+            store,
+            &state.data_dir,
+            &accounts,
+            u64::try_from(now_ms).unwrap_or(0),
+        )
+        .map_err(|error| map_error(&error))?;
+        let mut linked = std::collections::BTreeMap::new();
+        let mut coverage = Vec::new();
+        for row in registry_accounts {
+            if row.plugin_id != schedule.plugin_id {
                 continue;
             }
-            let view =
-                checkin::account_view(store, &authority).map_err(|error| map_error(&error))?;
+            if let Some(id) = row.checkin_account_id.clone() {
+                linked.insert(id, row);
+            } else {
+                coverage.push(serde_json::json!({
+                    "account_id": null,
+                    "state": if row.binding_state == "unlinked" { "not_linked" } else { "binding_mismatch" },
+                    "saved_plan": null,
+                    "registry_account": row,
+                }));
+            }
+        }
+        let mut results = Vec::new();
+        for account in accounts {
+            if account.source_lock.id() != schedule.plugin_id {
+                continue;
+            }
+            let authority = authority_with_mapping(state, &account, mappings.remove(&account.id));
+            let (view, saved) = checkin::account_view_with_saved_plan_at(store, &authority, now_ms)
+                .map_err(|error| map_error(&error))?;
+            let saved = saved.as_ref();
+            coverage.push(serde_json::json!({
+                "account_id": account.id,
+                "registry_account": linked.remove(&account.id),
+                "state": coverage_state(&schedule, saved, view.calendar_window.as_ref().is_some_and(|w| w.enabled)),
+                "saved_plan": saved.filter(|p| p.exists),
+            }));
             let latest = view
                 .latest
                 .as_ref()
@@ -1547,6 +1613,7 @@ mod enabled {
             "mode": "admin_upstream_checkin_platform_schedule_results",
             "customer_checkin_separate": true,
             "schedule": schedule,
+            "coverage": coverage,
             "results": results,
         })))
     }
@@ -1769,6 +1836,48 @@ mod enabled {
             );
             let (status, _) = selection(request(&duplicate), true).await.unwrap_err();
             assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+
+        #[test]
+        fn coverage_compares_only_persisted_cron_intent_not_independent_revision_numbers() {
+            let schedule = checkin_platform::PlatformSchedule {
+                schema: 1,
+                plugin_id: "demo".into(),
+                cron: "0 8 * * *".into(),
+                timezone: "Asia/Shanghai".into(),
+                enabled: false,
+                revision: 12,
+                created_utc_ms: 1,
+                updated_utc_ms: 10,
+            };
+            let mut plan = checkin::PlanView {
+                cron: schedule.cron.clone(),
+                timezone: schedule.timezone.clone(),
+                auto_enabled: false,
+                revision: 3,
+                exists: true,
+                updated_utc_ms: Some(5),
+            };
+            assert_eq!(coverage_state(&schedule, None, false), "unknown");
+            assert_eq!(coverage_state(&schedule, Some(&plan), false), "matches");
+            assert_eq!(
+                coverage_state(&schedule, Some(&plan), true),
+                "calendar_window"
+            );
+            plan.exists = false;
+            assert_eq!(
+                coverage_state(&schedule, Some(&plan), false),
+                "not_configured"
+            );
+            plan.exists = true;
+            plan.auto_enabled = true;
+            assert_eq!(coverage_state(&schedule, Some(&plan), false), "differs");
+            plan.auto_enabled = false;
+            plan.timezone = "UTC".into();
+            assert_eq!(coverage_state(&schedule, Some(&plan), false), "differs");
+            plan.timezone = schedule.timezone.clone();
+            plan.cron = "0 9 * * *".into();
+            assert_eq!(coverage_state(&schedule, Some(&plan), false), "differs");
         }
 
         fn captcha_run_result() -> checkin::RunResult {

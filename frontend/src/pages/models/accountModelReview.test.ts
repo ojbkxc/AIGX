@@ -230,9 +230,9 @@ describe('review URL parsing and legacy focus resolution', () => {
       expect(state.focus.invalid).toBe(true);
       expect(resolveReviewFocus(idx(), state.focus)).toEqual({ kind: 'invalid' });
     }
-    // 非法的 fromProvider 不阻止定位，只是丢弃。
+    // An invalid registry identity must not fall back to catalog-only navigation.
     const ok = parseReviewUrl(new URLSearchParams(`account=${A1}&fromProvider=bad`));
-    expect(ok.focus).toEqual({ account: A1, alias: null, invalid: false, fromProvider: null });
+    expect(ok.focus).toEqual({ account: A1, alias: null, invalid: true, fromProvider: null });
   });
 
   it('resolves account-only focus and reports missing or revoked accounts explicitly', () => {

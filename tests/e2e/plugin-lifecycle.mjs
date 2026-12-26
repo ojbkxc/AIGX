@@ -598,8 +598,9 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     assert.ok(renewed.revision > account.revision, `${label}: revision must advance`);
     return renewed;
   };
-  const createProviderAccount = async (channelId, tenantId, preEnrollment = undefined) => {
+  const createProviderAccount = async (channelId, tenantId, preEnrollment = undefined, label = undefined) => {
     const body = { channel_id: channelId, source_lock: fixture.lock, tenant_id: tenantId };
+    if (label !== undefined) body.label = label;
     if (preEnrollment) {
       body.pre_enroll_account_id = preEnrollment.id;
       body.expected_pre_enroll_revision = preEnrollment.revision;
@@ -769,7 +770,13 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     models: [],
   });
   assert.ok(channel.id);
-  const lifecycleAccount = await createProviderAccount(channel.id, 'tenant-lifecycle');
+  const beforeRegistrationModels = await data('GET', '/api/plugins/account-catalog');
+  const sharedLabel = 'same-label-private-directory';
+  const lifecycleAccount = await createProviderAccount(channel.id, 'tenant-lifecycle', undefined, sharedLabel);
+  const siblingAccount = await createProviderAccount(channel.id, 'tenant-lifecycle-sibling', undefined, sharedLabel);
+  assert.notEqual(lifecycleAccount.id, siblingAccount.id);
+  assert.equal(lifecycleAccount.label, sharedLabel);
+  assert.equal(siblingAccount.label, sharedLabel);
   assert.equal(lifecycleAccount.status, 'pending_login');
   assert.equal(lifecycleAccount.revision, 1);
   assert.equal(lifecycleAccount.generation, 1);
@@ -777,7 +784,104 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(lifecycleAccount.dispatch?.eligible, false);
   assert.equal(lifecycleAccount.provider, FIXTURE_PROVIDER);
 
-  const loggedIn = await loginActive(lifecycleAccount.id, lifecycleAccount.revision, 'provider login');
+  // Adding an account alone makes it visible in the read-only check-in
+  // directory, not an executable enrollment or a fabricated receipt.
+  const pendingCheckinCounts = fixture.state();
+  const pendingCheckinIndex = await data('GET', '/api/plugins/checkins');
+  const newlyVisible = pendingCheckinIndex.registry_accounts.filter(row => row.provider_account_id === lifecycleAccount.id);
+  assert.deepEqual(newlyVisible, [{
+    provider_account_id: lifecycleAccount.id, tenant_id: 'tenant-lifecycle', provider: FIXTURE_PROVIDER,
+    plugin_id: FIXTURE_ID, label: sharedLabel, generation: lifecycleAccount.generation, revision: lifecycleAccount.revision,
+    status: 'pending_login', binding_state: 'unlinked', checkin_account_id: null,
+  }]);
+  assert.ok(!pendingCheckinIndex.accounts.some(row => row.account_id === lifecycleAccount.id));
+  assertNoSecretLeak(JSON.stringify(newlyVisible), 'new account check-in directory');
+  assert.deepEqual(fixture.state(), pendingCheckinCounts, 'directory read must not contact the fixture upstream');
+
+  // Both admin directories must resolve the registry UUID, tenant, provider and
+  // current generation, not a same-name sibling or the enrollment UUID. Reads
+  // neither create an enrollment nor alter credentials or call the loopback source.
+  const assertDirectories = async (account, sibling) => {
+    const sourceCounts = fixture.state();
+    const checkins = await data('GET', '/api/plugins/checkins');
+    const models = await data('GET', '/api/plugins/account-catalog');
+    for (const current of [account, sibling]) {
+      const enrollment = current.pre_enroll_account_id ?? null;
+      const common = {
+        provider_account_id: current.id, tenant_id: current.tenant_id, provider: FIXTURE_PROVIDER,
+        plugin_id: FIXTURE_ID, label: sharedLabel, generation: current.generation, revision: current.revision,
+        status: current.status, binding_state: enrollment ? 'linked' : 'unlinked',
+      };
+      assert.deepEqual(checkins.registry_accounts.filter(row => row.provider_account_id === current.id),
+        [{ ...common, checkin_account_id: enrollment }]);
+      assert.deepEqual(models.registry_accounts.filter(row => row.provider_account_id === current.id),
+        [{ ...common, catalog_account_id: enrollment }]);
+      assert.ok(!checkins.accounts.some(row => row.account_id === current.id));
+      assert.ok(!models.accounts.some(row => row.account_id === current.id));
+      const modelRows = models.accounts.filter(row => row.provider_account_id === current.id);
+      if (enrollment) {
+        assert.notEqual(enrollment, current.id);
+        assert.equal(modelRows.length, 1);
+        const row = modelRows[0];
+        assert.equal(row.account_id, enrollment);
+        assert.equal(row.tenant_id, current.tenant_id);
+        assert.equal(row.account_label, sharedLabel);
+        assert.deepEqual(row.source_lock, lock);
+        assert.equal(row.catalog_revision, 0);
+        assert.equal(row.published, false);
+        assert.equal(row.route_available, false);
+        assert.deepEqual(row.models, []);
+        assert.deepEqual(row.staged_models, []);
+        assert.deepEqual(row.approved_aliases, []);
+        assert.equal(checkins.accounts.filter(row => row.account_id === enrollment).length, 1);
+        const checkin = await data('GET', '/api/plugins/checkins/accounts/' + enrollment);
+        assert.equal(checkin.account.account_id, enrollment);
+        assert.equal(checkin.account.plan.exists, false);
+        assert.deepEqual(checkin.history, []);
+      } else {
+        assert.deepEqual(modelRows, []);
+      }
+      assert.deepEqual((await data('GET', '/api/plugins/provider-accounts/' + current.id)).account, current);
+    }
+    assertNoSecretLeak(JSON.stringify(models.registry_accounts), 'model registry directory');
+    assertNoSecretLeak(JSON.stringify(checkins.registry_accounts), 'check-in registry directory');
+    assert.deepEqual(fixture.state(), sourceCounts, 'directory reads must not contact the loopback source');
+    return models;
+  };
+  const pendingModels = await assertDirectories(lifecycleAccount, siblingAccount);
+  assert.equal(pendingModels.accounts.length, beforeRegistrationModels.accounts.length,
+    'creating unbound registry accounts must not create pre-enrollments');
+  assert.deepEqual(pendingModels.aliases, beforeRegistrationModels.aliases);
+  assert.equal(pendingModels.route_version, beforeRegistrationModels.route_version);
+
+  // Real registry + local toy WASM: an abandoned challenge must survive readback,
+  // then disappear on cancellation. A late poll must not create a credential.
+  const pendingPath = '/api/plugins/provider-accounts/' + lifecycleAccount.id;
+  const revisionBody = { expected_revision: lifecycleAccount.revision };
+  const challenge = await data('POST', pendingPath + '/login', revisionBody);
+  assert.equal(challenge.outcome, 'challenge');
+  assert.ok(challenge.session?.id);
+  const sessionPath = pendingPath + '/sessions/' + encodeURIComponent(challenge.session.id);
+  const beforeCancel = (await data('GET', pendingPath)).account;
+  assert.equal(beforeCancel.login_session?.id, challenge.session.id);
+  assert.equal(beforeCancel.credential.present, false);
+  const staleCancel = await request('POST', sessionPath + '/cancel', { expected_revision: beforeCancel.revision + 1 });
+  assert.equal(staleCancel.status, 409);
+  assert.equal((await data('GET', pendingPath)).account.login_session?.id, challenge.session.id);
+  const cancelled = await data('POST', sessionPath + '/cancel', { expected_revision: beforeCancel.revision });
+  assert.equal(cancelled.session.phase, 'cancelled');
+  const cancelledAccount = (await data('GET', pendingPath)).account;
+  const latePoll = await request('POST', sessionPath + '/step', { expected_revision: cancelledAccount.revision, action: 'poll' });
+  assert.equal(latePoll.status, 409);
+  assertNoSecretLeak(latePoll.text, 'poll after cancellation');
+  const afterCancel = (await data('GET', pendingPath)).account;
+  assert.equal(afterCancel.login_session ?? null, null);
+  assert.equal(afterCancel.status, 'pending_login');
+  assert.equal(afterCancel.credential.present, false);
+  assert.equal(afterCancel.dispatch.eligible, false);
+  assert.equal(afterCancel.generation, lifecycleAccount.generation);
+  // Fresh login uses the persisted revision on the very same account.
+  const loggedIn = await loginActive(afterCancel.id, afterCancel.revision, 'provider login');
   assert.equal(loggedIn.id, lifecycleAccount.id);
   const renewed = await renewAccount(loggedIn, 'provider renew');
   assert.equal(renewed.id, lifecycleAccount.id);
@@ -796,6 +900,22 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.deepEqual(privateCatalog.model_ids, []);
   const duplicateLink = await request('POST', linkPath, { expected_revision: linked.revision });
   assert.equal(duplicateLink.status, 409);
+  const linkedModels = await assertDirectories(linked, siblingAccount);
+  assert.deepEqual(linkedModels.aliases, pendingModels.aliases, 'private binding must not publish an alias');
+  assert.equal(linkedModels.route_version, pendingModels.route_version);
+  assert.equal(linkedModels.accounts.length, pendingModels.accounts.length + 1);
+  const nextGeneration = await renewAccount(linked, 'linked provider renew');
+  assert.equal(nextGeneration.pre_enroll_account_id, linked.pre_enroll_account_id);
+  const afterRenewModels = await assertDirectories(nextGeneration, siblingAccount);
+  assert.ok(!afterRenewModels.registry_accounts.some(row =>
+    row.provider_account_id === linked.id && row.generation === linked.generation),
+    'the directory must expose the new credential generation, not a cached prior identity');
+  assert.deepEqual(afterRenewModels.aliases, pendingModels.aliases);
+  assert.equal(afterRenewModels.route_version, pendingModels.route_version);
+  const obsoleteLink = await request('POST', linkPath, { expected_revision: linked.revision });
+  assert.equal(obsoleteLink.status, 409);
+  await assertDirectories(nextGeneration, siblingAccount);
+  log('PASS — 同名跨租户账号联动签到/模型目录，显式 CAS 私有绑定和续期，目录读取未访问测试源且零发布');
 
   log('PASS — 插件源/校验/批准/启用真实装配 runner，供应账号真实 login 轮询/续期且响应不泄密');
 
@@ -952,6 +1072,14 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(checkinList.mode, 'admin_upstream_checkin');
   assert.equal(checkinList.customer_checkin_separate, true);
   assert.equal(checkinList.auto_checkin_default, false);
+  assert.notEqual(mappedLoggedIn.id, mappedPre.id);
+  assert.deepEqual(checkinList.registry_accounts.filter(row => row.provider_account_id === mappedLoggedIn.id), [{
+    provider_account_id: mappedLoggedIn.id, tenant_id: 'tenant-mapped', provider: FIXTURE_PROVIDER,
+    plugin_id: FIXTURE_ID, label: null, generation: mappedLoggedIn.generation, revision: mappedLoggedIn.revision,
+    status: 'active', binding_state: 'linked', checkin_account_id: mappedPre.id,
+  }]);
+  assert.ok(!checkinList.accounts.some(row => row.account_id === mappedLoggedIn.id));
+  assertNoSecretLeak(JSON.stringify(checkinList.registry_accounts), 'active account check-in directory');
   const initialView = checkinList.accounts.find((row) => row.account_id === mappedPre.id);
   assert.ok(initialView, 'check-in list must include the pre-enrolled account');
   assert.equal(initialView.plugin_id, FIXTURE_ID);
@@ -1142,6 +1270,22 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     cursor = page.next_cursor;
   }
   assert.deepEqual(traversed, pageKeys(unpaged.events), 'a tie on time must not drop or repeat events');
+  // Keyword matching precedes bounded pagination. The matching account need not
+  // be either the newest unfiltered row or the currently loaded account page.
+  const olderId = unpaged.events.find(e => e.account_id !== unpaged.events[0].account_id).account_id;
+  const byId = await readPage({ ...historyFilter, keyword: olderId.toUpperCase(), limit: 1 });
+  assert.equal(byId.events.length, 1);
+  assert.equal(byId.events[0].account_id, olderId);
+  const otherId = olderId === mappedPre.id ? unmappedPre.id : mappedPre.id;
+  assert.equal((await readPage({ ...historyFilter, account_id: otherId, keyword: olderId })).events.length, 0);
+  const localized = await readPage({ ...historyFilter, keyword: '能力声明', keyword_outcomes: 'capability_recorded', limit: 1 });
+  assert.deepEqual(pageKeys(localized.events), pageKeys(unpaged.events.slice(0, 1)));
+  assert.ok(localized.next_cursor);
+  const nextLocalized = await readPage({ ...historyFilter, keyword: '能力声明', keyword_outcomes: 'capability_recorded', limit: 1, ...localized.next_cursor });
+  assert.deepEqual(pageKeys(nextLocalized.events), pageKeys(unpaged.events.slice(1, 2)));
+  assert.equal((await readPage({ ...historyFilter, keyword: '%_' })).events.length, 0, 'wildcards stay literal');
+  assert.equal((await request('GET', `${historyIndex}?keyword=${'x'.repeat(129)}`)).status, 400);
+  assert.equal((await request('GET', `${historyIndex}?keyword_outcomes=confirmed`)).status, 400);
   const manualOnly = await readPage({ account_id: mappedPre.id, source: 'manual', outcome: 'confirmed' });
   assert.equal(manualOnly.events.length, 1);
   assert.equal(manualOnly.events[0].account_id, mappedPre.id);
@@ -1624,6 +1768,8 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
     ['POST', privateInstallPath, privateInstallShape],
     ['GET', '/api/plugins/installs'],
     ['GET', '/api/plugins/checkins'],
+    ['GET', '/api/plugins/account-catalog'],
+    ['POST', linkPath, { expected_revision: nextGeneration.revision }],
     ['GET', activityPath],
     ['GET', windowPath],
     ['PUT', windowPath, windowBody],

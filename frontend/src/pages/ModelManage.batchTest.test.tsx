@@ -372,6 +372,56 @@ describe('ModelManage — 批量连通性测试', () => {
     expect(testSpy).not.toHaveBeenCalled();
   });
 
+  it('keeps only the original targets, progress and results when collapsed and restored', async () => {
+    let finish!: () => void;
+    const probe = vi.spyOn(api, 'testModel').mockImplementation(() => new Promise((resolve) => {
+      finish = () => resolve({ data: { ok: true } } as never);
+    }));
+    renderPage();
+    await selectModel('alpha-model');
+    const dialog = await openDialog('connectivity');
+    expect(probe).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByTestId('batch-run'));
+    await waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(dialog).getByTestId('batch-minimize'));
+    const capsule = await screen.findByTestId('batch-session');
+    expect(within(capsule).getByRole('status')).toHaveTextContent('进行中 · 0/1');
+    expect(within(capsule).getByRole('button')).toHaveFocus();
+    await selectModel('alpha-model');
+    await selectModel('beta-model');
+    expect(screen.getByTestId('batch-open-fingerprint')).toBeDisabled();
+    expect(screen.getByTestId('batch-open-connectivity')).toBeDisabled();
+    await act(async () => finish());
+    expect(within(capsule).getByRole('status')).toHaveTextContent('已完成 · 1/1');
+    fireEvent.click(within(capsule).getByRole('button'));
+    const restored = await screen.findByRole('dialog', { name: '批量模型测试（连通性）' });
+    expect(within(restored).getByTestId(`batch-status-${KEY_ALPHA}`)).toHaveTextContent('通过');
+    expect(within(restored).queryByTestId(`batch-status-${KEY_BETA}`)).toBeNull();
+    expect(probe).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(restored).getByTestId('batch-close'));
+    expect(screen.getByTestId('batch-open-connectivity')).toBeEnabled();
+  }, 20000);
+
+  it('aborts a collapsed queue on unmount without starting an extra probe', async () => {
+    let finish!: () => void;
+    const probe = vi.spyOn(api, 'testModel').mockImplementation(() => new Promise((resolve) => {
+      finish = () => resolve({ data: { ok: true } } as never);
+    }));
+    const page = renderPage();
+    await selectModel('alpha-model');
+    await selectModel('beta-model');
+    const dialog = await openDialog('connectivity');
+    fireEvent.change(within(dialog).getByLabelText('并发数'), { target: { value: '1' } });
+    fireEvent.click(within(dialog).getByTestId('batch-run'));
+    await waitFor(() => expect(probe).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(dialog).getByTestId('batch-minimize'));
+    expect(probe.mock.calls[0][1]?.aborted).toBe(false);
+    page.unmount();
+    expect(probe.mock.calls[0][1]?.aborted).toBe(true);
+    await act(async () => finish());
+    expect(probe).toHaveBeenCalledTimes(1);
+  }, 20000);
+
   it('closes and aborts in-flight requests', async () => {
     let aborted = false;
     vi.spyOn(api, 'testModel').mockImplementation((_payload, signal) => new Promise((_resolve, reject) => {

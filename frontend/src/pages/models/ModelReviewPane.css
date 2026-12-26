@@ -150,3 +150,8 @@
   .mr-filter-actions { margin-left: 0; flex: 1 1 100%; }
   .mr-table th, .mr-table td { padding: 6px 8px; }
 }
+
+.mr-registry { margin-block: .75rem; }
+.mr-registry ul { display: grid; gap: .4rem; padding-inline-start: 1.25rem; }
+.mr-registry li { overflow-wrap: anywhere; }
+.mr-registry a { text-decoration: underline; }

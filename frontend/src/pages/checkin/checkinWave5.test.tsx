@@ -98,7 +98,7 @@ describe('Wave 5 Checkin Center parity', () => {
     expect((screen.getByRole('button', { name: '签到' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('supports UTC date presets, keyword filtering on loaded rows, and reset while keeping list role', async () => {
+  it('supports UTC date presets, server-side keyword searches, and reset while keeping list role', async () => {
     const at = Date.parse('2026-12-20T08:00:00Z');
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       okEnvelope({
@@ -144,11 +144,22 @@ describe('Wave 5 Checkin Center parity', () => {
     expect(within(list).getByText('已确认签到成功')).toBeTruthy();
     expect(within(list).getByText('上游拒绝')).toBeTruthy();
 
-    // Keyword filter narrows loaded rows client-side
-    const kwInput = screen.getByLabelText('按关键词筛选当前结果');
+    // A changed keyword invalidates prior rows and queries all retained records explicitly.
+    const kwInput = screen.getByLabelText('搜索保留记录（账号名称或 ID、插件、结果、本地日期）');
     fireEvent.change(kwInput, { target: { value: 'beta' } });
-    expect(within(list).queryByText('已确认签到成功')).toBeNull();
-    expect(within(list).getByText('上游拒绝')).toBeTruthy();
+    expect(screen.queryByRole('list')).toBeNull();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    fetchSpy.mockResolvedValueOnce(okEnvelope({
+      retained_per_account: 200, next_cursor: null,
+      events: [{ current_plugin_id: 'beta', account_id: idB, current_account_label: 'Beta Team',
+        event: { seq: 1, at_utc_ms: at - 1000, trigger: 'scheduled', occurrence_day: '2026-12-20', outcome: 'rejected' } }],
+    }));
+    fireEvent.click(screen.getByRole('button', { name: '查询签到记录' }));
+    const results=await screen.findByRole('list');
+    expect(within(results).queryByText('已确认签到成功')).toBeNull();
+    expect(within(results).getByText('上游拒绝')).toBeTruthy();
+    expect(within(results).getByRole('link', {name: /Beta Team/})).toBeTruthy();
+    expect(new URL(String(fetchSpy.mock.calls[1][0]), 'http://localhost').searchParams.get('keyword')).toBe('beta');
 
     // Reset clears keyword and loaded view
     fireEvent.click(screen.getByRole('button', { name: '重置筛选' }));

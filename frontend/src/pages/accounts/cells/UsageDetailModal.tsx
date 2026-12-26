@@ -4,6 +4,7 @@ import Button from '../../../components/ui/Button';
 import Badge from '../../../components/ui/Badge';
 import type { ProviderUsageItem } from '../api';
 import type { Account } from '../types';
+import AccountUsageHistory from '../AccountUsageHistory';
 import { formatMinute, formatNumber, useCellsT, type CellsT } from './utils';
 import { unitLabel, parseCredits, parseModelQuotas, parseUsageWindows, type CreditItem } from './usageParsing';
 import { hasActiveWindowCountdown } from '../usageWindowCountdown';
@@ -157,6 +158,8 @@ export default function UsageDetailModal({
           {t('暂不支持')} · {item.reason || item.message || t('该提供商不支持用量查询')}
         </p>
       ) : null}
+
+      {open && <AccountUsageHistory account={account} />}
 
       <section className="pa-section-block" aria-label={t('用量窗口')}>
         <h3>{t('用量窗口')}</h3>

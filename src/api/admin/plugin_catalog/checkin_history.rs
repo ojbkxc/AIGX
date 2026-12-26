@@ -5,6 +5,7 @@ use crate::plugin_package::checkin::{self, HistoryEvent, Trigger};
 use crate::storage::FileStore;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 const MAX_PAGE: usize = 100;
@@ -19,6 +20,8 @@ struct Filters {
     source: Option<String>,
     outcome: Option<String>,
     keyword: Option<String>,
+    // Canonical outcome codes whose translated display text matches the keyword.
+    keyword_outcomes: Option<String>,
     from_utc_ms: Option<i64>,
     through_utc_ms: Option<i64>,
     before_utc_ms: Option<i64>,
@@ -48,13 +51,21 @@ impl Filters {
             || self.account_id.as_deref().is_some_and(|id| !uuid_id(id))
             || self.plugin_id.as_deref().is_some_and(|id| !text_id(id))
             || self.outcome.as_deref().is_some_and(|id| !text_id(id))
-            || self.keyword.as_deref().is_some_and(|kw| {
-                kw.is_empty() || kw.chars().count() > 128 || kw.chars().any(char::is_control)
-            })
             || self
                 .source
                 .as_deref()
                 .is_some_and(|s| !matches!(s, "configuration" | "manual" | "scheduled"))
+            || self.keyword.as_deref().is_some_and(|q| {
+                q.trim().is_empty() || q.chars().count() > 128 || q.chars().any(char::is_control)
+            })
+            || self.keyword_outcomes.as_deref().is_some_and(|codes| {
+                self.keyword.is_none()
+                    || codes.len() > 512
+                    || codes.split(',').any(|code| {
+                        code.is_empty()
+                            || !code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                    })
+            })
             || self.from_utc_ms.is_some_and(|t| t < 0)
             || self.through_utc_ms.is_some_and(|t| t < 0)
             || matches!((self.from_utc_ms, self.through_utc_ms), (Some(start), Some(end)) if start > end)
@@ -76,25 +87,45 @@ impl Filters {
             Some(Trigger::Manual) => "manual",
             Some(Trigger::Scheduled) => "scheduled",
         };
-        let kw_hit = self.keyword.as_deref().is_none_or(|kw| {
-            let needle = kw.to_lowercase();
-            event.outcome.to_lowercase().contains(&needle)
-                || event
-                    .detail
-                    .as_deref()
-                    .is_some_and(|d| d.to_lowercase().contains(&needle))
-        });
         self.source.as_deref().is_none_or(|s| s == source)
             && self.outcome.as_deref().is_none_or(|s| s == event.outcome)
-            && kw_hit
             && self.from_utc_ms.is_none_or(|t| event.at_utc_ms >= t)
             && self.through_utc_ms.is_none_or(|t| event.at_utc_ms <= t)
     }
 }
 
-fn read(store: Arc<FileStore>, filters: Filters, before: Option<SortKey>) -> Reply {
+fn read(
+    store: Arc<FileStore>,
+    data_dir: PathBuf,
+    filters: Filters,
+    before: Option<SortKey>,
+) -> Reply {
     let registry = Registry::new(store.as_ref()).map_err(|_| unavailable())?;
     let accounts = registry.list().map_err(|_| unavailable())?;
+    let keyword = filters.keyword.as_deref().map(|s| s.trim().to_lowercase());
+    let outcome_codes: Vec<_> = filters
+        .keyword_outcomes
+        .as_deref()
+        .into_iter()
+        .flat_map(|s| s.split(','))
+        .collect();
+    // Never infer a current name from a provider, tenant label, or history text.
+    // ID-only history stays readable if display metadata is unavailable, but a
+    // keyword search must not return a false empty result for a missing name.
+    let now = chrono::Utc::now().timestamp_millis();
+    let labels: BTreeMap<_, _> = match directory::snapshot(
+        store.as_ref(),
+        &data_dir,
+        &accounts,
+        u64::try_from(now).unwrap_or(0),
+    ) {
+        Ok((rows, _)) => rows
+            .into_iter()
+            .filter_map(directory::DirectoryRow::into_enrollment_label)
+            .collect(),
+        Err(_) if keyword.is_none() => BTreeMap::new(),
+        Err(_) => return Err(unavailable()),
+    };
     let limit = filters.limit.unwrap_or(25);
     // Registry size and per-ledger retention are bounded. Keep at most one page
     // plus a lookahead in memory, not a full flattened copy of all accounts.
@@ -108,10 +139,29 @@ fn read(store: Arc<FileStore>, filters: Filters, before: Option<SortKey>) -> Rep
         {
             continue;
         }
+        let label = labels.get(&id);
+        let account_matches = keyword.as_deref().is_none_or(|q| {
+            [id.as_str(), plugin_id, label.map_or("", String::as_str)]
+                .into_iter()
+                .any(|s| s.to_lowercase().contains(q))
+        });
         for event in checkin::history(store.as_ref(), &id, checkin::MAX_HISTORY)
             .map_err(|_| unavailable())?
         {
-            if !filters.matches(&event) {
+            let keyword_matches = account_matches
+                || outcome_codes.contains(&event.outcome.as_str())
+                || keyword.as_deref().is_some_and(|q| {
+                    event.outcome.to_lowercase().contains(q)
+                        || event
+                            .detail
+                            .as_deref()
+                            .is_some_and(|d| d.to_lowercase().contains(q))
+                        || event
+                            .occurrence_day
+                            .as_deref()
+                            .is_some_and(|d| d.contains(q))
+                });
+            if !filters.matches(&event) || !keyword_matches {
                 continue;
             }
             matched_total += 1;
@@ -139,7 +189,7 @@ fn read(store: Arc<FileStore>, filters: Filters, before: Option<SortKey>) -> Rep
         None
     };
     let events: Vec<_> = newest.into_iter().rev().map(|((_, id, _), (plugin_id, event))| {
-        serde_json::json!({"account_id": id, "current_plugin_id": plugin_id, "event": event})
+        serde_json::json!({"account_id": id, "current_plugin_id": plugin_id, "current_account_label": labels.get(&id), "event": event})
     }).collect();
     Ok(no_store(
         serde_json::json!({"events": events, "next_cursor": next_cursor,
@@ -151,12 +201,13 @@ pub(super) async fn page(state: &AppState, request: Request) -> Reply {
     let Query(filters) = Query::<Filters>::try_from_uri(request.uri()).map_err(|_| invalid())?;
     let before = filters.validate()?;
     let store = state.alert_store.clone();
+    let data_dir = state.data_dir.clone();
     let permit = READER_SLOTS
         .try_acquire()
         .map_err(|_| error_response("Check-in history is busy", StatusCode::TOO_MANY_REQUESTS))?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        read(store, filters, before)
+        read(store, data_dir, filters, before)
     })
     .await
     .map_err(|_| unavailable())?

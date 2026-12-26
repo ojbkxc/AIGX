@@ -10,14 +10,14 @@ function same(a: ProviderGroups,b: ProviderGroups) {
   const sorted = (x: ProviderGroups) => JSON.stringify([x.groups.map(g => [g.id,g.name,g.color]), Object.entries(x.assignments).sort(([k],[l])=>k.localeCompare(l))]);
   return sorted(a)===sorted(b);
 }
-function valid(x: ProviderGroups) {
+export function validProviderGroups(x: ProviderGroups) {
   return x.groups.length<=64 && x.groups.every(g=>/^[a-zA-Z0-9._-]{1,64}$/.test(g.id) && g.name===g.name.trim() &&
     Array.from(g.name).length>0 && Array.from(g.name).length<=48 && !Array.from(g.name).some(c=>c.charCodeAt(0)<32) && colors.includes(g.color)) &&
     new Set(x.groups.map(g=>g.name.toLowerCase())).size===x.groups.length &&
     new Set(x.groups.map(g=>g.id)).size===x.groups.length && Object.entries(x.assignments).length<=512 &&
-    Object.values(x.assignments).every(id=>x.groups.some(g=>g.id===id));
+    Object.entries(x.assignments).every(([provider,id])=>/^[a-zA-Z0-9_.:-]{1,128}$/.test(provider) && x.groups.some(g=>g.id===id));
 }
-export default function ProviderGroupsPanel({providers,onFilter}:{providers:string[];onFilter?:(ids:string[])=>void}) {
+export default function ProviderGroupsPanel({providers,onFilter,onSaveSettled}:{providers:string[];onFilter?:(ids:string[])=>void;onSaveSettled?:()=>void}) {
   ensureGroupsI18n();
   const {t}=useTranslation();
   const [saved,setSaved]=useState<ProviderGroups|null>(null);
@@ -33,20 +33,20 @@ export default function ProviderGroupsPanel({providers,onFilter}:{providers:stri
     setSaved(null); setDraft(null);
     try {
       const result=await getProviderGroups(c.signal);
-      if(!valid(result)) throw new Error('invalid groups');
+      if(!validProviderGroups(result)) throw new Error('invalid groups');
       if(!c.signal.aborted) {setSaved(result);setDraft(result);}
     } catch { if(!c.signal.aborted) setNotice('读取失败'); }
     finally {if(!c.signal.aborted) setBusy(false); request.current=null;}
   }
   async function save() {
-    if(request.current||!saved||!draft||!valid(draft)||same(saved,draft)) return;
+    if(request.current||!saved||!draft||!validProviderGroups(draft)||same(saved,draft)) return;
     const c=new AbortController();request.current=c;setBusy(true);setNotice('');
     try {
       const result=await saveProviderGroups(c.signal,draft,saved);
-      if(!valid(result)||!same(result,draft)) throw new Error('unconfirmed save');
+      if(!validProviderGroups(result)||!same(result,draft)) throw new Error('unconfirmed save');
       if(!c.signal.aborted) {setSaved(result);setDraft(result);setNotice('已保存');}
     } catch {if(!c.signal.aborted){setSaved(null);setDraft(null);setNotice('未确认保存，请重新读取后再编辑。');}}
-    finally {if(!c.signal.aborted) setBusy(false);request.current=null;}
+    finally {if(!c.signal.aborted) {setBusy(false);onSaveSettled?.();} request.current=null;}
   }
   const dirty=!!saved&&!!draft&&!same(saved,draft);
   return <section className="pa-group-section" aria-label={t('供应商展示分组')}>
@@ -73,8 +73,8 @@ export default function ProviderGroupsPanel({providers,onFilter}:{providers:stri
           const assignments={...draft.assignments,[p]:e.target.value}; if(!e.target.value) delete assignments[p];setDraft({...draft,assignments});
         }}><option value="">{t('未分组')}</option>{draft.groups.map(g=><option key={g.id} value={g.id}>{g.name}</option>)}</select>
       </label>)}
-      {!valid(draft)&&<p role="status">{t('请填写不重复的有效分组名称。')}</p>}
-      <Button size="sm" disabled={!dirty||!valid(draft)} onClick={()=>void save()}>{t('保存供应商分组')}</Button>
+      {!validProviderGroups(draft)&&<p role="status">{t('请填写不重复的有效分组名称。')}</p>}
+      <Button size="sm" disabled={!dirty||!validProviderGroups(draft)} onClick={()=>void save()}>{t('保存供应商分组')}</Button>
       <Button size="sm" variant="ghost" disabled={!dirty} onClick={()=>{setDraft(saved);setRemove(null);}}>{t('放弃修改')}</Button>
     </fieldset>}
     {notice&&<p role="status">{t(notice)}</p>}

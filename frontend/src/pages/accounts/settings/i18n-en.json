@@ -1,4 +1,5 @@
 {
+  "读取并核对绑定后，可在新标签页编辑此渠道。保存后返回此处，再次读取配置以核对最新主机。": "Read the configuration to verify the binding, then edit the channel in a new tab. After saving, return here and read it again to verify the current host.",
   "基本信息": "Basic Info",
   "凭据": "Credentials",
   "查询": "Query",
@@ -206,5 +207,14 @@
   "当前插件运行时无法验证此账号是否经过指定代理。此处不绑定账号。": "The current plugin runtime cannot verify whether this account goes through the specified proxy. Accounts are not bound here.",
   "重试": "Retry",
   "自动查询余额": "Auto-query balance",
-  "确认清除查询凭证": "Confirm clearing query credential"
+  "确认清除查询凭证": "Confirm clearing query credential",
+  "本租户绑定此渠道的在册账号数": "Registered accounts bound to this channel in this tenant",
+  "配置中声明的协议": "Declared connection protocol",
+  "已配置的附加请求头数": "Configured additional headers",
+  "已配置的附加请求体字段数": "Configured additional body fields",
+  "请求体合并方式": "Request body merge mode",
+  "覆盖同名字段": "Override matching fields",
+  "仅补充缺失字段": "Fill only missing fields",
+  "其他": "Other",
+  "只展示已保存的共享配置，不代表插件实际发出的请求。编辑请在新标签页打开渠道，保存后返回重新读取。": "This shows saved shared settings, not actual requests from the plugin. Open the channel in a new tab to edit, then return here and read it again."
 }

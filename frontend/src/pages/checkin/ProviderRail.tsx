@@ -9,13 +9,13 @@ import type { ProviderGroup } from './types';
  */
 export function ProviderRail({ groups, total, selected, onSelect }: {
   groups: ProviderGroup[];
-  total: { done: number; all: number };
+  total: { done: number; all: number; registryCount?: number };
   selected: string;
   onSelect: (id: string) => void;
 }) {
   const { t } = useTranslation();
-  const active = groups.filter(group => group.totalCount > 0);
-  const empty = groups.filter(group => group.totalCount === 0);
+  const active = groups.filter(group => group.totalCount > 0 || !!group.registryCount);
+  const empty = groups.filter(group => group.totalCount === 0 && !group.registryCount);
   return <aside className="ck-provider-rail">
     <div className="ck-provider-rail-head">
       <h2>{t('提供商')}</h2>
@@ -25,6 +25,7 @@ export function ProviderRail({ groups, total, selected, onSelect }: {
       <li>
         <button type="button" className="ck-provider-item" aria-pressed={selected === ''} onClick={() => onSelect('')}>
           <span className="ck-provider-name">{t('全部提供商')}</span>
+          {total.registryCount !== undefined && <small>{t('插件账号')} {total.registryCount}</small>}
           <Count done={total.done} total={total.all} />
         </button>
       </li>
@@ -33,6 +34,7 @@ export function ProviderRail({ groups, total, selected, onSelect }: {
           onClick={() => onSelect(group.id)}>
           <PluginIcon pluginId={group.id} label={group.label} size={16} />
           <span className="ck-provider-name" title={group.label}>{group.label}</span>
+          {group.registryCount !== undefined && <small>{t('插件账号')} {group.registryCount}</small>}
           <Count done={group.doneCount} total={group.totalCount} />
         </button>
       </li>)}

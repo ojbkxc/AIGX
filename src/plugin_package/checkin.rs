@@ -465,6 +465,14 @@ pub(crate) struct VerifyResult {
     pub(crate) slot_evidence: Option<&'static str>,
 }
 
+/// Observation as of the read, using the same account-local calendar day as
+/// a manual claim. A missing/obsolete authority is not evidence of a new day.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct TodayView {
+    pub(crate) day: String,
+    pub(crate) occurrence: Option<OccurrenceView>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct AccountCheckinView {
     pub(crate) account_id: String,
@@ -483,6 +491,7 @@ pub(crate) struct AccountCheckinView {
     pub(crate) today_day: String,
     /// 今日（账号本地日 `today_day`）是否已确认签到成功。
     pub(crate) done_today: bool,
+    pub(crate) today: Option<TodayView>,
     pub(crate) history_count: usize,
     #[cfg(feature = "sqlite-kv")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2235,7 +2244,7 @@ pub(crate) fn set_schedule(
         ledger.updated_utc_ms = now_ms;
         Ok(ledger.clone())
     })?;
-    Ok(view_from(&updated, &auth))
+    Ok(view_from(&updated, &auth, now_ms))
 }
 
 /// Toggle the administrator participation preference. Disabling skips the
@@ -2269,7 +2278,7 @@ pub(crate) fn set_participation(
         ledger.updated_utc_ms = now_ms;
         Ok(ledger.clone())
     })?;
-    Ok(view_from(&updated, &auth))
+    Ok(view_from(&updated, &auth, now_ms))
 }
 
 pub(crate) fn set_capability(
@@ -2310,7 +2319,7 @@ pub(crate) fn set_capability(
         ledger.updated_utc_ms = now_ms;
         Ok(ledger.clone())
     })?;
-    Ok(view_from(&updated, &auth))
+    Ok(view_from(&updated, &auth, now_ms))
 }
 
 pub(crate) fn local_today_day(timezone: &str, now_ms: i64) -> String {
@@ -2331,7 +2340,53 @@ pub(crate) fn is_done_on_day(occ: &OccurrenceView, day: &str) -> bool {
             .is_some_and(|v| v.outcome == VerificationOutcome::CheckedIn)
 }
 
-fn view_from(ledger: &Ledger, authority: &AccountAuthority) -> AccountCheckinView {
+fn today_view(ledger: &Ledger, authority: &AccountAuthority, now_ms: i64) -> Option<TodayView> {
+    if ledger.account_id != authority.account_id
+        || ledger.plugin_id != authority.plugin_id
+        || ledger.plugin_version != authority.plugin_version
+        || ledger.package_digest != authority.package_digest
+        || ledger.provider_account_id.as_str()
+            != authority.provider_account_id.as_deref().unwrap_or_default()
+        || ledger.tenant_id != authority.tenant_id
+        || ledger.source_lock.as_str() != authority.source_lock.as_deref().unwrap_or_default()
+        || ledger.account_generation != authority.account_generation
+        || ledger.account_revision != authority.account_revision
+        || ledger.account_active != authority.active
+    {
+        return None;
+    }
+    let (day, _) = manual_occurrence(ledger.plan.as_ref(), now_ms).ok()?;
+    let occurrence = match ledger.occurrences.get(&day) {
+        Some(o)
+            if o.account_generation != authority.account_generation
+                || o.authority_revision != ledger.authority_revision
+                || o.package_digest != authority.package_digest
+                || o.occurrence_day != day =>
+        {
+            return None
+        }
+        item => item.map(OccurrenceView::from),
+    };
+    Some(TodayView { day, occurrence })
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn saved_plan_evidence(ledger: &Ledger, authority: &AccountAuthority) -> Option<PlanView> {
+    let same_binding = ledger.account_id == authority.account_id
+        && ledger.plugin_id == authority.plugin_id
+        && ledger.plugin_version == authority.plugin_version
+        && ledger.package_digest == authority.package_digest
+        && ledger.account_revision == authority.account_revision
+        && ledger.account_active == authority.active
+        && ledger.account_generation == authority.account_generation.max(1)
+        && ledger.provider_account_id
+            == authority.provider_account_id.as_deref().unwrap_or_default()
+        && ledger.tenant_id == authority.tenant_id
+        && ledger.source_lock == authority.source_lock.as_deref().unwrap_or_default();
+    same_binding.then(|| plan_view(ledger.plan.as_ref(), true))
+}
+
+fn view_from(ledger: &Ledger, authority: &AccountAuthority, now_ms: i64) -> AccountCheckinView {
     let capability = capability_view(
         &authority.plugin_id,
         ledger.capability.as_ref(),
@@ -2349,9 +2404,11 @@ fn view_from(ledger: &Ledger, authority: &AccountAuthority) -> AccountCheckinVie
         .next_back()
         .map(OccurrenceView::from);
     let plan = plan_view(ledger.plan.as_ref(), allowed);
-    let today_day = local_today_day(&plan.timezone, chrono::Utc::now().timestamp_millis());
-    let done_today = latest
+    let today = today_view(ledger, authority, now_ms);
+    let today_day = local_today_day(&plan.timezone, now_ms);
+    let done_today = today
         .as_ref()
+        .and_then(|t| t.occurrence.as_ref())
         .is_some_and(|occ| is_done_on_day(occ, &today_day));
     AccountCheckinView {
         account_id: authority.account_id.clone(),
@@ -2366,6 +2423,7 @@ fn view_from(ledger: &Ledger, authority: &AccountAuthority) -> AccountCheckinVie
         latest,
         today_day,
         done_today,
+        today,
         history_count: ledger.history.len(),
         #[cfg(feature = "sqlite-kv")]
         calendar_window: None,
@@ -2537,6 +2595,46 @@ pub(crate) fn account_view(
     store: &FileStore,
     authority: &AccountAuthority,
 ) -> anyhow::Result<AccountCheckinView> {
+    account_view_at(store, authority, Utc::now().timestamp_millis())
+}
+
+pub(crate) fn account_view_at(
+    store: &FileStore,
+    authority: &AccountAuthority,
+    now_ms: i64,
+) -> anyhow::Result<AccountCheckinView> {
+    read_view_at(store, authority, now_ms, |_| ()).map(|(view, ())| view)
+}
+
+/// Return the normal effective view and saved cron intent from the same ledger
+/// read. A stale binding has no attributable plan, even if the text matches.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn account_view_with_saved_plan_at(
+    store: &FileStore,
+    authority: &AccountAuthority,
+    now_ms: i64,
+) -> anyhow::Result<(AccountCheckinView, Option<PlanView>)> {
+    let (view, saved) = read_view_at(store, authority, now_ms, |ledger| {
+        saved_plan_evidence(ledger, authority)
+    })?;
+    if view.plan.exists {
+        let plan = &view.plan;
+        let (cron, zone) =
+            normalized_schedule(&plan.cron, &plan.timezone).map_err(|_| Refusal::Corrupt)?;
+        anyhow::ensure!(
+            plan.revision > 0 && cron == plan.cron && zone == plan.timezone,
+            Refusal::Corrupt
+        );
+    }
+    Ok((view, saved))
+}
+
+fn read_view_at<T>(
+    store: &FileStore,
+    authority: &AccountAuthority,
+    now_ms: i64,
+    evidence: impl FnOnce(&Ledger) -> T,
+) -> anyhow::Result<(AccountCheckinView, T)> {
     anyhow::ensure!(valid_account_id(&authority.account_id), Refusal::Input);
     let ledger = match store.get::<Ledger>(&ledger_key(&authority.account_id))? {
         Some(ledger) => {
@@ -2545,14 +2643,14 @@ pub(crate) fn account_view(
         }
         None => Ledger::new(authority),
     };
-    let view = view_from(&ledger, authority);
+    let view = view_from(&ledger, authority, now_ms);
     #[cfg(feature = "sqlite-kv")]
     let view = {
         let mut view = view;
         view.calendar_window = calendar_window::from_ledger(store, authority, &ledger)?;
         view
     };
-    Ok(view)
+    Ok((view, evidence(&ledger)))
 }
 
 pub(crate) fn history(
@@ -2693,13 +2791,27 @@ pub(crate) fn resolve_provider_account(
     package_digest: &str,
     now_ms: u64,
 ) -> Option<ProviderAccountMapping> {
-    use crate::plugin_package::login_runtime::binding_source_lock;
-    use crate::plugin_package::provider_accounts::{ProviderAccounts, Status};
+    use crate::plugin_package::provider_accounts::ProviderAccounts;
 
     let accounts = ProviderAccounts::new(store, data_dir.to_owned()).ok()?;
     let view = accounts
         .find_by_pre_enrollment(pre_enroll_account_id, now_ms)
         .ok()?;
+    mapping_for_view(&view, plugin_id, plugin_version, package_digest)
+}
+
+/// Read with the same readiness conditions as the per-action authority refresh.
+/// Being in the account directory is not a grant to perform a check-in.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn mapping_for_view(
+    view: &crate::plugin_package::provider_accounts::AccountView,
+    plugin_id: &str,
+    plugin_version: &str,
+    package_digest: &str,
+) -> Option<ProviderAccountMapping> {
+    use crate::plugin_package::login_runtime::binding_source_lock;
+    use crate::plugin_package::provider_accounts::Status;
+
     let lock = view.source_lock();
     if view.status() != Status::Active
         || !view.credential_present()
@@ -3036,6 +3148,56 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "sqlite-kv")]
+    #[test]
+    fn coverage_reads_saved_intent_once_without_creating_or_rebinding_a_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileStore::open(dir.path().to_owned()).unwrap();
+        let auth = authority();
+        let now = 1_800_000_000_000;
+        let key = ledger_key(&auth.account_id);
+        let (_, absent) = account_view_with_saved_plan_at(&store, &auth, now).unwrap();
+        assert!(!absent.unwrap().exists);
+        assert!(store.get::<Ledger>(&key).unwrap().is_none());
+
+        // Local fixture deliberately lacks capability: the raw saved switch
+        // is evidence of configuration, not permission to run a check-in.
+        let mut ledger = Ledger::new(&auth);
+        ledger.plan = Some(Plan {
+            cron: DEFAULT_CRON.into(),
+            timezone: DEFAULT_TIMEZONE.into(),
+            auto_enabled: true,
+            revision: 7,
+            updated_utc_ms: now,
+        });
+        store.put(&key, &ledger).unwrap();
+        let (view, saved) = account_view_with_saved_plan_at(&store, &auth, now).unwrap();
+        assert!(!view.plan.auto_enabled);
+        let saved = saved.unwrap();
+        assert!(saved.auto_enabled && saved.exists);
+        assert_eq!(saved.revision, 7);
+
+        let mut stale = auth.clone();
+        stale.tenant_id = "different".into();
+        assert!(account_view_with_saved_plan_at(&store, &stale, now)
+            .unwrap()
+            .1
+            .is_none());
+        stale = auth.clone();
+        stale.account_generation += 1;
+        assert!(account_view_with_saved_plan_at(&store, &stale, now)
+            .unwrap()
+            .1
+            .is_none());
+        let after = store.get::<Ledger>(&key).unwrap().unwrap();
+        assert_eq!(after.tenant_id, ledger.tenant_id);
+        assert_eq!(after.account_generation, ledger.account_generation);
+        assert!(after.history.is_empty() && after.occurrences.is_empty());
+
+        store.put(&key, &"corrupt").unwrap();
+        assert!(account_view_with_saved_plan_at(&store, &auth, now).is_err());
+    }
+
     fn enabled_store(dir: &std::path::Path, authority: &AccountAuthority) -> FileStore {
         let store = FileStore::open(dir.to_owned()).unwrap();
         set_capability(
@@ -3051,6 +3213,52 @@ mod tests {
         )
         .unwrap();
         store
+    }
+
+    #[test]
+    fn today_is_separate_from_history_at_plan_midnight_and_fenced_to_live_authority() {
+        let mut auth = authority();
+        let mut ledger = Ledger::new(&auth);
+        let at = DateTime::parse_from_rfc3339("2026-12-26T15:59:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let day = "2026-12-26";
+        assert_eq!(manual_occurrence(None, at).unwrap().0, day);
+        claim_occurrence(&mut ledger, Trigger::Manual, day, at, at, None).unwrap();
+        ledger.occurrences.get_mut(day).unwrap().status = OccStatus::Confirmed;
+        assert_eq!(
+            today_view(&ledger, &auth, at)
+                .unwrap()
+                .occurrence
+                .unwrap()
+                .status,
+            OccStatus::Confirmed
+        );
+        let after = view_from(&ledger, &auth, at + 60_000);
+        assert_eq!(after.latest.unwrap().status, OccStatus::Confirmed);
+        let today = after.today.unwrap();
+        assert_eq!(today.day, "2026-12-27");
+        assert!(today.occurrence.is_none());
+
+        ledger.plan = Some(Plan {
+            cron: "0 8 * * *".into(),
+            timezone: "UTC".into(),
+            auto_enabled: false,
+            revision: 1,
+            updated_utc_ms: at,
+        });
+        assert_eq!(
+            today_view(&ledger, &auth, at + 60_000)
+                .unwrap()
+                .occurrence
+                .unwrap()
+                .status,
+            OccStatus::Confirmed
+        );
+        ledger.authority_revision += 1;
+        assert!(today_view(&ledger, &auth, at).is_none());
+        auth.account_generation += 1;
+        assert!(today_view(&ledger, &auth, at + 86_400_000).is_none());
     }
 
     #[test]

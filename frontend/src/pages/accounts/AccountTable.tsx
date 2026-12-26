@@ -1,3 +1,7 @@
+import { useDailyTableView } from './useDailyTableView';
+import { registryCheckinHref, registryModelReviewHref } from '../../lib/registryCheckinNavigation';
+import AccountQuotaWindows from './AccountQuotaWindows';
+import { readQuotaWindows } from './readQuotaWindows';
 import AccountDailyUsage from './AccountDailyUsage';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
@@ -21,7 +25,7 @@ import { AccountMobileList, useAccountMobile } from './AccountMobileView';
 import { matchedUsage, usageSummary } from './safeUsageReadings';
 import { querySingleAccountUsage, type ProviderUsageItem } from './api';
 import {
-  credentialView, displayName, expiryState, formatDateTime, sourceLabel,
+  credentialView, expiryState, formatDateTime, sourceLabel,
   type AccountStatusCounts, type ExpiryState, type ProviderAccountRow,
 } from './mappers';
 import type { Account, AccountStatus } from './types';
@@ -279,10 +283,12 @@ function expiryText(t: ReturnType<typeof useTranslation>['t'], expiry: ExpirySta
 
 function AccountTableRow({
   account, rank, groupSize, pending, locale, on, selected, loginPanel, columns, usageRow, usageQueried,
-  connections, connectionsNote, groupHead, namesHidden, compact = false,
+  connections, connectionsNote, groupHead, namesHidden, compact = false, sorted = false, onRead,
 }: {
   account: Account;
   compact?: boolean;
+  sorted?: boolean;
+  onRead: (account: Account, row: ProviderUsageItem) => void;
   namesHidden: boolean;
   groupHead?: string;
   rank: number;
@@ -304,7 +310,10 @@ function AccountTableRow({
   const { t } = useTranslation();
   const now = Date.now();
   // This display preference never changes the account behind row actions.
-  const rowName = namesHidden ? `•••• · #${rank}` : displayName(account);
+  // A package name is shared by every login for that plugin; it is not an account identity.
+  const label = account.label?.trim();
+  const rowName = namesHidden ? `•••• · #${rank}` : label || account.id;
+  const binding = [account.channel_id, account.provider, `${t('租户')} ${account.tenant_id}`].filter(Boolean).join(' · ');
   const view = credentialView(account.credential, now);
   const expiry = view.kind === 'present'
     ? view.expiry
@@ -314,7 +323,6 @@ function AccountTableRow({
   const enabled = account.status === 'active';
   const statusToggleable = account.status === 'active' || account.status === 'disabled';
   const request = useRef<AbortController | null>(null);
-  const [reading, setReading] = useState<{ value: ProviderUsageItem; baseline?: ProviderUsageItem } | null>(null);
   const [queryState, setQueryState] = useState<'idle' | 'loading' | 'error'>('idle');
   useEffect(() => () => { request.current?.abort(); }, []);
   const query = async () => {
@@ -326,7 +334,7 @@ function AccountTableRow({
       const result = await querySingleAccountUsage(controller.signal, account.id);
       if (controller.signal.aborted) return;
       if (!matchedUsage([account], [result]).length) throw new Error('Unexpected account');
-      setReading({ value: result, baseline: usageRow });
+      onRead(account, result);
       setQueryState('idle');
     } catch {
       if (!controller.signal.aborted) setQueryState('error');
@@ -334,8 +342,9 @@ function AccountTableRow({
       if (request.current === controller) request.current = null;
     }
   };
-  const receipt = reading && reading.baseline === usageRow ? reading.value : usageRow;
+  const receipt = usageRow;
   const usageReading = receipt ? usageSummary(receipt, t) : null;
+  const windows = receipt?.supported ? readQuotaWindows(receipt.usage?.windows) : [];
   const usageEmptyTitle = usageQueried
     ? t('本次「查询余额」没有返回该账号的读数')
     : t('尚未查询余额，点击工具栏「查询余额」');
@@ -362,7 +371,7 @@ function AccountTableRow({
           />
     </>,
     order: <>
-          {on.onDropAt && <button type="button" className="pa-icon-btn pa-drag-grip"
+          {on.onDropAt && !sorted && <button type="button" className="pa-icon-btn pa-drag-grip"
             disabled={pending || groupSize < 2} title={t('拖动调整顺序（或聚焦后按上下方向键）')}
             aria-label={t('拖动调整顺序（或聚焦后按上下方向键）')}
             onKeyDown={event => {
@@ -410,12 +419,12 @@ function AccountTableRow({
 
           <span className="pa-rank" title={t('组内第 {{rank}} / {{size}} 个', { rank, size: groupSize })}>#{rank}</span>
           <span className="pa-order-btns">
-            <button type="button" className="pa-icon-btn" disabled={pending || rank <= 1}
+            <button type="button" className="pa-icon-btn" disabled={sorted || pending || rank <= 1}
               aria-label={t('上移 {{name}}', { name: rowName })}
               onClick={() => on.onMove(account.id, -1)}>
               <ArrowUp size={13} aria-hidden />
             </button>
-            <button type="button" className="pa-icon-btn" disabled={pending || rank >= groupSize}
+            <button type="button" className="pa-icon-btn" disabled={sorted || pending || rank >= groupSize}
               aria-label={t('下移 {{name}}', { name: rowName })}
               onClick={() => on.onMove(account.id, 1)}>
               <ArrowDown size={13} aria-hidden />
@@ -424,11 +433,12 @@ function AccountTableRow({
     </>,
     account: <>
           <div className="pa-acct">
-            <strong className="pa-acct-name">{rowName}</strong>
-            {!namesHidden && account.label ? <span className="pa-acct-sub">{sourceLabel(account.source_lock)}</span> : null}
-            {!namesHidden && <span className="pa-acct-sub">{[account.channel_id, account.provider].filter(Boolean).join(' · ')} · {t('租户')} {account.tenant_id}</span>}
+            <strong className="pa-acct-name" title={namesHidden ? undefined : rowName}>{rowName}</strong>
+            {!namesHidden && <span className="pa-acct-sub" title={sourceLabel(account.source_lock)}>{sourceLabel(account.source_lock)}</span>}
+            {!namesHidden && <span className="pa-acct-sub" title={binding}>{binding}</span>}
             {!namesHidden && account.group && <Badge tone="neutral">{t('分组')}：{account.group}</Badge>}
-            {!namesHidden && <code className="pa-row-id">{account.id}</code>}
+            {!namesHidden && label && <code className="pa-row-id" title={account.id}>{account.id}</code>}
+            <Link className="pa-link" to={registryCheckinHref(account)}>{t('查看签到详情')}</Link>
           </div>
     </>,
     status: <>
@@ -454,21 +464,24 @@ function AccountTableRow({
     </>,
     expiry: <>
           {view.kind === 'absent'
-            ? <span className="pa-muted" title={t('尚未保存服务端凭据')}>—</span>
+            ? <span className="pa-muted" title={t('尚未保存服务端凭据')}>{t('未保存凭据')}</span>
             : (
               <span title={account.credential.expires_at_ms
                 ? `${expiryText(t, expiry)}（${formatDateTime(account.credential.expires_at_ms, locale)}）`
                 : expiryText(t, expiry)}>
                 {expiryText(t, expiry)}
+                {expiry.kind !== 'none' && account.credential.expires_at_ms != null &&
+                  <small className="pa-acct-sub">{formatDateTime(account.credential.expires_at_ms, locale)}</small>}
               </span>
             )}
     </>,
     catalog: <>
           {account.pre_enroll_account_id
-            ? <Link className="pa-link" to={`/model-manage?tab=review&account=${encodeURIComponent(account.pre_enroll_account_id)}&fromProvider=${encodeURIComponent(account.id)}`}>{t('查看审核模型')}</Link>
+            ? <Link className="pa-link" to={registryModelReviewHref(account, account.pre_enroll_account_id)}>{t('查看审核模型')}</Link>
             : on.onLinkCatalog && account.status !== 'revoked' && !sessionPending
               ? <Button size="xs" variant="ghost" title={t('创建并关联模型目录')} disabled={pending} onClick={() => on.onLinkCatalog?.(account)}>{t('未关联')}</Button>
               : <span className="pa-muted">{t('未关联')}</span>}
+          {!account.pre_enroll_account_id && <Link className="pa-link" to={registryModelReviewHref(account)}>{t('查看模型管理')}</Link>}
     </>,
     proxy: <AccountProxyCell account={account} disabled={pending} onChangeProxy={async (target, proxy) => { await on.onSaveProxy?.(target, proxy); }} />,
     connections: connections === undefined || connections === null
@@ -477,7 +490,10 @@ function AccountTableRow({
     limits: <AccountLimitsCell account={account} disabled={pending} onClearLimits={on.onClearLimits ? async rules => { await on.onClearLimits?.(account, rules); } : undefined} />,
     dailyburn: <AccountDailyUsage account={account} row={receipt} />,
     usage: usageReading
-      ? <span className="pa-usage-reading" title={usageReading}>{usageReading}</span>
+      ? <><span className="pa-usage-reading" title={usageReading}>{usageReading}</span>
+        {windows.length > 0 && <details className="pa-row-quota-details"><summary>{t('明细')}</summary>
+          <AccountQuotaWindows rows={windows} />
+        </details>}</>
       : <span className="pa-muted" title={usageEmptyTitle}>{t('—')}</span>,
     actions: <>
           <div className="pa-row-actions">
@@ -487,7 +503,7 @@ function AccountTableRow({
                 aria-label={t('查询该账号余额')} title={t('查询该账号余额')}
                 aria-busy={queryState === 'loading'} onClick={() => { void query(); }}>{t('余额')}</Button>}
             <Button size="xs" variant="outline" disabled={pending} onClick={() => on.onSettings(account)}>{t('设置')}</Button>
-            <AccountMoreMenu moveToFront={groupHead && groupHead !== account.id && on.onDropAt
+            <AccountMoreMenu moveToFront={!sorted && groupHead && groupHead !== account.id && on.onDropAt
               ? () => on.onDropAt?.(account.id, groupHead, false) : undefined} account={account} pending={pending} on={on}
               onCopyId={() => { void copyText(account.id).then(ok => on.onCopyId?.(account, ok)); }}
               extraItems={[
@@ -513,15 +529,20 @@ function AccountTableRow({
             </dl>) : null;
   if (compact) return <article className="pa-row pa-mobile-card" data-account-id={account.id}
     data-provider={account.provider} aria-label={rowName}>
-    <div className="pa-mobile-card-head">{cells.pick}{cells.order}</div>
-    {cells.account}{cells.status}
-    <div>{t('有效期')}：{cells.expiry}</div>
-    <div>{t('代理')}：{cells.proxy}</div>
-    <div>{t('连接数')}：{cells.connections}</div>
-    <div>{t('限流')}：{cells.limits}</div>
-    <div>{t('余额')}：{cells.usage}</div>
-    <div>{t('今日消耗')}：{cells.dailyburn}</div>
-    <div>{t('模型目录')}：{cells.catalog}</div>
+    <div className="pa-mobile-card-head">
+      {cells.account}
+      <div className="pa-mobile-card-order">{cells.pick}{cells.order}</div>
+    </div>
+    {cells.status}
+    <dl className="pa-mobile-facts">
+      <div><dt>{t('有效期')}</dt><dd>{cells.expiry}</dd></div>
+      <div><dt>{t('连接数')}</dt><dd>{cells.connections}</dd></div>
+      <div><dt>{t('代理')}</dt><dd>{cells.proxy}</dd></div>
+      <div><dt>{t('限流')}</dt><dd>{cells.limits}</dd></div>
+      <div><dt>{t('余额')}</dt><dd>{cells.usage}</dd></div>
+      <div><dt>{t('今日消耗')}</dt><dd>{cells.dailyburn}</dd></div>
+      <div><dt>{t('模型目录')}</dt><dd>{cells.catalog}</dd></div>
+    </dl>
     {cells.actions}{loginPanel}{detail}
   </article>;
   return (
@@ -606,17 +627,19 @@ export default function AccountTable({
   const anchorRef = useRef<HTMLDivElement>(null);
   const mobile = useAccountMobile();
   const displayTotal = rows.reduce((n, group) => n + (collapsed.has(group.provider) ? 0 : group.accounts.length), 0);
-  const win = useAccountWindow(windowScope, displayTotal);
+  const columns = applyTableColumns(columnState, columnDefs);
+  const daily = useDailyTableView(rows, usageByAccount, mobile || columns.some(c => c.key === 'dailyburn'));
+  const pageScope = JSON.stringify([windowScope, daily.activeUnit]);
+  const win = useAccountWindow(pageScope, displayTotal);
   const mobileStep = 25;
-  const [mobileCursor, setMobileCursor] = useState({ scope: windowScope, count: mobileStep });
-  const mobileLimit = mobileCursor.scope === windowScope ? mobileCursor.count : mobileStep;
+  const [mobileCursor, setMobileCursor] = useState({ scope: pageScope, count: mobileStep });
+  const mobileLimit = mobileCursor.scope === pageScope ? mobileCursor.count : mobileStep;
   const mobileShown = Math.min(displayTotal, mobileLimit);
   const pageRows = mobile
-    ? accountPageWindow(rows, collapsed, 0, mobileShown)
-    : accountPageWindow(rows, collapsed, win.offset, win.end);
+    ? accountPageWindow(daily.groups, collapsed, 0, mobileShown)
+    : accountPageWindow(daily.groups, collapsed, win.offset, win.end);
   const matched = pageRows.flatMap(group => collapsed.has(group.provider) ? [] : group.pageMembers);
   const pickCount = matched.reduce((n, account) => n + Number(selected.has(account.id)), 0);
-  const columns = applyTableColumns(columnState, columnDefs);
   const unavailableMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const def of columnDefs) {
@@ -704,18 +727,23 @@ export default function AccountTable({
         <span> · {t('已停用')} {counts.disabled}</span>
         <span> · {t('已撤销')} {counts.revoked}</span>
       </p>
+      {!!daily.units.length && <label>{t('组内今日用量降序')} <select className="form-input pa-pager-select"
+        value={daily.activeUnit} onChange={event => daily.setUnit(event.target.value)}>
+        <option value="">{t('原有顺序')}</option>
+        {daily.units.map(unit => <option key={unit} value={unit}>{unit}</option>)}
+      </select></label>}
       {mobile && maskToggle}
       {mobile ? <AccountMobileList groups={pageRows} collapsed={collapsed} pending={pending} unsupported={unsupported}
         totalFor={provider => orderedRows.find(group => group.provider === provider)?.accounts.length ?? 0}
         groupBalance={groupBalance} toggle={handlers.onToggleGroup} onGroupBatch={handlers.onGroupBatch}
         shownCount={mobileShown}
         totalCount={displayTotal}
-        onLoadMore={() => setMobileCursor({ scope: windowScope, count: mobileLimit + mobileStep })}
+        onLoadMore={() => setMobileCursor({ scope: pageScope, count: mobileLimit + mobileStep })}
         renderAccount={account => <AccountTableRow key={JSON.stringify([account.tenant_id, account.provider, account.id, account.generation, account.revision])} compact namesHidden={namesHidden}
           account={account} rank={ranks.get(account.id)?.rank ?? 1} groupHead={ranks.get(account.id)?.first} groupSize={ranks.get(account.id)?.size ?? 1}
           pending={pending} locale={locale} on={handlers} selected={selected.has(account.id)}
           loginPanel={loginPanelFor(account)} columns={columns}
-          usageRow={usageByAccount.get(account.id)} usageQueried={usageQueried}
+          onRead={daily.save} sorted={!!daily.activeUnit} usageRow={daily.receipt(account)} usageQueried={usageQueried}
           connections={connections?.get(account.id)} connectionsNote={connectionsNote} />} /> : <>
       <div ref={anchorRef} style={{ position: 'relative', display: 'inline-block' }}>
         <Button size="sm" variant="outline" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(open => !open)}>{t('列设置')}</Button>
@@ -809,7 +837,7 @@ export default function AccountTable({
                       selected={selected.has(account.id)}
                       loginPanel={loginPanelFor(account)}
                       columns={columns}
-                      usageRow={usageByAccount.get(account.id)}
+                      onRead={daily.save} sorted={!!daily.activeUnit} usageRow={daily.receipt(account)}
                       usageQueried={usageQueried}
                       connections={connections?.get(account.id)}
                       connectionsNote={connectionsNote}

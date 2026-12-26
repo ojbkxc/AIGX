@@ -1,3 +1,5 @@
+import { readRegistryCheckins, type RegistryCheckinAccount } from './checkinRegistry';
+import { UUID } from '../pages/accounts/types';
 import { authHeaders, handleUnauthorized } from './auth-session';
 
 /** 平台级（按 provider 插件）签到计划：创建/修改/启停/结果明细。 */
@@ -10,6 +12,7 @@ export type PlatformScheduleSummary = {
   failed_today: number;
   manual_today: number;
   pending_today: number;
+  unknown_today?: number;
   last_activity_utc_ms: number | null;
 };
 
@@ -21,7 +24,7 @@ export type PlatformSchedule = {
   revision: number;
   created_utc_ms: number;
   updated_utc_ms: number;
-  summary: PlatformScheduleSummary;
+  summary: PlatformScheduleSummary | null;
 };
 
 export type PlatformApplyResult = {
@@ -63,6 +66,7 @@ function readSummary(value: unknown): PlatformScheduleSummary | null {
   if (!row || !count(row.accounts_total) || !count(row.accounts_enabled)
       || !count(row.done_today) || !count(row.failed_today)
       || !count(row.manual_today) || !count(row.pending_today)
+      || (row.unknown_today !== undefined && !count(row.unknown_today))
       || !(row.last_activity_utc_ms === null || typeof row.last_activity_utc_ms === 'number')) return null;
   return {
     accounts_total: row.accounts_total,
@@ -71,6 +75,7 @@ function readSummary(value: unknown): PlatformScheduleSummary | null {
     failed_today: row.failed_today,
     manual_today: row.manual_today,
     pending_today: row.pending_today,
+    ...(count(row.unknown_today) ? { unknown_today: row.unknown_today } : {}),
     last_activity_utc_ms: row.last_activity_utc_ms,
   };
 }
@@ -82,7 +87,7 @@ function readSchedule(value: unknown): PlatformSchedule | null {
       || typeof row.enabled !== 'boolean' || !count(row.revision) || row.revision < 1
       || typeof row.created_utc_ms !== 'number' || typeof row.updated_utc_ms !== 'number') return null;
   const summary = readSummary(row.summary);
-  if (!summary) return null;
+  if (row.summary !== null && !summary) return null;
   return {
     plugin_id: row.plugin_id,
     cron: row.cron,
@@ -215,4 +220,60 @@ export async function getPlatformScheduleResults(
       history_count: row.history_count,
     };
   });
+}
+
+
+export type PlanCoverageRow = {
+  account_id: string | null;
+  registry_account: RegistryCheckinAccount | null;
+  state: 'matches' | 'differs' | 'not_configured' | 'unknown' | 'not_linked' | 'binding_mismatch' | 'calendar_window';
+  saved_plan: null | { cron: string; timezone: string; auto_enabled: boolean; revision: number; updated_utc_ms: number | null };
+};
+
+/** Compare the result to the selected revision. Older servers don't expose
+ * coverage; missing evidence must never be displayed as an empty membership. */
+export async function getPlatformPlanCoverage(signal: AbortSignal, selected: PlatformSchedule): Promise<PlanCoverageRow[]> {
+  const data = await call(signal, `${BASE}/${encodeURIComponent(selected.plugin_id)}/results`);
+  const s = obj(data.schedule);
+  const invalid = () => new Error('Unverified platform check-in plan coverage');
+  if (data.mode !== 'admin_upstream_checkin_platform_schedule_results' || data.customer_checkin_separate !== true
+      || !s || s.plugin_id !== selected.plugin_id || s.revision !== selected.revision || s.cron !== selected.cron
+      || s.timezone !== selected.timezone || s.enabled !== selected.enabled || !Array.isArray(data.coverage)) throw invalid();
+
+  const seen = new Set<string>();
+  const registry: RegistryCheckinAccount[] = [];
+  const rows = data.coverage.map((entry): PlanCoverageRow => {
+    const r = obj(entry);
+    if (!r) throw invalid();
+    const { state, account_id: id } = r;
+    if (state !== 'matches' && state !== 'differs' && state !== 'not_configured' && state !== 'unknown'
+        && state !== 'not_linked' && state !== 'binding_mismatch' && state !== 'calendar_window') throw invalid();
+    if (id !== null) {
+      if (typeof id !== 'string' || !UUID.test(id) || seen.has(id)) throw invalid();
+      seen.add(id);
+    }
+    const member = r.registry_account === null ? null : readRegistryCheckins([r.registry_account])[0];
+    if (member) {
+      if (member.plugin_id !== selected.plugin_id || member.checkin_account_id !== id) throw invalid();
+      registry.push(member);
+    }
+    if ((id === null) !== (state === 'not_linked' || state === 'binding_mismatch')
+        || (id === null && (!member || member.binding_state !== (state === 'not_linked' ? 'unlinked' : 'mismatch')))) throw invalid();
+    const plan = obj(r.saved_plan);
+    if (r.saved_plan === null) {
+      if (state === 'matches' || state === 'differs') throw invalid();
+      return { state, account_id: id, registry_account: member, saved_plan: null };
+    }
+    if (!plan || (state !== 'matches' && state !== 'differs' && state !== 'calendar_window')
+        || typeof plan.cron !== 'string' || typeof plan.timezone !== 'string' || typeof plan.auto_enabled !== 'boolean'
+        || !count(plan.revision) || !(plan.updated_utc_ms === null || count(plan.updated_utc_ms))) throw invalid();
+    const same = plan.cron === s.cron && plan.timezone === s.timezone && plan.auto_enabled === s.enabled;
+    if ((state === 'matches' && !same) || (state === 'differs' && same)) throw invalid();
+    return { state, account_id: id, registry_account: member, saved_plan: {
+      cron: plan.cron, timezone: plan.timezone, auto_enabled: plan.auto_enabled, revision: plan.revision,
+      updated_utc_ms: plan.updated_utc_ms,
+    } };
+  });
+  readRegistryCheckins(registry); // reject ambiguous registry IDs across the entire preview
+  return rows;
 }

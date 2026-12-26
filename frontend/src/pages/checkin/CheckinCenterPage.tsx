@@ -5,10 +5,12 @@ import { Badge, Button, Card, EmptyState, SkeletonList, Tabs } from '../../compo
 import AsyncCheckinProgress from '../../components/AsyncCheckinProgress';
 import PluginAccountCheckin from '../../components/PluginAccountCheckin';
 import { readCheckinSchedule } from '../../components/PluginAccountCheckin';
-import { deriveCheckinAccountStatus } from '../../lib/checkinAccountStatus';
+import { deriveDailyCheckinStatus } from '../../lib/checkinAccountStatus';
 import CheckinVoucherCard from '../../components/CheckinVoucherCard';
 import { ProviderRail } from './ProviderRail';
 import CenterTab from './CenterTab';
+import RegistryCheckinDirectory from './RegistryCheckinDirectory';
+import { matchesRegistryTarget, registryAccountFromQuery } from '../../lib/registryCheckinNavigation';
 import ScheduleTab from './ScheduleTab';
 import MakeupTab from './MakeupTab';
 import RecordsTab from './RecordsTab';
@@ -71,7 +73,7 @@ function AutoBadge({ index, accounts }: { index: CheckinIndex | null; accounts: 
   if (enabledAccounts.length === 0) return <Badge>{t('自动执行已暂停')}</Badge>;
   const pendingPlatforms = new Set(
     enabledAccounts
-      .filter(row => deriveCheckinAccountStatus(row) !== 'done')
+      .filter(row => deriveDailyCheckinStatus(row) !== 'done')
       .map(row => row.plugin_id),
   );
   const pending = pendingPlatforms.size;
@@ -102,8 +104,8 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
     return next;
   }, { replace: true });
 
-  const selectTab = (next: CheckinTabKey) => update({ tab: next === 'center' ? null : next, account: null });
-  const selectPlugin = (id: string) => update({ plugin: id || null, account: null });
+  const selectTab = (next: CheckinTabKey) => update({ tab: next === 'center' ? null : next, account: null, registry_account: null, tenant: null, provider: null, generation: null });
+  const selectPlugin = (id: string) => update({ plugin: id || null, account: null, registry_account: null, tenant: null, provider: null, generation: null });
   /** 返回列表时保留当前供应商筛选（`?plugin=`），不丢筛选条件。 */
   const listHref = (tabKey: CheckinTabKey): string => {
     const query = new URLSearchParams();
@@ -114,7 +116,11 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
   };
 
   const accounts = index?.accounts ?? [];
-  const selected = accountId ? accounts.find(row => row.account_id === accountId) : undefined;
+  const pinnedRegistry = params.has('registry_account');
+  const target = pinnedRegistry && !params.has('account') && !params.has('batch') ? registryAccountFromQuery(params) : null;
+  const registry = index?.registryAccounts;
+  const pinned = target && registry?.find(row => matchesRegistryTarget({ ...row, id: row.provider_account_id }, target));
+  const selected = !pinnedRegistry && accountId ? accounts.find(row => row.account_id === accountId && (!pluginParam || row.plugin_id === pluginParam)) : undefined;
   // 记录 tab 的账号下钻：列表随详情打开而隐藏，把焦点交给账号标题，键盘用户不会掉回 body。
   const detailHeading = useRef<HTMLHeadingElement | null>(null);
   const fromRecords = tab === 'records';
@@ -124,16 +130,28 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
   }, [fromRecords, selectedAccountId]);
 
   // A pinned batch view reads only that job (deep link from records / async progress).
-  if (batchId && !accountId) return <div className="ck-page">
+  if (batchId && !accountId && !pinnedRegistry) return <div className="ck-page">
     <nav aria-label={t('签到中心')}><Link to="/channels/checkins">{t('返回签到中心')}</Link></nav>
     <h1>{t('签到中心')}</h1>
     <AsyncCheckinProgress monitor={batchMonitor} batchId={batchId} />
   </div>;
 
-  const groups = groupAccounts(accounts);
+  // A registry deep link is read-only. Do not mount legacy execution/history
+  // components (or show another account's controls) before verifying its identity.
+  if (pinnedRegistry) return <div className="ck-page">
+    <nav aria-label={t('返回')}><Link to="/channels/checkins">{t('返回签到中心')}</Link></nav>
+    <div className="ck-title-row"><h1>{t('签到中心')}</h1>
+      <Button variant="ghost" size="sm" onClick={reload}>{t('刷新')}</Button></div>
+    {failed ? <EmptyState variant="error" message={t('无法读取上游签到状态。')} /> : !index ? <SkeletonList rows={2} /> :
+      pinned ? <RegistryCheckinDirectory rows={[pinned]} enrollments={accounts} focused /> :
+        <EmptyState variant="error" message={registry === undefined ? t('当前服务器未提供插件账号签到关联。') : t('未找到匹配的插件账号，请返回账号页重新打开。')}
+          action={<Link to="/channels?tab=provider-accounts">{t('前往账号页')}</Link>} />}
+  </div>;
+
+  const groups = groupAccounts(accounts, registry);
   const activePlugin = pluginParam || '';
   const scoped = activePlugin ? accounts.filter(row => row.plugin_id === activePlugin) : accounts;
-  const railTotal = { done: groups.reduce((s, g) => s + g.doneCount, 0), all: accounts.length };
+  const railTotal = { done: groups.reduce((s, g) => s + g.doneCount, 0), all: accounts.length, registryCount: registry?.length };
 
   const tabItems = [
     { key: 'center' as const, label: t('签到中心') },
@@ -163,13 +181,15 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
     {failed ? <EmptyState variant="error" message={t('无法读取上游签到状态。')}
       action={<Button variant="outline" size="sm" onClick={() => reload()}>{t('重试')}</Button>} />
       : !index ? <SkeletonList rows={3} />
-        : accounts.length === 0 ? <EmptyState variant="guide" title={t('还没有可签到的账号')}
+        : accounts.length === 0 && !registry?.length ? <EmptyState variant="guide" title={t('还没有可签到的账号')}
             hint={t('签到能力由插件提供。请先到「插件」页安装提供商插件，并在「账号」页添加并启用账号，这里会自动出现。')}
             footer={<Link className="ck-empty-link" to="/channels?tab=provider-accounts">{t('前往账号页')}</Link>} />
           : <div className="ck-split">
             {accountId && !selected && <div className="ck-task-panel-wrap"><p role="alert">{t('未找到该账号（可能已删除或链接参数有误）。')}</p></div>}
             <ProviderRail groups={groups} total={railTotal} selected={activePlugin} onSelect={selectPlugin} />
             <div className="ck-panel-stack">
+              {tab === 'center' && !accountId && !!registry?.length && <RegistryCheckinDirectory key={activePlugin}
+                rows={activePlugin ? registry.filter(row => row.plugin_id === activePlugin) : registry} enrollments={accounts} />}
               {selected && <Card className="ck-task-panel">
                 <nav aria-label={t('返回')} className="ck-detail-back">
                   <Link to={listHref(tab)}>

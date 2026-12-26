@@ -267,7 +267,7 @@ describe('ModelReviewPane', () => {
     await screen.findByRole('alert');
     expect(screen.getByRole('alert').textContent)
       .toContain('链接参数无效或包含重复的账号/模型参数，无法定位指定的账号或模型。');
-    expect(document.querySelector('tr[data-model-key]')?.className).not.toContain('mr-row-focused');
+    expect(document.querySelector('tr[data-model-key]')).toBeNull();
     cleanup();
 
     stubFetch();
@@ -294,7 +294,7 @@ describe('ModelReviewPane', () => {
     renderPane(`/model-manage?tab=review&account=${A2}&model=Only-Two`);
     await screen.findByRole('alert');
     expect(screen.getByRole('alert').textContent).toContain('该公开别名尚未发布或已下架。');
-    expect(document.querySelector('tr[data-model-key]')?.className).not.toContain('mr-row-focused');
+    expect(document.querySelector('tr[data-model-key]')).toBeNull();
     cleanup();
 
     const revoked = projection();
@@ -303,6 +303,52 @@ describe('ModelReviewPane', () => {
     renderPane(`/model-manage?tab=review&account=${A2}`);
     await screen.findByRole('alert');
     expect(screen.getByRole('alert').textContent).toContain('链接指定的账号已撤销，无法审核或发布。');
+  });
+
+  it('lists every registered identity including accounts with no enrollment or model; reads only', async () => {
+    const data = projection();
+    const id = '00000000-0000-4000-8000-0000000000b1';
+    Object.assign(data.accounts[0], { tenant_id: 'one', models: [] });
+    const base = { provider_account_id:id, tenant_id:'one', provider:'chat', plugin_id:'demo', generation:2, revision:6,
+      label:'Shared name', status:'active', binding_state:'linked', catalog_account_id:A1 };
+    stubFetch({ projection: { ...data, registry_accounts:[base,
+      { ...base, provider_account_id:A2, tenant_id:'two', binding_state:'unlinked', catalog_account_id:null }] } });
+    renderPane('/model-manage?tab=review');
+    const directory = await screen.findByRole('region', { name:'插件账号' });
+    const links = within(directory).getAllByRole('link', {name:'Shared name'});
+    expect(links).toHaveLength(2);
+    expect(screen.getByLabelText('按账号筛选').querySelector('option[value="'+A1+'"]')).not.toBeNull();
+    fireEvent.click(links[0]);
+    expect(await screen.findByRole('button', {name:'模型草稿'})).toBeTruthy();
+    expect(screen.getByRole('link',{name:'前往账号页'}).getAttribute('href')).toContain('account='+id+'&tenant=one&provider=chat&generation=2');
+    expect(document.querySelector('tr[data-model-key]')).toBeNull();
+    expect(calls.every(r => r.url.includes('/account-catalog') && r.method === 'GET')).toBe(true);
+  });
+
+  it('rejects stale registry scope, mismatched enrollment and mismatched legacy origin without offering another row', async () => {
+    const id = '00000000-0000-4000-8000-0000000000b1';
+    const data = projection();
+    Object.assign(data.accounts[0], { tenant_id:'one' });
+    const dir = { provider_account_id:id, tenant_id:'one', provider:'chat', plugin_id:'demo', generation:2, revision:6,
+      label:'Shared name', status:'active', binding_state:'linked', catalog_account_id:A1 };
+    for (const query of [
+      'registry_account='+id+'&tenant=one&provider=chat&generation=1',
+      'registry_account='+id+'&tenant=one&provider=chat&generation=2&catalog_account='+A2,
+      'account='+A1+'&fromProvider='+A2,
+      'account='+A1+'&fromProvider='+id+'&fromProvider='+id,
+    ]) {
+      stubFetch({projection:{...data,registry_accounts:[dir]}});
+      renderPane('/model-manage?tab=review&'+query);
+      await screen.findByRole('alert');
+      expect(document.querySelector('tr[data-model-key]')).toBeNull();
+      expect(screen.queryByRole('button',{name:'模型草稿'})).toBeNull();
+      expect(screen.queryByRole('link',{name:'前往账号页'})).toBeNull();
+      cleanup();
+    }
+    stubFetch({projection:{...data,registry_accounts:[{...dir, tenant_id:'wrong'}]}});
+    renderPane('/model-manage?tab=review');
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(document.querySelector('tr[data-model-key]')).toBeNull();
   });
 
   it('opens the review drawer with impact scope and the reused catalog editor; closing reloads the projection', async () => {

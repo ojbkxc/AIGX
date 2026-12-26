@@ -1,3 +1,4 @@
+import { readModelRegistryRows, type ModelRegistryRow } from './modelRegistryDirectory';
 import { object, PUBLICATION_BLOCKER_TEXT, ROUTE_REASON_TEXT, type PublicationBlocker, type RouteReason } from './pluginRouteNetwork';
 import { isSourceEvidence, type PluginSourceMatch } from './pluginPreview';
 import { authHeaders, handleUnauthorized } from './auth-session';
@@ -208,6 +209,7 @@ export type AccountCatalogAlias = {
 };
 
 export type AccountCatalogProjection = {
+  registry_accounts?: ModelRegistryRow[];
   route_version: number;
   runner_ready: boolean;
   accounts: AccountCatalogAccount[];
@@ -411,10 +413,12 @@ export function readAccountCatalogProjection(value: unknown): AccountCatalogProj
   const row = object(value);
   if (!row || typeof row.route_version !== 'number' || !Number.isSafeInteger(row.route_version) ||
       typeof row.runner_ready !== 'boolean' || !Array.isArray(row.accounts) || !Array.isArray(row.aliases)) bad();
+  const accounts = (row.accounts as unknown[]).map(readAccount);
   return {
+    ...(row.registry_accounts === undefined ? {} : { registry_accounts: readModelRegistryRows(row.registry_accounts, accounts) }),
     route_version: row.route_version as number,
     runner_ready: row.runner_ready as boolean,
-    accounts: (row.accounts as unknown[]).map(readAccount),
+    accounts,
     aliases: (row.aliases as unknown[]).map(readAlias),
   };
 }
