@@ -124,7 +124,10 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
   // pins the returned enrollment + provider; the sidebar remains the return context.
   const recordPlugin = tab === 'records' ? params.get('account_plugin') : null;
   const detailPlugin = recordPlugin ?? pluginParam;
-  const selected = accountId && !pinnedRegistry && !params.has('batch') && recordPlugin !== ''
+  // A batch receipt's manual handoff is intentionally ?account=…&batch=….
+  // The batch parameter is navigation context, not authority; the enrollment
+  // must still exist in the current index with the exact requested plugin.
+  const selected = accountId && !pinnedRegistry && recordPlugin !== ''
     ? accounts.find(row => row.account_id === accountId && (!detailPlugin || row.plugin_id === detailPlugin))
     : undefined;
   // 记录 tab 的账号下钻：列表随详情打开而隐藏，把焦点交给账号标题，键盘用户不会掉回 body。
