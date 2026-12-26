@@ -327,7 +327,8 @@ pub async fn handle_list_tokens(
     // 一次，前端 MultiSelect 直接用，不烤死清单也不另发跨域请求。
     let mut accounts_seen = BTreeSet::new();
     let mut accounts_candidates: Vec<Value> = Vec::new();
-    for ch in state.channel_store.snapshot() {
+    let channel_snapshot = state.channel_store.snapshot();
+    for ch in channel_snapshot.iter() {
         let acc_id = ch.account_id.trim();
         if acc_id.is_empty() || !accounts_seen.insert(acc_id.to_string()) {
             continue;

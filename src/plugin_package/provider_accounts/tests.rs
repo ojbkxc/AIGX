@@ -4858,8 +4858,8 @@ fn custom_groups_create_rename_reorder_and_delete() {
     );
 }
 
-/// 空组也能改名：CAS 接受组自身的 `revision`（`GET /groups` 回传的那个），
-/// 而不必依赖某个成员账号的版本。改名后组自身版本推进。
+/// 空组也能改名：CAS 接受列表返回的整组快照 token（`GroupRevision::Snapshot`），
+/// 而不必依赖某个成员账号的版本。改名后组快照 token 随之变化。
 #[test]
 fn empty_group_rename_uses_group_revision_fence() {
     let dir = tempfile::tempdir().unwrap();
@@ -4869,13 +4869,18 @@ fn empty_group_rename_uses_group_revision_fence() {
         .create_group("空组".into(), ACTOR.into(), 1_000)
         .unwrap();
     let empty = created.iter().find(|g| g.name == "空组").unwrap();
-    assert_eq!(empty.revision, 0);
-    // 用组自身 revision=0 会被当作「未提供」→ 400；先改一次序把版本推到 1。
+    assert_eq!(empty.revision.len(), 64);
+    // 改序也会改变快照哈希；改名栅栏应使用最新快照 token。
     let bumped = registry
         .update_group("空组".into(), None, Some(5), None, ACTOR.into(), 1_010)
         .unwrap();
-    let bumped_rev = bumped.iter().find(|g| g.name == "空组").unwrap().revision;
-    assert_eq!(bumped_rev, 1);
+    let bumped_rev = bumped
+        .iter()
+        .find(|g| g.name == "空组")
+        .unwrap()
+        .revision
+        .clone();
+    assert_ne!(bumped_rev, empty.revision);
     // 过期/错误栅栏 → 409。
     refusal(
         registry
@@ -4883,26 +4888,26 @@ fn empty_group_rename_uses_group_revision_fence() {
                 "空组".into(),
                 Some("改名后".into()),
                 None,
-                Some(999),
+                Some(GroupRevision::Snapshot("0".repeat(64))),
                 ACTOR.into(),
                 1_011,
             )
             .map(|_| ()),
         is_conflict,
     );
-    // 组自身 revision 命中 → 改名成功（组内无成员，无需成员版本）。
+    // 组自身快照命中 → 改名成功（组内无成员，无需成员版本）。
     let renamed = registry
         .update_group(
             "空组".into(),
             Some("改名后".into()),
             None,
-            Some(bumped_rev),
+            Some(GroupRevision::Snapshot(bumped_rev.clone())),
             ACTOR.into(),
             1_012,
         )
         .unwrap();
     let view = renamed.iter().find(|g| g.name == "改名后").unwrap();
-    assert_eq!(view.revision, bumped_rev + 1);
+    assert_ne!(view.revision, bumped_rev);
     assert_eq!(view.account_count, 0);
 }
 

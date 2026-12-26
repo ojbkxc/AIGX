@@ -481,6 +481,7 @@ fn runtime_authorized_for_version(plugin_id: &str, version: &str) -> bool {
     )
 }
 
+#[cfg(any(test, feature = "sqlite-kv"))]
 fn plugin_client() -> &'static reqwest::Client {
     static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         reqwest::Client::builder()
@@ -499,6 +500,7 @@ fn plugin_client() -> &'static reqwest::Client {
 /// It is only used after `classify_fetch_url` accepts `http://127.0.0.1:<port>`
 /// or `http://localhost:<port>` under the debug + env gate; production paths
 /// always use the strict HTTPS client above.
+#[cfg(any(test, feature = "sqlite-kv"))]
 fn plugin_loopback_client() -> &'static reqwest::Client {
     static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         reqwest::Client::builder()
@@ -516,6 +518,7 @@ fn plugin_loopback_client() -> &'static reqwest::Client {
 /// Classify a source URL as strict HTTPS-domain (`Some(false)`) or the
 /// test-only loopback HTTP override (`Some(true)`). Everything else stays
 /// rejected with the same fixed error message so no host detail leaks.
+#[cfg(any(test, feature = "sqlite-kv"))]
 fn classify_fetch_url(parsed: &url::Url, allow_loopback: bool) -> Option<bool> {
     if allow_loopback && crate::plugin_package::is_e2e_loopback_http_url(parsed) {
         return Some(true);
@@ -532,7 +535,8 @@ fn classify_fetch_url(parsed: &url::Url, allow_loopback: bool) -> Option<bool> {
     }
 }
 
-fn fetch_https_bounded(
+#[cfg(any(test, feature = "sqlite-kv"))]
+async fn fetch_https_bounded(
     url: String,
     max_bytes: usize,
     timeout: Duration,
@@ -546,13 +550,14 @@ fn fetch_https_bounded(
     .await
 }
 
-fn fetch_https_bounded_mode(
+#[cfg(any(test, feature = "sqlite-kv"))]
+async fn fetch_https_bounded_mode(
     url: String,
     max_bytes: usize,
     timeout: Duration,
     allow_loopback: bool,
 ) -> Result<Vec<u8>, ReplyError> {
-    fetch_https_bounded_inner(url, max_bytes, timeout, allow_loopback, None)
+    fetch_https_bounded_inner(url, max_bytes, timeout, allow_loopback, None).await
 }
 
 /// Fetch an HTTPS URL honoring the administrator's plugin proxy setting
@@ -595,7 +600,7 @@ pub(super) async fn fetch_https_bounded_for_state(
                 max_bytes,
                 timeout,
                 crate::plugin_package::e2e_loopback_source_enabled(),
-                Some(&client),
+                Some(client),
             )
             .await
         }
@@ -647,6 +652,7 @@ fn pooled_plugin_client(proxy_url: &str) -> Result<reqwest::Client, ReplyError> 
     Ok(client)
 }
 
+#[cfg(any(test, feature = "sqlite-kv"))]
 async fn fetch_https_bounded_inner(
     url: String,
     max_bytes: usize,

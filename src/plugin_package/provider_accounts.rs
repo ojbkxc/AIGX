@@ -1144,7 +1144,6 @@ pub(crate) struct AccountView {
     credential: CredentialStatus,
     dispatch: DispatchEligibility,
     login_session: Option<SessionView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     latest_auth_session_failure: Option<SessionKind>,
     settings: settings::AccountSettings,
     limiter_states: Vec<Value>,
@@ -1250,6 +1249,10 @@ impl AccountView {
 
     pub(crate) fn tenant_id(&self) -> &str {
         &self.tenant_id
+    }
+
+    pub(crate) fn label(&self) -> Option<&str> {
+        self.label.as_deref()
     }
 
     pub(crate) fn provider(&self) -> &str {
@@ -1873,7 +1876,6 @@ impl<'a> ProviderAccounts<'a> {
     /// evidence (derived from the install record, or a recorded local KV
     /// source lock). The local KV list is only populated by offline imports,
     /// so it is not required for this path.
-    #[cfg(test)]
     pub(crate) fn create_plugin_bound(
         &self,
         input: CreateInput,
@@ -2859,9 +2861,6 @@ impl<'a> ProviderAccounts<'a> {
         let account = book.find_tenant_account(tenant_id, account_id)?;
         Ok(AccountView::from_book(&book, account, now_ms))
     }
-
-    /// Persist routing-shaping / usage-query / limiter settings (and optionally
-    /// label/group) atomically with a single revision bump and CAS fence.
 
     /// Replace the admin display order. `queue` must be an exact permutation of
     /// the current account ids; the response is the reordered list.
@@ -4938,7 +4937,7 @@ impl ProviderAccounts<'_> {
                     || content_b64.len() > 22 * 1024 * 1024
                     || bundle_password
                         .as_deref()
-                        .is_some_and(|p| p.len() > 512 || p.contains(' '))
+                        .is_some_and(|p| p.len() > 512 || p.contains('\0'))
                 {
                     return Err(FlowError::Refusal(Refusal::Input));
                 }

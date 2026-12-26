@@ -1286,7 +1286,7 @@ export default function Routing(): JSX.Element {
     showWorkspace, setShowWorkspace,
     copyJson, reloadWithConfirm, saveProfiles, toggleEnabled, reviewRollback,
     loadQueue, runPreview,
-    openBaseStrategy, scrollToSticky, choosePanel,
+    openBaseStrategy, choosePanel,
     removeModel, toggleProviderPrefixed,
     providerBalanceOrder: profiles?.provider_balance_order,
     onProviderBalanceOrder: (next) => {

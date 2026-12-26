@@ -2007,6 +2007,7 @@ pub async fn preview_resources(
         crate::api::admin::agents_ext::collect_secret_strings(&after_val, &mut secrets);
     }
     let masked_after = crate::api::admin::agents_ext::mask_secrets(&plan.after_text, &secrets);
+    let token = plan_token(&plan);
     let mut changes_val = Value::Array(plan.changes);
     if let Ok(serialized) = serde_json::to_string(&changes_val) {
         if let Ok(masked_parsed) = serde_json::from_str::<Value>(
@@ -2018,7 +2019,7 @@ pub async fn preview_resources(
     Ok(Json(json!({
         "success": true,
         "data": {
-            "token": plan_token(&plan),
+            "token": token,
             "clientId": target.id(),
             "kind": "mcp",
             "path": plan.path.to_string_lossy(),

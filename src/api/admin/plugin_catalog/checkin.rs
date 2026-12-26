@@ -725,6 +725,23 @@ mod enabled {
         let registry = Registry::new(store.as_ref()).map_err(|error| map_error(&error))?;
         let accounts = registry.list().map_err(|error| map_error(&error))?;
         let now_ms = chrono::Utc::now().timestamp_millis();
+        // Labels live on the mapped provider account, not on the pre-enrollment
+        // registry row. Build id -> label once from the provider account book.
+        let provider_labels = crate::plugin_package::provider_accounts::ProviderAccounts::new(
+            store.as_ref(),
+            state.data_dir.clone(),
+        )
+        .and_then(|accounts| accounts.list(u64::try_from(now_ms).unwrap_or(0)))
+        .map(|views| {
+            let mut labels = std::collections::HashMap::new();
+            for view in views {
+                if let Some(label) = view.label() {
+                    labels.insert(view.id().to_owned(), Value::String(label.to_owned()));
+                }
+            }
+            labels
+        })
+        .unwrap_or_default();
         let mut views = Vec::with_capacity(accounts.len());
         for account in accounts {
             let authority = account_authority(state, &account, now_ms);
@@ -732,10 +749,13 @@ mod enabled {
                 .map_err(|error| map_error(&error))?;
             let mut value = serde_json::to_value(&view).map_err(|_| unavailable())?;
             if let Some(obj) = value.as_object_mut() {
-                obj.insert(
-                    "account_label".to_owned(),
-                    serde_json::json!(account.account_label),
-                );
+                let label = authority
+                    .provider_account_id
+                    .as_ref()
+                    .and_then(|id| provider_labels.get(id))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                obj.insert("account_label".to_owned(), label);
             }
             views.push(value);
         }

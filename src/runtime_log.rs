@@ -176,8 +176,16 @@ pub fn snapshot(
         .iter()
         .rev()
         .filter(|e| since_id.is_none_or(|sid| e.id > sid))
-        .filter(|e| level.is_none_or(|l| e.level.to_lowercase().contains(l.as_str())))
-        .filter(|e| category.is_none_or(|c| e.category.to_lowercase().contains(c.as_str())))
+        .filter(|e| {
+            level
+                .as_deref()
+                .is_none_or(|l| e.level.to_lowercase().contains(l))
+        })
+        .filter(|e| {
+            category
+                .as_deref()
+                .is_none_or(|c| e.category.to_lowercase().contains(c))
+        })
         .cloned()
         .collect();
     if let Some(limit) = limit {

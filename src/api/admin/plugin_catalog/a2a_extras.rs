@@ -361,7 +361,10 @@ pub(crate) async fn get_diagnostics(State(state): State<AppState>, headers: Head
         .iter()
         .filter(|d| d.state == RunnerState::Failed)
         .count();
+    #[cfg(feature = "sqlite-kv")]
     let storage_available = state.alert_store.supports_plugin_metadata();
+    #[cfg(not(feature = "sqlite-kv"))]
+    let storage_available = false;
     let host_ready = storage_available && failed_runners == 0;
     let plugins_dir = state
         .data_dir

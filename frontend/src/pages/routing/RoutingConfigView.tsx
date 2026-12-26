@@ -106,7 +106,6 @@ export interface RoutingConfigViewProps {
   loadQueue(): Promise<void>;
   runPreview(opts?: { failFirst?: boolean; useDraft?: boolean }): Promise<void>;
   openBaseStrategy(): void;
-  scrollToSticky(): void;
   choosePanel(next: 'global' | 'errors' | 'parallel' | 'compact' | 'vision' | 'title' | 'group'): void;
   removeModel(name: string): void;
   toggleProviderPrefixed(next: boolean): Promise<void>;
@@ -178,7 +177,7 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
     pvModel, setPvModel, pvGroup, setPvGroup, pv, pvNotReady,
     showWorkspace, setShowWorkspace,
     copyJson, reloadWithConfirm, saveProfiles, reviewRollback,
-    loadQueue, runPreview, choosePanel, scrollToSticky,
+    loadQueue, runPreview, choosePanel,
     removeModel, toggleProviderPrefixed, providerBalanceOrder, onProviderBalanceOrder,
     onConfigureGroupParallel,
   } = props;
@@ -333,9 +332,6 @@ export default function RoutingConfigView(props: RoutingConfigViewProps): JSX.El
               </div>
               <Button variant="outline" size="sm" aria-expanded={showGraph} onClick={() => setShowGraph((open) => !open)}>
                 {t('路由关系图')}
-              </Button>
-              <Button variant="outline" size="sm" onClick={scrollToSticky}>
-                {t('会话粘滞')}
               </Button>
               {modelKey ? (
                 <Button variant="outline" size="sm" className="rt-config-delete" disabled={savingProfiles}

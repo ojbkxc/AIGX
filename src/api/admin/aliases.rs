@@ -1191,7 +1191,7 @@ pub async fn logs_stats(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    let snapshot = crate::runtime_log::snapshot(None);
+    let snapshot = crate::runtime_log::snapshot(None, None, None, None);
     Ok(Json(
         json!({ "success": true, "data": logs_stats_of(&snapshot) }),
     ))

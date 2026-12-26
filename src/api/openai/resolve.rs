@@ -1747,7 +1747,8 @@ fn build_plugin_candidates(
     let bindings = select_plugin_bindings(&names, |name| {
         registry.published_bindings_for(name).unwrap_or_default()
     });
-    let groups = state.routing_policy.snapshot().profiles.groups;
+    let snapshot = state.routing_policy.snapshot();
+    let groups = &snapshot.profiles.groups;
     bindings
         .into_iter()
         .filter_map(|binding| {
@@ -1763,7 +1764,7 @@ fn build_plugin_candidates(
                     &binding.plugin_id,
                     &binding.account_id,
                     &binding.model_id,
-                    &groups,
+                    groups,
                 )
             }) {
                 return None;
@@ -3314,6 +3315,8 @@ mod resolve_alias_binding_tests;
 
 #[cfg(test)]
 mod tests {
+    use crate::api::openai::KeyScopeFilter;
+
     #[test]
     fn dispatch_guard_returns_actual_previous_failure_and_endpoint() {
         use crate::bridge::BridgeError;

@@ -591,6 +591,9 @@ impl ProviderHost {
                 .map_err(|_| HostFailure::failed("account proxy configuration is invalid"))?;
             client_builder = client_builder.proxy(proxy);
         }
+        if !pinned_addrs.is_empty() {
+            client_builder = client_builder.resolve_to_addrs(&pinned_host, &pinned_addrs);
+        }
         let client = client_builder
             .build()
             .map_err(|_| HostFailure::failed("failed to build isolated HTTP client"))?;

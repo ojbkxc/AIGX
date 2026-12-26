@@ -437,15 +437,11 @@ fn display_providers(value: Option<&Value>) -> Vec<DiscoveredProvider> {
             }
             (trimmed.to_owned(), trimmed.to_owned())
         } else {
-            let Some(id) = bounded_text(item.and_then(|obj| obj.get("id"))) else {
+            let Some(id) = bounded_text(item.get("id")) else {
                 continue;
             };
-            let label = bounded_long_text(
-                item.and_then(|obj| obj.get("label"))
-                    .or_else(|| item.and_then(|obj| obj.get("name"))),
-                128,
-            )
-            .unwrap_or_else(|| id.to_owned());
+            let label = bounded_long_text(item.get("label").or_else(|| item.get("name")), 128)
+                .unwrap_or_else(|| id.to_owned());
             (id.to_owned(), label)
         };
         if out.iter().any(|seen: &DiscoveredProvider| seen.id == id) {

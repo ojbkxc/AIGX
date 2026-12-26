@@ -103,7 +103,6 @@ impl Default for AccountSettings {
             usage_query: UsageQuerySettings::default(),
             balance_query: BalanceQuerySettings::default(),
             limiter_groups: Vec::new(),
-            limiters: map.get("limiters").cloned(),
             low_balance: None,
             desired_enabled: None,
         }
@@ -289,6 +288,7 @@ impl SettingsPatch {
             usage_query: pick_from_map(map, "usageQuery", "usage_query"),
             balance_query: pick_from_map(map, "balanceQuery", "balance_query"),
             limiter_groups: pick_from_map(map, "limiterGroups", "limiter_groups"),
+            limiters: map.get("limiters").cloned(),
             low_balance: pick_from_map(map, "lowBalance", "low_balance"),
         })
     }

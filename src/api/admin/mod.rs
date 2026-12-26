@@ -94,11 +94,11 @@ pub use users::{
 
 pub use logs::{
     handle_agg_rebuild, handle_agg_tz_migrate, handle_cleanup_logs, handle_clear_audit_logs,
-    handle_clear_preview, handle_clear_request_logs, handle_delete_audit_logs,
-    handle_delete_request_logs, handle_export_request_logs, handle_export_runtime_logs,
-    handle_get_log_retention, handle_get_runtime_logs, handle_list_audit_logs,
-    handle_list_inflight, handle_list_request_logs, handle_terminate_inflight,
-    handle_update_log_retention,
+    handle_clear_preview, handle_clear_request_logs, handle_clear_runtime_logs,
+    handle_delete_audit_logs, handle_delete_request_logs, handle_export_request_logs,
+    handle_export_runtime_logs, handle_get_log_retention, handle_get_runtime_logs,
+    handle_list_audit_logs, handle_list_inflight, handle_list_request_logs,
+    handle_terminate_inflight, handle_update_log_retention,
 };
 
 pub use channels::{
@@ -110,8 +110,8 @@ pub use channels::{
 };
 
 pub use tokens::{
-    handle_add_token, handle_delete_token, handle_get_token_key, handle_list_tokens,
-    handle_reset_token_usage, handle_reset_token_used, handle_update_token,
+    handle_add_token, handle_clone_token, handle_delete_token, handle_get_token_key,
+    handle_list_tokens, handle_reset_token_usage, handle_reset_token_used, handle_update_token,
 };
 
 pub use pricing::{

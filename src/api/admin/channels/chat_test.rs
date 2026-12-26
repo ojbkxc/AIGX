@@ -3339,6 +3339,7 @@ mod declared_reasoning_tests {
             None,
             None,
             effort,
+            None,
         );
         assert_eq!(wire["reasoning_effort"], serde_json::json!("max"));
         for (requested, upstream, declared) in [
@@ -3656,6 +3657,7 @@ mod tests {
             "m",
             msgs.clone(),
             false,
+            None,
             None,
             None,
             None,
@@ -4457,6 +4459,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         assert_eq!(
             streaming["stream_options"]["include_usage"],
@@ -4469,6 +4472,7 @@ mod tests {
             "gpt-4o",
             one_message(),
             false,
+            None,
             None,
             None,
             None,
@@ -4495,6 +4499,7 @@ mod tests {
             Some(-1.0),
             Some(0.5),
             Some("high"),
+            None,
         );
         assert_eq!(full["temperature"], serde_json::json!(0.7));
         assert_eq!(full["top_p"], serde_json::json!(0.9));
@@ -4507,6 +4512,7 @@ mod tests {
             "m",
             one_message(),
             true,
+            None,
             None,
             None,
             None,

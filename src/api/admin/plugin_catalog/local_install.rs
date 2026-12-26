@@ -8,28 +8,39 @@
 //! Direct ZIP URLs and GitHub `owner/repo` / release URLs are fetched server-side
 //! with SSRF guards, size bounds, timeouts, proxy policy, and optional SHA-256 pin.
 
+#[cfg(feature = "sqlite-kv")]
+use axum::http::header;
 use axum::{
     extract::{Request, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode},
     Json,
 };
+#[cfg(feature = "sqlite-kv")]
 use serde::Deserialize;
-use serde_json::{json, Value};
+#[cfg(any(test, feature = "sqlite-kv"))]
+use serde_json::json;
+use serde_json::Value;
+#[cfg(any(test, feature = "sqlite-kv"))]
 use sha2::{Digest, Sha256};
 
 use super::super::common::{error_response, verify_admin_principal};
+#[cfg(feature = "sqlite-kv")]
 use super::center;
 use crate::api::openai::AppState;
-use crate::plugin_package::center::{local_package_max_bytes, LocalPackagePreviewRecord};
 #[cfg(feature = "sqlite-kv")]
-use crate::plugin_package::center::{PluginState, VersionActionInput};
+use crate::plugin_package::center::{
+    local_package_max_bytes, LocalPackagePreviewRecord, PluginState, VersionActionInput,
+};
 
 type ReplyError = (StatusCode, Json<Value>);
 type Reply = Result<([(axum::http::HeaderName, &'static str); 1], Json<Value>), ReplyError>;
 
+#[cfg(feature = "sqlite-kv")]
 const MAX_URL_JSON_BODY: usize = 16 * 1024;
+#[cfg(feature = "sqlite-kv")]
 const ARCHIVE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+#[cfg(feature = "sqlite-kv")]
 fn reply(data: Value) -> ([(axum::http::HeaderName, &'static str); 1], Json<Value>) {
     (
         [(header::CACHE_CONTROL, "no-store")],
@@ -42,15 +53,27 @@ async fn require_storage_admin(
     headers: &HeaderMap,
 ) -> Result<String, ReplyError> {
     let (_, actor, _, _) = verify_admin_principal(state, headers).await?;
-    if !state.alert_store.supports_plugin_metadata() {
-        return Err(error_response(
+    #[cfg(feature = "sqlite-kv")]
+    {
+        if !state.alert_store.supports_plugin_metadata() {
+            return Err(error_response(
+                "Plugin local installation requires local SQLite transactional storage",
+                StatusCode::SERVICE_UNAVAILABLE,
+            ));
+        }
+        Ok(actor)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = actor;
+        Err(error_response(
             "Plugin local installation requires local SQLite transactional storage",
             StatusCode::SERVICE_UNAVAILABLE,
-        ));
+        ))
     }
-    Ok(actor)
 }
 
+#[cfg(any(test, feature = "sqlite-kv"))]
 fn check_sha256_pin(bytes: &[u8], expected: Option<&str>) -> Result<(), ReplyError> {
     let Some(raw) = expected.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
@@ -71,6 +94,7 @@ fn check_sha256_pin(bytes: &[u8], expected: Option<&str>) -> Result<(), ReplyErr
     Ok(())
 }
 
+#[cfg(feature = "sqlite-kv")]
 fn preview_json(record: LocalPackagePreviewRecord, origin: &str) -> Value {
     let preview_value = serde_json::to_value(&record.preview).unwrap_or(Value::Null);
     json!({
@@ -86,6 +110,7 @@ fn preview_json(record: LocalPackagePreviewRecord, origin: &str) -> Value {
     })
 }
 
+#[cfg(feature = "sqlite-kv")]
 async fn read_json_body<T: serde::de::DeserializeOwned>(request: Request) -> Result<T, ReplyError> {
     let body = tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -105,64 +130,64 @@ pub(crate) async fn preview_local_package(
     request: Request,
 ) -> Reply {
     let actor = require_storage_admin(&state, request.headers()).await?;
-    let content_type = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if content_type != "application/zip" && content_type != "application/octet-stream" {
-        return Err(error_response(
-            "Expected application/zip package upload",
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-        ));
-    }
-    let pin = request
-        .headers()
-        .get("x-plugin-sha256")
-        .map(|value| {
-            value.to_str().map(str::to_owned).map_err(|_| {
-                error_response("Invalid X-Plugin-Sha256 header", StatusCode::BAD_REQUEST)
-            })
-        })
-        .transpose()?;
-    let max_bytes = local_package_max_bytes();
-    if request
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-        .is_some_and(|declared| declared > max_bytes as u64)
-    {
-        return Err(error_response(
-            "Plugin package exceeds size limit",
-            StatusCode::PAYLOAD_TOO_LARGE,
-        ));
-    }
-    let bytes = tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        axum::body::to_bytes(request.into_body(), max_bytes + 1),
-    )
-    .await
-    .map_err(|_| error_response("Plugin upload timed out", StatusCode::REQUEST_TIMEOUT))?
-    .map_err(|_| {
-        error_response(
-            "Could not read plugin package upload",
-            StatusCode::BAD_REQUEST,
-        )
-    })?;
-    if bytes.len() > max_bytes {
-        return Err(error_response(
-            "Plugin package exceeds size limit",
-            StatusCode::PAYLOAD_TOO_LARGE,
-        ));
-    }
-    check_sha256_pin(&bytes, pin.as_deref())?;
-
     #[cfg(feature = "sqlite-kv")]
     {
+        let content_type = request
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if content_type != "application/zip" && content_type != "application/octet-stream" {
+            return Err(error_response(
+                "Expected application/zip package upload",
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ));
+        }
+        let pin = request
+            .headers()
+            .get("x-plugin-sha256")
+            .map(|value| {
+                value.to_str().map(str::to_owned).map_err(|_| {
+                    error_response("Invalid X-Plugin-Sha256 header", StatusCode::BAD_REQUEST)
+                })
+            })
+            .transpose()?;
+        let max_bytes = local_package_max_bytes();
+        if request
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .is_some_and(|declared| declared > max_bytes as u64)
+        {
+            return Err(error_response(
+                "Plugin package exceeds size limit",
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ));
+        }
+        let bytes = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            axum::body::to_bytes(request.into_body(), max_bytes + 1),
+        )
+        .await
+        .map_err(|_| error_response("Plugin upload timed out", StatusCode::REQUEST_TIMEOUT))?
+        .map_err(|_| {
+            error_response(
+                "Could not read plugin package upload",
+                StatusCode::BAD_REQUEST,
+            )
+        })?;
+        if bytes.len() > max_bytes {
+            return Err(error_response(
+                "Plugin package exceeds size limit",
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ));
+        }
+        check_sha256_pin(&bytes, pin.as_deref())?;
+
         let permit = center::acquire(
             &center::PACKAGE_VERIFY,
             "Another plugin package verification is in progress",
@@ -175,7 +200,7 @@ pub(crate) async fn preview_local_package(
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = (actor, bytes);
+        let _ = (actor, request);
         Err(error_response(
             "Plugin local installation requires sqlite-kv feature",
             StatusCode::SERVICE_UNAVAILABLE,
@@ -183,6 +208,7 @@ pub(crate) async fn preview_local_package(
     }
 }
 
+#[cfg(feature = "sqlite-kv")]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemotePreviewRequest {
@@ -191,6 +217,7 @@ pub(crate) struct RemotePreviewRequest {
     sha256: Option<String>,
 }
 
+#[cfg(any(test, feature = "sqlite-kv"))]
 fn owner_repo_slug(input: &str) -> Option<(String, String)> {
     let trimmed = input.trim().trim_end_matches('/');
     let (owner, repo) = trimmed.split_once('/')?;
@@ -210,6 +237,7 @@ fn owner_repo_slug(input: &str) -> Option<(String, String)> {
 /// Extract `(owner, repo, tag)` from GitHub repo or release HTML URLs. Direct
 /// asset URLs (`/releases/download/...`) are returned as `None` so they are
 /// downloaded directly.
+#[cfg(any(test, feature = "sqlite-kv"))]
 fn github_release_target(raw_url: &str) -> Option<(String, String, Option<String>)> {
     let parsed = url::Url::parse(raw_url).ok()?;
     if parsed.scheme() != "https" || parsed.host_str()? != "github.com" {
@@ -236,6 +264,7 @@ fn github_release_target(raw_url: &str) -> Option<(String, String, Option<String
     }
 }
 
+#[cfg(any(test, feature = "sqlite-kv"))]
 fn pick_github_zip_asset(release: &Value) -> Option<(String, String)> {
     let assets = release.get("assets").and_then(Value::as_array)?;
     let tag = release
@@ -286,12 +315,13 @@ pub(crate) async fn preview_remote_package(
     request: Request,
 ) -> Reply {
     let actor = require_storage_admin(&state, request.headers()).await?;
-    let input: RemotePreviewRequest = read_json_body(request).await?;
-    let raw_url = input.url.trim();
-    let direct_owner_repo = owner_repo_slug(raw_url).filter(|_| !raw_url.starts_with("https://"));
 
     #[cfg(feature = "sqlite-kv")]
     {
+        let input: RemotePreviewRequest = read_json_body(request).await?;
+        let raw_url = input.url.trim();
+        let direct_owner_repo =
+            owner_repo_slug(raw_url).filter(|_| !raw_url.starts_with("https://"));
         let max_bytes = local_package_max_bytes();
         let archive_url: String;
         let bytes: Vec<u8>;
@@ -382,7 +412,7 @@ pub(crate) async fn preview_remote_package(
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = (actor, direct_owner_repo, input);
+        let _ = (actor, request);
         Err(error_response(
             "Plugin remote installation requires sqlite-kv feature",
             StatusCode::SERVICE_UNAVAILABLE,
@@ -390,6 +420,7 @@ pub(crate) async fn preview_remote_package(
     }
 }
 
+#[cfg(feature = "sqlite-kv")]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LocalApproveRequest {
@@ -413,10 +444,10 @@ pub(crate) async fn approve_local_package(
     request: Request,
 ) -> Reply {
     let actor = require_storage_admin(&state, request.headers()).await?;
-    let input: LocalApproveRequest = read_json_body(request).await?;
 
     #[cfg(feature = "sqlite-kv")]
     {
+        let input: LocalApproveRequest = read_json_body(request).await?;
         let _permit = center::acquire(
             &center::PACKAGE_VERIFY,
             "Another plugin package verification is in progress",
@@ -529,7 +560,7 @@ pub(crate) async fn approve_local_package(
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = (actor, input);
+        let _ = (actor, request);
         Err(error_response(
             "Plugin local installation requires sqlite-kv feature",
             StatusCode::SERVICE_UNAVAILABLE,
