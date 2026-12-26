@@ -1,4 +1,4 @@
-import { readModelRegistryRows, type ModelRegistryRow } from './modelRegistryDirectory';
+import { modelRegistryName, readModelRegistryRows, type ModelRegistryRow } from './modelRegistryDirectory';
 import { object, PUBLICATION_BLOCKER_TEXT, ROUTE_REASON_TEXT, type PublicationBlocker, type RouteReason } from './pluginRouteNetwork';
 import { isSourceEvidence, type PluginSourceMatch } from './pluginPreview';
 import { authHeaders, handleUnauthorized } from './auth-session';
@@ -414,8 +414,15 @@ export function readAccountCatalogProjection(value: unknown): AccountCatalogProj
   if (!row || typeof row.route_version !== 'number' || !Number.isSafeInteger(row.route_version) ||
       typeof row.runner_ready !== 'boolean' || !Array.isArray(row.accounts) || !Array.isArray(row.aliases)) bad();
   const accounts = (row.accounts as unknown[]).map(readAccount);
+  const registry = row.registry_accounts === undefined ? undefined : readModelRegistryRows(row.registry_accounts, accounts, row.registry_profiles);
+  // The registry reader already checked the exact catalog/tenant/plugin/registry association.
+  const byCatalog = new Map(registry?.filter(r => r.binding_state === 'linked').map(r => [r.catalog_account_id, r]));
+  for (const a of accounts) {
+    const linked = byCatalog.get(a.account_id);
+    if (linked) a.account_label = modelRegistryName(linked);
+  }
   return {
-    ...(row.registry_accounts === undefined ? {} : { registry_accounts: readModelRegistryRows(row.registry_accounts, accounts) }),
+    ...(registry === undefined ? {} : { registry_accounts: registry }),
     route_version: row.route_version as number,
     runner_ready: row.runner_ready as boolean,
     accounts,

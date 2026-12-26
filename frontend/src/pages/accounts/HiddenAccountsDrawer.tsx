@@ -5,7 +5,7 @@ import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
 import { listPluginInstalls } from '../../api/pluginCenter';
 import { accountStatusLabel } from '../../lib/pluginStatus';
-import { displayName } from './mappers';
+import { batchAccountName, readBatchAccountMask } from './batchAccountIdentity';
 import type { Account } from './types';
 
 /**
@@ -70,26 +70,31 @@ export function HiddenAccountsEntry({ hidden, onOpen }: {
 }
 
 export default function HiddenAccountsDrawer({
-  hidden, open, onClose, onRefreshStatus,
+  hidden, open, masked, onClose, onRefreshStatus,
 }: {
   hidden: readonly HiddenAccountRow[];
   open: boolean;
+  masked?: boolean;
   onClose: () => void;
   /** 就地刷新插件状态（重新读一次插件安装索引；不改写任何东西）。 */
   onRefreshStatus: () => Promise<void>;
 }) {
   if (!open) return null;
-  return <HiddenAccountsDrawerBody hidden={hidden} onClose={onClose} onRefreshStatus={onRefreshStatus} />;
+  return <HiddenAccountsDrawerBody hidden={hidden} masked={masked} onClose={onClose} onRefreshStatus={onRefreshStatus} />;
 }
 
 function HiddenAccountsDrawerBody({
-  hidden, onClose, onRefreshStatus,
+  hidden, masked: maskProp, onClose, onRefreshStatus,
 }: {
   hidden: readonly HiddenAccountRow[];
+  masked?: boolean;
   onClose: () => void;
   onRefreshStatus: () => Promise<void>;
 }) {
   const { t } = useTranslation();
+  const [storedMask] = useState(readBatchAccountMask);
+  const masked = maskProp ?? storedMask;
+  const ordinals = useMemo(() => new Map(hidden.map(({ account }, index) => [account.id, index + 1])), [hidden]);
   const [filter, setFilter] = useState<HiddenFilter>('all');
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -143,7 +148,7 @@ function HiddenAccountsDrawerBody({
             {shown.map(({ account, reason }) => (
               <li key={account.id} className="pa-hidden-row">
                 <div className="pa-hidden-info">
-                  <strong className="pa-hidden-name">{displayName(account)}</strong>
+                  <strong className="pa-hidden-name">{batchAccountName(account, masked, ordinals.get(account.id))}</strong>
                   <span className="pa-hidden-detail">
                     <code>{account.source_lock.id}@{account.source_lock.version}</code>
                     {' · '}{hiddenReasonText(reason, t)}
@@ -168,9 +173,10 @@ function HiddenAccountsDrawerBody({
 }
 
 /** 页面里的「未显示账号」入口 + 抽屉，自带打开状态。 */
-export function HiddenAccountsNotice({ hidden, onRefreshStatus }: {
+export function HiddenAccountsNotice({ hidden, masked, onRefreshStatus }: {
   hidden: readonly HiddenAccountRow[];
   onRefreshStatus: () => Promise<void>;
+  masked?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   // 账号全部回来之后把抽屉收起，避免停留在过期的列表上
@@ -178,7 +184,7 @@ export function HiddenAccountsNotice({ hidden, onRefreshStatus }: {
   return (
     <>
       <HiddenAccountsEntry hidden={hidden} onOpen={() => setOpen(true)} />
-      <HiddenAccountsDrawer hidden={hidden} open={open} onClose={() => setOpen(false)}
+      <HiddenAccountsDrawer hidden={hidden} open={open} masked={masked} onClose={() => setOpen(false)}
         onRefreshStatus={onRefreshStatus} />
     </>
   );

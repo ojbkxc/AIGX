@@ -454,12 +454,17 @@ pub(crate) async fn unified_catalog(
         // pre-enrollment route account id.
         let store = state.alert_store.clone();
         let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let provider_accounts = tokio::task::spawn_blocking(move || {
+        let (provider_accounts, display_profiles) = tokio::task::spawn_blocking(move || {
             let accounts = crate::plugin_package::provider_accounts::ProviderAccounts::new(
                 store.as_ref(),
                 crate::crypto::secret::data_dir(),
             )?;
-            accounts.list(now_ms)
+            let rows = accounts.list(now_ms)?;
+            let profiles: Vec<_> = rows
+                .iter()
+                .filter_map(|row| accounts.display_profile(row))
+                .collect();
+            Ok::<_, anyhow::Error>((rows, profiles))
         })
         .await
         .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?
@@ -469,6 +474,8 @@ pub(crate) async fn unified_catalog(
         })?;
         model_directory::attach(&mut data, &provider_accounts)
             .map_err(|error| registry_error(&error))?;
+
+        data["registry_profiles"] = serde_json::json!(display_profiles);
 
         if let Some(accounts) = data.get_mut("accounts").and_then(Value::as_array_mut) {
             for account in accounts.iter_mut() {

@@ -485,9 +485,6 @@ pub struct WireRequest {
     /// 默认模型（可选）
     #[serde(default)]
     pub model: String,
-    /// 预览令牌（应用/恢复时必填）
-    #[serde(default)]
-    pub token: String,
 }
 
 /// 解析请求 → 目标客户端。
@@ -667,10 +664,7 @@ fn ensure_token(plan: &Plan, token: &str) -> Result<(), (StatusCode, Json<Value>
 
 /// 备份一份现状（应用前调用）。返回备份文件路径。
 #[allow(dead_code)]
-pub(super) fn backup_plan(
-    plan: &Plan,
-    config: &crate::config::AppConfig,
-) -> Result<Option<PathBuf>, String> {
+fn backup_plan(plan: &Plan, config: &crate::config::AppConfig) -> Result<Option<PathBuf>, String> {
     if !plan.existed {
         return Ok(None);
     }
@@ -1230,7 +1224,7 @@ pub async fn save_profiles(
                 .profile
                 .clone()
                 .and_then(|v| v.as_object().cloned())
-                .unwrap_or_else(Map::new);
+                .unwrap_or_default();
             if obj.is_empty() && request.profile.is_some() {
                 return Err(error_response(
                     "profile 必须是对象",

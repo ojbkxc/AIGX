@@ -753,28 +753,13 @@ mod enabled {
         let registry = Registry::new(store.as_ref()).map_err(|error| map_error(&error))?;
         let accounts = registry.list().map_err(|error| map_error(&error))?;
         let now_ms = chrono::Utc::now().timestamp_millis();
-        // Labels live on the mapped provider account, not on the pre-enrollment
-        // registry row. Build id -> label once from the provider account book.
-        let provider_labels = crate::plugin_package::provider_accounts::ProviderAccounts::new(
-            store.as_ref(),
-            state.data_dir.clone(),
-        )
-        .and_then(|accounts| accounts.list(u64::try_from(now_ms).unwrap_or(0)))
-        .map(|views| {
-            let mut labels = std::collections::HashMap::new();
-            for view in views {
-                if let Some(label) = view.label() {
-                    labels.insert(view.id().to_owned(), Value::String(label.to_owned()));
-                }
-            }
-            labels
-        })
-        .unwrap_or_default();
-        let (registry_accounts, mut mappings) = directory::snapshot(
+        let mut profiles = Vec::new();
+        let (registry_accounts, mut mappings) = directory::snapshot_with_profiles(
             store.as_ref(),
             &state.data_dir,
             &accounts,
             u64::try_from(now_ms).unwrap_or(0),
+            Some(&mut profiles),
         )
         .map_err(|error| map_error(&error))?;
         let mut views = Vec::with_capacity(accounts.len());
@@ -783,17 +768,7 @@ mod enabled {
             let authority = authority_with_mapping(state, &account, mapping);
             let view = checkin::account_view_at(store.as_ref(), &authority, now_ms)
                 .map_err(|error| map_error(&error))?;
-            let mut value = serde_json::to_value(&view).map_err(|_| unavailable())?;
-            if let Some(obj) = value.as_object_mut() {
-                let label = authority
-                    .provider_account_id
-                    .as_ref()
-                    .and_then(|id| provider_labels.get(id))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                obj.insert("account_label".to_owned(), label);
-            }
-            views.push(value);
+            views.push(view);
         }
         let settings = crate::plugin_package::checkin_settings::get(state.alert_store.as_ref())
             .map_err(|error| map_error(&error))?;
@@ -805,6 +780,7 @@ mod enabled {
             "settings": settings,
             "accounts": views,
             "registry_accounts": registry_accounts,
+            "account_profiles": profiles,
         })))
     }
 

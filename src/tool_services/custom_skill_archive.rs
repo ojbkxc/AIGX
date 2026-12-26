@@ -253,7 +253,7 @@ fn extract_zip(source: &PackageSourceInput) -> Result<ExtractedPackage, String> 
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .ok_or("缺少 ZIP 文件内容")?;
-    let max_b64_len = (MAX_ZIP_BYTES + 2) / 3 * 4 + 64;
+    let max_b64_len = MAX_ZIP_BYTES.div_ceil(3) * 4 + 64;
     if raw_b64.len() > max_b64_len {
         return Err("Skill 压缩包不能超过 10 MB".into());
     }

@@ -1,8 +1,12 @@
+import { readDisplayProfileForIdentity } from '../pages/accounts/api';
+import { displayName } from '../pages/accounts/mappers';
+import type { AccountDisplayProfile } from '../pages/accounts/types';
 import { UUID, PROVIDER_ID, isAccountLabel, integer } from '../pages/accounts/types';
 import type { AccountCatalogAccount } from './pluginAccountCatalog';
 
 export type ModelRegistryRow = {
   provider_account_id: string; tenant_id: string; provider: string; plugin_id: string;
+  display_profile?: AccountDisplayProfile;
   generation: number; revision: number; label: string | null;
   status: 'pending_login' | 'active' | 'disabled' | 'revoked';
   binding_state: 'linked' | 'unlinked' | 'mismatch'; catalog_account_id: string | null;
@@ -10,11 +14,21 @@ export type ModelRegistryRow = {
 export const modelRegistryTarget = (r: ModelRegistryRow) =>
   ({ id: r.provider_account_id, tenant_id: r.tenant_id, provider: r.provider, generation: r.generation });
 
-export function readModelRegistryRows(v: unknown, accounts: AccountCatalogAccount[]): ModelRegistryRow[] {
+export const modelRegistryName = (r: ModelRegistryRow) =>
+  displayName({ id: r.provider_account_id, provider: r.provider, label: r.label, display_profile: r.display_profile });
+
+export function readModelRegistryRows(v: unknown, accounts: AccountCatalogAccount[], profiles?: unknown): ModelRegistryRow[] {
   if (!Array.isArray(v)) throw Error('Invalid model account directory');
   const ids = new Set<string>(), bindings = new Set<string>();
   const enrollments = new Map(accounts.map(a => [a.account_id, a]));
   if (enrollments.size !== accounts.length) throw Error('Ambiguous catalog accounts');
+  const receipts = new Map<string, unknown[]>();
+  if (Array.isArray(profiles)) for (const receipt of profiles) {
+    const id = receipt?.account_id;
+    if (typeof id !== 'string') continue;
+    const group = receipts.get(id);
+    if (group) group.push(receipt); else receipts.set(id, [receipt]);
+  }
   return v.map((r: unknown) => {
     if (r == null || typeof r !== 'object') throw Error('Invalid registry entry');
     const a = r as Record<string, unknown>;
@@ -34,6 +48,12 @@ export function readModelRegistryRows(v: unknown, accounts: AccountCatalogAccoun
         e.provider !== a.plugin_id || e.source_lock.id !== a.plugin_id || e.provider_account_status !== a.status) throw Error('Unverified catalog binding');
       bindings.add(id);
     } else if (a.catalog_account_id !== null) throw Error('Invalid catalog binding');
-    return a as ModelRegistryRow;
+    const row = { ...a } as ModelRegistryRow;
+    delete row.display_profile;
+    const group = receipts.get(row.provider_account_id);
+    if (group && row.status !== 'pending_login' && row.status !== 'revoked') {
+      row.display_profile = readDisplayProfileForIdentity({ ...modelRegistryTarget(row), revision: row.revision }, group);
+    }
+    return row;
   });
 }

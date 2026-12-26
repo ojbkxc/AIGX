@@ -1,5 +1,6 @@
+import { batchAccountName, maskedBatchAccountName, matchesMaskedAccount, readBatchAccountMask } from './batchAccountIdentity';
 import { updateAccountConfig } from './api';
-import { AUTH, PLUGIN_ACCOUNTS } from '../../lib/storage-keys';
+import { AUTH } from '../../lib/storage-keys';
 import { getString } from '../../lib/storage';
 import { accountStatusLabel } from '../../lib/pluginStatus';
 import { authHeaders, getToken, handleUnauthorized } from '../../api/auth-session';
@@ -155,6 +156,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const [providerGroups, setProviderGroups] = useState<ProviderGroups | null>(null);
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState(false);
+  const [maskAccountNames, setMaskAccountNames] = useState(readBatchAccountMask);
   const [selectedUsageBusy, setSelectedUsageBusy] = useState(false);
   const [usage, setUsage] = useState<UsageState>({ kind: 'idle' });
   const [connections, setConnections] = useState<ConnectionsState>({ map: null });
@@ -361,6 +363,15 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   };
 
   const accounts = useMemo(() => (state.kind === 'ready' ? state.accounts : []), [state]);
+  const accountsById = useMemo(() => new Map(accounts.map(account => [account.id, account])), [accounts]);
+  const maskOrdinals = useMemo(() => new Map(accounts.map((account, index) => [account.id, index + 1])), [accounts]);
+  const namedTarget = (account: Account) => batchAccountName(account, maskAccountNames, maskOrdinals.get(account.id));
+  const namedReceipt = (id: string, provider?: string) => {
+    if (maskAccountNames) return maskedBatchAccountName(maskOrdinals.get(id));
+    const account = accountsById.get(id);
+    return account && (provider === undefined || account.provider === provider) ? displayName(account) : id;
+  };
+
   const { shown, hidden } = useAccountPluginAvailability(accounts);
   const usageRows = useMemo(() => usage.kind === 'supported' ? matchedUsage(accounts.filter(a => usage.identities.get(a.id) === usageIdentity(a)), usage.results) : [], [accounts, usage]);
   // 「最近一轮用量快照」的读数：口径与手动查询一致（同一 matchedUsage + usageSummary），
@@ -381,8 +392,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const savedGroups = useMemo(() => [...new Set([...customGroups(shown), ...accountGroups.map(g => g.name)])].sort((a, b) => a.localeCompare(b)), [shown, accountGroups]);
   const facetMatches = useMemo(() => inPresentationGroup.filter(account =>
     (!providers.length || providers.includes(account.provider)) &&
-    matchesAccount(account, { query })),
-    [inPresentationGroup, providers, query]);
+    (maskAccountNames ? matchesMaskedAccount(account, query, maskOrdinals.get(account.id)) : matchesAccount(account, { query }))),
+    [inPresentationGroup, providers, query, maskAccountNames, maskOrdinals]);
   const now = useExpiryClock(facetMatches);
   const facetCounts = useMemo(() => ({
     ...statusCounts(facetMatches),
@@ -531,9 +542,9 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     message: (
       <>
         <p>{t('撤销后将销毁服务端凭据并立即取消新派发资格，此操作不可恢复。')}</p>
-        <strong>{displayName(account)}</strong><br />
+        <strong>{namedTarget(account)}</strong><br />
         <strong>{[account.channel_id, account.provider].filter(Boolean).join(' · ')}</strong><br />
-        <code>{account.id}</code>
+        {!maskAccountNames && namedTarget(account) !== account.id && <code>{account.id}</code>}
       </>
     ),
     confirmText: t('撤销上游账号'),
@@ -558,9 +569,9 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       <>
         <p>{t('删除后账号记录与凭据一并销毁，不可恢复；进行中的登录会话会被取消。')}</p>
         <p>{t('此操作不能通过再次添加恢复原账号：重新添加会得到一个新的账号。')}</p>
-        <strong>{displayName(account)}</strong><br />
+        <strong>{namedTarget(account)}</strong><br />
         <strong>{[account.channel_id, account.provider].filter(Boolean).join(' · ')}</strong><br />
-        <code>{account.id}</code>
+        {!maskAccountNames && namedTarget(account) !== account.id && <code>{account.id}</code>}
       </>
     ),
     confirmText: t('确认删除'),
@@ -606,7 +617,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       message: (
         <>
           <p>{first}</p>
-          <code>{targets.map(account => displayName(account)).join('、')}</code>
+          <code>{targets.map(namedTarget).join('、')}</code>
           {hidden.length > 0 && (
             <p role="status">{t('当前筛选隐藏了 {{n}} 个已选账号，它们不会参与本次批量操作。', { n: hidden.length })}</p>
           )}
@@ -645,7 +656,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       if (failed === 0 && conflict === 0) {
         return t('批量操作完成：{{n}} 个账号已处理。', { n: ok });
       }
-      return t('批量操作完成：{{ok}} 个成功，{{failed}} 个失败（{{names}}）。', { ok, failed: failed + conflict, names: failedNames.join('、') });
+      return t('批量操作完成：{{ok}} 个成功，{{failed}} 个失败（{{names}}）。', { ok, failed: failed + conflict, names: failedNames.map(id => namedReceipt(id)).join('、') });
     });
   };
 
@@ -659,7 +670,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     setConfirm({
       title: t('逐个续期'), confirmText: t('逐个续期'),
       message: <><p>{t('仅处理下列 {{n}} 个账号；其余 {{skip}} 个不处理。遇到无法确认的结果将停止，不自动重试。', { n: targets.length, skip: skipped })}</p>
-        <ul>{targets.map(a => <li key={a.id}>{displayName(a)} · <code>{a.id}</code></li>)}</ul></>,
+        <ul>{targets.map(a => <li key={a.id}>{namedTarget(a)}{!maskAccountNames && namedTarget(a) !== a.id && <> · <code>{a.id}</code></>}</li>)}</ul></>,
       onConfirm: () => {
         setConfirm(null);
         void mutate(async signal => {
@@ -668,7 +679,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
             setAllPicked([id], false);
             setNotice(t('已确认续期 {{n}} / {{total}} 个账号。', { n: ++completed, total: targets.length }));
           });
-          if (result.stoppedAt) return t('已确认续期 {{n}} 个；账号 {{id}} 未确认，后续 {{left}} 个未执行。请先核对状态。', { n: result.confirmed, id: result.stoppedAt, left: result.unattempted });
+          if (result.stoppedAt) return t('已确认续期 {{n}} 个；账号 {{id}} 未确认，后续 {{left}} 个未执行。请先核对状态。', { n: result.confirmed, id: namedReceipt(result.stoppedAt), left: result.unattempted });
           return t('已确认续期 {{n}} / {{total}} 个账号。', { n: result.confirmed, total: targets.length });
         });
       },
@@ -694,7 +705,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           {skipped > 0 && (
             <p role="status">{t('当前筛选隐藏了 {{n}} 个已选账号，它们不会参与本次批量删除。', { n: skipped })}</p>
           )}
-          <ul>{targets.map(a => <li key={a.id}>{displayName(a)} · <code>{a.id}</code></li>)}</ul>
+          <ul>{targets.map(a => <li key={a.id}>{namedTarget(a)}{!maskAccountNames && namedTarget(a) !== a.id && <> · <code>{a.id}</code></>}</li>)}</ul>
         </>
       ),
       danger: true,
@@ -715,7 +726,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           });
           if (result.stoppedAt) {
             return t('已删除 {{n}} 个；账号 {{id}} 删除未确认，后续 {{left}} 个未执行。请先核对列表。', {
-              n: result.deleted, id: result.stoppedAt, left: result.unattempted,
+              n: result.deleted, id: namedReceipt(result.stoppedAt), left: result.unattempted,
             });
           }
           return t('已删除 {{n}} / {{total}} 个账号。', { n: result.deleted, total: targets.length });
@@ -1082,8 +1093,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     message: (
       <>
         <p>{t('导出文件包含登录凭证，可直接用于登录。请妥善保管，不要外传或上传到公共位置。')}</p>
-        <strong>{displayName(account)}</strong><br />
-        <code>{account.id}</code>
+        <strong>{namedTarget(account)}</strong><br />
+        {!maskAccountNames && namedTarget(account) !== account.id && <code>{account.id}</code>}
       </>
     ),
     confirmText: t('导出'),
@@ -1124,8 +1135,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
             <>
               <p>{t('将向服务端请求该账号的凭据明文，明文只在本次弹窗里显示，不写入浏览器存储或日志。')}</p>
               {probe.requiresPassword && <p role="status">{t('该操作需要再次输入管理员密码。')}</p>}
-              <strong>{displayName(account)}</strong><br />
-              <code>{account.id}</code>
+              <strong>{namedTarget(account)}</strong><br />
+              {!maskAccountNames && namedTarget(account) !== account.id && <code>{account.id}</code>}
             </>
           ),
           confirmText: t('查看凭据'),
@@ -1176,9 +1187,9 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     message: (
       <>
         <p>{t('为此账号创建新的私有模型目录。保留现有凭据，不会启用插件或发布模型。')}</p>
-        <strong>{displayName(account)}</strong><br />
+        <strong>{namedTarget(account)}</strong><br />
         <strong>{[account.channel_id, account.provider].filter(Boolean).join(' · ')}</strong><br />
-        <code>{account.id}</code>
+        {!maskAccountNames && namedTarget(account) !== account.id && <code>{account.id}</code>}
       </>
     ),
     confirmText: t('创建并关联模型目录'),
@@ -1323,6 +1334,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   </>;
   const accountTable = state.kind === 'ready' && (
     <AccountTable
+      onMaskChange={setMaskAccountNames}
+      maskOrdinals={maskOrdinals}
       rows={rows}
       orderedRows={orderedRows}
       windowScope={JSON.stringify([failedUsageOnly, rpmFacet, providers, status, groupFilter, presentationGroup, query, mobile && mobileFacets])}
@@ -1343,8 +1356,6 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     />
   );
   if (state.kind === 'ready' && state.stale) {
-    let masked = true;
-    try { masked = localStorage.getItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES) === '1'; } catch { /* Keep names masked. */ }
     return <section className="pa-page" aria-label={t('账号')}>
       <h2>{t('账号')}</h2>
       <p role="alert">{t('刷新失败，显示上次数据')} · {t('只读')}</p>
@@ -1352,8 +1363,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       {/* Preserve the actual desktop table/mobile cards visually, but mount no interactive
           dialog or portal against stale data. The equivalent text list remains accessible. */}
       <div aria-hidden="true" ref={element => { if (element) element.inert = true; }}>{accountTable}</div>
-      <ul className="sr-only" aria-label={t('账号')}>{visible.map((account, index) => (
-        <li key={account.id}>{masked ? `•••• · #${index + 1}` : displayName(account)}
+      <ul className="sr-only" aria-label={t('账号')}>{visible.map(account => (
+        <li key={account.id}>{namedTarget(account)}
           {' · '}{account.provider}{' · '}{accountStatusLabel(account.status, t)}</li>
       ))}</ul>
     </section>;
@@ -1397,7 +1408,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       </header>
 
       {hidden.length > 0 && (
-        <HiddenAccountsNotice hidden={hidden} onRefreshStatus={requeryPluginInstalls} />
+        <HiddenAccountsNotice hidden={hidden} masked={maskAccountNames} onRefreshStatus={requeryPluginInstalls} />
       )}
 
       {mobile ? <AccountMobileFilters search={accountSearch} active={Number(providers.length > 0) + Number(!!status) + Number(!!groupFilter) + Number(!!presentationGroup) + Number(rpmFacet !== 'all') + Number(failedUsageOnly) + mobileFacetCount}
@@ -1428,8 +1439,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           <p className="pa-usage-note">{t('已查询到 {{n}} 个账号的余额 / 用量。', { n: usageRows.length })}</p>
           <ul className="pa-usage-list">
             {usageRows.filter(item=>!failedUsageOnly || failedUsageIds.has(item.account_id)).map((item) => {
-              const matched = accounts.find((a) => a.id === item.account_id);
-              const name = matched ? displayName(matched) : item.account_id;
+              const name = namedReceipt(item.account_id, item.provider ?? '');
               const display = usageSummary(item, t);
               return (
                 <li key={item.account_id} className="pa-usage-item">
@@ -1460,8 +1470,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
                   : (
                     <ul className="pa-usage-list">
                       {snapshotRows.map((item) => {
-                        const matched = accounts.find((a) => a.id === item.account_id);
-                        const name = matched ? displayName(matched) : item.account_id;
+                        const name = namedReceipt(item.account_id, item.provider ?? '');
                         return (
                           <li key={item.account_id} className="pa-usage-item">
                             <strong>{name}</strong>
@@ -1484,7 +1493,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           <div><dt>{t('失败')}</dt><dd>{lastBatch.failed}</dd></div>
           <div><dt>{t('未处理（筛选隐藏）')}</dt><dd>{lastBatch.untouched}</dd></div>
           <div><dt>{t('待人工')}</dt><dd>{lastBatch.manual}</dd></div>
-          {lastBatch.failedNames.length > 0 && <div><dt>{t('失败账号')}</dt><dd><code>{lastBatch.failedNames.join('、')}</code></dd></div>}
+          {lastBatch.failedNames.length > 0 && <div><dt>{t('失败账号')}</dt><dd><code>{lastBatch.failedNames.map(id => namedReceipt(id)).join('、')}</code></dd></div>}
         </dl>
       )}
 
@@ -1521,7 +1530,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
             <>
               <Button size="xs" variant="outline" disabled={pending || visible.every(a => !selected.has(a.id))}
                 onClick={() => downloadAccountMetadata(visible, selected)}>{t('导出已选账号信息（不含凭据）')}</Button>
-              <SelectedUsageQuery accounts={visible.filter(a => selected.has(a.id))}
+              <SelectedUsageQuery masked={maskAccountNames} ordinals={maskOrdinals} accounts={visible.filter(a => selected.has(a.id))}
                 disabled={pending || retryBusy || usage.kind === 'loading'} onBusy={setSelectedUsageBusy} />
             </>
           )}
@@ -1683,6 +1692,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       />
       {batchScope && (
         <BatchActionsDialog
+          masked={maskAccountNames}
+          ordinals={maskOrdinals}
           provider={batchScope.provider}
           accounts={visible.filter(account => batchScope.allowed.has(account.id)
             && (!batchScope.provider || account.provider === batchScope.provider))}

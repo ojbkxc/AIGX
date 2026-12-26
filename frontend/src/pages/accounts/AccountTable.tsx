@@ -25,7 +25,7 @@ import { AccountMobileList, useAccountMobile } from './AccountMobileView';
 import { matchedUsage, usageSummary } from './safeUsageReadings';
 import { querySingleAccountUsage, type ProviderUsageItem } from './api';
 import {
-  credentialView, expiryState, formatDateTime, sourceLabel,
+  credentialView, displayName, expiryState, formatDateTime, sourceLabel,
   type AccountStatusCounts, type ExpiryState, type ProviderAccountRow,
 } from './mappers';
 import type { Account, AccountStatus } from './types';
@@ -283,13 +283,14 @@ function expiryText(t: ReturnType<typeof useTranslation>['t'], expiry: ExpirySta
 
 function AccountTableRow({
   account, rank, groupSize, pending, locale, on, selected, loginPanel, columns, usageRow, usageQueried,
-  connections, connectionsNote, groupHead, namesHidden, compact = false, sorted = false, onRead,
+  connections, connectionsNote, groupHead, namesHidden, maskOrdinal, compact = false, sorted = false, onRead,
 }: {
   account: Account;
   compact?: boolean;
   sorted?: boolean;
   onRead: (account: Account, row: ProviderUsageItem) => void;
   namesHidden: boolean;
+  maskOrdinal?: number;
   groupHead?: string;
   rank: number;
   groupSize: number;
@@ -311,9 +312,17 @@ function AccountTableRow({
   const now = Date.now();
   // This display preference never changes the account behind row actions.
   // A package name is shared by every login for that plugin; it is not an account identity.
-  const label = account.label?.trim();
-  const rowName = namesHidden ? `•••• · #${rank}` : label || account.id;
+  const primary = displayName(account);
+  const rowName = namesHidden ? `•••• · #${maskOrdinal ?? rank}` : primary;
+  const profile = account.display_profile;
+  const email = profile?.email && profile.email !== primary ? profile.email : undefined;
+  const secondary = [profile?.nickname, profile?.name].find(value => value && value !== primary && value !== email);
   const binding = [account.channel_id, account.provider, `${t('租户')} ${account.tenant_id}`].filter(Boolean).join(' · ');
+  const identityTitle = namesHidden ? undefined : [
+    primary, email, secondary, account.group ? `${t('分组')}：${account.group}` : undefined,
+    account.id, binding, sourceLabel(account.source_lock),
+    `${t('最近更新')}：${formatDateTime(account.updated_at_ms, locale)}`,
+  ].filter(Boolean).join('\n');
   const view = credentialView(account.credential, now);
   const expiry = view.kind === 'present'
     ? view.expiry
@@ -433,11 +442,12 @@ function AccountTableRow({
     </>,
     account: <>
           <div className="pa-acct">
-            <strong className="pa-acct-name" title={namesHidden ? undefined : rowName}>{rowName}</strong>
-            {!namesHidden && <span className="pa-acct-sub" title={sourceLabel(account.source_lock)}>{sourceLabel(account.source_lock)}</span>}
-            {!namesHidden && <span className="pa-acct-sub" title={binding}>{binding}</span>}
+            <strong className="pa-acct-name" title={identityTitle}>{rowName}</strong>
+            {!namesHidden && email && <span className="pa-acct-sub" title={email}>{email}</span>}
+            {!namesHidden && secondary && <span className="pa-acct-sub" title={secondary}>{secondary}</span>}
+            {!namesHidden && !profile && <span className="pa-acct-sub" title={sourceLabel(account.source_lock)}>{sourceLabel(account.source_lock)}</span>}
             {!namesHidden && account.group && <Badge tone="neutral">{t('分组')}：{account.group}</Badge>}
-            {!namesHidden && label && <code className="pa-row-id" title={account.id}>{account.id}</code>}
+            {!namesHidden && !profile && primary !== account.id && <code className="pa-row-id" title={account.id}>{account.id}</code>}
             <Link className="pa-link" to={registryCheckinHref(account)}>{t('查看签到详情')}</Link>
           </div>
     </>,
@@ -570,7 +580,7 @@ function AccountTableRow({
 
 export default function AccountTable({
   rows, orderedRows = rows, windowScope = '', counts, pending, locale, handlers, loginPanelFor, unsupported, selected, collapsed,
-  usageRows = [], balanceSnapshotRows = [], balanceSnapshotAt = null, usageQueried = false, connections, connectionsError,
+  usageRows = [], balanceSnapshotRows = [], balanceSnapshotAt = null, usageQueried = false, connections, connectionsError, onMaskChange, maskOrdinals,
 }: {
   rows: ProviderAccountRow<Account>[];
   orderedRows?: ProviderAccountRow<Account>[];
@@ -593,6 +603,8 @@ export default function AccountTable({
   connections?: ReadonlyMap<string, number> | null;
   /** 连接数读取失败的 HTTP 状态（用于 title 说明原因，不伪造 0）。 */
   connectionsError?: number;
+  onMaskChange?: (hidden: boolean) => void;
+  maskOrdinals?: ReadonlyMap<string, number>;
 }) {
   const { t } = useTranslation();
   const balances = useMemo(() => new Map(rows.map(row => [row.provider, savedGroupBalance(row.accounts, balanceSnapshotRows, balanceSnapshotAt)])), [rows, balanceSnapshotRows, balanceSnapshotAt]);
@@ -613,8 +625,9 @@ export default function AccountTable({
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [namesHidden, setNamesHidden] = useState(() => {
-    try { return localStorage.getItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES) === '1'; } catch { return false; }
+    try { return localStorage.getItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES) === '1'; } catch { return true; }
   });
+  useEffect(() => { onMaskChange?.(namesHidden); }, [onMaskChange, namesHidden]);
   const maskLabel = namesHidden ? t('显示列表账号名') : t('隐藏列表账号名');
   const maskToggle = <button className="pa-icon-btn" type="button" aria-label={maskLabel} aria-pressed={namesHidden}
     title={maskLabel} onClick={() => {
@@ -739,7 +752,7 @@ export default function AccountTable({
         shownCount={mobileShown}
         totalCount={displayTotal}
         onLoadMore={() => setMobileCursor({ scope: pageScope, count: mobileLimit + mobileStep })}
-        renderAccount={account => <AccountTableRow key={JSON.stringify([account.tenant_id, account.provider, account.id, account.generation, account.revision])} compact namesHidden={namesHidden}
+        renderAccount={account => <AccountTableRow key={JSON.stringify([account.tenant_id, account.provider, account.id, account.generation, account.revision])} compact namesHidden={namesHidden} maskOrdinal={maskOrdinals?.get(account.id)}
           account={account} rank={ranks.get(account.id)?.rank ?? 1} groupHead={ranks.get(account.id)?.first} groupSize={ranks.get(account.id)?.size ?? 1}
           pending={pending} locale={locale} on={handlers} selected={selected.has(account.id)}
           loginPanel={loginPanelFor(account)} columns={columns}
@@ -827,7 +840,7 @@ export default function AccountTable({
                   {!isCollapsed && row.pageMembers.map((account, index) => (
                     <AccountTableRow
                       key={JSON.stringify([account.tenant_id, account.provider, account.id, account.generation, account.revision])}
-                      account={account} namesHidden={namesHidden}
+                      account={account} namesHidden={namesHidden} maskOrdinal={maskOrdinals?.get(account.id)}
                       rank={ranks.get(account.id)?.rank ?? index + 1}
                       groupHead={ranks.get(account.id)?.first}
                       groupSize={total}

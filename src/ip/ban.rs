@@ -34,17 +34,12 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IpBanScope {
+    #[default]
     Panel,
     All,
-}
-
-impl Default for IpBanScope {
-    fn default() -> Self {
-        Self::Panel
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -528,7 +523,8 @@ mod tests {
         assert_eq!(compute_ban_minutes(5, true, 3), 45);
         assert_eq!(compute_ban_minutes(5, true, 4), 135);
         assert_eq!(compute_ban_minutes(5, true, 10), 1440);
-        assert_eq!(compute_ban_minutes(2000, true, 3), 1440);
+        // 上限为 max(基础时长, 24h)：高于 24h 的基础时长不被压缩（与 A2A 一致）
+        assert_eq!(compute_ban_minutes(2000, true, 3), 2000);
     }
 
     #[test]

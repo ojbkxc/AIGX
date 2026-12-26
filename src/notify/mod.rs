@@ -594,7 +594,7 @@ fn render_event(event: &NotifyEvent) -> (Option<String>, Option<String>, String,
         }
         NotifyEvent::LoginFailure { email, ip } => {
             // IP 末段脱敏：保留网段便于定位，隐藏主机位，避免完整凭据式信息外发。
-            let masked_ip = mask_ip_tail(&ip);
+            let masked_ip = mask_ip_tail(ip);
             let tg = format!("<b>⚠️ 登录失败</b>\n\n账号: {}\n来源: {}", email, masked_ip);
             let subject = "AIGX 登录失败告警".to_string();
             let body = format!(

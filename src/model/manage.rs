@@ -329,6 +329,7 @@ impl ModelRules {
 
     /// 批量设置同一 provider 下多个模型的启停：一次锁内应用、一次落盘。
     /// 返回实际发生变更的条数（与 `set_enabled` 同为大小写不敏感语义）。
+    #[allow(dead_code)] // 预留批量启停（当前批量路由走 set_states_batch）
     pub fn set_enabled_batch(
         &self,
         provider: &str,

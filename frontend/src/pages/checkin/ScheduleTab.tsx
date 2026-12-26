@@ -44,7 +44,7 @@ function ScheduleLine({ row, activePlugin = '' }: { row: CheckinAccount; activeP
   const href = accountHref(row.account_id, activePlugin);
   return <li className="ck-schedule-line">
     <Link className="ck-schedule-name break-all underline" to={href}>
-      {row.plugin_id} · <code>{row.account_id}</code>
+      {row.current_display_name && <>{row.current_display_name} · </>}{row.plugin_id} · <code>{row.account_id}</code>
     </Link>
     <Badge tone={enabled ? 'success' : 'neutral'}>{stateLabel(schedule.state, t)}</Badge>
     <Badge>{checkinCapabilityStateLabel(row.capability.state, t)}</Badge>

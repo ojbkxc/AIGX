@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { getPlatformPlanCoverage, type PlanCoverageRow, type PlatformSchedule } from '../../api/checkinPlatform';
 import { Badge, Button, Input } from '../../components/ui';
 import { registryWorkbenchHref } from '../../lib/registryCheckinNavigation';
+import { checkinSnapshotName } from '../../api/checkinRegistry';
 import type { CheckinIndex } from './types';
 
 type Preview = { index: CheckinIndex } & (
@@ -40,9 +41,11 @@ export default function PlatformPlanCoverage({ schedule, index }: { schedule: Pl
     unknown: t('签到计划状态未知'), not_linked: t('未关联签到记录'), binding_mismatch: t('无法确认签到关联'),
     calendar_window: t('优先使用账号签到时段'),
   };
+  const rowName = (row: PlanCoverageRow) => row.registry_account
+    ? checkinSnapshotName(row.registry_account, registryIndex.get(row.registry_account.provider_account_id)) : undefined;
   const term = search.trim().toLowerCase();
   const matches = current?.kind === 'ready' ? current.rows.filter(row =>
-    !term || [row.account_id, row.registry_account?.label, row.registry_account?.provider_account_id]
+    !term || [row.account_id, rowName(row), row.registry_account?.provider_account_id]
       .some(value => value?.toLowerCase().includes(term))) : [];
   return <div className="ck-platform-detail">
     <Button size="xs" variant="outline" aria-expanded={!!current} onClick={() => {
@@ -66,7 +69,7 @@ export default function PlatformPlanCoverage({ schedule, index }: { schedule: Pl
               && indexed.binding_state === 'linked' && indexed.checkin_account_id === id);
             const canEdit = id && enrollmentIds.has(id) && row.state !== 'unknown' && exactRegistry;
             return <li key={reg ? 'registry:' + reg.provider_account_id : 'enrollment:' + id} className="ck-schedule-line">
-              {reg?.label && <strong className="break-all">{reg.label}</strong>}
+              {reg && rowName(row) !== reg.provider_account_id && <strong className="break-all">{rowName(row)}</strong>}
               <code className="ck-schedule-name break-all">{reg?.provider_account_id ?? id}</code>
               <Badge tone={row.state === 'matches' ? 'success' : 'neutral'}>{states[row.state]}</Badge>
               {row.saved_plan && <span className="ck-account-time break-all">

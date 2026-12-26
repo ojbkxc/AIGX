@@ -375,7 +375,9 @@ mod tests {
 
         let removed = clear_rate_limits(&store, id, Some("gpt-a")).unwrap();
         assert_eq!(removed, 1);
-        assert!(!model_is_limited(&store, id, "gpt-a", now));
+        // gpt-a 的模型级限流已清除（不在明细里），但 __account__ 账号级冷却仍对该模型生效。
+        assert!(!rate_limits_map(&store, id, now).contains_key("gpt-a"));
+        assert!(model_is_limited(&store, id, "gpt-a", now));
         assert!(model_is_limited(&store, id, "other", now));
 
         let future = now + 10 * 86_400_000;

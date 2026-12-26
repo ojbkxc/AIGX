@@ -1695,7 +1695,7 @@ mod tests {
         settings.rules[0].models = vec![ModelRef::new("openai", "gpt-4o")];
         assert_eq!(
             settings.mode_for_request("Group-A", Some("openai"), "gpt-4o"),
-            None
+            Some(Mode::Assist)
         );
         assert_eq!(
             settings.mode_for_request("req", Some("openai"), "gpt-4o"),

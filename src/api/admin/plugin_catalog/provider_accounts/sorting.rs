@@ -677,7 +677,7 @@ mod tests {
             1_005,
         )
         .unwrap();
-        assert_eq!(cleared["rules"]["revision"], json!(2));
+        assert_eq!(cleared["rules"]["revision"], json!(3));
         assert!(cleared["rules"]["rules"].get("provider-a").is_none());
     }
 

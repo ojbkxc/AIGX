@@ -55,7 +55,7 @@ export function statusCounts<A extends Pick<Account, 'status'>>(accounts: readon
 }
 
 export function matchesAccount(
-  account: Pick<Account, 'provider' | 'status' | 'channel_id' | 'source_lock' | 'tenant_id' | 'label' | 'group'> & Partial<Pick<Account, 'id'>>,
+  account: Pick<Account, 'provider' | 'status' | 'channel_id' | 'source_lock' | 'tenant_id' | 'label' | 'group'> & Partial<Pick<Account, 'id' | 'display_profile'>>,
   filter: { provider?: string; status?: string; query?: string; group?: string },
 ): boolean {
   if (filter.provider && account.provider !== filter.provider) return false;
@@ -63,7 +63,8 @@ export function matchesAccount(
   if (filter.group && (account.group ?? '') !== filter.group) return false;
   const query = (filter.query ?? '').trim().toLowerCase();
   if (!query) return true;
-  return [account.id, account.label, account.group, account.channel_id, account.provider, account.tenant_id, account.source_lock.id, account.status]
+  return [account.id, account.label, account.display_profile?.name, account.display_profile?.nickname,
+    account.display_profile?.email, account.group, account.channel_id, account.provider, account.tenant_id, account.source_lock.id, account.status]
     .some(value => typeof value === 'string' && value.toLowerCase().includes(query));
 }
 
@@ -134,10 +135,17 @@ export function sourceLabel(source: Pick<Account['source_lock'], 'id' | 'version
   return `${source.id} · ${source.version}`;
 }
 
-/** 行首名称：管理员备注名优先，缺省回落来源标识。 */
-export function displayName(account: Pick<Account, 'label' | 'source_lock'>): string {
-  const label = (account.label ?? '').trim();
-  return label !== '' ? label : sourceLabel(account.source_lock);
+/** AIGX label is an administrator-assigned remark. Otherwise use the saved
+ * public profile; A2A's email-first families are matched by exact provider ID.
+ * The registry UUID is the honest fallback, not the shared plugin name. */
+export function displayName(account: Partial<Pick<Account, 'label' | 'source_lock' | 'id' | 'provider' | 'display_profile'>>): string {
+  const label = account.label?.trim();
+  if (label) return label;
+  const profile = account.display_profile;
+  const provider = account.provider?.toLowerCase().replace(/^agent2api-wasm-/, '');
+  const emailFirst = ['qoder', 'qoder-intl', 'autoclaw-intl', 'accio', 'accio-cn'].includes(provider ?? '');
+  return (emailFirst && profile?.email) || profile?.nickname || profile?.name || profile?.email ||
+    account.id || (account.source_lock ? sourceLabel(account.source_lock) : '');
 }
 
 /**

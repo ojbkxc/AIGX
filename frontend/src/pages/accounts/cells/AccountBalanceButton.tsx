@@ -33,17 +33,29 @@ export default function AccountBalanceButton({
   hideSummary = false,
 }: AccountBalanceButtonProps) {
   const t = useCellsT();
-  const [item, setItem] = useState<ProviderUsageItem | null>(initialItem && initialItem.account_id === account.id ? initialItem : null);
+  const supplied = initialItem && matchedUsage([account], [initialItem]).length === 1 ? initialItem : null;
+  const scope = JSON.stringify([account.tenant_id, account.provider, account.id, account.generation, account.revision]);
+  const [saved, setSaved] = useState<{ scope: string; item: ProviderUsageItem | null }>({ scope, item: supplied });
+  const item = saved.scope === scope ? saved.item : null;
   const [loading, setLoading] = useState(false);
   const [errorText, setErrorText] = useState('');
   const [detailOpen, setDetailOpen] = useState(false);
   const pendingRef = useRef<AbortController | null>(null);
 
+  const prior = useRef({ scope, initialItem });
   useEffect(() => {
-    if (initialItem && initialItem.account_id === account.id) {
-      setItem(initialItem);
+    const changedScope = prior.current.scope !== scope;
+    const stale = changedScope && prior.current.initialItem === initialItem;
+    prior.current = { scope, initialItem };
+    if (changedScope) {
+      pendingRef.current?.abort();
+      pendingRef.current = null;
+      setLoading(false);
+      setErrorText('');
+      setDetailOpen(false);
     }
-  }, [initialItem, account.id]);
+    if (changedScope || supplied) setSaved({ scope, item: stale ? null : supplied });
+  }, [scope, initialItem, supplied]);
 
   useEffect(() => () => {
     pendingRef.current?.abort();
@@ -68,7 +80,7 @@ export default function AccountBalanceButton({
         pendingRef.current = null;
         return;
       }
-      setItem(row);
+      setSaved({ scope, item: row });
       onUsageItemChange?.(account.id, row);
       setLoading(false);
       pendingRef.current = null;

@@ -1240,11 +1240,11 @@ pub fn router() -> axum::Router<AppState> {
         )
         .route(
             "/api/tools/custom-skills/inspect",
-            post(inspect_custom_skill).layer(skill_upload_limit.clone()),
+            post(inspect_custom_skill).layer(skill_upload_limit),
         )
         .route(
             "/api/tools/custom-skills",
-            post(create_custom_skill).layer(skill_upload_limit.clone()),
+            post(create_custom_skill).layer(skill_upload_limit),
         )
         .route(
             "/api/tools/custom-skills/:id",

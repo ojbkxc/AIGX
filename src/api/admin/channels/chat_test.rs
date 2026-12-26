@@ -238,6 +238,7 @@ fn wire_content_text(content: &Value) -> String {
 /// Anthropic 协议的 system 必须留在顶层 `system` 字段（消息数组里不能有
 /// role=system），治理后把 system 消息抽回 `system_prompt` 并从消息里剥掉；
 /// 其余协议保留 system 消息并把 `system_prompt` 置空，避免 attempt 内重复注入。
+#[allow(clippy::too_many_arguments)]
 fn apply_chat_test_policy(
     history: &[Value],
     message: &Value,

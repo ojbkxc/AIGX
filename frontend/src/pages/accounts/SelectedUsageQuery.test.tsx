@@ -61,3 +61,17 @@ it('explicit retry targets only a matching failure receipt, keeps prior successe
   expect(query.mock.calls.map(([,key])=>key)).toEqual(['a','b','c','b']);
   expect((screen.getByRole('button',{name:/只重查已确认失败的账号/}) as HTMLButtonElement).disabled).toBe(true);
 });
+
+it('uses the matching profile and hides its identity in an existing result when masking is enabled', async () => {
+  const account = { ...a('exact-account-id'), label: '', display_profile: { nickname: 'Real selected profile' } };
+  vi.mocked(querySingleAccountUsage).mockResolvedValueOnce(receipt(account.id));
+  const props = { accounts: [account], ordinals: new Map([[account.id, 7]]), disabled: false, onBusy: vi.fn() };
+  const view = render(<SelectedUsageQuery {...props} masked={false} />);
+  fireEvent.click(button());
+  await screen.findByText(account.id);
+  expect(screen.getByRole('listitem').textContent).toContain('Real selected profile');
+  view.rerender(<SelectedUsageQuery {...props} masked />);
+  expect(screen.getByRole('listitem').textContent).toContain('•••• · #7');
+  expect(screen.getByRole('listitem').textContent).not.toMatch(/Real selected profile|exact-account-id/);
+  expect(querySingleAccountUsage).toHaveBeenCalledTimes(1);
+});

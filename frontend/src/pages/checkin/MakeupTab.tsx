@@ -69,7 +69,7 @@ function VerifyDialog({ account, onClose, onVerified }: {
       <Button size="sm" variant="ghost" disabled={busy} onClick={onClose}>{t('关闭')}</Button>
       <Button size="sm" variant="outline" loading={busy} disabled={busy} onClick={() => void run()}>{t('核对上游状态（不补签）')}</Button>
     </>}>
-    <p className="ck-task-lead">{t('{{name}} · 结果待核对，需人工核对，不自动补签', { name: account.plugin_id })}</p>
+    <p className="ck-task-lead">{t('{{name}} · 结果待核对，需人工核对，不自动补签', { name: account.current_display_name ?? account.plugin_id })}</p>
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
   </Modal>;
@@ -164,7 +164,7 @@ export default function MakeupTab({ scoped, activePlugin = '', onChanged }: {
         const href = accountHref(row.account_id, activePlugin);
         return <li key={row.account_id} className="ck-schedule-line">
           <Link className="ck-schedule-name break-all underline" to={href}>
-            {row.plugin_id} · <code>{row.account_id}</code>
+            {row.current_display_name && <>{row.current_display_name} · </>}{row.plugin_id} · <code>{row.account_id}</code>
           </Link>
           {row.latest && <Badge tone="warning">{checkinOccurrenceLabel(row.latest.status, t)}</Badge>}
           {row.latest?.verification && <span className="ck-account-time">{checkinVerificationLabel(row.latest.verification.outcome, t)}</span>}

@@ -55,8 +55,8 @@ describe('AccountBalanceButton', () => {
 
   it('re-queries via 重查 and refreshes the displayed reading', async () => {
     vi.mocked(querySingleAccountUsage)
-      .mockResolvedValueOnce({ account_id: accountId, supported: true, usage: { balance: 10, unit: 'USD' } })
-      .mockResolvedValueOnce({ account_id: accountId, supported: true, usage: { balance: 25, unit: 'USD' } });
+      .mockResolvedValueOnce({ account_id: accountId, provider: 'demo-provider', supported: true, usage: { balance: 10, unit: 'USD' } })
+      .mockResolvedValueOnce({ account_id: accountId, provider: 'demo-provider', supported: true, usage: { balance: 25, unit: 'USD' } });
     render(<AccountBalanceButton account={account} />);
     fireEvent.click(screen.getByRole('button', { name: '余额' }));
     await screen.findByText(/余额: 10/);
@@ -87,7 +87,7 @@ describe('AccountBalanceButton', () => {
   it('shows failure reason with retry and recovers on retry', async () => {
     vi.mocked(querySingleAccountUsage)
       .mockRejectedValueOnce(Object.assign(new Error('upstream timeout'), { status: 502 }))
-      .mockResolvedValueOnce({ account_id: accountId, supported: true, usage: { balance: 7, unit: 'USD' } });
+      .mockResolvedValueOnce({ account_id: accountId, provider: 'demo-provider', supported: true, usage: { balance: 7, unit: 'USD' } });
     render(<AccountBalanceButton account={account} />);
     fireEvent.click(screen.getByRole('button', { name: '余额' }));
 
@@ -103,6 +103,7 @@ describe('AccountBalanceButton', () => {
   it('explains unsupported results instead of fabricating a zero', async () => {
     vi.mocked(querySingleAccountUsage).mockResolvedValue({
       account_id: accountId,
+      provider: 'demo-provider',
       supported: false,
       reason: 'provider_usage_query_unsupported',
     });
@@ -112,6 +113,20 @@ describe('AccountBalanceButton', () => {
     expect(screen.getByText(/暂不支持/).textContent).toContain('暂不支持');
     expect(screen.queryByText(/余额: 0/)).toBeNull();
     expect(screen.queryByRole('button', { name: '明细' })).toBeNull();
+  });
+
+  it('never displays a foreign provider or a receipt from an old credential generation', async () => {
+    const reading = { account_id: accountId, provider: account.provider, supported: true, usage: { balance: 99 } };
+    const view = render(<AccountBalanceButton account={account} initialItem={{ ...reading, provider: 'other-provider' }} />);
+    expect(screen.queryByText(/余额: 99/)).toBeNull();
+    view.rerender(<AccountBalanceButton account={account} initialItem={reading} />);
+    expect(await screen.findByText(/余额: 99/)).toBeTruthy();
+    view.rerender(<AccountBalanceButton account={{ ...account, generation: 2, revision: 2 }} initialItem={reading} />);
+    expect(screen.queryByText(/余额: 99/)).toBeNull();
+    vi.mocked(querySingleAccountUsage).mockResolvedValue({ account_id: accountId, supported: true, usage: { balance: 777 } });
+    fireEvent.click(screen.getByRole('button', { name: '余额' }));
+    await screen.findByRole('alert');
+    expect(screen.queryByText(/777/)).toBeNull();
   });
 
   it('rejects a foreign account receipt', async () => {

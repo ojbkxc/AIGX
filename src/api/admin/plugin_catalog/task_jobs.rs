@@ -201,6 +201,7 @@ pub(crate) async fn export_task_plugin(
 
 /// Export a task plugin as a re-importable ZIP package (`pack.json` + `script.js`
 /// + optional icon), mirroring A2A v3.7.5 `/api/task-plugins/{id}/export-zip`.
+///
 /// Never includes job values, encrypted secrets or run history.
 pub(crate) async fn export_task_plugin_zip(
     State(state): State<AppState>,

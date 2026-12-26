@@ -746,6 +746,24 @@ async fn fetch_https_bounded_inner(
     })?
 }
 
+#[cfg(feature = "sqlite-kv")]
+fn source_row_value(
+    source: &crate::plugin_package::center::SourceView,
+    meta: Option<&super::a2a_extras::SourceMeta>,
+) -> Value {
+    let mut value = serde_json::to_value(source).unwrap_or(Value::Null);
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "enabled".to_owned(),
+            Value::Bool(meta.map(|m| m.enabled).unwrap_or(true)),
+        );
+        if let Some(name) = meta.and_then(|m| m.display_name.as_ref()) {
+            obj.insert("display_name".to_owned(), json!(name));
+        }
+    }
+    value
+}
+
 pub(crate) async fn list_sources(State(state): State<AppState>, headers: HeaderMap) -> Reply {
     authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
@@ -768,20 +786,7 @@ pub(crate) async fn list_sources(State(state): State<AppState>, headers: HeaderM
         }
         let rows: Vec<Value> = sources
             .iter()
-            .map(|source| {
-                let mut value = serde_json::to_value(source).unwrap_or(Value::Null);
-                if let Some(obj) = value.as_object_mut() {
-                    let meta = meta_map.get(&source.id);
-                    obj.insert(
-                        "enabled".to_owned(),
-                        Value::Bool(meta.map(|m| m.enabled).unwrap_or(true)),
-                    );
-                    if let Some(name) = meta.and_then(|m| m.display_name.as_ref()) {
-                        obj.insert("display_name".to_owned(), json!(name));
-                    }
-                }
-                value
-            })
+            .map(|source| source_row_value(source, meta_map.get(&source.id)))
             .collect();
         let (_, runtime_authorized) = global_runner_flags();
         Ok(reply(json!({
@@ -871,11 +876,13 @@ pub(crate) async fn save_source(
         })
         .await?;
         let (_, runtime_authorized) = global_runner_flags();
+        let meta_map = super::a2a_extras::load_source_meta_map(state.alert_store.as_ref());
+        let source_value = source_row_value(&source, meta_map.get(&source.id));
         Ok(reply(json!({
             "mode": "plugin_source_configuration",
             "install_approved": false,
             "runtime_authorized": runtime_authorized,
-            "source": source,
+            "source": source_value,
         })))
     }
     #[cfg(not(feature = "sqlite-kv"))]

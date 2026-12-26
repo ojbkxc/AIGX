@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Button, Input } from '../../components/ui';
-import { modelRegistryTarget, type ModelRegistryRow } from '../../api/modelRegistryDirectory';
+import { modelRegistryName, modelRegistryTarget, type ModelRegistryRow } from '../../api/modelRegistryDirectory';
 import { getProviderAccount, linkPrivateCatalog } from '../accounts/api';
 import { registryModelReviewHref, registryWorkbenchHref, matchesRegistryTarget } from '../../lib/registryCheckinNavigation';
 
@@ -46,15 +46,15 @@ export default function ModelRegistryDirectory({ rows, focused, reload }: {
   const { t } = useTranslation();
   const [query, setQuery] = useState(''), [limit, setLimit] = useState(25);
   const q = query.trim().toLowerCase();
-  const list = focused ? rows : rows.filter(r => [r.label, r.provider_account_id, r.provider, r.plugin_id].some(s => s?.toLowerCase().includes(q)));
+  const list = focused ? rows : rows.filter(r => [modelRegistryName(r), r.provider_account_id, r.provider, r.plugin_id].some(s => s?.toLowerCase().includes(q)));
   return <section className="mr-registry" aria-label={t('插件账号')}>
     <h3>{t('插件账号')}</h3>
     {!focused && <Input type="search" label={t('搜索插件账号')} value={query} onChange={ev => { setQuery(ev.target.value); setLimit(25); }} />}
     <ul>{list.slice(0, limit).map(r => {
       const target = modelRegistryTarget(r);
       return <li key={r.provider_account_id}>
-        {!focused ? <Link to={registryModelReviewHref(target, r.catalog_account_id)}>{r.label || r.provider_account_id}</Link> : <strong>{r.label || r.provider_account_id}</strong>}
-        {' · '}{r.provider}{r.label && <> · <code>{r.provider_account_id}</code></>}{' · '}
+        {!focused ? <Link to={registryModelReviewHref(target, r.catalog_account_id)}>{modelRegistryName(r)}</Link> : <strong>{modelRegistryName(r)}</strong>}
+        {' · '}{r.provider}{modelRegistryName(r) !== r.provider_account_id && <> · <code>{r.provider_account_id}</code></>}{' · '}
         {{ active:t('已启用'), pending_login:t('待登录'), disabled:t('已停用'), revoked:t('已撤销') }[r.status]}
         {' · '}{r.binding_state === 'linked' ? t('已关联') : r.binding_state === 'unlinked' ? t('未关联') : t('账号未关联或策略已变化。请刷新账号并重新核对。')}
         {focused && <>{' · '}<Link to={registryWorkbenchHref(target)}>{t('前往账号页')}</Link>

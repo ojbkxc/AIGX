@@ -211,8 +211,8 @@ fn public_models_from(
     for key in order {
         let Some(agg) = map.get(&key) else { continue };
         let all_true = !agg.supports.is_empty() && agg.supports.iter().all(|s| *s == Some(true));
-        let any_false = agg.supports.iter().any(|s| *s == Some(false));
-        let supports_vision = agg.supports.iter().any(|s| *s == Some(true));
+        let any_false = agg.supports.contains(&Some(false));
+        let supports_vision = agg.supports.contains(&Some(true));
         let supports_images = if all_true {
             Value::Bool(true)
         } else if any_false {

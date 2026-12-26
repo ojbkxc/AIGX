@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
+import { displayName } from './mappers';
 import { apiExport } from './settings/apiAccess';
 import type { AccountConfigPatch, SaveAccountConfig } from './configTypes';
 import LimiterSection from './shared/LimiterSection';
@@ -90,7 +91,7 @@ export default function AccountSettingsDialog(props: AccountSettingsDialogProps)
     if (props.missing) return <MissingAccountDialog onClose={props.onClose} />;
     return null;
   }
-  return <SettingsDialogBody key={props.account.id} {...props} account={props.account} />;
+  return <SettingsDialogBody key={JSON.stringify([props.account.tenant_id, props.account.provider, props.account.id, props.account.generation])} {...props} account={props.account} />;
 }
 
 function MissingAccountDialog({ onClose }: { onClose: () => void }) {
@@ -369,7 +370,7 @@ function SettingsDialogBody(props: AccountSettingsDialogProps & { account: Accou
       <Modal
         open
         onClose={requestClose}
-        title={`${t('账号设置')} · ${(draft.label.trim() || saved.label || saved.identity || saved.email || saved.id)}`}
+        title={`${t('账号设置')} · ${displayName({ ...saved, label: draft.label.trim() || null })}`}
         size="lg"
         disabledClose={saving || rpmSaving}
         footer={footer}

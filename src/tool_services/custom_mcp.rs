@@ -980,7 +980,7 @@ mod tests {
         let gemini = build_client_entry_from_spec(&spec, Target::GeminiCli).expect("gemini");
         assert_eq!(gemini["httpUrl"], "https://mcp.example.com/mcp");
         assert_eq!(gemini["headers"]["Authorization"], "Bearer tok");
-        assert_eq!(gemini["timeoutMs"].is_null(), true);
+        assert!(gemini["timeoutMs"].is_null());
         let claude = build_client_entry_from_spec(&spec, Target::ClaudeCode).expect("claude");
         assert_eq!(claude["timeout"], 30_000);
         assert_eq!(claude["type"], "http");

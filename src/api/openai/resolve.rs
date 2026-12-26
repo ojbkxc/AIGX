@@ -643,6 +643,7 @@ pub(crate) fn resolve_bridges_with_affinity_needs_scope(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resolve_scoped_bridges_with_affinity(
     state: &AppState,
     model: &str,

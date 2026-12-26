@@ -32,6 +32,7 @@ const stub = (data: unknown) => {
     if (path === '/api/plugins/checkins') return reply(data);
     if (path === '/api/plugins/checkins/history') return reply({ events: [], next_cursor: null, retained_per_account: 50 });
     if (path === '/api/plugins/checkins/schedules') return reply({ mode: 'admin_upstream_checkin_platform_schedules', customer_checkin_separate: true, schedules: [] });
+    if (path === '/api/plugins/checkins/vouchers/active') return reply({ active: false });
     if (path.startsWith('/api/plugins/checkins/accounts/')) return reply({ account: account(idA, 'fixture'), history: [] });
     throw new Error('unexpected ' + path);
   });
@@ -340,6 +341,28 @@ describe('plugin registry accounts are not check-in enrollment IDs', () => {
     expect(within(screen.getByRole('complementary')).getByRole('button',{name:/fixture/})).toBeTruthy();
     expect(fetch.mock.calls.some(([url,options])=>url.includes('/run') || options?.method==='POST')).toBe(false);
   });
+  it('shows saved identity only for the exact registry revision, searches the profile, and never uses it as an action ID', async () => {
+    const receipt = {account_id:idA,tenant_id:'tenant-a',provider:'qoder',revision:5,generation:1,
+      name:'Real account', nickname:'Alice', email:'alice@example.test'};
+    const fetch = stub({...indexData([account(idB,'fixture')]), registry_accounts:[
+      registry({provider:'qoder',label:null}), registry({provider_account_id:idC,provider:'qoder',label:null,
+        binding_state:'unlinked',checkin_account_id:null, display_profile:{nickname:'Injected'}})
+    ],account_profiles:[receipt,{...receipt,account_id:idC,tenant_id:'other',nickname:'Wrong tenant'}]});
+    mount();
+    const region = await screen.findByRole('region',{name:'插件账号'});
+    expect(within(region).getByRole('link',{name:'alice@example.test'}).getAttribute('href')).toContain('registry_account='+idA);
+    expect(within(region).getByRole('link',{name:idC})).toBeTruthy();
+    // Executable center rows keep the distinct enrollment ID in their actions.
+    const actionLink = screen.getAllByRole('link').find(link =>
+      link.textContent?.includes('alice@example.test') && link.getAttribute('href')?.includes('account='+idB));
+    expect(actionLink).toBeTruthy();
+    expect(within(region).queryByText(/Injected|Wrong tenant/)).toBeNull();
+    fireEvent.change(within(region).getByRole('searchbox'),{target:{value:'Real account'}});
+    expect(within(region).getByRole('link',{name:'alice@example.test'})).toBeTruthy();
+    expect(within(region).queryByRole('link',{name:idC})).toBeNull();
+    expect(fetch.mock.calls.every(([url, options]) => ['/api/plugins/checkins','/api/plugins/checkins/schedules','/api/plugins/checkins/vouchers/active'].includes(url)
+      && (options?.method ?? 'GET') === 'GET')).toBe(true);
+  });
   it('drills down to the verified enrollment only, with no calls except the local index', async () => {
     const fetch = stub({...indexData([account(idB,'fixture')]), registry_accounts:[registry(),registry({provider_account_id:idC,label:'Other',binding_state:'unlinked',checkin_account_id:null})]});
     mount(focused);
@@ -349,7 +372,7 @@ describe('plugin registry accounts are not check-in enrollment IDs', () => {
     expect(within(region).getByText('暂无签到历史。')).toBeTruthy();
     expect(within(region).getByRole('link',{name:'查看签到详情'}).getAttribute('href')).toBe('/channels/checkins?plugin=fixture&account='+idB);
     expect(within(region).getByRole('link',{name:'前往账号页'}).getAttribute('href')).toBe('/channels?tab=provider-accounts&account='+idA+'&tenant=tenant-a&provider=provider-a&generation=1');
-    expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/plugins/checkins']);
+    expect(fetch.mock.calls.map(([url])=>url).filter(u=>u!=='/api/plugins/checkins/vouchers/active')).toEqual(['/api/plugins/checkins']);
   });
   it.each(['&generation=2','&provider=other','&tenant=other','&registry_account='+idC,'&account='+idB])('rejects ambiguous registry link %s', async extra=>{
     const fetch = stub({...indexData([account(idB,'fixture')]), registry_accounts:[registry()]});
@@ -357,7 +380,7 @@ describe('plugin registry accounts are not check-in enrollment IDs', () => {
     expect(await screen.findByText('未找到匹配的插件账号，请返回账号页重新打开。')).toBeTruthy();
     expect(screen.getByRole('link', { name:'前往账号页' }).getAttribute('href')).toBe('/channels?tab=provider-accounts');
     expect(screen.queryByRole('link',{name:'查看签到详情'})).toBeNull();
-    expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/plugins/checkins']);
+    expect(fetch.mock.calls.map(([url])=>url).filter(u=>u!=='/api/plugins/checkins/vouchers/active')).toEqual(['/api/plugins/checkins']);
   });
   it('does not transform ID-only legacy data into a registry record', async () => {
     stub(indexData([account(idA,'fixture')]));
@@ -377,6 +400,6 @@ describe('plugin registry accounts are not check-in enrollment IDs', () => {
     expect(await screen.findByText('无法读取上游签到状态。')).toBeTruthy();
     expect(screen.queryByText('My account')).toBeNull();
     expect(screen.queryByRole('link',{name:'查看签到详情'})).toBeNull();
-    expect(fetch.mock.calls.map(([url])=>url)).toEqual(['/api/plugins/checkins']);
+    expect(fetch.mock.calls.map(([url])=>url).filter(u=>u!=='/api/plugins/checkins/vouchers/active')).toEqual(['/api/plugins/checkins']);
   });
 });

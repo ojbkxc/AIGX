@@ -1778,6 +1778,7 @@ impl<'a> Registry<'a> {
     /// Approve a local package preview into `book.installs`. Requires explicit
     /// unsigned acknowledgement and permission-change confirmation, and
     /// re-verifies staged archive/module digests and runner policy before commit.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn approve_local_package(
         &self,
         plugin_id: String,
@@ -1855,7 +1856,7 @@ impl<'a> Registry<'a> {
         let return_id = plugin_id.clone();
         self.store
             .mutate_with_writes(KEY, move |prior: Option<Book>| {
-                let mut book = prior.ok_or(Refusal::NotFound)?;
+                let mut book = prior.unwrap_or_else(Book::new);
                 book.validate()?;
                 let existing = book.installs.get(&plugin_id).cloned();
                 if let Some(record) = &existing {

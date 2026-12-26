@@ -144,6 +144,8 @@ export type Dispatch = {
   provider: string;
   generation: number;
 };
+/** Only allowlisted display data from the currently saved plugin profile. */
+export type AccountDisplayProfile = { name?: string; nickname?: string; email?: string };
 export type Account = {
   id: string;
   pre_enroll_account_id?: string | null;
@@ -175,6 +177,8 @@ export type Account = {
   usageQuery?: AccountUsageQueryConfig | null;
   priority?: number | null;
   limiters?: AccountLimiterRule[] | null;
+  /** Derived by the API adapter from a matching account/tenant/provider/revision/generation receipt. */
+  display_profile?: AccountDisplayProfile;
   /** 账号身份信息（后端若提供则用于身份列/详情展示）。 */
   identity?: string | null;
   email?: string | null;

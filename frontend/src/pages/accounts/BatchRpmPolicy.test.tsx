@@ -3,15 +3,16 @@ import { afterEach, expect, it, vi } from 'vitest';
 import BatchActionsDialog from './BatchActionsDialog';
 import BatchRpmPolicy from './BatchRpmPolicy';
 import { accountRpmPolicy } from './api';
+import { PLUGIN_ACCOUNTS } from '../../lib/storage-keys';
 import type { Account } from './types';
 
 vi.mock('./api', () => ({ accountRpmPolicy: vi.fn(), failureStatus: (e: { status?: number }) => e.status }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+afterEach(() => { cleanup(); localStorage.removeItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES); vi.resetAllMocks(); });
 const uuid = (n: number) => '00000000-0000-4000-a000-' + String(n).padStart(12, '0');
 const account = (n: number, changes: Partial<Account> = {}): Account => ({
   id: uuid(n), tenant_id: 'test', provider: 'Example', label: 'Row ' + n, generation: 3, revision: n,
-  pre_enroll_account_id: uuid(100+n), status: 'active', ...changes,
+  pre_enroll_account_id: uuid(100+n), source_lock: { id: uuid(200+n) }, status: 'active', ...changes,
 } as Account);
 const policy = (max_rpm: number, policy_revision = 1, storage_supports_enable = true) =>
   ({ max_rpm, policy_revision, storage_supports_enable });
@@ -89,4 +90,42 @@ it('honors stop without cancelling an in-flight write, and labels remaining rows
   expect(screen.getAllByRole('listitem')[0].textContent).toContain('服务端已确认 RPM 策略。');
   expect(screen.getAllByRole('listitem')[1].textContent).toContain('未提交');
   expect(req.mock.calls.map(c => c[1])).toEqual([uuid(1), uuid(2), uuid(1)]);
+});
+
+it('finds a real profile beneath a duplicate remark and submits only its exact account', () => {
+  const first = account(1, { label: 'Duplicate', display_profile: { email: 'first@example.com' } });
+  const second = account(2, { label: 'Duplicate', display_profile: { email: 'second@example.com' } });
+  const onRun = vi.fn();
+  render(<BatchActionsDialog accounts={[first, second]} selected={new Set([first.id, second.id])}
+    busy={false} onClose={vi.fn()} onRun={onRun} />);
+  fireEvent.click(button('展开名单'));
+  fireEvent.change(screen.getByRole('textbox', { name: '搜索账号' }), { target: { value: 'SECOND@' } });
+  expect(screen.queryByText(first.id)).toBeNull();
+  expect(screen.getByText(second.id)).toBeTruthy();
+  expect(screen.getByText('second@example.com')).toBeTruthy();
+  fireEvent.click(button('确认并执行'));
+  expect(onRun).toHaveBeenCalledWith('enable', [second]);
+});
+
+it('masks account identity in target list, search and RPM preview while preserving the exact target', async () => {
+  localStorage.setItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES, '1');
+  const first = account(1, { label: '', display_profile: { email: 'first@example.com' } });
+  const second = account(2, { label: '', display_profile: { email: 'second@example.com' } });
+  const request = vi.mocked(accountRpmPolicy);
+  request.mockResolvedValueOnce(policy(10));
+  render(<BatchActionsDialog accounts={[first, second]} selected={new Set([first.id, second.id])}
+    busy={false} onClose={vi.fn()} onRun={vi.fn()} />);
+  fireEvent.click(button('展开名单'));
+  const search = screen.getByRole('textbox', { name: '搜索账号' });
+  fireEvent.change(search, { target: { value: 'second@example.com' } });
+  expect(screen.getByText('没有匹配的账号')).toBeTruthy();
+  fireEvent.change(search, { target: { value: '#2' } });
+  expect(screen.getByText('•••• · #2')).toBeTruthy();
+  expect(screen.queryByText(second.id)).toBeNull();
+  fireEvent.click(button('请求速率'));
+  enter('20'); preview();
+  await screen.findByRole('button', { name: '确认 RPM 变更 (1)' });
+  expect(screen.getAllByText('•••• · #2')).toHaveLength(2);
+  expect(screen.queryByText('second@example.com')).toBeNull();
+  expect(request.mock.calls.map(call => call[1])).toEqual([second.id]);
 });

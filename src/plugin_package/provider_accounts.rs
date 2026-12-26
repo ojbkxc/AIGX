@@ -1126,7 +1126,127 @@ impl SessionView {
     }
 }
 
-#[derive(Clone, Debug)]
+/// UI-only allowlist from the plugin's saved public profile. Never expose the
+/// opaque runtime identity (which may be derived from a token), raw public
+/// object, or the credential itself. Scope every receipt to its exact row.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct AccountDisplayProfile {
+    account_id: String,
+    tenant_id: String,
+    provider: String,
+    revision: u64,
+    generation: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nickname: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
+}
+
+impl AccountDisplayProfile {
+    pub(crate) fn account_id(&self) -> &str {
+        &self.account_id
+    }
+
+    pub(crate) fn matches_keyword(&self, account: &AccountView, keyword: &str) -> bool {
+        self.account_id == account.id
+            && self.tenant_id == account.tenant_id
+            && self.provider == account.provider
+            && self.revision == account.revision
+            && self.generation == account.generation
+            && [&self.name, &self.nickname, &self.email]
+                .into_iter()
+                .flatten()
+                .any(|value| value.to_lowercase().contains(keyword))
+    }
+}
+
+fn matches_credential_text(value: &Value, candidate: &str) -> bool {
+    match value {
+        Value::String(secret) => {
+            let secret = secret.as_str();
+            !secret.is_empty()
+                && (candidate == secret
+                    || (secret.len() >= 8 && candidate.contains(secret))
+                    || (candidate.len() >= 8 && secret.contains(candidate)))
+        }
+        Value::Array(values) => values
+            .iter()
+            .any(|value| matches_credential_text(value, candidate)),
+        Value::Object(values) => values.iter().any(|(key, value)| {
+            // Explicit public display fields may also have been included in
+            // the login record. Never infer from them, but do not suppress a
+            // verified public email just because secret.email repeats it.
+            !matches!(
+                key.as_str(),
+                "name" | "nickname" | "displayName" | "email" | "username" | "userName"
+            ) && matches_credential_text(value, candidate)
+        }),
+        _ => false,
+    }
+}
+
+fn display_profile_from_record(
+    account: &AccountView,
+    record: &Value,
+) -> Option<AccountDisplayProfile> {
+    // No inference from a provider name, admin label, another account, or the
+    // login form. Only an actual normalized, identity-bound record can supply it.
+    if record.get("id")?.as_str()? != account.id()
+        || record.get("provider")?.as_str()? != account.provider()
+    {
+        return None;
+    }
+    let public = record.get("public")?.as_object()?;
+    let secret = record.get("secret")?;
+    if runtime_secret_is_empty(secret) {
+        return None;
+    }
+    let field = |key: &str| {
+        let text = public.get(key)?.as_str()?.trim();
+        let lower = text.to_ascii_lowercase();
+        if text.is_empty()
+            || text.len() > 320
+            || text.chars().count() > 128
+            || text.chars().any(char::is_control)
+            || lower.starts_with("bearer ")
+            || lower.starts_with("sk-")
+            || lower.starts_with("eyj")
+            || text.contains("://")
+            || matches_credential_text(secret, text)
+        {
+            return None;
+        }
+        Some(text.to_owned())
+    };
+    let email = field("email").filter(|text| {
+        text.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty()
+                && !domain.is_empty()
+                && !domain.contains('@')
+                && !text.chars().any(char::is_whitespace)
+        })
+    });
+    let name = field("name").or_else(|| field("displayName"));
+    let nickname = field("nickname");
+    if name.is_none() && nickname.is_none() && email.is_none() {
+        return None;
+    }
+    Some(AccountDisplayProfile {
+        account_id: account.id.clone(),
+        tenant_id: account.tenant_id.clone(),
+        provider: account.provider.clone(),
+        revision: account.revision,
+        generation: account.generation,
+        name,
+        nickname,
+        email,
+    })
+}
+
+#[derive(Clone, Debug, Serialize)]
+
 pub(crate) struct AccountView {
     id: String,
     tenant_id: String,
@@ -1384,10 +1504,6 @@ pub(crate) struct CreateRequest {
     /// Installed provider plugin id; required when `channel_id` is absent.
     #[serde(default)]
     pub(crate) provider: Option<String>,
-    #[serde(default)]
-    pub(crate) label: Option<String>,
-    #[serde(default)]
-    pub(crate) group: Option<String>,
     pub(crate) source_lock: Lock,
     #[serde(default)]
     pub(crate) pre_enroll_account_id: Option<String>,
@@ -1823,6 +1939,37 @@ impl<'a> ProviderAccounts<'a> {
             .into_iter()
             .map(|account| AccountView::from_book(&book, account, now_ms))
             .collect())
+    }
+
+    /// Admin list/detail projection only, not the runtime/list storage model.
+    /// Read the sealed record under its captured tenant/account/generation;
+    /// tombstones or malformed legacy records simply have no display profile.
+    /// Do not refresh an account, mutate storage, or return plaintext.
+    pub(crate) fn display_profile(&self, account: &AccountView) -> Option<AccountDisplayProfile> {
+        if !account.credential_present()
+            || matches!(account.status(), Status::PendingLogin | Status::Revoked)
+        {
+            return None;
+        }
+        let stored = self
+            .store
+            .get::<StoredCredential>(&credential_key(
+                account.tenant_id(),
+                account.id(),
+                account.generation(),
+            ))
+            .ok()
+            .flatten()?;
+        if stored.schema != 1 {
+            return None;
+        }
+        let plaintext =
+            crate::crypto::secret::unseal_secret(&stored.envelope, &self.data_dir).ok()?;
+        if plaintext.len() > MAX_CREDENTIAL_BYTES {
+            return None;
+        }
+        let record: Value = serde_json::from_str(&plaintext).ok()?;
+        display_profile_from_record(account, &record)
     }
 
     /// 列出分组（按 `order` 升序，附成员数）。只读、无副作用。

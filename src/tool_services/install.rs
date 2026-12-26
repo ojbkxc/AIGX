@@ -448,7 +448,7 @@ fn installed_server(def: Target, name: &str) -> Result<bool, String> {
 }
 
 pub fn mcp_targets(service: &str) -> Vec<Value> {
-    mcp_targets_for(&server_name(service), None)
+    mcp_targets_for(server_name(service), None)
 }
 
 pub fn mcp_targets_for(

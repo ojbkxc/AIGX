@@ -109,6 +109,79 @@ fn complete(
     )
 }
 
+#[test]
+fn admin_profile_uses_only_exact_saved_public_fields_and_current_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let accounts = accounts(&store, dir.path());
+    let a = create(&accounts, Some("tenant-a"), "chan-a", lock().id(), 1000);
+    let b = create(&accounts, Some("tenant-b"), "chan-b", lock().id(), 1000);
+    assert!(accounts.display_profile(&a).is_none());
+    assert!(accounts.display_profile(&b).is_none());
+    let session = begin(&accounts, "tenant-a", a.id(), a.revision, 1001);
+    let material = json!({
+        "id": a.id(), "provider": a.provider(),
+        "identity": "opaque-runtime-identifier",
+        "secret": {"token": "private-token-123", "password": "secret-password"},
+        "public": {
+            "name": "Provider Name", "nickname": "Alice",
+            "email": "alice@example.test", "token": "do-not-display",
+            "raw": {"data": "not-a-display-field"}
+        }
+    });
+    let active = complete(
+        &accounts,
+        "tenant-a",
+        a.id(),
+        &session.id,
+        &material.to_string(),
+        None,
+        1002,
+    )
+    .unwrap();
+    let profile = serde_json::to_value(accounts.display_profile(&active).unwrap()).unwrap();
+    assert_eq!(profile["account_id"], a.id());
+    assert_eq!(profile["tenant_id"], "tenant-a");
+    assert_eq!(profile["generation"], active.generation());
+    assert_eq!(profile["revision"], active.revision);
+    assert_eq!(profile["nickname"], "Alice");
+    assert_eq!(profile["name"], "Provider Name");
+    assert_eq!(profile["email"], "alice@example.test");
+    let rendered = profile.to_string();
+    for secret in [
+        "private-token-123",
+        "secret-password",
+        "opaque-runtime-identifier",
+        "do-not-display",
+        "not-a-display-field",
+    ] {
+        assert!(!rendered.contains(secret));
+    }
+    assert!(
+        accounts.display_profile(&a).is_none(),
+        "old credential generation is not current"
+    );
+    assert!(
+        accounts.display_profile(&b).is_none(),
+        "same provider, different account and tenant"
+    );
+    let mut mismatched = material.clone();
+    mismatched["id"] = json!(b.id());
+    assert!(display_profile_from_record(&active, &mismatched).is_none());
+    let mut malformed = material;
+    malformed["public"] =
+        json!({"name": "private-token-123", "nickname": "Bearer abc", "email": "not-an-email"});
+    assert!(display_profile_from_record(&active, &malformed).is_none());
+    let revoked = accounts
+        .revoke("tenant-a", a.id(), action(active.revision), 1003)
+        .unwrap();
+    assert!(accounts.display_profile(&revoked).is_none());
+    assert!(
+        accounts.display_profile(&active).is_none(),
+        "tombstoned generation must not be displayed"
+    );
+}
+
 fn action(expected_revision: u64) -> ActionInput {
     ActionInput {
         expected_revision,
@@ -5333,74 +5406,70 @@ fn set_config_rejects_invalid_proxy_limiter_and_ranges() {
     assert!(registry
         .prepare_settings_patch(&base.settings, &missing_pool)
         .is_err());
+    let settings_range_err =
+        |res: anyhow::Result<crate::plugin_package::provider_accounts::AccountView>| {
+            let err = res.expect_err("expected settings range rejection");
+            assert!(
+                err.downcast_ref::<SettingsError>().is_some(),
+                "unexpected error kind: {err}"
+            );
+        };
     // Out-of-range concurrency / query interval / UA / limiter groups.
-    refusal(
-        registry.apply_account_patch(
-            "tenant-a",
-            &a.id,
-            1,
-            ACTOR.into(),
-            None,
-            None,
-            SettingsPatch {
-                max_concurrent: Some(json!(1000)),
-                ..SettingsPatch::default()
-            },
-            1_100,
-        ),
-        is_input,
-    );
-    refusal(
-        registry.apply_account_patch(
-            "tenant-a",
-            &a.id,
-            1,
-            ACTOR.into(),
-            None,
-            None,
-            SettingsPatch {
-                usage_query: Some(json!({"enabled": true, "interval": 15})),
-                ..SettingsPatch::default()
-            },
-            1_100,
-        ),
-        is_input,
-    );
-    refusal(
-        registry.apply_account_patch(
-            "tenant-a",
-            &a.id,
-            1,
-            ACTOR.into(),
-            None,
-            None,
-            SettingsPatch {
-                user_agent: Some(json!("x".repeat(513))),
-                ..SettingsPatch::default()
-            },
-            1_100,
-        ),
-        is_input,
-    );
+    settings_range_err(registry.apply_account_patch(
+        "tenant-a",
+        &a.id,
+        1,
+        ACTOR.into(),
+        None,
+        None,
+        SettingsPatch {
+            max_concurrent: Some(json!(1000)),
+            ..SettingsPatch::default()
+        },
+        1_100,
+    ));
+    settings_range_err(registry.apply_account_patch(
+        "tenant-a",
+        &a.id,
+        1,
+        ACTOR.into(),
+        None,
+        None,
+        SettingsPatch {
+            usage_query: Some(json!({"enabled": true, "interval": 15})),
+            ..SettingsPatch::default()
+        },
+        1_100,
+    ));
+    settings_range_err(registry.apply_account_patch(
+        "tenant-a",
+        &a.id,
+        1,
+        ACTOR.into(),
+        None,
+        None,
+        SettingsPatch {
+            user_agent: Some(json!("x".repeat(513))),
+            ..SettingsPatch::default()
+        },
+        1_100,
+    ));
     let too_many_groups: Vec<Value> = (0..33)
         .map(|_| json!({"enabled": true, "action": "skip", "target": "account"}))
         .collect();
-    refusal(
-        registry.apply_account_patch(
-            "tenant-a",
-            &a.id,
-            1,
-            ACTOR.into(),
-            None,
-            None,
-            SettingsPatch {
-                limiter_groups: Some(json!(too_many_groups)),
-                ..SettingsPatch::default()
-            },
-            1_100,
-        ),
-        is_input,
-    );
+    settings_range_err(registry.apply_account_patch(
+        "tenant-a",
+        &a.id,
+        1,
+        ACTOR.into(),
+        None,
+        None,
+        SettingsPatch {
+            limiter_groups: Some(json!(too_many_groups)),
+            ..SettingsPatch::default()
+        },
+        1_100,
+    ));
     let unchanged = registry.get(&a.id, 1_200).unwrap();
     assert_eq!(unchanged.usage_revision(), 1);
     assert_eq!(

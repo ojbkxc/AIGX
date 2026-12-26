@@ -329,7 +329,7 @@ pub(crate) async fn preview_remote_package(
         if direct_owner_repo.is_some() || github_release_target(raw_url).is_some() {
             let (owner, repo, tag) = direct_owner_repo
                 .map(|(owner, repo)| (owner, repo, None))
-                .or_else(|| github_release_target(raw_url).map(|(o, r, t)| (o, r, t)))
+                .or_else(|| github_release_target(raw_url))
                 .ok_or_else(|| {
                     error_response("Invalid GitHub repository target", StatusCode::BAD_REQUEST)
                 })?;
@@ -578,7 +578,7 @@ pub(crate) async fn compatibility_status(
     #[cfg(feature = "sqlite-kv")]
     {
         let items = center::call_registry(&state, None, |registry| {
-            registry.compatibility_items(|id| center::runner_flags(id))
+            registry.compatibility_items(center::runner_flags)
         })
         .await?;
         let total = items.len();

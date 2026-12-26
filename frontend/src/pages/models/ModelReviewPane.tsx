@@ -184,7 +184,7 @@ export default function ModelReviewPane(): JSX.Element {
     () => {
       if (!index) return { sources: [], providers: [], accounts: [] };
       return { ...reviewFilterOptions(index.rows), accounts: [...index.accounts.values()].map(a =>
-        ({ value: a.account_id, label: a.account_label || a.account_id })).sort((a,b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value)) };
+        ({ value: a.account_id, label: a.account_label && a.provider_account_id && a.provider_account_id !== a.account_label ? `${a.account_label} · ${a.provider_account_id}` : a.account_label || a.provider_account_id || a.account_id })).sort((a,b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value)) };
     },
     [index],
   );
@@ -468,9 +468,11 @@ export default function ModelReviewPane(): JSX.Element {
                           )}
                         </td>
                         <td>{row.providerLabel}</td>
-                        <td title={row.accountId}>
+                        <td title={row.providerAccountId || row.accountId}>
                           {row.accountLabel}
-                          {row.accountStatus === 'revoked' && (
+                          {row.providerAccountId && row.providerAccountId !== row.accountLabel && <small className="mr-muted"> · <code>{row.providerAccountId}</code></small>}
+                          {!row.providerAccountId && !index?.accounts.get(row.accountId)?.account_label && <small className="mr-muted"> · {t('账号预登记')}</small>}
+                          {(row.accountStatus === 'revoked' || row.providerAccountStatus === 'revoked') && (
                             <Badge tone="warning">{t('账号已撤销')}</Badge>
                           )}
                         </td>
@@ -545,7 +547,8 @@ export default function ModelReviewPane(): JSX.Element {
               <div><dt>{t('上游模型 ID')}</dt><dd><code>{openRow.modelId}</code></dd></div>
               <div><dt>{t('来源')}</dt><dd>{openRow.sourceLabel}</dd></div>
               <div><dt>{t('供应商')}</dt><dd>{openRow.providerLabel}</dd></div>
-              <div><dt>{t('账号')}</dt><dd><code>{openRow.accountId}</code></dd></div>
+              <div><dt>{t('账号')}</dt><dd>{openRow.accountLabel}{openRow.providerAccountId && openRow.providerAccountId !== openRow.accountLabel && <> · <code>{openRow.providerAccountId}</code></>}</dd></div>
+              <div><dt>{t('账号预登记')} {'ID'}</dt><dd><code>{openRow.accountId}</code></dd></div>
               <div><dt>{t('已审核')}</dt><dd>{renderBadge(openRow.audited, t('已审核'), t('未审核'))}</dd></div>
               <div><dt>{t('已发布')}</dt><dd>{renderBadge(openRow.published, t('已发布'), t('未发布'))}</dd></div>
               <div><dt>{t('路由可用')}</dt><dd>{renderBadge(openRow.routeAvailable, t('路由可用'), t('路由不可用'))}</dd></div>

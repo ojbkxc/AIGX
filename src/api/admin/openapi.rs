@@ -1717,7 +1717,7 @@ fn paths_settings_ops() -> Value {
             "post": plugin_account_revoke_op()
         },
         "/api/plugins/provider-accounts": {
-            "get": op("插件", "列出管理员绑定的上游供应账号、派发资格与登录会话（不含凭据）；可选 latest_auth_session_failure 仅标记本代最近已记录的登录或续期会话失败，不表示凭据无效"),
+            "get": op("插件", "列出管理员绑定的上游供应账号、派发资格与登录会话（不含凭据）；account_profiles 仅投影已保存公开账号名称、昵称和邮箱且绑定该账号修订及代次，不请求上游；可选 latest_auth_session_failure 仅标记本代最近已记录的登录或续期会话失败，不表示凭据无效"),
             "post": op_body("插件", "把管理员管理的上游账号绑定到已安装的 provider 插件（或旧版插件供应渠道），仅保存来源证据和加密凭据引用；直接绑定路径的证据须与安装记录派生锁或本地 KV 锁逐字段相等", "provider (installed plugin id) or legacy channel_id, source_lock, optional tenant_id; optional pre_enroll_account_id with expected_pre_enroll_revision")
         },
         "/api/plugins/provider-accounts/create-options": {
@@ -1868,7 +1868,7 @@ fn paths_settings_ops() -> Value {
             "post": plugin_provider_account_step_op()
         },
         "/api/plugins/checkins": {
-            "get": op("插件", "列出管理员管理上游账号的签到状态与能力，以及只读插件账号登记簿和已核实的预登记关联（与客户钱包签到分离；不触发签到）")
+            "get": op("插件", "列出管理员管理上游账号的签到状态与能力，以及只读插件账号登记簿和已核实的预登记关联；account_profiles 为同修订/代次公开身份摘要（与客户钱包签到分离；不触发签到）")
         },
         "/api/plugins/checkins/schedules": {
             "get": op("插件", "列出平台级（按 provider 插件）签到计划及其账号结果摘要（与客户钱包签到分离）"),
@@ -2014,7 +2014,7 @@ fn paths_settings_ops() -> Value {
             "delete": op_params("插件", "清空任务运行记录", &[path_param("id")])
         },
         "/api/plugins/account-catalog": {
-            "get": op_params("插件", "统一账号级模型目录与发布/路由状态投影；registry_accounts 独立列出已登记的插件账号。仅预登记账号及完整来源锁匹配时关联目录；未关联账号不产生模型或路由。可选 key_id/group 计算客户可用性", &[
+            "get": op_params("插件", "统一账号级模型目录与发布/路由状态投影；registry_accounts 独立列出已登记的插件账号，registry_profiles 为同修订/代次公开身份摘要。仅预登记账号及完整来源锁匹配时关联目录；未关联账号不产生模型或路由。可选 key_id/group 计算客户可用性", &[
                 query_param("key_id", "string", "API Key 内部 id；给出时计算该 Key 的 customer_available / customer_reason_code"),
                 query_param("group", "string", "分组名；缺省用 Key 的 group（无 Key 时为 default）"),
             ])

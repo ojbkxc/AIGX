@@ -639,8 +639,7 @@ pub(crate) fn resolve_egress_target(settings: &AccountSettings) -> Result<Egress
         Some("direct") => Ok(EgressTarget::Direct),
         Some("pool") => {
             let id = proxy.get("proxyId").and_then(Value::as_str).unwrap_or("");
-            crate::proxy_pool::resolve_proxy(Some(&format!("pool:{id}")))
-                .map_err(|e| e)?
+            crate::proxy_pool::resolve_proxy(Some(&format!("pool:{id}")))?
                 .map(EgressTarget::Proxy)
                 .ok_or_else(|| "proxy pool reference resolved to system default".to_owned())
         }
@@ -1013,20 +1012,11 @@ fn validate_limiter_groups(value: &Value) -> anyhow::Result<Vec<Value>> {
     Ok(arr.clone())
 }
 
+#[derive(Default)]
 struct BalanceSecrets {
     access_token: String,
     password: String,
     token: String,
-}
-
-impl Default for BalanceSecrets {
-    fn default() -> Self {
-        Self {
-            access_token: String::new(),
-            password: String::new(),
-            token: String::new(),
-        }
-    }
 }
 
 impl ProviderAccounts<'_> {
@@ -1354,6 +1344,7 @@ impl ProviderAccounts<'_> {
 
     /// Atomic account-level PATCH: label/group + all persisted settings +
     /// optional enabled/disable status transition in one `Book` transaction.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_account_patch(
         &self,
         tenant_id: &str,

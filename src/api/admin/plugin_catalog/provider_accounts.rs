@@ -117,9 +117,15 @@ struct RevisionRequest {
 struct UpdateRequest {
     expected_revision: u64,
     /// Omitted preserves; null/blank explicitly clears the respective field.
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "crate::plugin_package::provider_accounts::settings::present_value"
+    )]
     label: Option<Value>,
-    #[serde(default)]
+    #[serde(
+        default,
+        deserialize_with = "crate::plugin_package::provider_accounts::settings::present_value"
+    )]
     group: Option<Value>,
     #[serde(
         default,
@@ -154,6 +160,9 @@ struct UpdateRequest {
 }
 
 #[cfg(feature = "sqlite-kv")]
+type MetadataPatch = (Option<String>, Option<String>);
+
+#[cfg(feature = "sqlite-kv")]
 impl UpdateRequest {
     fn settings_patch(&self) -> crate::plugin_package::provider_accounts::settings::SettingsPatch {
         crate::plugin_package::provider_accounts::settings::SettingsPatch {
@@ -175,9 +184,7 @@ impl UpdateRequest {
 
     /// 账号元数据（label/group）的 PATCH 投影：缺省 = 保留；`null` = 清空；
     /// 字符串 = 设定值。非字符串/非 null 直接 400，绝不静默忽略。
-    fn metadata_patch(
-        &self,
-    ) -> Result<(Option<String>, Option<String>), (StatusCode, Json<Value>)> {
+    fn metadata_patch(&self) -> Result<MetadataPatch, (StatusCode, Json<Value>)> {
         fn one(
             value: &Option<Value>,
             field: &str,
@@ -194,16 +201,6 @@ impl UpdateRequest {
         }
         Ok((one(&self.label, "label")?, one(&self.group, "group")?))
     }
-}
-
-#[cfg(feature = "sqlite-kv")]
-fn double_option_field<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    T: serde::de::Deserialize<'de>,
-    D: serde::Deserializer<'de>,
-{
-    // Missing key -> outer None via `#[serde(default)]`; present `null` -> `Some(None)`.
-    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -948,7 +945,34 @@ pub(crate) async fn list(
     {
         run(state, move |accounts| {
             let rows = accounts.list(now_ms())?;
-            Ok(list_view(&rows, &query))
+            let search = query.q.as_deref().is_some_and(|q| !q.trim().is_empty());
+            let search_profiles: Vec<_> = if search {
+                rows.iter()
+                    .filter_map(|row| accounts.display_profile(row))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let mut response = list_view(&rows, &query, &search_profiles);
+            let page_ids: std::collections::HashSet<&str> = response["accounts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| row["id"].as_str())
+                .collect();
+            let profiles: Vec<_> = if search {
+                search_profiles
+                    .into_iter()
+                    .filter(|profile| page_ids.contains(profile.account_id()))
+                    .collect()
+            } else {
+                rows.iter()
+                    .filter(|row| page_ids.contains(row.id()))
+                    .filter_map(|row| accounts.display_profile(row))
+                    .collect()
+            };
+            response["account_profiles"] = serde_json::json!(profiles);
+            Ok(response)
         })
         .await
     }
@@ -981,8 +1005,9 @@ pub(crate) struct ListQuery {
 fn list_view(
     rows: &[crate::plugin_package::provider_accounts::AccountView],
     query: &ListQuery,
+    profiles: &[provider_accounts::AccountDisplayProfile],
 ) -> Value {
-    let (matched_ids, total) = filter_accounts(rows, query);
+    let (matched_ids, total) = filter_accounts(rows, query, profiles);
     let has_filter = has_filter(query);
     let paged = has_filter || query.limit.is_some() || query.offset.is_some();
     if !paged {
@@ -1054,6 +1079,7 @@ fn status_label(status: crate::plugin_package::provider_accounts::Status) -> &'s
 fn filter_accounts<'a>(
     rows: &'a [crate::plugin_package::provider_accounts::AccountView],
     query: &ListQuery,
+    profiles: &[provider_accounts::AccountDisplayProfile],
 ) -> (Vec<&'a str>, usize) {
     use crate::plugin_package::provider_accounts::AccountView;
     let provider_filter = query
@@ -1082,9 +1108,13 @@ fn filter_accounts<'a>(
                         account.id(),
                         account.provider(),
                         status_label(account.status()),
+                        account.label().unwrap_or_default(),
                     ]
                     .iter()
                     .any(|field| field.to_lowercase().contains(keyword))
+                        || profiles
+                            .iter()
+                            .any(|profile| profile.matches_keyword(account, keyword))
                 })
         })
         .collect();
@@ -1102,6 +1132,13 @@ pub(crate) async fn selection(State(state): State<AppState>, request: Request) -
         let query: ListQuery = read_json(request, 4 * 1024).await?;
         run(state, move |accounts| {
             let rows = accounts.list(now_ms())?;
+            let profiles: Vec<_> = if query.q.as_deref().is_some_and(|q| !q.trim().is_empty()) {
+                rows.iter()
+                    .filter_map(|row| accounts.display_profile(row))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let page = list_view(
                 &rows,
                 &ListQuery {
@@ -1109,6 +1146,7 @@ pub(crate) async fn selection(State(state): State<AppState>, request: Request) -
                     offset: Some(0),
                     ..query
                 },
+                &profiles,
             );
             Ok(serde_json::json!({
                 "ids": page["matched_ids"].clone(),
@@ -1170,7 +1208,7 @@ pub(crate) async fn get(
             let responses_scope = "openai_responses_native_winner_body";
             let messages_scope = "anthropic_messages_native_winner_body";
             Ok(
-                serde_json::json!({"account": account, "usage_snapshot": receipt, "window_readings": window_readings,
+                serde_json::json!({"account": account, "account_profile": accounts.display_profile(&account), "usage_snapshot": receipt, "window_readings": window_readings,
                     "local_native_chat_winner_bodies": {"scope": chat_scope,
                         "local_instance_only": true, "count": body_count(chat_scope)},
                     "local_native_responses_winner_bodies": {"scope": responses_scope,
@@ -2036,30 +2074,33 @@ pub(crate) async fn create(State(state): State<AppState>, request: Request) -> R
             source_lock: request.source_lock,
             pre_enroll_account_id: request.pre_enroll_account_id,
         };
-        let has_settings =
-            !settings_patch.is_empty() || label_value.is_some() || group_value.is_some();
         run(state, move |accounts| {
             // Validate initial settings BEFORE creating so invalid proxy or
             // field values never leave a half-configured account behind.
             if !settings_patch.is_empty() {
                 accounts.prepare_settings_patch(&AccountSettings::default(), &settings_patch)?;
             }
+            // Write label/group atomically inside the initial revision instead of
+            // a follow-up PATCH that would bump revision from 1 to 2.
             let created = accounts.create_gated(
                 input,
                 expected_pre_enroll_revision,
                 actor.clone(),
                 now_ms(),
                 direct_plugin_binding,
-                InitialDisplay::default(),
+                InitialDisplay {
+                    label: label_value,
+                    group: group_value,
+                },
             )?;
-            let account = if has_settings {
+            let account = if !settings_patch.is_empty() {
                 accounts.apply_account_patch(
                     created.tenant_id(),
                     created.id(),
                     created.usage_revision(),
                     actor,
-                    label_value,
-                    group_value,
+                    None,
+                    None,
                     settings_patch,
                     now_ms(),
                 )?
@@ -4850,7 +4891,7 @@ mod tests {
             provider: Some("provider-a".into()),
             ..Default::default()
         };
-        let (ids, total) = filter_accounts(&rows, &q);
+        let (ids, total) = filter_accounts(&rows, &q, &[]);
         assert_eq!(total, 2);
         assert_eq!(ids, vec![a1.as_str(), a2.as_str()]);
         // `all` is treated as no filter.
@@ -4860,6 +4901,7 @@ mod tests {
                 provider: Some("all".into()),
                 ..Default::default()
             },
+            &[],
         );
         assert_eq!(total, 3);
         assert_eq!(all.len(), 3);
