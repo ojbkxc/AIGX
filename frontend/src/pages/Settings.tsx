@@ -42,6 +42,9 @@ const SanitizePanel = lazy(() => import('../components/SanitizePanel'));
 const ClientIdPanel = lazy(() => import('../components/ClientIdPanel'));
 const GuardrailPanel = lazy(() => import('../components/GuardrailPanel'));
 const SecurityPolicyPanel = lazy(() => import('../components/SecurityPolicyPanel'));
+const PanelUsernamePanel = lazy(() => import('../components/PanelUsernamePanel'));
+const IpBlacklistPanel = lazy(() => import('../components/IpBlacklistPanel'));
+const QuotaApiPanel = lazy(() => import('../components/QuotaApiPanel'));
 const PromptPanel = lazy(() => import('../components/PromptPanel'));
 const PromptRulesPanel = lazy(() => import('../components/PromptRulesPanel'));
 const WebToolsPanel = lazy(() => import('../components/WebToolsPanel'));
@@ -1195,8 +1198,11 @@ export default function Settings() {
         <>
           {/* 安全 = 安全策略（可配门槛）+ 安全监控 + IP 管理 */}
           <div id="settings-sec-security-policy"><SecurityPolicyPanel /></div>
+          <div id="settings-sec-admin-account" style={{ marginTop: 16 }}><PanelUsernamePanel /></div>
+          <div id="settings-sec-ip-blacklist" style={{ marginTop: 16 }}><IpBlacklistPanel /></div>
           <div id="settings-sec-security-monitor" style={{ marginTop: 16 }}><Security /></div>
           <div id="settings-sec-ip" style={{ marginTop: 16 }}><IpManagement /></div>
+          <div id="settings-sec-quota-api" style={{ marginTop: 16 }}><QuotaApiPanel /></div>
           <SettingsDisclosure title={t('登录与注册')} focusSection={openFor('settings-sec-email-wl', 'settings-sec-oauth')}>
             <div className="card" id="settings-sec-email-wl" style={{ marginTop: 16 }}>
               <div className="card-header">

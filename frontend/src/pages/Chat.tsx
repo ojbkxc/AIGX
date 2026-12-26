@@ -22,7 +22,7 @@
  * ── 数据面 ─────────────────────────────────────────────────
  *   · 会话列表/消息：`/api/chat/sessions`（按用户隔离，fork/rename 后端有界）；
  *   · 本轮回复：`/api/channels/chat_test`（SSE，与调试器同一条链路）；
- *   · 助手配置：本机 localStorage（AIGX 无 `/api/assistant/config`）。
+ *   · 助手配置：本机 localStorage 首帧缓存 + 服务端 `/api/assistant/config` 权威副本（同步落定后再拉模型列表）。
  */
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -389,6 +389,9 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
   /** 服务端配置是否已同步过一次：同步前不把本机默认值推上去（否则会用本机
    *  默认覆盖用户在另一端选好的模型）。同步完成（成功或端点不可用）后置 true。 */
   const configSyncedRef = useRef(false);
+  /** 服务端助手配置读取是否已落定（成功或失败均置 true）。未落定前不拉模型列表，
+   *  对齐 A2A v3.7.5 `useAssistantConfig().loaded` + `waitingForKey` 门控思想。 */
+  const [configLoaded, setConfigLoaded] = useState(false);
   const [models, setModels] = useState<string[]>([]);
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelsFailed, setModelsFailed] = useState(false);
@@ -500,6 +503,12 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
         void pushAssistantConfigToServer(configRef.current);
       }
       configSyncedRef.current = true;
+      setConfigLoaded(true);
+    }).catch(() => {
+      // 读取失败同样放行模型列表（与 A2A `loadingFailed` 后不再 waiting 同口径）。
+      if (cancelled) return;
+      configSyncedRef.current = true;
+      setConfigLoaded(true);
     });
     return () => { cancelled = true; };
   }, []);
@@ -515,7 +524,7 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
   /** 逐模型声明：只读取当前账户可见的模型列表，不请求管理员元信息。 */
   const [declaredLevels, setDeclaredLevels] = useState<ReadonlyMap<string, string[]>>(() => new Map());
   const refreshModels = useCallback(async () => {
-    if (refreshingModels.current) return;
+    if (!configLoaded || refreshingModels.current) return;
     refreshingModels.current = true;
     setModelsLoading(true);
     try {
@@ -551,9 +560,17 @@ function ChatConversation({ dreamlandSessionId, openDreamlandSession }: ChatProp
       setHasTriedModels(true);
       setModelsLoading(false);
     }
-  }, [persistConfig]);
+  }, [configLoaded, persistConfig]);
 
-  useEffect(() => { void refreshModels(); }, [refreshModels]);
+  // 对齐 A2A v3.7.5：等待 `configLoaded` 后再发起首次模型拉取（`configLoaded` 翻转时
+  // `refreshModels` 引用更新一次，本 effect 随之触发；配置落定期间保持 modelsLoading=true）。
+  useEffect(() => {
+    if (!configLoaded) {
+      setModelsLoading(true);
+      return;
+    }
+    void refreshModels();
+  }, [configLoaded, refreshModels]);
 
   /* ── 助手工具回路目录（对齐 A2A /api/assistant/tools）──
    * 开关关闭 / 端点不可用时保持空清单：不注入 tools、不弹确认卡，

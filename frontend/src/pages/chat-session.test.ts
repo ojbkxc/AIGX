@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fromPersistedMessage, importLegacySessions, SESSIONS_KEY, toPersistedMessage } from './chat-session';
+import { fromPersistedMessage, importLegacySessions, loadAssistantConfigFromServer, SESSIONS_KEY, toPersistedMessage } from './chat-session';
 import { api } from '../api';
 import * as authSession from '../api/auth-session';
 import type { DebugMessage } from '../components/chat/types';
@@ -122,6 +122,29 @@ describe('旧会话迁移', () => {
       auth.mockRestore();
       create.mockRestore();
       localStorage.removeItem(SESSIONS_KEY);
+    }
+  });
+});
+
+describe('loadAssistantConfigFromServer 空配置归一（A2A v3.7.5 configLoaded 前置修复）', () => {
+  it('后端返回 config: {} 时视为 null（不覆盖本机配置）', async () => {
+    const spy = vi.spyOn(api, 'getAssistantConfig').mockResolvedValue({ data: { config: {} } });
+    try {
+      await expect(loadAssistantConfigFromServer()).resolves.toEqual({ available: true, config: null });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('后端返回非空 config 时原样透传', async () => {
+    const wire = { model: 'claude-x', tools: { list_models: true } };
+    const spy = vi.spyOn(api, 'getAssistantConfig').mockResolvedValue({ data: { config: wire } });
+    try {
+      const res = await loadAssistantConfigFromServer();
+      expect(res.available).toBe(true);
+      expect(res.config?.model).toBe('claude-x');
+    } finally {
+      spy.mockRestore();
     }
   });
 });

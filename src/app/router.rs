@@ -121,6 +121,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/auth/change-password",
             post(api::admin::handle_change_password),
         )
+        .route(
+            "/api/panel/change-username",
+            post(api::admin::handle_change_username),
+        )
         // 阶段1：Google OAuth
         .route(
             "/api/auth/google",
@@ -1433,6 +1437,32 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/model-key-source/refresh",
             post(api::admin::handle_refresh_model_key_source),
         )
+        // IP 黑名单与防爆破（对照 A2A v3.7.5 /api/panel/ip-blacklist*）
+        .route(
+            "/api/panel/ip-blacklist",
+            get(api::admin::handle_get_ip_blacklist),
+        )
+        .route(
+            "/api/panel/ip-blacklist/settings",
+            axum::routing::put(api::admin::handle_update_ip_blacklist_settings),
+        )
+        .route(
+            "/api/panel/ip-blacklist/ban",
+            post(api::admin::handle_ban_ip),
+        )
+        .route(
+            "/api/panel/ip-blacklist/unban",
+            post(api::admin::handle_unban_ip),
+        )
+        .route(
+            "/api/panel/ip-blacklist/clear",
+            post(api::admin::handle_clear_ip_blacklist),
+        )
+        // 额度快照只读接口开关（对照 A2A v3.7.5 /api/quota）
+        .route(
+            "/api/quota",
+            get(api::admin::handle_get_quota_api).put(api::admin::handle_update_quota_api),
+        )
         // 安全策略（登录失败锁定 / 登录限流阈值，对照 Agent2API「设置 → 安全」）
         .route(
             "/api/security/policy",
@@ -2217,6 +2247,7 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route("/v1/audio/speech", post(api::openai::handle_audio_speech))
         .route("/v1/models", get(api::openai::handle_list_models))
         .route("/v1/models/:model", get(api::openai::handle_get_model))
+        .route("/v1/quota", get(api::admin::handle_gateway_quota))
         // 无前缀兼容：客户端 base_url 填根地址（http://host:9527）时
         // 请求 /chat/completions 等无 /v1 路径 —— new-api 同样双挂，避免 405。
         .route(
@@ -2291,6 +2322,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             dynamic_body_limit,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            super::middleware::ip_ban_gate,
         ))
         // 最外层：每请求维护 in-flight 计数（含探针与静态资源请求）
         .layer(axum::middleware::from_fn(track_inflight))

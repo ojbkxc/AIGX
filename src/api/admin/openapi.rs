@@ -1605,6 +1605,28 @@ fn paths_settings_ops() -> Value {
         "/api/ip/blacklist/{pattern}": {
             "delete": op_params("安全", "删除 IP 黑名单条目（写操作）", &[path_param("pattern")])
         },
+        "/api/panel/change-username": {
+            "post": op_body("安全", "修改当前用户账号名（需当前密码，撤销其他会话保留本会话）", "currentPassword/newUsername")
+        },
+        "/api/panel/ip-blacklist": {
+            "get": op("安全", "查询 IP 黑名单防爆破配置与当前封禁列表")
+        },
+        "/api/panel/ip-blacklist/settings": {
+            "put": op_body("安全", "更新 IP 防爆破设置（写操作）", "enabled/maxFailures/banMinutes/progressive/scope/exemptLoopback")
+        },
+        "/api/panel/ip-blacklist/ban": {
+            "post": op_body("安全", "手动封禁指定 IP（写操作）", "ip: string, durationMinutes?: number|null（null/0=永久）, reason?: string")
+        },
+        "/api/panel/ip-blacklist/unban": {
+            "post": op_body("安全", "解封指定 IP（写操作）", "ip: string")
+        },
+        "/api/panel/ip-blacklist/clear": {
+            "post": op("安全", "清空全部 IP 封禁记录（写操作）")
+        },
+        "/api/quota": {
+            "get": op("安全", "查询额度快照只读接口开关"),
+            "put": op_body("安全", "更新额度快照只读接口开关（写操作）", "quotaApiEnabled: boolean")
+        },
         // ── beta.2 配置面新增（对照 real_admin_routes 同步登记）──────────
         "/api/routing/errors": {
             "get": op("路由", "查询统一错误处理策略（重试/换号判定）"),
@@ -3004,6 +3026,13 @@ mod tests {
         add("/api/vision-compatibility", &["get", "put"]);
         add("/api/ip/blacklist", &["post"]);
         add("/api/ip/blacklist/{pattern}", &["delete"]);
+        add("/api/panel/change-username", &["post"]);
+        add("/api/panel/ip-blacklist", &["get"]);
+        add("/api/panel/ip-blacklist/settings", &["put"]);
+        add("/api/panel/ip-blacklist/ban", &["post"]);
+        add("/api/panel/ip-blacklist/unban", &["post"]);
+        add("/api/panel/ip-blacklist/clear", &["post"]);
+        add("/api/quota", &["get", "put"]);
         add("/api/ip/filter", &["get", "put"]);
         add("/api/ip/whitelist", &["post"]);
         add("/api/ip/whitelist/{pattern}", &["delete"]);

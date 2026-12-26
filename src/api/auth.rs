@@ -1009,6 +1009,25 @@ impl SessionRegistry {
         count
     }
 
+    /// 撤销某用户除 `keep_session_id` 外的全部活跃会话（改账号名保留当前会话）。
+    pub fn revoke_except(&self, email: &str, keep_session_id: &str) -> usize {
+        let jtis: Vec<String> = match self.active.get(email) {
+            Some(sessions) => sessions
+                .iter()
+                .map(|entry| entry.key().clone())
+                .filter(|jti| jti != keep_session_id)
+                .collect(),
+            None => return 0,
+        };
+        let mut revoked = 0usize;
+        for jti in jtis {
+            if self.revoke(email, &jti) {
+                revoked += 1;
+            }
+        }
+        revoked
+    }
+
     /// 某用户当前活跃会话数。
     #[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
     pub fn active_count(&self, email: &str) -> usize {
@@ -1557,6 +1576,22 @@ mod session_registry_tests {
 
         // 再撤销空用户：0
         assert_eq!(reg.revoke_all("b@x.com"), 0);
+    }
+
+    #[test]
+    fn revoke_except_keeps_current_session_and_revokes_others() {
+        let reg = SessionRegistry::new();
+        reg.register("b@x.com", "jti-keep");
+        reg.register("b@x.com", "jti-other-1");
+        reg.register("b@x.com", "jti-other-2");
+        reg.register("c@x.com", "jti-other-user");
+
+        assert_eq!(reg.revoke_except("b@x.com", "jti-keep"), 2);
+        assert!(!reg.is_revoked("jti-keep"));
+        assert!(reg.is_revoked("jti-other-1"));
+        assert!(reg.is_revoked("jti-other-2"));
+        assert!(!reg.is_revoked("jti-other-user"));
+        assert_eq!(reg.active_count("b@x.com"), 1);
     }
 
     #[test]

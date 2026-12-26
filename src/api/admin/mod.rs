@@ -18,7 +18,8 @@ pub mod diagnostics;
 pub mod guardrail;
 pub mod image_compat_api; // 图片压缩与视觉兼容设置面（对照 Agent2API /api/image-compat/settings）
 pub mod image_compress; // 会话图片压缩设置（GET/PUT /api/image-compress）
-pub mod import_sources; // zcode-switch / cc-switch 第三方工具扫描与导入
+pub mod import_sources;
+pub mod ip_blacklist; // zcode-switch / cc-switch 第三方工具扫描与导入
 pub mod legal;
 pub mod logs;
 pub mod maintenance; // 维护任务管理面（对齐 A2A api/maintenance.rs；T7 填充）
@@ -42,6 +43,7 @@ pub mod prompts;
 pub mod proxy_pool_api;
 pub mod purge;
 pub mod queue_api;
+pub mod quota;
 pub mod redemptions;
 pub mod route_special; // 特殊路由设置面（压缩/标题，对照 Agent2API /api/models/*-routes）
 pub mod routing;
@@ -68,8 +70,8 @@ pub mod vision_compat; // 视觉兼容设置面（对照 Agent2API /api/vision-c
 pub mod wallet_ledger;
 
 pub use auth::{
-    handle_captcha, handle_change_password, handle_forgot_password, handle_geo_lang,
-    handle_get_session, handle_github_bind_start, handle_github_oauth_authorize,
+    handle_captcha, handle_change_password, handle_change_username, handle_forgot_password,
+    handle_geo_lang, handle_get_session, handle_github_bind_start, handle_github_oauth_authorize,
     handle_github_oauth_callback, handle_google_bind_start, handle_google_oauth_authorize,
     handle_google_oauth_callback, handle_linuxdo_bind_start, handle_linuxdo_oauth_authorize,
     handle_linuxdo_oauth_callback, handle_login, handle_login_send_code, handle_login_totp,
@@ -77,6 +79,12 @@ pub use auth::{
     handle_oauth_unbind, handle_refresh_session, handle_register, handle_register_options,
     handle_reset_password, handle_totp_disable, handle_totp_enable, handle_totp_setup,
 };
+
+pub use ip_blacklist::{
+    handle_ban_ip, handle_clear_ip_blacklist, handle_get_ip_blacklist, handle_unban_ip,
+    handle_update_ip_blacklist_settings,
+};
+pub use quota::{handle_gateway_quota, handle_get_quota_api, handle_update_quota_api};
 
 pub use users::{
     handle_adjust_user_quota, handle_admin_disable_2fa, handle_create_user, handle_delete_user,

@@ -12,6 +12,8 @@
 //! 不依赖 `ipnet` crate（避免新增依赖），匹配与校验使用标准库 `std::net`。
 //! 持久化复用 `FileStore`（与 `ApiKeyStore` 同模式）。
 
+pub mod ban;
+
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

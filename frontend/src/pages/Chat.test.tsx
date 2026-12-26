@@ -37,6 +37,8 @@ vi.mock('../components/Toast', () => ({
 const apiMock = vi.hoisted(() => ({
   listModels: vi.fn(),
   listModelMeta: vi.fn(),
+  getAssistantConfig: vi.fn(),
+  saveAssistantConfig: vi.fn(),
   getMe: vi.fn(),
   upsertDreamlandCharacter: vi.fn(),
   listChatSessions: vi.fn(),
@@ -68,6 +70,8 @@ beforeEach(() => {
   apiMock.getMe.mockResolvedValue({ success: true, data: { id: 'test-owner' } });
   apiMock.upsertDreamlandCharacter.mockResolvedValue({ success: true });
   apiMock.listModels.mockResolvedValue({ data: [{ id: 'gpt-4o-mini' }, { id: 'claude-3-5-sonnet' }] });
+  apiMock.getAssistantConfig.mockResolvedValue({ data: { config: {} } });
+  apiMock.saveAssistantConfig.mockResolvedValue({ data: { config: {} } });
   apiMock.listChatSessions.mockResolvedValue({ data: [] });
   apiMock.createChatSession.mockResolvedValue({ data: { id: 'sess-1', title: '', model: '' } });
   apiMock.getChatSession.mockImplementation(async (id: string) => ({ data: { session: { id, title: '', model: '' }, messages: [] } }));
@@ -1042,4 +1046,54 @@ it('retains the draft after a rejected gateway request and links only its issued
   expect(link.getAttribute('href')).toBe('/logs?request=support-123');
   expect((composer as HTMLTextAreaElement).value).toBe('保留这段草稿');
   expect(apiMock.testChannelChatStream).toHaveBeenCalledTimes(1);
+});
+
+describe('/chat A2A v3.7.5 助手配置就绪门控（loaded / waitingForKey 对应）', () => {
+  const readStoredModel = (): string | null => {
+    const raw = localStorage.getItem('aigx_chat_assistant_cfg');
+    if (!raw) return null;
+    return (JSON.parse(raw) as { model?: string | null }).model ?? null;
+  };
+
+  it('服务端配置未返回前不提前拉模型列表，配置到达后不覆盖服务端所选模型', async () => {
+    let resolveConfig: (value: unknown) => void = () => {};
+    apiMock.getAssistantConfig.mockImplementation(() => new Promise((resolve) => {
+      resolveConfig = resolve;
+    }));
+    render(<Chat />);
+    // 给微任务/定时器机会：若未做 configLoaded 门控，listModels 会在此刻抢跑。
+    await new Promise((r) => setTimeout(r, 30));
+    expect(apiMock.listModels).not.toHaveBeenCalled();
+
+    resolveConfig({ data: { config: { model: 'claude-3-5-sonnet' } } });
+    await waitFor(() => expect(apiMock.listModels).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(readStoredModel()).toBe('claude-3-5-sonnet'));
+  });
+
+  it('服务端返回空对象 {}（从未保存）时不清空本机配置，并上行迁移一次', async () => {
+    localStorage.setItem('aigx_chat_assistant_cfg', JSON.stringify({
+      model: 'local-only-model',
+      reasoning: null,
+      titleModel: null,
+      titlePrompt: '',
+      mode: 'confirm',
+      systemPromptEnabled: true,
+      systemPrompt: 'custom prompt',
+      tools: {},
+      apiKeyId: null,
+    }));
+    render(<Chat />);
+    await waitFor(() => expect(apiMock.saveAssistantConfig).toHaveBeenCalledTimes(1));
+    expect(apiMock.saveAssistantConfig.mock.calls[0]?.[0]).toMatchObject({
+      model: 'local-only-model',
+      systemPrompt: 'custom prompt',
+    });
+    expect(readStoredModel()).toBe('local-only-model');
+  });
+
+  it('服务端配置读取失败（reject）后仍放行模型列表拉取', async () => {
+    apiMock.getAssistantConfig.mockRejectedValueOnce(new Error('network down'));
+    render(<Chat />);
+    await waitFor(() => expect(apiMock.listModels).toHaveBeenCalledTimes(1));
+  });
 });

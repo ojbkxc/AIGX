@@ -225,9 +225,25 @@ pub async fn handle_login(
         .insert(login_rate_key, attempts + 1)
         .await;
 
-    // ── 失败锁定：连续失败达阈值 → 锁定（TTL = 配置的 lock_minutes，默认 5 分钟）──
+    // ── 持久化 IP 封禁拦截（IP 黑名单与防爆破面板；含手动封禁与自动递增封禁）──
+    if let Some(message) = state.ip_ban_store.check_blocked(&client_ip, false) {
+        state.log_store.record_security(
+            crate::log::SecurityEvent::new(
+                crate::log::SecurityEventType::IpBlocked,
+                "critical",
+                format!("IP {} 命中黑名单封禁：{message}", ip_label(&client_ip)),
+            )
+            .with_ip(ip_field(&client_ip)),
+        );
+        return Err(error_response(&message, StatusCode::TOO_MANY_REQUESTS));
+    }
+
+    // ── 失败锁定：连续失败达阈值 → 锁定 ──
+    // 可解析 IP 由持久化 `ip_ban_store` 按精确 expiresAt 执行（改时长立即对下次封禁生效、重启不丢）；
+    // 空/不可解析来源保留旧 moka `login_failures` 桶兜底，不改变未知来源边界。
+    let ip_parseable = client_ip.parse::<std::net::IpAddr>().is_ok();
     let fail_count = state.login_failures.get(&client_ip).await.unwrap_or(0);
-    if lockout_enabled && fail_count >= fail_threshold {
+    if !ip_parseable && lockout_enabled && fail_count >= fail_threshold {
         state.log_store.record_security(
             crate::log::SecurityEvent::new(
                 crate::log::SecurityEventType::IpBlocked,
@@ -267,8 +283,9 @@ pub async fn handle_login(
             }
         });
     if let Some(u) = authed_user {
-        // 登录成功：清除失败计数
+        // 登录成功：清除失败计数与 24h 递增封禁 strikes 记录
         state.login_failures.remove(&client_ip).await;
+        state.ip_ban_store.clear_login_failures(&client_ip);
         // password_set 自愈：旧数据缺该字段按 false，一旦用密码成功登录过就
         // 翻成 true —— 关闭「他人凭相同邮箱注册密码账号、再用 OAuth 登进该
         // 账号」的接管面（OAuth 邮箱兜底只接纳尚未设置密码的存量 OAuth 账号）。
@@ -354,8 +371,34 @@ pub async fn handle_login(
         .login_failures
         .insert(client_ip.clone(), next_fail)
         .await;
+    // 持久化 IP 黑名单自动封禁计数（支持 24h 内递增时长、回环豁免；配置与 security.lockout_* 同源）
+    let ban_outcome = if ip_parseable {
+        state.ip_ban_store.record_login_failure(
+            &client_ip,
+            lockout_enabled,
+            fail_threshold,
+            config.security.lock_minutes,
+        )
+    } else {
+        crate::ip::ban::IpFailureOutcome::Ignored
+    };
+    let banned_now = if let crate::ip::ban::IpFailureOutcome::Banned {
+        duration_minutes,
+        strikes,
+    } = &ban_outcome
+    {
+        tracing::warn!(
+            "IP {} 连续登录失败触发自动封禁 {} 分钟（第 {} 次）",
+            ip_label(&client_ip),
+            duration_minutes,
+            strikes
+        );
+        true
+    } else {
+        false
+    };
     // 安全事件：认证失败（每次失败都记录，达锁定阈值时升级 critical）
-    let severity = if next_fail >= fail_threshold {
+    let severity = if next_fail >= fail_threshold || banned_now {
         "critical"
     } else {
         "warning"
@@ -660,6 +703,116 @@ pub async fn handle_change_password(
             StatusCode::INTERNAL_SERVER_ERROR,
         )),
     }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChangeUsernameRequest {
+    #[serde(alias = "current_password")]
+    pub current_password: String,
+    #[serde(alias = "new_username")]
+    pub new_username: String,
+}
+
+/// POST /api/panel/change-username — 修改当前用户/管理员账号名（对齐 A2A v3.7.5）。
+///
+/// 要求当前密码校验；成功后撤销该用户其他设备的活跃会话，**当前会话保留**。
+/// 密码错误返回 400（不触发前端 401 自动登出）。
+pub async fn handle_change_username(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ChangeUsernameRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let token = extract_session_token(&headers)
+        .ok_or_else(|| error_response("Not authenticated", StatusCode::UNAUTHORIZED))?;
+    let config = state.config_manager.get().await;
+    let session_store = SessionStore::new(
+        &config.admin.session_secret,
+        config.admin.session_ttl_hours.max(1),
+    );
+    let sess = session_store
+        .validate_session(&token)
+        .ok_or_else(|| error_response("Invalid session", StatusCode::UNAUTHORIZED))?;
+    if state.session_registry.is_revoked(&sess.session_id) {
+        return Err(error_response("Session revoked", StatusCode::UNAUTHORIZED));
+    }
+
+    let user = state
+        .user_store
+        .get_by_email(&sess.email)
+        .ok_or_else(|| error_response("User not found", StatusCode::UNAUTHORIZED))?;
+    if user.status != "active" {
+        return Err(error_response("User disabled", StatusCode::UNAUTHORIZED));
+    }
+    if body.current_password.is_empty() {
+        return Err(error_response("请输入当前密码", StatusCode::BAD_REQUEST));
+    }
+    if !crate::user::verify_password(&body.current_password, &user.password) {
+        return Err(error_response("当前密码不正确", StatusCode::BAD_REQUEST));
+    }
+
+    let new_name = body.new_username.trim();
+    if new_name.is_empty() || new_name.chars().count() > 64 {
+        return Err(error_response(
+            "请填写新管理员账号（1-64 字符）",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    if new_name == user.username {
+        return Err(error_response(
+            "新账号不能与当前账号相同",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
+    if let Some(existing) = state.user_store.get_by_username(new_name) {
+        if existing.id != user.id {
+            return Err(error_response("用户名已被占用", StatusCode::CONFLICT));
+        }
+    }
+    if let Some(existing_email) = state.user_store.get_by_email(new_name) {
+        if existing_email.id != user.id {
+            return Err(error_response(
+                "用户名已被其他账号邮箱占用",
+                StatusCode::CONFLICT,
+            ));
+        }
+    }
+
+    state
+        .user_store
+        .update(&user.id, |u| {
+            u.username = new_name.to_string();
+        })
+        .map_err(|e| {
+            error_response(
+                &format!("修改账号失败: {e}"),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        })?;
+
+    let revoked = state
+        .session_registry
+        .revoke_except(&user.email, &sess.session_id);
+    tracing::info!(
+        "Username changed for {} -> {}: {} other session(s) revoked",
+        user.email,
+        new_name,
+        revoked
+    );
+    state
+        .log_store
+        .record_security(crate::log::SecurityEvent::new(
+            crate::log::SecurityEventType::AuthFailure,
+            "info",
+            format!(
+                "用户 {} 修改账号名为 {}（撤销 {} 个其他会话）",
+                user.email, new_name, revoked
+            ),
+        ));
+
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "data": { "changed": true, "username": new_name }
+    })))
 }
 
 /// POST /api/auth/logout - 登出（撤销当前会话）

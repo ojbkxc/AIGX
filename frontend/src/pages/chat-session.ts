@@ -335,7 +335,11 @@ export async function loadAssistantConfigFromServer(): Promise<{
   const fn = (api as { getAssistantConfig?: () => Promise<unknown> }).getAssistantConfig;
   if (typeof fn !== 'function') return { available: false, config: null };
   try {
-    return { available: true, config: extractAssistantConfig(await fn()) };
+    const parsed = extractAssistantConfig(await fn());
+    // 后端从未保存过时返回 `config: {}`：空对象不是一份权威配置，按 null 处理，
+    // 否则前端会把本机 model/systemPrompt 用空串/默认值覆盖且不做首次迁移上行。
+    const config = parsed && Object.keys(parsed).length > 0 ? parsed : null;
+    return { available: true, config };
   } catch {
     return { available: false, config: null };
   }

@@ -43,6 +43,7 @@ import { endpoints as pricingEndpoints } from './endpoints/pricing';
 import { endpoints as dreamlandEndpoints } from './endpoints/dreamland';
 import { endpoints as usageScheduleEndpoints } from './endpoints/usageSchedule';
 import { endpoints as modelFingerprintEndpoints } from './endpoints/model_fingerprint';
+import { endpoints as panelSecurityEndpoints } from './endpoints/panelSecurity';
 
 export const api = {
   ...storage_reportsEndpoints,
@@ -63,6 +64,7 @@ export const api = {
   ...dreamlandEndpoints,
   ...usageScheduleEndpoints,
   ...modelFingerprintEndpoints,
+  ...panelSecurityEndpoints,
 };
 
 // 助手流式通道与图片地址不是 `api` 对象方法（一个要逐帧回调、一个直接做 src），单独 re-export。

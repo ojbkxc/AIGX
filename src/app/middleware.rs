@@ -144,6 +144,51 @@ fn is_data_plane_path(path: &str) -> bool {
     ) || path.starts_with("/models/")
 }
 
+/// IP 黑名单拦截中间件（对齐 A2A `enforce_panel_ip_blacklist` / `enforce_gateway_ip_blacklist`）。
+///
+/// - 管理面路径（`/api/*`）：`scope = panel` 与 `scope = all` 都拦截；
+/// - 数据面路径（`/v1/*`、`/messages`、`/mcp` 等 `is_data_plane_path`）：仅 `scope = all` 拦截；
+/// - 探针 `/health`、`/livez`、`/readyz`、`/metrics` 与静态资源永不拦截；
+/// - 拿不到可解析来源 IP 时不拦（不引入假 `unknown` 桶）。
+pub(crate) async fn ip_ban_gate(
+    axum::extract::State(state): axum::extract::State<crate::api::openai::AppState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let path = req.uri().path();
+    let is_gateway_route = if is_data_plane_path(path) || path.starts_with("/v1beta") {
+        true
+    } else if path.starts_with("/api/") {
+        false
+    } else {
+        return next.run(req).await;
+    };
+
+    let ip_text = crate::api::common::extract_client_ip(req.headers()).or_else(|| {
+        req.extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|c| c.0.ip().to_string())
+    });
+    if let Some(ip) = ip_text {
+        if let Some(message) = state.ip_ban_store.check_blocked(&ip, is_gateway_route) {
+            return axum::response::Response::builder()
+                .status(axum::http::StatusCode::FORBIDDEN)
+                .header(axum::http::header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({
+                        "success": false,
+                        "code": "ip_blacklisted",
+                        "error": "ip_blacklisted",
+                        "message": message,
+                    })
+                    .to_string(),
+                ))
+                .unwrap_or_else(|_| axum::response::Response::new(axum::body::Body::empty()));
+        }
+    }
+    next.run(req).await
+}
+
 /// 遗留 KV 键清扫（log-retention-sweep 第四档，08-prod P2-8）。
 ///
 /// 生产实证的垃圾键：`token_daily_*` / `token_monthly_*`（日聚合上线前的
