@@ -1245,7 +1245,7 @@ fn display_profile_from_record(
     })
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 
 pub(crate) struct AccountView {
     id: String,
