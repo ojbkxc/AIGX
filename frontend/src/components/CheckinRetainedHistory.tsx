@@ -7,7 +7,7 @@ import { useCheckinMobile } from '../pages/checkin/shared';
 import { Button, Input, Select } from './ui';
 
 type Trigger = 'manual'|'scheduled'|null;
-type Row = {account_id:string;current_plugin_id:string;current_account_label:string|null;event:{seq:number;at_utc_ms:number;trigger:Trigger;occurrence_day:string|null;outcome:string;detail:string|null}};
+type Row = {account_id:string;current_plugin_id:string;event:{seq:number;at_utc_ms:number;trigger:Trigger;occurrence_day:string|null;outcome:string;detail:string|null}};
 type Cursor = {before_utc_ms:number;before_account_id:string;before_seq:number};
 type Result = {rows:Row[];cursor:Cursor|null;retained:number;total?:number};
 const LIMIT=25;
@@ -24,13 +24,12 @@ function parse(data:unknown): Result {
   const rows:Row[]=d.events.map(x=>{
     const r=obj(x),e=obj(r.event);
     if(typeof r.account_id!=='string'||!UUID.test(r.account_id)||typeof r.current_plugin_id!=='string'||
-      (r.current_account_label!=null&&typeof r.current_account_label!=='string')||
       !safeNumber(e.seq)||e.seq===0||!safeNumber(e.at_utc_ms)||!Number.isFinite(new Date(e.at_utc_ms).getTime())||
       (e.trigger!==null&&e.trigger!=='manual'&&e.trigger!=='scheduled')||
       (e.occurrence_day!==null&&(typeof e.occurrence_day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(e.occurrence_day)))||
       typeof e.outcome!=='string')throw new Error('Invalid event');
     if(e.detail!==undefined&&e.detail!==null&&typeof e.detail!=='string')throw new Error('Invalid event detail');
-    return {account_id:r.account_id,current_plugin_id:r.current_plugin_id,current_account_label:typeof r.current_account_label==='string'?r.current_account_label:null,
+    return {account_id:r.account_id,current_plugin_id:r.current_plugin_id,
       event:{seq:e.seq,at_utc_ms:e.at_utc_ms,trigger:e.trigger,occurrence_day:e.occurrence_day,outcome:e.outcome,
         detail:typeof e.detail==='string'&&e.detail?e.detail:null}};
   });
@@ -73,9 +72,6 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
   useEffect(()=>{
     if(prevPluginContext.current===validContext)return;
     prevPluginContext.current=validContext;
-    inflight.current?.abort();
-    inflight.current=null;
-    setLoading(false);
     setPlugin(validContext);
     setAccount('');
     setPage(null);
@@ -131,12 +127,7 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
       if(selectedAccount)current.set('account_id',selectedAccount);
       if(source)current.set('source',source);
       if(outcome)current.set('outcome',outcome);
-      const term=keyword.trim();
-      if(term){
-        current.set('keyword',term);
-        const matching=Object.entries(labels).filter(([,label])=>label.toLowerCase().includes(term.toLowerCase()));
-        if(matching.length)current.set('keyword_outcomes',matching.map(([code])=>code).join(','));
-      }
+      if(keyword.trim())current.set('keyword',keyword.trim());
       if(start!==null)current.set('from_utc_ms',String(start));
       if(end!==null)current.set('through_utc_ms',String(end));
       setFilters(current);setPage(null);
@@ -175,7 +166,17 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
   const resetAll=()=>{
     edit();setPlugin('');setAccount('');setSource('');setOutcome('');setFrom('');setTo('');setKeyword('');
   };
-  const visibleRows=page?.rows??[];
+  const kw=keyword.trim().toLowerCase();
+  const visibleRows=page
+    ? page.rows.filter(r=>{
+        if(!kw)return true;
+        const outcomeLabel=Object.prototype.hasOwnProperty.call(labels,r.event.outcome)?labels[r.event.outcome]:t('其他记录');
+        return r.account_id.toLowerCase().includes(kw)
+          || r.current_plugin_id.toLowerCase().includes(kw)
+          || outcomeLabel.toLowerCase().includes(kw)
+          || (r.event.detail??'').toLowerCase().includes(kw);
+      })
+    : [];
   const todayUtc=utcDateOffset(0);
   const weekUtc=utcDateOffset(6);
   const monthUtc=utcDateOffset(29);
@@ -234,11 +235,9 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
           <div className="ck-history-keyword">
             <Input
               type="search"
-              label={t('搜索保留记录（账号名称或 ID、插件、结果、本地日期）')}
-              disabled={loading}
-              maxLength={128}
+              label={t('按关键词筛选当前结果')}
               value={keyword}
-              onChange={e=>{edit();setKeyword(e.target.value);}}
+              onChange={e=>setKeyword(e.target.value)}
             />
           </div>
         </div>
@@ -246,7 +245,7 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
       {error&&<p role="alert">{error}</p>}
       {page&&<>
         <p role="status">{page.total!==undefined?`${t('共 {{total}} 条匹配记录', {total:page.total})} · `:''}{t('每个账号最多保留 {{count}} 条记录。', {count:page.retained})}</p>
-        {!visibleRows.length&&<p>{t('筛选范围内没有已保留的签到记录。')}</p>}
+        {!visibleRows.length&&<p>{page.rows.length>0?t('当前结果中没有匹配关键词的记录。'):t('筛选范围内没有已保留的签到记录。')}</p>}
         {visibleRows.length>0&&<>
           <div className="ck-history-head" aria-hidden="true">
             <span>{t('时间（UTC）')}</span>
@@ -258,7 +257,7 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
           <ul className="ck-history-list divide-y">{visibleRows.map(r=><li key={eventKey(r)} className="ck-history-row">
             <time dateTime={new Date(r.event.at_utc_ms).toISOString()}>{new Date(r.event.at_utc_ms).toISOString().slice(0,16).replace('T',' ')} UTC</time>
             <Link className="break-all underline" to={'?tab=records&account='+encodeURIComponent(r.account_id)+(pluginContext?'&plugin='+encodeURIComponent(pluginContext):'')}
-              onClick={e=>{if(e.button===0&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey)lastRecordLink.current=e.currentTarget;}}>{r.current_account_label && <>{r.current_account_label} · </>}{r.current_plugin_id} · {r.account_id}</Link>
+              onClick={e=>{if(e.button===0&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey)lastRecordLink.current=e.currentTarget;}}>{r.current_plugin_id} · {r.account_id}</Link>
             <span>{r.event.trigger==='manual'?t('手动签到'):r.event.trigger==='scheduled'?t('定时计划'):t('配置变更')}</span>
             <span>{Object.prototype.hasOwnProperty.call(labels,r.event.outcome)?labels[r.event.outcome]:t('其他记录')}{r.event.detail?` · ${r.event.detail}`:''}</span>
             <span>{r.event.occurrence_day?<>{t('账号本地日期')} {r.event.occurrence_day}</>:'—'}</span>

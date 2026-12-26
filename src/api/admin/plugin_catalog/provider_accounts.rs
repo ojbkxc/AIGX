@@ -1752,7 +1752,7 @@ pub(crate) async fn account_usage(
             {
                 return Ok(Value::Null);
             }
-            let winner = daily_history::save(&store, &account_id, receipt, windows, daily)?;
+            let winner = daily_history::save(&store, &persist_id, receipt, windows, daily)?;
             Ok(serde_json::to_value(winner)?)
         })
         .await;

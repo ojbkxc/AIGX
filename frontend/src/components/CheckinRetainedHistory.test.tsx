@@ -19,13 +19,12 @@ describe('retained upstream history',()=>{
     const fetch=vi.fn(async(path:string,init:RequestInit)=>{
       expect(init.method).toBe('GET');
       const q=new URL(path,'http://localhost').searchParams;
-      expect(q.get('account_id')).toBe(id);expect(q.get('limit')).toBe('25');expect(q.get('keyword')).toBe('成功');expect(q.get('keyword_outcomes')).toBe('confirmed');expect(q.get('plugin_id')).toBe('workbuddy');expect(q.get('source')).toBe('manual');
+      expect(q.get('account_id')).toBe(id);expect(q.get('limit')).toBe('25');expect(q.get('plugin_id')).toBe('workbuddy');expect(q.get('source')).toBe('manual');
       if(calls++===0){expect(q.has('before_seq')).toBe(false);return reply([event(2)],cursor);}
       expect(q.get('before_seq')).toBe('2');expect(q.get('before_utc_ms')).toBe(String(cursor.before_utc_ms));expect(q.get('before_account_id')).toBe(id);
       return reply([event(1)],null);
     });
     vi.stubGlobal('fetch',fetch);mount();expect(fetch).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText('搜索保留记录（账号名称或 ID、插件、结果、本地日期）'),{target:{value:' 成功 '}});
     fireEvent.change(screen.getByLabelText('插件'),{target:{value:'workbuddy'}});
     fireEvent.change(screen.getByLabelText('账号'),{target:{value:id}});
     fireEvent.change(screen.getByLabelText('执行来源'),{target:{value:'manual'}});
@@ -55,26 +54,6 @@ describe('retained upstream history',()=>{
     expect(select().value).toBe('beta');
     rerender(<MemoryRouter initialEntries={['/channels/checkins']}><CheckinRetainedHistory plugins={['alpha','beta']} pluginContext="" /></MemoryRouter>);
     expect(select().value).toBe('');
-  });
-  it('discards late keyword results when the page-level plugin changes',async()=>{
-    let resolveFirst!: (r:ReturnType<typeof reply>)=>void;
-    const fetch=vi.fn().mockImplementationOnce(()=>new Promise(resolve=>{resolveFirst=resolve;}))
-      .mockResolvedValueOnce(reply([],null));
-    vi.stubGlobal('fetch',fetch);
-    const ui=(pluginContext:string)=><MemoryRouter><CheckinRetainedHistory plugins={['alpha','beta']} pluginContext={pluginContext}/></MemoryRouter>;
-    const {rerender}=render(ui('alpha'));
-    fireEvent.change(screen.getByLabelText('搜索保留记录（账号名称或 ID、插件、结果、本地日期）'),{target:{value:'alpha'}});
-    search();
-    const oldSignal=fetch.mock.calls[0][1].signal as AbortSignal;
-    rerender(ui('beta'));
-    expect(oldSignal.aborted).toBe(true);
-    await act(async()=>{resolveFirst(reply([event(2)],cursor));});
-    expect(screen.queryByRole('list')).toBeNull();
-    search();
-    expect(await screen.findByText('筛选范围内没有已保留的签到记录。')).toBeTruthy();
-    const query=new URL(String(fetch.mock.calls[1][0]),'http://localhost').searchParams;
-    expect(query.get('plugin_id')).toBe('beta');
-    expect(query.has('before_account_id')).toBe(false);
   });
   it('reacts to viewport matchMedia changes via useSyncExternalStore',()=>{
     let matches=false;
