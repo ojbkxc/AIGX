@@ -69,7 +69,7 @@ describe('ScheduleTab platform-level plans', () => {
     fireEvent.click(await screen.findByRole('button', { name: '新建平台级计划' }));
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     expect(await screen.findByText(/应用结果/)).toBeTruthy();
-    expect(screen.getByText(/冲突/)).toBeTruthy();
+    expect(screen.getByText(/冲突/, { selector: '.ck-platform-apply li' })).toBeTruthy();
     expect(await screen.findByText('alpha')).toBeTruthy();
   });
 

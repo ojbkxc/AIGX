@@ -34,6 +34,7 @@ import { useToast } from '../components/Toast';
 import { Button, Loading, EmptyState, Switch, Combobox, Tooltip, Modal } from '../components/ui';
 import PageHeader from '../components/PageHeader';
 import { ModelManageTabs } from './models/ModelManageTabs';
+import ModelTestJobsPanel from '../components/ModelTestJobsPanel';
 import ConfirmDialog, { type ConfirmState } from '../components/ConfirmDialog';
 const ModelTestDialog = lazy(() => import('../components/ModelTestDialog'));
 const ModelsBatchTestDialog = lazy(() => import('../components/ModelsBatchTestDialog'));
@@ -2299,6 +2300,7 @@ ${cell.perMillion} ${t('元 / 百万 Token')}`
       />
 
       <ModelManageTabs active="catalog" />
+      <ModelTestJobsPanel selected={selectedRows} localBusy={batchSession !== null} />
 
       {batchSession && (
         <Suspense fallback={null}>

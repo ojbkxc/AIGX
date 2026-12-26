@@ -7,29 +7,31 @@ import { useCheckinMobile } from '../pages/checkin/shared';
 import { Button, Input, Select } from './ui';
 
 type Trigger = 'manual'|'scheduled'|null;
-type Row = {account_id:string;current_plugin_id:string;current_account_label:string|null;event:{seq:number;at_utc_ms:number;trigger:Trigger;occurrence_day:string|null;outcome:string}};
+type Row = {account_id:string;current_plugin_id:string;current_account_label:string|null;reason_code:string|null;event:{seq:number;at_utc_ms:number;trigger:Trigger;occurrence_day:string|null;outcome:string}};
 type Cursor = {before_utc_ms:number;before_account_id:string;before_seq:number};
-type Result = {rows:Row[];cursor:Cursor|null;retained:number};
-const LIMIT=25;
+type Result = {rows:Row[];cursor:Cursor|null;retained:number;matched:number|null};
+const PAGE_SIZES=[25,50,100] as const;
 const UUID=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const safeNumber=(x:unknown):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=0;
 const obj=(x:unknown)=>{
   if(!x||typeof x!=='object'||Array.isArray(x))throw new Error('Invalid history object');
   return x as Record<string,unknown>;
 };
-function parse(data:unknown): Result {
+function parse(data:unknown,limit:number): Result {
   const d=obj(data);
-  if(!Array.isArray(d.events)||d.events.length>LIMIT||!safeNumber(d.retained_per_account)||d.retained_per_account<1)
+  if(!Array.isArray(d.events)||d.events.length>limit||!safeNumber(d.retained_per_account)||d.retained_per_account<1)
     throw new Error('Invalid retained history');
+  if(d.matched_count!=null&&(!safeNumber(d.matched_count)||d.matched_count<d.events.length))throw new Error('Invalid matched count');
   const rows:Row[]=d.events.map(x=>{
     const r=obj(x),e=obj(r.event);
     if(typeof r.account_id!=='string'||!UUID.test(r.account_id)||typeof r.current_plugin_id!=='string'||
       (r.current_account_label!=null&&typeof r.current_account_label!=='string')||
+      (r.reason_code!=null&&typeof r.reason_code!=='string')||
       !safeNumber(e.seq)||e.seq===0||!safeNumber(e.at_utc_ms)||!Number.isFinite(new Date(e.at_utc_ms).getTime())||
       (e.trigger!==null&&e.trigger!=='manual'&&e.trigger!=='scheduled')||
       (e.occurrence_day!==null&&(typeof e.occurrence_day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(e.occurrence_day)))||
       typeof e.outcome!=='string')throw new Error('Invalid event');
-    return {account_id:r.account_id,current_plugin_id:r.current_plugin_id,current_account_label:r.current_account_label??null,
+    return {account_id:r.account_id,current_plugin_id:r.current_plugin_id,current_account_label:r.current_account_label??null,reason_code:r.reason_code??null,
       event:{seq:e.seq,at_utc_ms:e.at_utc_ms,trigger:e.trigger,occurrence_day:e.occurrence_day,outcome:e.outcome}};
   });
   let cursor:Cursor|null=null;
@@ -39,7 +41,7 @@ function parse(data:unknown): Result {
       c.before_seq!==last.event.seq)throw new Error('Cursor does not match last record');
     cursor={before_utc_ms:last.event.at_utc_ms,before_account_id:last.account_id,before_seq:last.event.seq};
   }
-  return {rows,cursor,retained:d.retained_per_account};
+  return {rows,cursor,retained:d.retained_per_account,matched:d.matched_count??null};
 }
 async function query(q:URLSearchParams,signal:AbortSignal){
   const r=await fetch('/api/plugins/checkins/history?'+q,{method:'GET',signal,headers:authHeaders(),
@@ -48,7 +50,7 @@ async function query(q:URLSearchParams,signal:AbortSignal){
   if(!r.ok) throw Object.assign(new Error('History read failed'),{status:r.status});
   const json=obj(await r.json());
   if(json.success!==true)throw new Error('Invalid API envelope');
-  return parse(json.data);
+  return parse(json.data,Number(q.get('limit')));
 }
 function utcDateOffset(daysAgo: number): string {
   const date = new Date();
@@ -84,6 +86,7 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
   const [from,setFrom]=useState('');
   const [to,setTo]=useState('');
   const [keyword,setKeyword]=useState('');
+  const [pageSize,setPageSize]=useState<number>(PAGE_SIZES[0]);
   const [page,setPage]=useState<Result|null>(null);
   const [filters,setFilters]=useState<URLSearchParams|null>(null);
   const [loading,setLoading]=useState(false);
@@ -105,6 +108,18 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
     verified:t('已核对上游状态'),capability_recorded:t('已记录能力声明'),schedule_updated:t('签到计划已更新'),
     calendar_window_updated:t('每日签到时段已更新'),authority_updated:t('账号授权状态已更新'),
     start_denied:t('未允许发起'),stale_completion:t('完成记录已过期'),revoked:t('账号已撤销'),
+    participation_updated:t('签到参与设置已更新'),
+  };
+  const reasons:Record<string,string>={
+    same_day_already_claimed:t('该日已有签到占用记录'),
+    missing_occurrence:t('找不到执行记录'),not_claimed:t('未占用签到名额'),
+    owner_mismatch:t('执行记录归属不符'),authority_revoked:t('执行权限已撤销'),
+    stale_authority:t('执行权限版本已变化'),outside_due_window:t('超出本次签到执行时段'),
+    not_started_or_owner_mismatch:t('未发起执行或记录归属不符'),authority_changed:t('执行权限版本已变化'),
+    checked_in:t('上游核对：已签到'),not_checked_in:t('上游核对：未签到'),unknown:t('上游核对：未知'),
+    active:t('账号授权有效'),inactive:t('账号授权无效'),
+    auto_enabled:t('已启用自动签到'),auto_disabled:t('已停用自动签到'),
+    enabled:t('已启用签到参与'),disabled:t('已停用签到参与'),
   };
   const load=async(more:boolean)=>{
     if(inflight.current)return;
@@ -116,7 +131,7 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
       if((start!==null&&!safeNumber(start))||(end!==null&&!safeNumber(end))||(start!==null&&end!==null&&start>end)){
         setError(t('请选择有效的 UTC 日期范围。'));return;
       }
-      current=new URLSearchParams({limit:String(LIMIT)});
+      current=new URLSearchParams({limit:String(pageSize)});
       if(plugin)current.set('plugin_id',plugin);
       if(selectedAccount)current.set('account_id',selectedAccount);
       if(source)current.set('source',source);
@@ -162,10 +177,12 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
   const todayUtc=utcDateOffset(0);
   const weekUtc=utcDateOffset(6);
   const monthUtc=utcDateOffset(29);
-  const presets:Array<{label:string;days:number|null;active:boolean}>=[
+  const monthStartUtc=todayUtc.slice(0,7)+'-01';
+  const presets:Array<{label:string;days:number|null|'month';active:boolean}>=[
     {label:t('今天'),days:0,active:from===todayUtc&&to===todayUtc},
     {label:t('近 7 天'),days:6,active:from===weekUtc&&to===todayUtc},
     {label:t('近 30 天'),days:29,active:from===monthUtc&&to===todayUtc},
+    {label:t('本月'),days:'month',active:from===monthStartUtc&&to===todayUtc},
     {label:t('全部时间'),days:null,active:!from&&!to},
   ];
   const historyFilters=(
@@ -208,7 +225,10 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
             className="ck-history-preset"
             aria-pressed={preset.active}
             disabled={loading}
-            onClick={()=>applyPreset(preset.days)}
+            onClick={()=>{
+              if(preset.days==='month'){edit();setFrom(monthStartUtc);setTo(todayUtc);}
+              else applyPreset(preset.days);
+            }}
           >{preset.label}</button>)}
         </div>
         <div className="ck-history-actions">
@@ -224,11 +244,20 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
               onChange={e=>{edit();setKeyword(e.target.value);}}
             />
           </div>
+          <Select label={t('每次加载条数')} value={String(pageSize)} disabled={loading} onChange={e=>{
+            const size=Number(e.target.value);
+            if(PAGE_SIZES.some(value=>value===size)){edit();setPageSize(size);}
+          }}>
+            {PAGE_SIZES.map(size=><option key={size} value={size}>{size}</option>)}
+          </Select>
         </div>
       </form>
       {error&&<p role="alert">{error}</p>}
       {page&&<>
         <p role="status">{t('每个账号最多保留 {{count}} 条记录。', {count:page.retained})}</p>
+        <p role="status">{page.matched===null
+          ?t('已加载 {{loaded}} 条历史记录。',{loaded:page.rows.length})
+          :t('已加载 {{loaded}} 条历史记录；最近一次查询匹配 {{total}} 条保留记录（记录数随保留策略变化）。',{loaded:page.rows.length,total:page.matched})}</p>
         {!visibleRows.length&&<p>{t('筛选范围内没有已保留的签到记录。')}</p>}
         {visibleRows.length>0&&<>
           <div className="ck-history-head" aria-hidden="true">
@@ -243,7 +272,10 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
             <Link className="break-all underline" to={'?tab=records&account='+encodeURIComponent(r.account_id)+(pluginContext?'&plugin='+encodeURIComponent(pluginContext):'')}
               onClick={e=>{if(e.button===0&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey)lastRecordLink.current=e.currentTarget;}}>{r.current_account_label && <>{r.current_account_label} · </>}{r.current_plugin_id} · {r.account_id}</Link>
             <span>{r.event.trigger==='manual'?t('手动签到'):r.event.trigger==='scheduled'?t('定时计划'):t('配置变更')}</span>
-            <span>{Object.prototype.hasOwnProperty.call(labels,r.event.outcome)?labels[r.event.outcome]:t('其他记录')}</span>
+            <span>
+              {Object.prototype.hasOwnProperty.call(labels,r.event.outcome)?labels[r.event.outcome]:t('其他记录')}
+              {r.reason_code&&Object.prototype.hasOwnProperty.call(reasons,r.reason_code)&&<small className="block text-muted-foreground">{reasons[r.reason_code]}</small>}
+            </span>
             <span>{r.event.occurrence_day?<>{t('账号本地日期')} {r.event.occurrence_day}</>:'—'}</span>
           </li>)}</ul>
         </>}

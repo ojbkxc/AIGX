@@ -399,6 +399,15 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/models/test/batch",
             post(api::admin::handle_model_test_batch),
         )
+        .route(
+            "/api/models/test-jobs",
+            get(api::admin::handle_list_model_test_jobs)
+                .post(api::admin::handle_create_model_test_job),
+        )
+        .route(
+            "/api/models/test-jobs/:id/cancel",
+            post(api::admin::handle_cancel_model_test_job),
+        )
         // 模型行为指纹（参考库/探针/本地评分/结果持久化，对齐 Agent2API v3.7.4）
         .route(
             "/api/models/fingerprint/status",
@@ -947,6 +956,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         .route(
             "/api/plugins/checkins/schedules/:id/results",
             get(api::admin::plugin_catalog::checkin::platform_schedule_results),
+        )
+        .route(
+            "/api/plugins/checkins/schedule-plan-overview",
+            get(api::admin::plugin_catalog::checkin::schedule_plan_overview),
         )
         .route(
             "/api/plugins/checkins/settings",

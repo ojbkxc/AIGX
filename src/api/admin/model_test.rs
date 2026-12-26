@@ -30,6 +30,11 @@ use crate::bridge::{
 };
 use crate::channel::{Channel, ChannelType};
 
+mod jobs;
+pub use jobs::{
+    handle_cancel_model_test_job, handle_create_model_test_job, handle_list_model_test_jobs,
+};
+
 /// 单次测试的总时间预算（构造 + 上游响应），对齐 Agent2API v3.7.4 默认 180 秒。
 const DEFAULT_TEST_TIMEOUT_SECS: u64 = 180;
 /// `timeout_secs` 允许范围（对齐 Agent2API v3.7.4 10..=600 整数秒）。
@@ -276,6 +281,15 @@ pub async fn handle_model_test(
     headers: HeaderMap,
     Json(body): Json<ModelTestRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    run_model_test(state, headers, body, None).await
+}
+
+async fn run_model_test(
+    state: AppState,
+    headers: HeaderMap,
+    body: ModelTestRequest,
+    pinned_snapshot: Option<&Channel>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
 
     // 对话协议：默认 chat_completions = 走来源原生链路（完全向后兼容）。
@@ -377,7 +391,17 @@ pub async fn handle_model_test(
         }
     };
 
-    let picked = match pick_source(&state, &provider, &model, &body, client_override, timeout) {
+    // Durable jobs pass the exact in-memory channel snapshot already checked
+    // against current state. Do not look up a possibly replaced channel again.
+    let picked = match if let Some(channel) = pinned_snapshot {
+        if body.channel_id.as_deref() != Some(channel.id.as_str()) {
+            Err("测试渠道已变化".into())
+        } else {
+            pick_channel(channel, &provider, &model, client_override, timeout)
+        }
+    } else {
+        pick_source(&state, &provider, &model, &body, client_override, timeout)
+    } {
         Ok(p) => p,
         Err(message) => {
             // 没有可用来源也是「结论」：200 + ok:false，前端原样展示

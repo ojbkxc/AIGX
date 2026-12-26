@@ -94,6 +94,27 @@ impl Filters {
     }
 }
 
+/// Project only known ledger reason codes, never arbitrary provider output or
+/// actor identity. Old or unknown details remain available in the ledger but
+/// are not presented as a trusted explanation by the history index.
+fn reason_code(event: &HistoryEvent) -> Option<&str> {
+    let detail = event.detail.as_deref()?;
+    match (event.outcome.as_str(), detail) {
+        ("already_claimed", "same_day_already_claimed")
+        | (
+            "start_denied",
+            "missing_occurrence" | "not_claimed" | "owner_mismatch" | "authority_revoked"
+            | "stale_authority" | "outside_due_window",
+        )
+        | ("stale_completion", "not_started_or_owner_mismatch" | "authority_changed")
+        | ("verified", "checked_in" | "not_checked_in" | "unknown")
+        | ("authority_updated", "active" | "inactive")
+        | ("schedule_updated", "auto_enabled" | "auto_disabled")
+        | ("participation_updated", "enabled" | "disabled") => Some(detail),
+        _ => None,
+    }
+}
+
 fn read(
     store: Arc<FileStore>,
     data_dir: PathBuf,
@@ -130,6 +151,7 @@ fn read(
     // Registry size and per-ledger retention are bounded. Keep at most one page
     // plus a lookahead in memory, not a full flattened copy of all accounts.
     let mut newest = BTreeMap::new();
+    let mut matched_count = 0usize;
     for account in accounts {
         let id = account.id;
         let plugin_id = account.source_lock.id();
@@ -159,6 +181,10 @@ fn read(
             if !filters.matches(&event) || !keyword_matches {
                 continue;
             }
+            // Count every matched retained event before cursor filtering, not
+            // executions, successful claims or rewards. The next read may see
+            // changes due to retention; this is not a frozen snapshot.
+            matched_count += 1;
             let key = (event.at_utc_ms, id.clone(), event.seq);
             if before.as_ref().is_some_and(|cursor| &key >= cursor) {
                 continue;
@@ -183,11 +209,11 @@ fn read(
         None
     };
     let events: Vec<_> = newest.into_iter().rev().map(|((_, id, _), (plugin_id, event))| {
-        serde_json::json!({"account_id": id, "current_plugin_id": plugin_id, "current_account_label": labels.get(&id), "event": event})
+        serde_json::json!({"account_id": id, "current_plugin_id": plugin_id, "current_account_label": labels.get(&id), "reason_code": reason_code(&event), "event": event})
     }).collect();
     Ok(no_store(
         serde_json::json!({"events": events, "next_cursor": next_cursor,
-        "retained_per_account": checkin::MAX_HISTORY}),
+        "retained_per_account": checkin::MAX_HISTORY, "matched_count": matched_count}),
     ))
 }
 
@@ -205,4 +231,27 @@ pub(super) async fn page(state: &AppState, request: Request) -> Reply {
     })
     .await
     .map_err(|_| unavailable())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reason_projection_accepts_only_known_outcome_code_pairs() {
+        let mut event = HistoryEvent {
+            seq: 1,
+            at_utc_ms: 100,
+            trigger: Some(Trigger::Manual),
+            occurrence_day: None,
+            outcome: "already_claimed".into(),
+            detail: Some("same_day_already_claimed".into()),
+            actor: Some("private actor".into()),
+        };
+        assert_eq!(reason_code(&event), Some("same_day_already_claimed"));
+        event.outcome = "confirmed".into();
+        assert_eq!(reason_code(&event), None);
+        event.detail = Some("untrusted upstream response".into());
+        assert_eq!(reason_code(&event), None);
+    }
 }

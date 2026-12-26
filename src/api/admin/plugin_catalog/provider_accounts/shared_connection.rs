@@ -68,7 +68,18 @@ pub(crate) async fn read(
                 || current.generation() != account.generation() {
                 return Err(Refusal::Conflict.into());
             }
+            // Re-read the bound channel before returning. Its updated_at is
+            // informational (second granularity, also changed by channel tests),
+            // not an optimistic-lock token or proof that only configuration changed.
+            let latest = channels.get(account.channel_id()).ok_or(Refusal::Conflict)?;
+            if channel.updated_at != latest.updated_at
+                || project(&latest, account.channel_id(), account.provider())? != connection
+            {
+                return Err(Refusal::Conflict.into());
+            }
             Ok(json!({
+                "checked_at_ms": now_ms(),
+                "channel_updated_at_ms": latest.updated_at.checked_mul(1000).filter(|n| *n > 0),
                 "account_id": id, "tenant_id": account.tenant_id(), "provider": account.provider(),
                 "channel_id": account.channel_id(), "generation": account.generation(), "revision": account.usage_revision(),
                 "tenant_bound_accounts": count, "connection": connection

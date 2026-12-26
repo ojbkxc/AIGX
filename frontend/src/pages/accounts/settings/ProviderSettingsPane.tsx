@@ -5,7 +5,7 @@ import { readCatalogSummary as validateCatalog, CATALOG_STATE_TEXT, type Catalog
 import { registryModelReviewHref } from '../../../lib/registryCheckinNavigation';
 import { searchDestination } from '../../../lib/search-destinations';
 import Button from '../../../components/ui/Button';
-import { readSharedConnection, type ConnectionScope, type SharedConnection } from './sharedConnection';
+import { readSharedConnection, compareSharedConnection, type ConnectionScope, type SharedConnection } from './sharedConnection';
 import { apiExport } from './apiAccess';
 import { sourceLabel } from '../mappers';
 import type { Account } from '../types';
@@ -86,26 +86,39 @@ function SharedChannelReceipt({ scope, path, disabled }: {
 }) {
   const { t } = useTranslation();
   const [result, setResult] = useState<SharedConnection | null>(null);
+  const [comparison, setComparison] = useState<ReturnType<typeof compareSharedConnection> | null>(null);
+  const lastVerified = useRef<SharedConnection | null>(null);
   const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle');
   const request = useRef<AbortController | null>(null);
-  useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    if (disabled) {
+      request.current?.abort();
+      request.current = null;
+      lastVerified.current = null;
+      setResult(null); setComparison(null); setState('idle');
+    }
+    return () => request.current?.abort();
+  }, [disabled]);
   async function read() {
     if (disabled || request.current) return;
     const controller = new AbortController();
     request.current = controller;
-    setResult(null);
+    setResult(null); setComparison(null);
     setState('loading');
     try {
       const readFn = apiExport('getSharedConnection');
       if (!readFn) throw new Error('Unavailable');
       const data = await readFn(controller.signal, scope.id);
       if (controller.signal.aborted) return;
-      setResult(readSharedConnection(data, scope));
+      const current = readSharedConnection(data, scope);
+      setComparison(lastVerified.current ? compareSharedConnection(lastVerified.current, current) : null);
+      lastVerified.current = current;
+      setResult(current);
       setState('idle');
     } catch {
-      if (!controller.signal.aborted) setState('error');
+      if (!controller.signal.aborted) { lastVerified.current = null; setState('error'); }
     } finally {
-      request.current = null;
+      if (request.current === controller) request.current = null;
     }
   }
   return <section className="pa-field-group" aria-label={t('供应渠道')}>
@@ -116,6 +129,10 @@ function SharedChannelReceipt({ scope, path, disabled }: {
     {state === 'error' && <p role="status">{t('加载失败')}</p>}
     {result && <dl className="pa-row-detail">
       <div><dt>{t('类型')}</dt><dd>plugin</dd></div>
+      <div><dt>{t('渠道 ID')}</dt><dd><code>{scope.channel_id}</code></dd></div>
+      {result.checkedAt !== undefined && <div><dt>{t('读取时间')}</dt><dd><time dateTime={new Date(result.checkedAt).toISOString()}>{new Date(result.checkedAt).toLocaleString()}</time></dd></div>}
+      <div><dt>{t('渠道记录更新时间')}</dt><dd>{result.channelUpdatedAt == null ? t('未返回') :
+        <time dateTime={new Date(result.channelUpdatedAt).toISOString()}>{new Date(result.channelUpdatedAt).toLocaleString()}</time>}</dd></div>
       <div><dt>{t('本租户绑定此渠道的在册账号数')}</dt><dd>{result.count}</dd></div>
       <div><dt>{t('主机')}</dt><dd>{result.origin || t('未配置')}</dd></div>
       <div><dt>{t('配置中声明的协议')}</dt><dd>{result.protocol === 'other' ? t('其他') : result.protocol ?? t('未配置')}</dd></div>
@@ -124,6 +141,14 @@ function SharedChannelReceipt({ scope, path, disabled }: {
       {result.fields > 0 && <div><dt>{t('请求体合并方式')}</dt><dd>{result.mode === 'override'
         ? t('覆盖同名字段') : result.mode === 'default' ? t('仅补充缺失字段') : t('其他')}</dd></div>}
     </dl>}
+    {result && <p>{t('上述账号数仅限当前租户和提供商，不是此渠道的全部影响范围。渠道管理可能影响其他请求。')}</p>}
+    {result && comparison && <div role="status">
+      {comparison.fields.length > 0
+        ? <>{t('相较上次读取，此次可见配置或关联范围变化：')}<ul>{comparison.fields.map(field => <li key={field}>{t(field)}</li>)}</ul></>
+        : <p>{t('本次可见配置与关联账号数未发现变化。')}</p>}
+      {comparison.versionChanged && <p>{t('渠道记录更新时间变化（也可能由运行记录更新引起）。')}</p>}
+      <p className="pa-muted">{t('对比仅包括展示字段，不表示密钥、请求头内容或其他隐藏配置未变化，更新时间也不是配置版本。')}</p>
+    </div>}
     {disabled || state !== 'idle' || !result ? <span className="pa-muted">{t('管理供应商')}</span> :
       <Link className="pa-link" to={path} target="_blank" rel="noopener noreferrer">{t('管理供应商')}</Link>}
     <p className="pa-muted">{t('只展示已保存的共享配置，不代表插件实际发出的请求。编辑请在新标签页打开渠道，保存后返回重新读取。')}</p>

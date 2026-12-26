@@ -738,6 +738,13 @@ fn paths_model_manage() -> Value {
         "/api/models/test/batch": {
             "post": op_body("模型管理", "按选中插件账号批量连通性测试（≤64 项，逐项独立走真实插件链路；每项报告 http_status/error_code/aborted，失败不自动禁用模型）", "items: [{account_id, model_id?, model?, public_model?, provider?}], prompt?, system_prompt?, stream?, timeout_secs?")
         },
+        "/api/models/test-jobs": {
+            "get": op("模型管理", "读取当前管理员创建的持久模型连通性测试任务及逐项回执（仅支持事务存储；不会自动执行）"),
+            "post": op_body("模型管理", "显式创建连通性批测任务（仅唯一可用原生渠道，候选无/多条或配置发生变化时跳过；全局单任务、≤12 项、24h 保留≤16 任务、停止后不再派发排队项、无自动重试或重启续发）", "{request_id: canonical UUID, items:[{provider,model}], stream?:bool, timeout_secs?:10..60}")
+        },
+        "/api/models/test-jobs/{id}/cancel": {
+            "post": op_params("模型管理", "请求取消本管理员创建的批测任务；已发请求可能完成", &[path_param("id")])
+        },
         "/api/models/fingerprint/status": {
             "get": op("模型管理", "模型行为指纹：查询本地参考库状态、基准模型列表与示例探针")
         },
@@ -1799,6 +1806,9 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/checkins/schedules/{id}/results": {
             "get": op_params("插件", "读取平台级签到计划下各账号的最近签到结果与历史计数", &[path_param("id")])
         },
+        "/api/plugins/checkins/schedule-plan-overview": {
+            "get": op("插件", "读取已保存帐号签到配置的分组总览和平台计划覆盖；不创建、启用或执行签到")
+        },
         "/api/plugins/checkins/settings": {
             "get": op("插件", "读取定时签到总开关（全局 settings；默认开启）"),
             "put": op_body("插件", "设置定时签到总开关（关闭后 worker 不再自动签到；手动单签仍可用）", "{auto_enabled: boolean}")
@@ -2645,6 +2655,7 @@ mod tests {
         add("/api/plugins/checkins/schedules", &["get", "post"]);
         add("/api/plugins/checkins/schedules/{id}", &["put", "delete"]);
         add("/api/plugins/checkins/schedules/{id}/results", &["get"]);
+        add("/api/plugins/checkins/schedule-plan-overview", &["get"]);
         add("/api/plugins/checkins/settings", &["get", "put"]);
         add("/api/plugins/checkins/records/clear", &["post"]);
         add("/api/plugins/checkins/batch/preview", &["post"]);
@@ -3073,6 +3084,8 @@ mod tests {
         add("/api/models/state", &["post"]);
         add("/api/models/test", &["post"]);
         add("/api/models/test/batch", &["post"]);
+        add("/api/models/test-jobs", &["get", "post"]);
+        add("/api/models/test-jobs/{id}/cancel", &["post"]);
         add("/api/models/fingerprint/status", &["get"]);
         add("/api/models/fingerprint/refresh", &["post"]);
         add("/api/models/fingerprint/challenges", &["post"]);

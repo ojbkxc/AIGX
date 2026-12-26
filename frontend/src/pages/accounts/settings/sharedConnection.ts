@@ -5,6 +5,7 @@ export type ConnectionScope = Pick<Account, 'id' | 'tenant_id' | 'provider' | 'c
 export type SharedConnection = {
   origin: string | null; protocol: string | null; headers: number; fields: number;
   mode: 'override' | 'default' | 'other'; count: number;
+  checkedAt?: number; channelUpdatedAt?: number | null;
 };
 
 function quantity(value: unknown): value is number {
@@ -31,6 +32,27 @@ export function readSharedConnection(data: Record<string, unknown>, scope: Conne
   const protocol = c.declared_protocol;
   const label = A2A_PROTOCOLS.find(p => p.id === protocol)?.label;
   if (protocol !== null && protocol !== 'other' && !label) throw new Error('Invalid declared protocol');
-  return { origin, protocol: label ?? (protocol === 'other' ? 'other' : null),
+  const time = (v: unknown): v is number => quantity(v) && v > 0 && v <= 8.64e15;
+  const checked = data.checked_at_ms, updated = data.channel_updated_at_ms;
+  // Legacy receipts may omit both timestamps; do not invent a version for them.
+  if ((checked !== undefined || updated !== undefined) &&
+    (!time(checked) || (updated !== null && (!time(updated) || updated > checked)))) {
+    throw new Error('Invalid connection timestamps');
+  }
+  return { ...(time(checked) ? { checkedAt: checked, channelUpdatedAt: updated as number | null } : {}),
+    origin, protocol: label ?? (protocol === 'other' ? 'other' : null),
     headers: c.configured_headers, fields: c.configured_body_fields, mode: c.body_mode, count };
+}
+
+export const sharedFields = [
+  ['origin', '主机'], ['protocol', '配置中声明的协议'],
+  ['headers', '已配置的附加请求头数'], ['fields', '已配置的附加请求体字段数'],
+  ['mode', '请求体合并方式'], ['count', '本租户绑定此渠道的在册账号数'],
+] as const;
+
+export function compareSharedConnection(previous: SharedConnection, current: SharedConnection) {
+  const fields = sharedFields.filter(([field]) => previous[field] !== current[field]).map(([, label]) => label);
+  const versionChanged = previous.channelUpdatedAt != null && current.channelUpdatedAt != null &&
+    previous.channelUpdatedAt !== current.channelUpdatedAt;
+  return { fields, versionChanged };
 }

@@ -10,6 +10,7 @@ import {
 } from '../../api/checkinPlatform';
 import type { CheckinAccount, CheckinIndex } from './types';
 import { readMasterEnabled, participates } from './types';
+import PlanOverview from './PlanOverview';
 import PlatformPlanCoverage from './PlatformPlanCoverage';
 import CheckinMasterSwitch from './MasterSwitch';
 import { formatShort, formatTime } from './shared';
@@ -248,6 +249,8 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
     {!index.hostAvailable && <p role="status" className="ck-warn">{t('运行器未就绪：不会执行签到')}</p>}
     {notice && <p role="alert" className="ck-warn">{notice}</p>}
 
+    <PlanOverview key={reloadToken} index={index} scope={activePlugin} />
+
     {editing && (
       <form className="ck-platform-form" onSubmit={event => { event.preventDefault(); saveDraft(); }}>
         <h3>{editing.revision === null ? t('新建平台级计划') : t('编辑平台级计划')}</h3>
@@ -263,6 +266,7 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
           <Switch checked={editing.enabled} onChange={value => setEditing({ ...editing, enabled: value })} ariaLabel={t('启用平台级计划')} />
           <span>{t('启用自动签到')}</span>
         </label>
+        <p className="ck-warn">{t('保存平台级计划可能覆盖该插件已有的账号级计划。请先核对实际账号计划总览。')}</p>
         <div className="ck-platform-actions">
           <Button size="sm" loading={busy} disabled={busy || !editing.plugin_id} type="submit">{t('保存')}</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(null)}>{t('取消')}</Button>

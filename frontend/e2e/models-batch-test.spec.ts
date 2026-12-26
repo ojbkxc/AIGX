@@ -439,3 +439,44 @@ test.describe('模型批量测试与指纹检测', () => {
     expect(pageErrors, pageErrors.join('\n')).toEqual([]);
   });
 });
+
+test('server-side connectivity jobs require target confirmation and restore after reload', async ({ page, pageErrors }) => {
+  let job: Record<string, unknown> | null = null;
+  let starts = 0;
+  let cancellations = 0;
+  await page.route('**/api/models/test-jobs', async route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { success: true, data: { jobs: job ? [job] : [] } } });
+    starts++;
+    const body = route.request().postDataJSON();
+    expect(body.items).toEqual([{ provider: 'openai_compatible', model: 'alpha-model' }]);
+    expect(body.request_id).toMatch(/^[0-9a-f-]{36}$/);
+    job = {
+      id: 'server-1', phase: 'running', created_at_ms: Date.now(), deadline_at_ms: Date.now() + 120000,
+      items: [{ ...body.items[0], status: 'running', channel_id: 'ch-1' }],
+    };
+    return route.fulfill({ json: { success: true, data: job } });
+  });
+  await page.route('**/api/models/test-jobs/server-1/cancel', async route => {
+    cancellations++;
+    job = { ...job, phase: 'stopping' };
+    return route.fulfill({ json: { success: true, data: job } });
+  });
+  await setup(page);
+  await page.getByLabel('选择 alpha-model', { exact: true }).check();
+  await page.getByRole('button', { name: '服务端批测任务', exact: true }).click();
+  let dialog = page.getByRole('dialog', { name: '服务端批测任务' });
+  await dialog.getByRole('button', { name: '确认所选模型批测' }).click();
+  await expect(dialog.getByTestId('server-test-review')).toContainText('openai_compatible / alpha-model');
+  expect(starts).toBe(0);
+  await dialog.getByRole('button', { name: '启动服务端批测' }).click();
+  await expect(dialog.getByTestId('server-test-job')).toContainText('渠道 ch-1');
+  await page.reload();
+  await page.getByRole('button', { name: '服务端批测任务', exact: true }).click();
+  dialog = page.getByRole('dialog', { name: '服务端批测任务' });
+  await expect(dialog.getByTestId('server-test-job')).toContainText('alpha-model');
+  await dialog.getByRole('button', { name: '停止后续测试' }).click();
+  await expect(dialog.getByText('已请求停止后续测试，在途请求可能仍会完成。')).toBeVisible();
+  expect(starts).toBe(1);
+  expect(cancellations).toBe(1);
+  expect(pageErrors, pageErrors.join('\n')).toEqual([]);
+});

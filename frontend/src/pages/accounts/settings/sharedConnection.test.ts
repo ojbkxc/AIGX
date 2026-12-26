@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { getSharedConnection } from '../api';
-import { readSharedConnection } from './sharedConnection';
+import { compareSharedConnection, readSharedConnection } from './sharedConnection';
 
 afterEach(() => { vi.unstubAllGlobals(); });
 const scope = { id:'account-1',tenant_id:'own',channel_id:'channel',provider:'p',revision:3,generation:2 };
@@ -31,4 +31,26 @@ it('rejects stale and mismatched identities, unsafe URLs and unprojected fields'
     {body_mode:'secret'},{configured_headers:-1},{configured_body_fields:null}]) {
     expect(()=>readSharedConnection({...receipt,connection:{...connection,...patch}},scope)).toThrow();
   }
+});
+
+it('compares only projected display fields; older server receipts remain usable without inventing timestamps', () => {
+  const earlier = readSharedConnection(receipt, scope);
+  const newer = readSharedConnection({...receipt, checked_at_ms:10000, channel_updated_at_ms:9000,
+    connection:{...connection, configured_headers:1}, tenant_bound_accounts:2}, scope);
+  expect(newer).toMatchObject({checkedAt:10000, channelUpdatedAt:9000, headers:1,count:2});
+  expect(compareSharedConnection(earlier,newer)).toEqual({
+    fields:['已配置的附加请求头数','本租户绑定此渠道的在册账号数'],versionChanged:false});
+  const third = readSharedConnection({...receipt, checked_at_ms:13000,channel_updated_at_ms:12000,
+    tenant_bound_accounts:2,connection:{...connection,configured_headers:1,secret:'hidden'}},scope);
+  expect(compareSharedConnection(newer,third)).toEqual({fields:[],versionChanged:true});
+  expect(JSON.stringify(third)).not.toContain('hidden');
+});
+
+it('rejects malformed timestamps rather than displaying a false revision or date',()=>{
+  for (const patch of [{checked_at_ms:0,channel_updated_at_ms:null},{checked_at_ms:1000,channel_updated_at_ms:2000},
+    {checked_at_ms:8.65e15,channel_updated_at_ms:0},{checked_at_ms:1234},{channel_updated_at_ms:null},
+    {checked_at_ms:1000,channel_updated_at_ms:'1000'}]) {
+    expect(()=>readSharedConnection({...receipt,...patch},scope)).toThrow();
+  }
+  expect(readSharedConnection({...receipt,checked_at_ms:1000,channel_updated_at_ms:null}, scope).channelUpdatedAt).toBeNull();
 });

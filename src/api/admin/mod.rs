@@ -122,7 +122,10 @@ pub use model_manage::{
     handle_set_capabilities, handle_set_state, handle_upsert_model_price,
 };
 // 模型测试（钉 provider/渠道的真实链路最小对话，对照 Agent2API model_test）
-pub use model_test::{handle_model_test, handle_model_test_batch};
+pub use model_test::{
+    handle_cancel_model_test_job, handle_create_model_test_job, handle_list_model_test_jobs,
+    handle_model_test, handle_model_test_batch,
+};
 // 模型行为指纹（参考库状态/刷新、探针生成、本地分析、结果持久化；对照 Agent2API model_fingerprint）
 pub use model_fingerprint::{
     handle_fingerprint_analyze, handle_fingerprint_challenges, handle_fingerprint_delete_record,

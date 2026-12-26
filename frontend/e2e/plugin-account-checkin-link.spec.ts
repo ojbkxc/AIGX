@@ -59,6 +59,7 @@ test('new plugin account is visible in check-in by exact registry ID without sta
     if (path.startsWith('/v1/')) dataPlaneReads.push(path);
   });
   let coverageReads = 0;
+  let overviewReads = 0;
   const plan = { plugin_id: provider, cron: '0 8 * * *', timezone: 'UTC', enabled: true,
     revision: 1, created_utc_ms: 1, updated_utc_ms: 2, summary: null };
   let created = false;
@@ -118,6 +119,19 @@ test('new plugin account is visible in check-in by exact registry ID without sta
       return ok({ mode: 'admin_upstream_checkin_platform_schedule_results', customer_checkin_separate: true, schedule: plan,
         coverage: visible().map(row => ({ registry_account: registry(row), account_id: row.pre_enroll_account_id ?? null,
           state: row.pre_enroll_account_id ? 'not_configured' : 'not_linked', saved_plan: null })), results: [] });
+    }
+    if (path === checkins + '/schedule-plan-overview') {
+      overviewReads++;
+      return ok({ mode: 'admin_upstream_checkin_schedule_plan_overview', customer_checkin_separate: true,
+        as_of_utc_ms: 100, master_enabled: false, plugins: [{ plugin_id: provider, platform_schedule: plan,
+          groups: visible().map(row => {
+            const bound = !!row.pre_enroll_account_id;
+            return { kind: bound ? 'not_configured' : 'not_linked', cron: null, timezone: null, auto_enabled: null,
+              window: null, accounts: [{ account_id: row.pre_enroll_account_id ?? null, registry_account: registry(row),
+                plan_revision: bound ? 0 : null, updated_utc_ms: null, platform_relation: bound ? 'not_configured' : 'not_linked',
+                effective_auto_enabled: bound ? false : null }] };
+          }),
+        }] });
     }
     if (path.startsWith(checkins + '/accounts/')) detailReads.push(path);
     if (path === checkins + '/accounts/' + enrollmentId) return ok({ account: checkinAccount, history: [] });
@@ -200,6 +214,17 @@ test('new plugin account is visible in check-in by exact registry ID without sta
   await coverage.getByRole('searchbox').fill(pendingId);
   await expect(coverage.getByRole('listitem')).toHaveCount(1);
   expect(coverageReads).toBe(1);
+  expect(writes).toEqual(['POST ' + providerAccounts]);
+
+  expect(overviewReads).toBe(0);
+  await page.getByRole('button', { name: '实际账号计划总览' }).click();
+  const overview = page.getByRole('region', { name: '实际账号计划总览' });
+  const overviewLinked = overview.locator('.ck-schedule-line').filter({ hasText: linkedId });
+  const overviewPending = overview.locator('.ck-schedule-line').filter({ hasText: pendingId });
+  await expect(overviewLinked.getByRole('link', { name: '编辑账号签到计划' })).toHaveAttribute('href',
+    '/channels/checkins?' + new URLSearchParams({ tab: 'schedule', plugin: provider, account: enrollmentId }));
+  await expect(overviewPending.getByRole('link', { name: '编辑账号签到计划' })).toHaveCount(0);
+  expect(overviewReads).toBe(1);
   expect(writes).toEqual(['POST ' + providerAccounts]);
 
   // A forged/stale generation cannot resolve from the display name or UUID alone.
