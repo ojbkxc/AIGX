@@ -36,6 +36,7 @@ vi.mock('./api', () => ({
   batchAccounts: vi.fn(),
   listAccountConnections: vi.fn().mockResolvedValue([]),
   listAccountGroups: vi.fn().mockResolvedValue([]),
+  getProviderGroups: vi.fn().mockResolvedValue({groups:[],assignments:{}}),
   createAccountGroup: vi.fn(),
   updateAccountGroup: vi.fn(),
   deleteAccountGroup: vi.fn(),
@@ -63,6 +64,27 @@ const renderPage = () => render(<MemoryRouter><PluginAccountsPage /></MemoryRout
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe('PluginAccountsPage', () => {
+  it('shows saved supplier presentation groups without conflating account labels, and clears a failed refresh', async () => {
+    const items = [
+      {...account(id(1),'WB','active'), group:'Personal'},
+      {...account(id(2),'Other','active'), group:'Personal'},
+    ];
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({accounts:items});
+    vi.mocked(api.getProviderGroups).mockResolvedValueOnce({
+      groups:[{id:'support',name:'Support',color:'emerald'}], assignments:{Other:'support'},
+    });
+    renderPage();
+    const facet = await screen.findByRole('combobox',{name:'供应商展示分组'});
+    fireEvent.change(facet,{target:{value:'support'}});
+    expect([...document.querySelectorAll('tr[data-account-id]')].map(row => row.getAttribute('data-account-id'))).toEqual([id(2)]);
+    expect(document.querySelector('.pa-provider-presentation-dot')?.getAttribute('data-color')).toBe('emerald');
+    vi.mocked(api.getProviderGroups).mockRejectedValueOnce(new Error('unavailable'));
+    fireEvent.click(screen.getByRole('button',{name:/^刷新$/}));
+    await waitFor(() => expect(screen.queryByRole('combobox',{name:'供应商展示分组'})).toBeNull());
+    expect(document.querySelectorAll('tr[data-account-id]')).toHaveLength(2);
+    expect(api.batchAccounts).not.toHaveBeenCalled();
+    expect(api.reorderAccounts).not.toHaveBeenCalled();
+  });
   it('filters RPM by explicit local observations, never treating an unreadable or disabled policy as a normal account', async () => {
     const items=[1,2,3].map(n=>({...account(id(n),'WB','active'),pre_enroll_account_id:id(n+10)}));
     vi.mocked(api.listProviderAccounts).mockResolvedValue({accounts:items});

@@ -890,6 +890,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::provider_accounts::import_credential),
         )
         .route(
+            "/api/plugins/provider-accounts/:id/usage/history",
+            get(api::admin::plugin_catalog::provider_accounts::account_usage_history),
+        )
+        .route(
             "/api/plugins/provider-accounts/:id/usage",
             get(api::admin::plugin_catalog::provider_accounts::account_usage),
         )

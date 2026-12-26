@@ -1739,6 +1739,9 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/provider-accounts/{id}/login-methods": {
             "get": plugin_provider_account_login_methods_op()
         },
+        "/api/plugins/provider-accounts/{id}/usage/history": {
+            "get": op_params("插件", "只读已保存的每日用量观测，最近 14 个 UTC 观测日期，每日最多一条，新到旧；不触发查询、不推算账单", &[path_param("id")])
+        },
         "/api/plugins/provider-accounts/{id}/usage": {
             "get": op_params("插件", "查询单个上游账号的余额/用量；通过已就绪的 provider 运行时调用 `usage.query`，未支持或无运行器时明确返回 supported=false（不返回假 0）", &[path_param("id")])
         },
@@ -2611,6 +2614,10 @@ mod tests {
         );
         add(
             "/api/plugins/provider-accounts/{id}/login-methods",
+            &["get"],
+        );
+        add(
+            "/api/plugins/provider-accounts/{id}/usage/history",
             &["get"],
         );
         add("/api/plugins/provider-accounts/{id}/usage", &["get"]);

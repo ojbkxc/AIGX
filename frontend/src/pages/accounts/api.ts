@@ -111,17 +111,17 @@ export async function accountRpmPolicy(signal: AbortSignal, id: string, change?:
     !Number.isSafeInteger(change.expected_policy_revision) || change.expected_policy_revision < 0 ||
     !Number.isInteger(change.max_rpm) || change.max_rpm < 0 || change.max_rpm > 600))) throw new Error('Invalid RPM policy request');
   const p=await call(signal, ACCOUNT_PATH+'/'+id+'/rpm-policy', change, change?'PUT':'GET');
-  if ((p.account_id !== undefined && p.account_id !== id) || p.scope!=='native_plugin_conversation_attempts' || p.window_ms!==60000 ||
+  if (p.account_id !== id || p.scope!=='native_plugin_conversation_attempts' || p.window_ms!==60000 ||
     p.external_executor_when_enabled!=='blocked' || p.waiting_supported!==false ||
     typeof p.policy_revision!=='number' || !Number.isSafeInteger(p.policy_revision) || p.policy_revision<0 ||
     typeof p.max_rpm!=='number' || !Number.isInteger(p.max_rpm) || p.max_rpm<0 || p.max_rpm>600 ||
-    typeof p.storage_supports_enable!=='boolean' || (change && (p.max_rpm!==change.max_rpm || p.policy_revision<=change.expected_policy_revision))) {
+    typeof p.storage_supports_enable!=='boolean' || (change && (p.max_rpm!==change.max_rpm || p.policy_revision!==change.expected_policy_revision+1))) {
     throw new Error('Invalid RPM policy receipt');
   }
   const policy = {policy_revision:p.policy_revision,max_rpm:p.max_rpm,storage_supports_enable:p.storage_supports_enable};
   if (p.window_observation == null) return policy; // Includes older deployments without observations.
   const obs = object(p.window_observation);
-  if (p.account_id !== id || !p.storage_supports_enable || p.max_rpm === 0 ||
+  if (!p.storage_supports_enable || p.max_rpm === 0 ||
       typeof obs?.checked_at_ms !== 'number' || !Number.isSafeInteger(obs.checked_at_ms) ||
       obs.checked_at_ms <= 0 || obs.checked_at_ms > 8.64e15 ||
       typeof obs.counted_attempts !== 'number' || !Number.isInteger(obs.counted_attempts) ||
@@ -545,6 +545,37 @@ export async function getAccountDetailReadings(signal:AbortSignal, expected:Pick
       : null,
   };
 }
+export type AccountUsageHistoryResult = { kind: 'stale' } | {
+  kind: 'ready'; records: DailyUsage[]; retentionDays: number;
+};
+
+/** Read the saved daily window observations for the exact current account generation. */
+export async function getAccountUsageHistory(signal: AbortSignal, expected: Pick<Account, 'id' | 'provider' | 'tenant_id' | 'generation'>): Promise<AccountUsageHistoryResult> {
+  const data = await call(signal, `${ACCOUNT_PATH}/${encodeURIComponent(expected.id)}/usage/history`);
+  const belongs = (row: Record<string, unknown>) => row.account_id === expected.id && row.provider === expected.provider
+    && row.tenant_id === expected.tenant_id && row.generation === expected.generation;
+  if (!belongs(data)) return { kind: 'stale' };
+  if (data.retention_days !== 14 || !Array.isArray(data.records) || data.records.length > data.retention_days) {
+    throw new Error('Invalid account usage history');
+  }
+  const records: DailyUsage[] = [];
+  const now = Date.now();
+  const firstDay = Math.floor(now / 86400_000) - (data.retention_days - 1);
+  let previousDay = Infinity;
+  for (const raw of data.records) {
+    const row = parseDailyUsage(raw);
+    if (!row) throw new Error('Invalid account usage observation');
+    if (!belongs(row)) return { kind: 'stale' };
+    // The API emits at most one record per UTC observation date, newest first.
+    const day = Math.floor(row.checked_at_ms / 86400_000);
+    if (row.checked_at_ms > now || day < firstDay) throw new Error('Account usage observation outside retained dates');
+    if (day >= previousDay) throw new Error('Invalid account usage history ordering');
+    records.push(row);
+    previousDay = day;
+  }
+  return { kind: 'ready', records, retentionDays: data.retention_days };
+}
+
 /** 设置/清空管理员备注名与自定义分组（PATCH /:id；空串与 null 等价于清空）。 */
 export async function updateAccountMeta(
   signal: AbortSignal,

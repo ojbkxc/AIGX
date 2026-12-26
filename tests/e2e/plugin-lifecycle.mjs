@@ -777,7 +777,34 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(lifecycleAccount.dispatch?.eligible, false);
   assert.equal(lifecycleAccount.provider, FIXTURE_PROVIDER);
 
-  const loggedIn = await loginActive(lifecycleAccount.id, lifecycleAccount.revision, 'provider login');
+  // Real registry + local toy WASM: an abandoned challenge must survive readback,
+  // then disappear on cancellation. A late poll must not create a credential.
+  const pendingPath = '/api/plugins/provider-accounts/' + lifecycleAccount.id;
+  const revisionBody = { expected_revision: lifecycleAccount.revision };
+  const challenge = await data('POST', pendingPath + '/login', revisionBody);
+  assert.equal(challenge.outcome, 'challenge');
+  assert.ok(challenge.session?.id);
+  const sessionPath = pendingPath + '/sessions/' + encodeURIComponent(challenge.session.id);
+  const beforeCancel = (await data('GET', pendingPath)).account;
+  assert.equal(beforeCancel.login_session?.id, challenge.session.id);
+  assert.equal(beforeCancel.credential.present, false);
+  const staleCancel = await request('POST', sessionPath + '/cancel', { expected_revision: beforeCancel.revision + 1 });
+  assert.equal(staleCancel.status, 409);
+  assert.equal((await data('GET', pendingPath)).account.login_session?.id, challenge.session.id);
+  const cancelled = await data('POST', sessionPath + '/cancel', { expected_revision: beforeCancel.revision });
+  assert.equal(cancelled.session.phase, 'cancelled');
+  const cancelledAccount = (await data('GET', pendingPath)).account;
+  const latePoll = await request('POST', sessionPath + '/step', { expected_revision: cancelledAccount.revision, action: 'poll' });
+  assert.equal(latePoll.status, 409);
+  assertNoSecretLeak(latePoll.text, 'poll after cancellation');
+  const afterCancel = (await data('GET', pendingPath)).account;
+  assert.equal(afterCancel.login_session ?? null, null);
+  assert.equal(afterCancel.status, 'pending_login');
+  assert.equal(afterCancel.credential.present, false);
+  assert.equal(afterCancel.dispatch.eligible, false);
+  assert.equal(afterCancel.generation, lifecycleAccount.generation);
+  // Fresh login uses the persisted revision on the very same account.
+  const loggedIn = await loginActive(afterCancel.id, afterCancel.revision, 'provider login');
   assert.equal(loggedIn.id, lifecycleAccount.id);
   const renewed = await renewAccount(loggedIn, 'provider renew');
   assert.equal(renewed.id, lifecycleAccount.id);

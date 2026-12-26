@@ -1,6 +1,8 @@
 //! Admin-only provider account lifecycle bound to plugin supply channels or
 //! directly to installed provider plugins. Credentials and login context stay
 //! server-side; responses never include them.
+#[cfg(feature = "sqlite-kv")]
+mod daily_history;
 pub(crate) mod provider_groups;
 #[cfg(feature = "sqlite-kv")]
 pub(crate) mod sorting;
@@ -1474,6 +1476,100 @@ pub(crate) async fn usage(State(state): State<AppState>, headers: HeaderMap) -> 
     Err(unavailable())
 }
 
+/// Read saved observations only. Never invoke the provider from history.
+pub(crate) async fn account_usage_history(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        let store = state.alert_store.clone();
+        run(state, move |accounts| {
+            let now = now_ms();
+            let account = accounts.get(&id, now)?;
+            let mut records = Vec::new();
+            if account.credential_present() && account.status() == provider_accounts::Status::Active
+            {
+                for slot in 0..daily_history::DAYS {
+                    if let Some(row) = store.get::<Value>(&daily_history::key(&id, slot))? {
+                        if daily_history::matches(
+                            &row,
+                            &id,
+                            account.tenant_id(),
+                            account.provider(),
+                            account.generation(),
+                            now,
+                            slot,
+                        ) {
+                            records.push(row);
+                        }
+                    }
+                }
+                // A pre-upgrade installation may already have one validated
+                // daily reading in its v1 companion; expose it without migration.
+                if let Some(summary) = store.get::<UsageReceipt>(&usage_receipt_key(&id))? {
+                    if let Some(detail) =
+                        store.get::<window_readings::WindowReceipt>(&window_readings::key(&id))?
+                    {
+                        if let Some(row) = detail.daily(
+                            &id,
+                            account.tenant_id(),
+                            account.provider(),
+                            account.generation(),
+                            &summary,
+                        ) {
+                            let slot = daily_history::slot(summary.checked_at_ms);
+                            if daily_history::matches(
+                                &row,
+                                &id,
+                                account.tenant_id(),
+                                account.provider(),
+                                account.generation(),
+                                now,
+                                slot,
+                            ) && !records.iter().any(|r| {
+                                r["checked_at_ms"].as_u64().is_some_and(|ms| {
+                                    daily_history::slot(ms) == slot && ms >= summary.checked_at_ms
+                                })
+                            }) {
+                                records.retain(|r| {
+                                    r["checked_at_ms"]
+                                        .as_u64()
+                                        .is_some_and(|ms| daily_history::slot(ms) != slot)
+                                });
+                                records.push(row);
+                            }
+                        }
+                    }
+                }
+                records.sort_by_key(|row| std::cmp::Reverse(row["checked_at_ms"].as_u64()));
+            }
+            let current = accounts.get(&id, now_ms())?;
+            anyhow::ensure!(
+                current.generation() == account.generation()
+                    && current.tenant_id() == account.tenant_id()
+                    && current.provider() == account.provider()
+                    && current.credential_present() == account.credential_present()
+                    && current.status() == account.status(),
+                "account changed while reading usage history"
+            );
+            Ok(
+                serde_json::json!({"account_id":account.id(), "tenant_id":account.tenant_id(),
+                "provider":account.provider(), "generation":account.generation(), "records":records,
+                "retention_days":daily_history::DAYS}),
+            )
+        })
+        .await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = id;
+        Err(unavailable())
+    }
+}
+
 /// Per-account balance/usage query through the pinned provider runner's
 /// read-only `usage.query` method; returns explicit `supported: false` when
 /// no runner is ready or the provider does not expose usage queries.
@@ -1499,8 +1595,6 @@ pub(crate) async fn account_usage(
         let store = state.alert_store.clone();
         let generation = account.generation();
         let account_id = account.id().to_owned();
-        let key = usage_receipt_key(&account_id);
-        let window_key = window_readings::key(&account_id);
         let windows = window_readings::project(&result);
         let daily = window_readings::daily_usage(
             &result["usage"],
@@ -1520,16 +1614,7 @@ pub(crate) async fn account_usage(
             {
                 return Ok(Value::Null);
             }
-            let winner = store.mutate_with_replace_writes::<UsageReceipt, _>(&key, move |old| {
-                if let Some(old) = old {
-                    if !receipt.newer_than(&old) {
-                        return Ok((old, Vec::new()));
-                    }
-                }
-                let detail =
-                    window_readings::WindowReceipt::new(receipt.clone(), windows).with_daily(daily);
-                Ok((receipt, vec![(window_key, serde_json::to_value(detail)?)]))
-            })?;
+            let winner = daily_history::save(&store, &account_id, receipt, windows, daily)?;
             Ok(serde_json::to_value(winner)?)
         })
         .await;
@@ -2940,6 +3025,9 @@ pub(crate) async fn remove(
             }
             let _ = store.delete(&usage_receipt_key(&removed_id));
             let _ = store.delete(&window_readings::key(&removed_id));
+            for slot in 0..daily_history::DAYS {
+                let _ = store.delete(&daily_history::key(&removed_id, slot));
+            }
         })
         .await;
         usage_jobs::remove_schedule(&state, &id).await;

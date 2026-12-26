@@ -212,7 +212,7 @@ it('opens only the explicitly bound shared channel and guards a dirty draft',()=
   cleanup();
   render(<MemoryRouter><AccountSettingsDialog {...p} account={{...p.account,channel_id:'bound-channel'}} /></MemoryRouter>);
   fireEvent.click(screen.getByRole('tab',{name:'提供商'}));
-  expect(screen.getByRole('link',{name:'管理供应商'}).getAttribute('href')).toBe('/channels?channel_id=bound-channel');
+  expect(screen.queryByRole('link',{name:'管理供应商'})).toBeNull();
   fireEvent.click(screen.getByRole('tab',{name:'基本信息'}));
   fireEvent.change(screen.getByPlaceholderText('例如：主力 / 备用'),{target:{value:'pending'}});
   fireEvent.click(screen.getByRole('tab',{name:'提供商'}));
@@ -231,6 +231,14 @@ it('reads only the exact bound channel on demand, hides URL secrets and rejects 
   vi.mocked(api.listChannels).mockResolvedValueOnce({success:true,data:[data]});
   fireEvent.click(channel.getByRole('button',{name:'读取配置'}));
   expect(await channel.findByText('https://example.invalid')).toBeTruthy();
+  const link=channel.getByRole('link',{name:'管理供应商'});
+  expect(link.getAttribute('href')).toBe('/channels?channel_id=bound-channel');
+  expect(link.getAttribute('target')).toBe('_blank');
+  expect(link.getAttribute('rel')).toContain('noopener');
+  vi.mocked(api.listChannels).mockResolvedValueOnce({success:true,data:[{...data,base_url:'https://updated.invalid'}]});
+  fireEvent.click(channel.getByRole('button',{name:'读取配置'}));
+  expect(await channel.findByText('https://updated.invalid')).toBeTruthy();
+  expect(channel.queryByText('https://example.invalid')).toBeNull();
   expect(channel.queryByText(/private|operator/)).toBeNull();
   expect(channel.getByText('当前列表中绑定此渠道的账号数').nextElementSibling?.textContent).toBe('3');
   expect(api.listChannels).toHaveBeenCalledWith({exact_id:'bound-channel'},expect.any(AbortSignal));

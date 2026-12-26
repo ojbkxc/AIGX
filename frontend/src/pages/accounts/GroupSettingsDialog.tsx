@@ -331,10 +331,10 @@ function GroupSettingsBody({ groups, pending, onClose, onSave, onChanged, onFilt
   return (
     <div className="pa-settings">
       <ServerGroupsSection onChanged={onChanged} />
-      <ProviderGroupsPanel providers={groups.groupOrder} onFilter={dirty || pending ? undefined : onFilterProviders} />
+      <ProviderGroupsPanel providers={groups.groupOrder} onSaveSettled={onChanged} onFilter={dirty || pending ? undefined : onFilterProviders} />
 
       <section className="pa-group-section" aria-label={t('组顺序')}>
-        <h4>{t('组顺序')}<span className="pa-muted"> · {t('按从上到下决定派的先后')}</span></h4>
+        <h4>{t('组顺序')}<span className="pa-muted"> · {t('仅调整显示顺序，不影响派发优先级。')}</span></h4>
         <ol className="pa-group-order">
           {order.map((provider, index) => (
             <li key={provider} className="pa-group-order-row">

@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import Button from '../../components/ui/Button';
 import AccountQuotaWindows from './AccountQuotaWindows';
+import AccountUsageHistory from './AccountUsageHistory';
 import {readQuotaWindows} from './readQuotaWindows';
 import type { Account } from './types';
 
@@ -103,6 +104,7 @@ export function AccountUsageWindowPane({ account, usage, reason, readStatus = 'r
           {reason ? `${t('暂不支持')} · ${reason}` : t('还没有该账号的额度读数；在「查询」页执行一次「余额 / 用量查询」。')}
         </p>
       )}
+      <AccountUsageHistory account={account} />
       <p className="pa-muted">{account.provider} · <code>{account.id}</code></p>
     </section>
   );

@@ -594,3 +594,12 @@
 .pa-acct-name, .pa-acct-sub, .pa-row-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
 .pa-table .cell-order, .pa-table .cell-proxy, .pa-table .cell-connections, .pa-table .cell-status, .pa-table .cell-expiry, .pa-table .cell-catalog { vertical-align: middle; }
 .pa-status-cell { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
+
+.pa-provider-presentation { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pa-provider-presentation select { max-width: min(16rem, 100%); min-width: 0; }
+.pa-provider-presentation-dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; flex: 0 0 8px; }
+.pa-provider-presentation-dot[data-color="blue"] { background: #3b82f6; }
+.pa-provider-presentation-dot[data-color="emerald"] { background: #10b981; }
+.pa-provider-presentation-dot[data-color="amber"] { background: #f59e0b; }
+.pa-provider-presentation-dot[data-color="violet"] { background: #8b5cf6; }
+.pa-provider-presentation-dot[data-color="rose"] { background: #f43f5e; }

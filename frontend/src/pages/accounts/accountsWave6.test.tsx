@@ -40,6 +40,7 @@ vi.mock('./api', () => ({
   batchAccounts: vi.fn(),
   listAccountConnections: vi.fn().mockResolvedValue([]),
   listAccountGroups: vi.fn().mockResolvedValue([]),
+  getProviderGroups: vi.fn().mockResolvedValue({groups:[],assignments:{}}),
   createAccountGroup: vi.fn(),
   updateAccountGroup: vi.fn(),
   deleteAccountGroup: vi.fn(),

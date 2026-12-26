@@ -174,7 +174,12 @@ test('add-account wizard shows provider icons, friendly label, header mark and k
   await expect(activePane.getByRole('checkbox',{name:'fixture-model-b'})).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
+  // Cross a full document reload: persisted pending account and its catalog must be
+  // reopened, never recreated by the add dialog or authorized by a catalog read.
+  await page.reload();
   const row = page.locator(`[data-account-id="${createdId}"]`);
+  await expect(row).toHaveCount(1);
+  await expect(row.getByText('待登录', {exact:true})).toBeVisible();
   await row.getByRole('button',{name:'设置',exact:true}).click();
   const settings = page.getByRole('dialog');
   await settings.getByRole('tab',{name:'提供商'}).click();
@@ -182,6 +187,7 @@ test('add-account wizard shows provider icons, friendly label, header mark and k
   await expect(reopened.getByRole('checkbox',{name:'fixture-model-a'})).toBeChecked();
   await expect(reopened.getByRole('checkbox',{name:'fixture-model-b'})).toHaveCount(0);
   expect(catalogWrites).toHaveLength(1);
+  expect(writes).toHaveLength(1);
 });
 
 // Static account menu requires the account API envelope, even when there are no installed plugins.

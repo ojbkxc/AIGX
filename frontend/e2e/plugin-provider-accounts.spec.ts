@@ -16,6 +16,10 @@ function fulfillReadOnly(
 ): boolean {
   const request = route.request();
   if (request.method() !== 'GET') return false;
+  if (path === `${root}/provider-groups`) {
+    void route.fulfill({ json: { success: true, data: { groups: [], assignments: {} } } });
+    return true;
+  }
   if (path === `${root}/usage/snapshot`) {
     void route.fulfill({ json: { success: true, data: { at: null, results: [] } } });
     return true;
@@ -324,4 +328,56 @@ test('account cards show unlinked state and link a catalog from the row action',
   await expect(linkedRow.getByRole('link', { name: '查看审核模型' })).toHaveAttribute(
     'href', `/model-manage?tab=review&account=${catalogId}&fromProvider=${linkedAccountId}`);
   expect(catalogRequests).toEqual([]);
+});
+
+test('opens persisted account usage history on demand and rejects a changed identity', async ({ page }) => {
+  await loginAsAdmin(page);
+  const historyPath = root + '/' + accountId + '/usage/history';
+  const identity = { account_id: accountId, tenant_id: activeAccount.tenant_id,
+    provider: activeAccount.provider, generation: activeAccount.generation };
+  const observed = Date.now() - 60_000;
+  let historyReads = 0;
+  const writes: string[] = [];
+  await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?(?:\?.*)?$/, async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== 'GET') {
+      writes.push(request.method() + ' ' + path);
+      return route.fulfill({ status: 405, json: { success: false } });
+    }
+    const ok = (data: unknown) => route.fulfill({ json: { success: true, data } });
+    if (path === root) return ok({ accounts: [activeAccount] });
+    if (path === root + '/connections') return ok({ connections: [] });
+    if (path === root + '/groups') return ok({ groups: [] });
+    if (path === root + '/provider-groups') return ok({ groups: [], assignments: {} });
+    if (path === root + '/usage/snapshot') return ok({ at: null, results: [] });
+    if (path === root + '/' + accountId) return ok({ account: activeAccount });
+    if (path === historyPath) {
+      historyReads++;
+      expect(request.postData()).toBeNull();
+      const scope = historyReads === 2 ? { ...identity, generation: identity.generation + 1 } : identity;
+      return ok({ ...scope, retention_days: 14, records: [{ ...scope, checked_at_ms: observed,
+        started_at_ms: observed - 1000, resets_at_ms: observed + 3600_000, used: 0, unit: 'points' }] });
+    }
+    return route.fulfill({ status: 404, json: { success: false } });
+  });
+
+  await page.goto('/channels?tab=provider-accounts');
+  const row = page.locator(`[data-account-id="${accountId}"]`);
+  await row.getByRole('button', { name: '设置', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('tab', { name: '用量窗口', exact: true }).click();
+  const panel = dialog.getByRole('region', { name: '用量历史' });
+  await expect(panel).toBeVisible();
+  expect(historyReads).toBe(0);
+  const read = panel.getByRole('button', { name: '读取用量历史' });
+  await read.click();
+  await expect(panel.getByText('0 points')).toBeVisible();
+  await expect(panel.locator('time').first()).toHaveAttribute('datetime', new Date(observed).toISOString());
+  expect(historyReads).toBe(1);
+  await read.click();
+  await expect(panel.getByRole('alert')).toContainText('账号已变化');
+  await expect(panel.getByText('0 points')).toHaveCount(0);
+  expect(historyReads).toBe(2);
+  expect(writes).toEqual([]);
 });

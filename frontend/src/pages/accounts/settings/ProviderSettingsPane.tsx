@@ -127,8 +127,9 @@ function SharedChannelReceipt({ id, provider, path, disabled, count }: {
       {Number.isSafeInteger(count) && (count ?? 0) > 0 && <div><dt>{t('当前列表中绑定此渠道的账号数')}</dt><dd>{count}</dd></div>}
       <div><dt>{t('主机')}</dt><dd>{result.origin || t('未配置')}</dd></div>
     </dl>}
-    {disabled || state !== 'idle' ? <span className="pa-muted">{t('管理供应商')}</span> :
-      <Link className="pa-link" to={path}>{t('管理供应商')}</Link>}
+    {disabled || state !== 'idle' || !result ? <span className="pa-muted">{t('管理供应商')}</span> :
+      <Link className="pa-link" to={path} target="_blank" rel="noopener noreferrer">{t('管理供应商')}</Link>}
+    <p className="pa-muted">{t('读取并核对绑定后，可在新标签页编辑此渠道。保存后返回此处，再次读取配置以核对最新主机。')}</p>
   </section>;
 }
 

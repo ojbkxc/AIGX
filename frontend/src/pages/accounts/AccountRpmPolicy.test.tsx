@@ -71,3 +71,16 @@ it('requires a new read/preview when the target changes, even for equal revision
   expect((await screen.findByRole('spinbutton') as HTMLInputElement).disabled).toBe(true);
   expect(request.mock.calls.map(call=>call.slice(1))).toEqual([[acct.id,undefined],[other.id,undefined]]);
 });
+
+it('invalidates the draft on an unverifiable receipt without reporting a successful write', async()=>{
+  const request=vi.mocked(accountRpmPolicy);
+  request.mockResolvedValueOnce(policy).mockRejectedValueOnce(new Error('Invalid RPM policy receipt'));
+  render(<AccountRpmPolicy account={acct} disabled={false} onSaving={vi.fn()}/>);
+  fireEvent.click(btn('读取 RPM 策略'));
+  fireEvent.change(await screen.findByRole('spinbutton'),{target:{value:'100'}});
+  fireEvent.click(btn('预览 RPM 变更'));fireEvent.click(btn('确认 RPM 变更'));
+  await screen.findByText('无法核实此账号的 RPM 策略回执。请重新读取，不会自动重试。');
+  expect(screen.queryByRole('spinbutton')).toBeNull();
+  expect(screen.queryByText('服务端已确认 RPM 策略。')).toBeNull();
+  expect(request).toHaveBeenCalledTimes(2);
+});

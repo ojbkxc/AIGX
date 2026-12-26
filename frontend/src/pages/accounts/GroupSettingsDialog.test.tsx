@@ -78,6 +78,7 @@ it('reorders groups and members in the dialog and submits once on save', async (
   const onSave = vi.fn();
   render(<GroupSettingsDialog open groups={groups} pending={false} onClose={vi.fn()} onSave={onSave} />);
   await screen.findByText('主力');
+  expect(screen.getByText('· 仅调整显示顺序，不影响派发优先级。')).toBeTruthy();
   // 默认未改动：保存按钮不可用，也不该偷偷发请求
   const save = screen.getByRole('button', { name: '保存排序' }) as HTMLButtonElement;
   expect(save.disabled).toBe(true);

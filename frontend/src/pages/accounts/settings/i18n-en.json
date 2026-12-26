@@ -1,4 +1,5 @@
 {
+  "读取并核对绑定后，可在新标签页编辑此渠道。保存后返回此处，再次读取配置以核对最新主机。": "Read the configuration to verify the binding, then edit the channel in a new tab. After saving, return here and read it again to verify the current host.",
   "基本信息": "Basic Info",
   "凭据": "Credentials",
   "查询": "Query",
