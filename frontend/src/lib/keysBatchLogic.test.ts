@@ -150,7 +150,7 @@ describe('previewScopeDimension', () => {
         entry({ id: 1, allowed_accounts: ['a', 'b'] }),
         entry({ id: 2, allowed_accounts: [] }),
         entry({ id: 3, allowed_accounts: ['a'], account_list_mode: 'deny' }),
-        entry({ id: 4, allowed_accounts: ['a'] }),
+        entry({ id: 4, allowed_accounts: ['a', 'c'] }),
       ],
       'accounts',
       { op: 'add', listMode: 'allow', values: ['c'] },

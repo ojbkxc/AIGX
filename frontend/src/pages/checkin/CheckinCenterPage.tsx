@@ -6,6 +6,7 @@ import AsyncCheckinProgress from '../../components/AsyncCheckinProgress';
 import PluginAccountCheckin from '../../components/PluginAccountCheckin';
 import { readCheckinSchedule } from '../../components/PluginAccountCheckin';
 import { deriveCheckinAccountStatus } from '../../lib/checkinAccountStatus';
+import CheckinVoucherCard from '../../components/CheckinVoucherCard';
 import { ProviderRail } from './ProviderRail';
 import CenterTab from './CenterTab';
 import ScheduleTab from './ScheduleTab';
@@ -214,6 +215,9 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
               </div>
             </div>
           </div>}
+
+    {/* 福利兑换码浮卡（A2A v3.7.5 checkin-voucher-card）：无有效活动/离线时自行隐藏，不占布局 */}
+    <CheckinVoucherCard />
 
     {/* 降级口径（蓝图 §6/§10）：A2A 有、AIGX provider 未提供的能力不渲染，页面级一处说明。 */}
     <p className="ck-degrade-note">{t('说明：新手福利、活动福利、成长任务、保活与旅行等能力由提供商插件申报，AIGX 当前部署未提供，故此处不显示。')}</p>

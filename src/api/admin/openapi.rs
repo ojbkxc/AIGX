@@ -1845,6 +1845,12 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/checkins/batch/stop": {
             "post": op_body("插件", "请求停止运行中的异步批量签到作业（不匹配 expected_revision 或非 running 返回 409；停止后不再派发新账号）", "{id, expected_revision}")
         },
+        "/api/plugins/checkins/vouchers/active": {
+            "get": op("插件", "读取官网当前有效签到福利活动及本实例已领取兑换码（缓存 300s/失败 60s；离线回 active=false；Cache-Control: no-store）")
+        },
+        "/api/plugins/checkins/vouchers/claim": {
+            "post": op_body("插件", "向官网实时领取 1 个兑换码并扣减库存，成功后持久化到本地 KV 供回看（失败返回 400/502，绝不伪造兑换码）", "{campaignId}")
+        },
         "/api/plugins/checkins/accounts/{id}": {
             "get": op_params("插件", "读取上游账号签到能力、计划、最近状态与历史（不会派发）", &[path_param("id")])
         },
@@ -2691,6 +2697,8 @@ mod tests {
         add("/api/plugins/checkins/batch/status", &["get"]);
         add("/api/plugins/checkins/batch/status/{id}", &["get"]);
         add("/api/plugins/checkins/batch/stop", &["post"]);
+        add("/api/plugins/checkins/vouchers/active", &["get"]);
+        add("/api/plugins/checkins/vouchers/claim", &["post"]);
         add("/api/plugins/checkins/accounts/{id}", &["get"]);
         add("/api/plugins/checkins/accounts/{id}/run", &["post"]);
         add("/api/plugins/checkins/accounts/{id}/schedule", &["put"]);

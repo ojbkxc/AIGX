@@ -9,6 +9,7 @@ pub mod backup_crypto;
 pub mod branding;
 pub mod cache;
 pub mod channels;
+pub mod checkin_vouchers;
 pub mod client_id;
 pub mod common;
 pub mod dashboard;

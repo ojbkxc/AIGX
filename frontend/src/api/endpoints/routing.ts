@@ -83,15 +83,26 @@ function boundRoutingModel(raw?: string): string | undefined {
   return out || undefined;
 }
 
+const workspaceInflight = new Map<string, Promise<ApiResponse<RoutingWorkspaceView>>>();
+
 export const endpoints = {
   // ── 路由工作台（be-routing）：workspace 覆盖对比 / flow 请求流向 / trace 跟踪 ──
   // 契约形状见 types/routing-workspace.ts；端点未就绪时 404，调用方按空态降级。
+  // 在途请求去重（A2A v3.7.5 routing-types.ts bridge() 同口径）：同一 model 的并发拉取共享
+  // 同一个在途 Promise，落定后立即清除（不缓存已完成结果，后续刷新仍拿最新快照）。
   getRoutingWorkspace: (model?: string): Promise<ApiResponse<RoutingWorkspaceView>> => {
     const bounded = boundRoutingModel(model);
-    return request<ApiResponse<RoutingWorkspaceView>>(
+    const key = bounded ?? '';
+    const existing = workspaceInflight.get(key);
+    if (existing) return existing;
+    const pending = request<ApiResponse<RoutingWorkspaceView>>(
       'GET',
       `${API_BASE}/routing/workspace${bounded ? `?model=${encodeURIComponent(bounded)}` : ''}`,
-    );
+    ).finally(() => {
+      if (workspaceInflight.get(key) === pending) workspaceInflight.delete(key);
+    });
+    workspaceInflight.set(key, pending);
+    return pending;
   },
   getRoutingFlow: <D extends RoutingFlowQuery['detail'] = undefined>(
     query: RoutingFlowQuery & { detail?: D },

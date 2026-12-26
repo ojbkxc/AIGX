@@ -20,8 +20,27 @@ fn supports_prefix(provider: ChannelType) -> bool {
     )
 }
 
+/// 优先按最后一道 `/` 拆解 `<模型名>/<供应商标识>` 后缀格式，未命中时回退旧版
+/// `<供应商标识>/<模型名>` 前缀格式（A2A v3.7.5 `split_provider_prefixed_model` 同口径）。
+/// 两段都必须是精确规范标识（`ChannelType::as_str()`，不收别名/模糊匹配）。
 fn split_prefix(model: &str) -> Option<(ChannelType, &str)> {
-    let (provider, base) = model.split_once('/')?;
+    if model.trim() != model {
+        return None;
+    }
+    let trimmed = model;
+    if let Some((base, suffix)) = trimmed.rsplit_once('/') {
+        let channel_type = ChannelType::from_str_lossy(suffix);
+        if supports_prefix(channel_type)
+            && channel_type.as_str() == suffix
+            && !base.is_empty()
+            && !base.starts_with('/')
+            && !base.ends_with('/')
+            && base.trim() == base
+        {
+            return Some((channel_type, base));
+        }
+    }
+    let (provider, base) = trimmed.split_once('/')?;
     let channel_type = ChannelType::from_str_lossy(provider);
     // from_str_lossy has aliases and a Cloudflare fallback. Neither is accepted here.
     (supports_prefix(channel_type)
@@ -204,7 +223,8 @@ pub(super) fn advertised(
             if !visible_models.contains(model.as_str()) {
                 continue;
             }
-            let alias = format!("{}/{}", provider.as_str(), model);
+            // v3.7.5：对外输出「模型名/供应商标识」后缀格式；BTreeSet 按 alias 排序即按模型名优先排序。
+            let alias = format!("{}/{}", model, provider.as_str());
             if seen.insert(alias.clone())
                 && split_prefix(&alias).is_some()
                 && ensure_model_len(&alias).is_ok()
@@ -239,6 +259,31 @@ mod tests {
             "cloudflare/model",
             "plugin/model",
             "unknown/model",
+        ] {
+            assert_eq!(split_prefix(invalid), None, "{invalid}");
+        }
+    }
+
+    #[test]
+    fn suffix_format_wins_and_legacy_prefix_remains_compatible() {
+        assert_eq!(
+            split_prefix("glm-4.6/gemini"),
+            Some((ChannelType::Gemini, "glm-4.6"))
+        );
+        assert_eq!(
+            split_prefix("deepseek-ai/DeepSeek-V3/openai_compatible"),
+            Some((ChannelType::OpenaiCompatible, "deepseek-ai/DeepSeek-V3"))
+        );
+        // 旧版「供应商/模型」继续可用；后缀不是已知规范供应商时才回退前缀解析
+        assert_eq!(
+            split_prefix("openai_compatible/vendor/chat-model"),
+            Some((ChannelType::OpenaiCompatible, "vendor/chat-model"))
+        );
+        for invalid in [
+            "glm-4.6/Gemini",
+            "glm-4.6/unknown",
+            "model//gemini",
+            " gemini/model",
         ] {
             assert_eq!(split_prefix(invalid), None, "{invalid}");
         }

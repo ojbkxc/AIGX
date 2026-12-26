@@ -45,7 +45,7 @@ it('loads defaults as a draft without replacing the server revision', async () =
 });
 
 const prefixSwitch = async (): Promise<HTMLInputElement> =>
-  (await screen.findByRole('switch', { name: '供应商前缀模型名' })) as HTMLInputElement;
+  (await screen.findByRole('switch', { name: '供应商后缀模型名' })) as HTMLInputElement;
 
 const reviewChanges = (): HTMLElement => {
   fireEvent.click(screen.getByRole('button', { name: '保存更改' }));
@@ -64,7 +64,7 @@ it('defaults a missing prefix flag to off and persists only confirmed changes, i
   expect(screen.getByText(/仅支持 Chat Completions；按渠道协议类型选路/)).toBeTruthy();
   fireEvent.click(toggle);
   const enable = reviewChanges();
-  expect(within(enable).getByText('开启供应商前缀模型名，仅用于 Chat Completions。')).toBeTruthy();
+  expect(within(enable).getByText('开启供应商后缀模型名，仅用于 Chat Completions，兼容旧前缀调用。')).toBeTruthy();
   expect(api.saveRoutingPolicy).not.toHaveBeenCalled();
   fireEvent.click(within(enable).getByRole('button', { name: '保存更改' }));
   await waitFor(() => expect(api.saveRoutingPolicy).toHaveBeenNthCalledWith(1, expect.objectContaining({
@@ -75,7 +75,7 @@ it('defaults a missing prefix flag to off and persists only confirmed changes, i
 
   fireEvent.click(toggle);
   const disable = reviewChanges();
-  expect(within(disable).getByText('关闭供应商前缀模型名。原模型名保持可用。')).toBeTruthy();
+  expect(within(disable).getByText('关闭供应商后缀模型名。原模型名保持可用。')).toBeTruthy();
   fireEvent.click(within(disable).getByRole('button', { name: '保存更改' }));
   await waitFor(() => expect(api.saveRoutingPolicy).toHaveBeenNthCalledWith(2, expect.objectContaining({
     expected_revision: 'rev-2', provider_prefixed_models: false,

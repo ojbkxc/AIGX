@@ -1003,6 +1003,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::checkin::batch_stop),
         )
         .route(
+            "/api/plugins/checkins/vouchers/active",
+            get(api::admin::checkin_vouchers::handle_active_checkin_voucher),
+        )
+        .route(
+            "/api/plugins/checkins/vouchers/claim",
+            post(api::admin::checkin_vouchers::handle_claim_checkin_voucher),
+        )
+        .route(
             "/api/plugins/checkins/accounts/:id",
             get(api::admin::plugin_catalog::checkin::detail),
         )

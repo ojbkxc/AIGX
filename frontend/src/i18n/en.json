@@ -11518,5 +11518,21 @@
   "批量更新插件": "Batch update plugins",
   "将校验并升级选中的 {{count}} 个可更新插件（含社区/自定义目录源）。未签名包将按包摘要钉住确认安装；权限有变化的项不会自动批准，将标为失败供单独确认。": "Will verify and upgrade the {{count}} selected updatable plugins (including community/custom catalog sources). Unsigned packages are confirmed by digest pin; items with permission changes are not auto-approved and will be marked failed for separate confirmation.",
   "批量更新": "Batch update",
-  "当前满额，无需等待恢复": "At full quota; no reset needed"
+  "当前满额，无需等待恢复": "At full quota; no reset needed",
+  "供应商后缀模型名": "Provider-suffixed model IDs",
+  "OpenAI 模型列表保留原模型名，并额外列出「模型名/供应商标识」（按模型名排序），兼容旧的「供应商标识/模型名」调用。仅支持 Chat Completions；按渠道协议类型选路，不指定单个供应商或渠道。": "OpenAI model list keeps original model IDs and also lists \"model/provider ID\" (sorted by model name), while remaining compatible with legacy \"provider ID/model\" calls. Chat Completions only; routes by channel protocol type, not a specific supplier or channel.",
+  "开启供应商后缀模型名，仅用于 Chat Completions，兼容旧前缀调用。": "Enable provider-suffixed model IDs for Chat Completions only; legacy prefixed IDs stay compatible.",
+  "关闭供应商后缀模型名。原模型名保持可用。": "Disable provider-suffixed model IDs. Original model IDs stay available.",
+  "还没有可用的模型，请先启用模型和对应账号。": "No models available yet. Enable models and their accounts first.",
+  "合作福利": "Partner Benefit",
+  "你的专属兑换码": "Your exclusive code",
+  "去兑换": "Redeem",
+  "不再提醒": "Don't remind me",
+  "立即领取兑换码": "Claim code now",
+  "领取中…": "Claiming…",
+  "已复制兑换码": "Redemption code copied",
+  "当前兑换码已领完": "Redemption codes have all been claimed",
+  "兑换码已领取": "Redemption code claimed",
+  "领取失败，请稍后再试": "Claim failed, please try again later",
+  "领取失败，请检查网络后重试": "Claim failed, please check your network and retry"
 }

@@ -167,6 +167,19 @@ export interface VisionModelChoice {
   model: string;
   name?: string;
   supportsImages?: boolean | null;
+  /** 后端 GET 线协议原始能力字段（经 visionModelChoices 归一后也可省略） */
+  capabilities?: { supportsImages?: boolean | null };
+}
+
+/** 对外公开视觉候选模型（A2A v3.7.5 `publicModels`）：`id` 为 `/v1/models` 对外模型 ID。 */
+export interface VisionPublicModel {
+  id: string;
+  name?: string;
+  provider?: string;
+  providerLabel?: string;
+  providers?: string[];
+  capabilities?: { supportsImages?: boolean | null };
+  supportsVision?: boolean;
 }
 
 /** GET /api/vision-compatibility 的 data 形状 */
@@ -174,6 +187,7 @@ export interface VisionCompatView {
   config?: Partial<VisionSettingsConfig> | null;
   revision?: string;
   models?: VisionModelChoice[];
+  publicModels?: VisionPublicModel[];
   sharedTarget?: VisionTarget | null;
   maxTargets?: number;
   maxModels?: number;
@@ -252,10 +266,14 @@ export function normalizeTitleConfig(raw: Partial<TitleRoutesConfig> | null | un
 
 /** 视觉目标归一：保证三个字段齐全（后端 `reasoning` 缺省为空串）。 */
 function normalizeVisionTarget(raw: VisionTarget | null | undefined): VisionTarget | null {
-  if (!raw || !String(raw.provider ?? '').trim() || !String(raw.model ?? '').trim()) return null;
+  if (!raw) return null;
+  const provider = String(raw.provider ?? '');
+  const model = String(raw.model ?? '').trim();
+  // `provider` 允许为空（对外公开模型目标）；非空时不允许首尾空白
+  if (!model || provider !== provider.trim()) return null;
   return {
-    provider: String(raw.provider),
-    model: String(raw.model),
+    provider,
+    model,
     reasoning: String(raw.reasoning ?? ''),
   };
 }
@@ -265,8 +283,12 @@ function normalizeVisionRule(raw: Partial<VisionRule> | null | undefined): Visio
   return {
     enabled: raw?.enabled !== false,
     models: (Array.isArray(raw?.models) ? raw.models : [])
-      .filter((m): m is VisionModelRef => Boolean(m && String(m.provider ?? '').trim() && String(m.model ?? '').trim()))
-      .map((m) => ({ provider: String(m.provider), model: String(m.model) })),
+      .filter((m): m is VisionModelRef => Boolean(
+        m
+        && String(m.provider ?? '') === String(m.provider ?? '').trim()
+        && String(m.model ?? '').trim(),
+      ))
+      .map((m) => ({ provider: String(m.provider ?? ''), model: String(m.model) })),
     mode: raw?.mode === 'reroute' ? 'reroute' : 'assist',
     source: raw?.source === 'custom' ? 'custom' : 'shared',
     target: normalizeVisionTarget(raw?.target ?? null),
