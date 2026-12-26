@@ -145,7 +145,7 @@ describe('sanitizeColumnItems cache self-heal', () => {
   it('clamps narrow overrides to column floor and strips redundant default widths', () => {
     const items = [
       { key: 'actions', width: 80, visible: true, align: 'right' as const },
-      { key: 'usage', width: 150, visible: true, align: 'center' as const },
+      { key: 'usage', width: 118, visible: true, align: 'center' as const },
       { key: 'account', width: 240, visible: true, align: 'left' as const },
       { key: 'proxy', visible: true, align: 'center' as const },
     ];
