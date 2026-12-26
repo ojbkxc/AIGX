@@ -11,7 +11,7 @@ const event=(seq:number,outcome='confirmed')=>({account_id:id,current_plugin_id:
 const cursor={before_utc_ms:1797638400000,before_account_id:id,before_seq:2};
 const reply=(events:unknown[],next_cursor:unknown,status=200,matchedCount?:number)=>({status,ok:status===200,json:async()=>({success:true,
   data:{events,next_cursor,retained_per_account:200,matched_count:matchedCount}})});
-const mount=()=>render(<MemoryRouter initialEntries={['/channels/checkins']}><CheckinRetainedHistory plugins={['workbuddy']} accounts={[{account_id:id,plugin_id:'workbuddy'}]} /></MemoryRouter>);
+const mount=()=>render(<MemoryRouter initialEntries={['/channels/checkins']}><CheckinRetainedHistory plugins={['workbuddy']} accounts={[{account_id:id,plugin_id:'workbuddy',current_display_name:'Current Name'}]} /></MemoryRouter>);
 const search=()=>fireEvent.click(screen.getByRole('button',{name:'查询签到记录'}));
 describe('retained upstream history',()=>{
   it('sends all cursor fields with the original filters, preserves equal timestamps and displays retention',async()=>{
@@ -27,6 +27,7 @@ describe('retained upstream history',()=>{
     vi.stubGlobal('fetch',fetch);mount();expect(fetch).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText('搜索保留记录（账号名称或 ID、插件、结果、本地日期）'),{target:{value:' 成功 '}});
     fireEvent.change(screen.getByLabelText('插件'),{target:{value:'workbuddy'}});
+    expect(screen.getByRole('option',{name:'Current Name · workbuddy · '+id}).getAttribute('value')).toBe(id);
     fireEvent.change(screen.getByLabelText('账号'),{target:{value:id}});
     fireEvent.change(screen.getByLabelText('执行来源'),{target:{value:'manual'}});
     search();
@@ -36,6 +37,7 @@ describe('retained upstream history',()=>{
     await waitFor(()=>expect(screen.getAllByRole('link',{name:/workbuddy/})).toHaveLength(2));
     expect(screen.queryByRole('button',{name:'加载更多记录'})).toBeNull();
     expect(screen.getByText(/已加载 2 条历史记录；最近一次查询匹配 2 条/)).toBeTruthy();
+    expect(screen.queryByRole('link',{name:/Current Name/})).toBeNull();
     fireEvent.change(screen.getByLabelText('执行来源'),{target:{value:'scheduled'}});
     expect(screen.queryAllByRole('link')).toHaveLength(0);
     expect(fetch).toHaveBeenCalledTimes(2);

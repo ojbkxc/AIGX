@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, EmptyState, Modal } from '../../components/ui';
 import { checkinOccurrenceLabel, checkinVerificationLabel } from '../../lib/pluginStatus';
-import { requestCheckin } from '../../components/PluginAccountCheckin';
+import { checkinVerifyNotice, requestCheckin } from '../../components/PluginAccountCheckin';
 import type { CheckinAccount, CheckinIndex } from './types';
 import { formatTime, needsCheckinReconcile } from './shared';
 
@@ -43,18 +43,7 @@ function VerifyDialog({ account, onClose, onVerified }: {
         occurrence_day: account.latest?.occurrence_day ?? null,
       });
       if (controller.signal.aborted) return;
-      if (data.checked_in === true) {
-        // 核对是只读查询：后端契约里 checked_in 恒为 false，一旦为 true
-        // 就是异常返回，不能当成「核对成功」展示。
-        setError(t('核对返回了异常结果，请刷新后核对。'));
-        return;
-      }
-      const verification = data.verification && typeof data.verification === 'object'
-        ? (data.verification as { outcome?: unknown }).outcome
-        : null;
-      setNotice(typeof verification === 'string'
-        ? t('核对完成：上游状态 {{outcome}}', { outcome: checkinVerificationLabel(verification, t) })
-        : t('核对完成：上游状态未知'));
+      setNotice(checkinVerifyNotice(data, account.account_id, t));
       onVerified?.();
     } catch {
       if (!controller.signal.aborted) {
@@ -82,7 +71,7 @@ function VerifyDialog({ account, onClose, onVerified }: {
  * 对发起过但结果未确认的账号，可核对上游今日是否真的签上。本页如实呈现「待核对」
  * 账号并提供「核对（不补签）」入口 —— 不伪造自动补签，口径与 pluginStatus 一致。
  */
-export default function MakeupTab({ scoped, activePlugin = '', onChanged }: {
+export default function MakeupTab({ index, scoped, activePlugin = '', onChanged }: {
   index: CheckinIndex;
   scoped: CheckinAccount[];
   activePlugin?: string;
@@ -98,12 +87,14 @@ export default function MakeupTab({ scoped, activePlugin = '', onChanged }: {
   useEffect(() => () => batchCtrl.current?.abort(), []);
 
   // 逐一调真实只读 verify（间隔 250ms 避免瞬时打满上游），不重新派发签到、不自动补签。
+  const canVerify = (row: CheckinAccount) => index.hostAvailable && row.capability.status_query !== false
+    && (row.latest?.status === 'started' || row.latest?.status === 'indeterminate');
+  const targets = pending.filter(canVerify);
   const verifyAll = async (): Promise<void> => {
-    if (batchBusy || pending.length === 0) return;
+    if (batchBusy || targets.length === 0) return;
     const ctrl = new AbortController();
     batchCtrl.current?.abort();
     batchCtrl.current = ctrl;
-    const targets = [...pending];
     setBatchBusy(true);
     setBatchSummary('');
     let checkedIn = 0;
@@ -140,17 +131,21 @@ export default function MakeupTab({ scoped, activePlugin = '', onChanged }: {
       if (!ctrl.signal.aborted) setBatchBusy(false);
     }
   };
+
+  // A captcha still needs manual attention, but the server only accepts
+  // verification for an already started or indeterminate occurrence.
+  const firstVerifiable = pending.find(canVerify);
   return <section className="ck-task-panel" aria-label={t('定时补签')}>
     <header className="ck-task-head">
       <div>
         <h2>{t('定时补签')}</h2>
         <span className="ck-task-summary">{t('{{n}} 个账号待核对', { n: pending.length })}</span>
       </div>
-      {pending.length > 0 && <div className="flex flex-wrap gap-2">
+      {firstVerifiable && <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="outline" disabled={batchBusy} onClick={() => void verifyAll()} loading={batchBusy}>
           {t('逐一核对全部（不补签）')}
         </Button>
-        <Button size="sm" variant="ghost" disabled={batchBusy} onClick={() => setVerifyTarget(pending[0])}>
+        <Button size="sm" variant="ghost" disabled={batchBusy} onClick={() => setVerifyTarget(firstVerifiable)}>
           {t('核对第一个账号（不补签）')}
         </Button>
       </div>}
@@ -169,7 +164,7 @@ export default function MakeupTab({ scoped, activePlugin = '', onChanged }: {
           {row.latest && <Badge tone="warning">{checkinOccurrenceLabel(row.latest.status, t)}</Badge>}
           {row.latest?.verification && <span className="ck-account-time">{checkinVerificationLabel(row.latest.verification.outcome, t)}</span>}
           {row.latest && <span className="ck-account-time">{formatTime(row.latest.claimed_utc_ms, i18n?.language)}</span>}
-          <Button size="xs" variant="ghost" onClick={() => setVerifyTarget(row)}>{t('核对（不补签）')}</Button>
+          {canVerify(row) && <Button size="xs" variant="ghost" onClick={() => setVerifyTarget(row)}>{t('核对（不补签）')}</Button>}
           <Link className="ck-schedule-edit underline" to={href}>{t('账号详情')}</Link>
         </li>;
       })}</ul>}

@@ -244,7 +244,7 @@ export function buildCollectorRows(
 
   const merged = new Map<string, {
     id: string;
-    name: string;
+    entries: CollectorCatalogEntry[];
     sources: Set<string>;
     versions: Set<string>;
     scope: CollectorScope;
@@ -252,11 +252,12 @@ export function buildCollectorRows(
   for (const entry of entries) {
     const row = merged.get(entry.id) ?? {
       id: entry.id,
-      name: entry.name || entry.id,
+      entries: [],
       sources: new Set<string>(),
       versions: new Set<string>(),
       scope: 'local' as const, // AIGX 只提供本地采集器目录条目（无远端 scope）
     };
+    row.entries.push(entry);
     row.sources.add(entry.sourceId);
     for (const version of entry.versions) row.versions.add(version);
     merged.set(entry.id, row);
@@ -266,7 +267,7 @@ export function buildCollectorRows(
     if (merged.has(id)) continue;
     merged.set(id, {
       id,
-      name: id,
+      entries: [],
       sources: new Set(list.map((item) => item.sourceId)),
       versions: new Set(list.map((item) => item.version)),
       scope: 'local',
@@ -281,18 +282,27 @@ export function buildCollectorRows(
       : matches.length > 0 || hasInstalls
         ? false
         : null;
-    const sourceIds = [...row.sources].sort();
-    const versions = [...row.versions];
+    const installedMatches = matches.filter((item) => item.installed);
+    const activeMatches = installedMatches.filter((item) => item.active);
+    const preferred = activeMatches.length > 0 ? activeMatches : installedMatches;
+    const candidates = preferred.length > 0
+      ? row.entries.filter((entry) => preferred.some((item) =>
+          item.sourceId === entry.sourceId && entry.versions.includes(item.version)))
+      : row.entries;
+    const names = new Set(candidates.map((entry) => entry.name || entry.id));
+    const name = names.size === 1 ? [...names][0] : row.id;
+    const sourceIds = [...new Set([...row.sources, ...matches.map((item) => item.sourceId)])].sort();
+    const versions = [...new Set([...row.versions, ...matches.map((item) => item.version)])];
     rows.push({
       key: row.id,
       id: row.id,
-      name: row.name,
+      name,
       sourceIds,
       versions,
       installed,
       active: matches.some((item) => item.active),
       scope: row.scope,
-      searchText: lower([row.id, row.name, sourceIds.join(' '), versions.join(' ')].join(' ')),
+      searchText: lower([row.id, name, sourceIds.join(' '), versions.join(' ')].join(' ')),
     });
   }
   rows.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));

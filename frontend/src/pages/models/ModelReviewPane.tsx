@@ -36,7 +36,6 @@ import {
   reviewFilterOptions,
   rowAliases,
   rowCustomerState,
-  rowHasAlias,
   rowLineCounts,
   rowLines,
   summarizeReview,
@@ -191,11 +190,7 @@ export default function ModelReviewPane(): JSX.Element {
 
   const visible = useMemo<ReviewRow[]>(() => {
     if (!index || !focusRes || (registryMode && !scopedRow?.catalog_account_id) || (focusRes.kind !== 'none' && focusRes.kind !== 'resolved')) return [];
-    let list = filterReviewRows(index.rows, index, filters);
-    if (focusRes.kind === 'resolved' && focusRes.alias !== null) {
-      list = list.filter((row) => rowHasAlias(row, index, focusRes.alias as string));
-    }
-    return list;
+    return filterReviewRows(focusRes.kind === 'resolved' ? focusRes.rows : index.rows, index, filters);
   }, [index, focusRes, filters, registryMode, scopedRow]);
 
   const summary = useMemo(() => summarizeReview(visible), [visible]);

@@ -315,27 +315,26 @@ export function PluginsPage(): JSX.Element {
 
   // Support `?provider=` / `?entry=` deep-links: open matching pack detail; on miss
   // switch rail and seed the search box (A2A openProvider fallback semantics).
-  const loadingData = data.sources.kind === 'loading' || data.installs.kind === 'loading';
   useEffect(() => {
-    const targetId = params.get('entry') || params.get('provider');
-    if (!targetId || rows.length === 0 || deepLinkHandledRef.current === targetId) return;
-    const match = rows.find(
-      (r) => r.entryId === targetId || (r.providerIds?.includes(targetId) ?? false),
-    );
-    deepLinkHandledRef.current = targetId;
-    if (match) {
-      setDialog({ kind: 'detail', row: match });
-      return;
+    const entry = params.get('entry');
+    const provider = params.get('provider');
+    const source = params.get('source');
+    const ecosystem = params.get('ecosystem');
+    if (!entry && !provider) { deepLinkHandledRef.current = null; return; }
+    if (data.sources.kind === 'loading' || data.installs.kind === 'loading' || magpie.resource.kind === 'loading') return;
+    const targetKey = JSON.stringify([entry, provider, source, ecosystem]);
+    if (deepLinkHandledRef.current === targetKey) return;
+    const matches = rows.filter(r => (!source || r.sourceName === source)
+      && (!ecosystem || ecosystemOf(r) === ecosystem)
+      && (entry ? r.entryId === entry : r.entryId === provider || (provider !== null && !!r.providerIds?.includes(provider))));
+    if (matches.length === 0) return;
+    deepLinkHandledRef.current = targetKey;
+    if (matches.length === 1) setDialog({ kind: 'detail', row: matches[0] });
+    else {
+      setDialog(null);
+      setNotice({ tone: 'alert', text: t('未找到可唯一确认的插件详情。') });
     }
-    if (!loadingData) {
-      const nextParams = new URLSearchParams(params);
-      nextParams.delete('entry');
-      nextParams.delete('provider');
-      nextParams.set('rail', 'installed');
-      setParams(nextParams, { replace: true });
-      setQuery(targetId);
-    }
-  }, [params, rows, loadingData, setParams]);
+  }, [params, rows, data.sources.kind, data.installs.kind, magpie.resource.kind, t]);
 
   // 回到可见页时重读本地安装/源状态，保证跨标签操作后显示不陈旧。
   useEffect(() => {
@@ -777,9 +776,12 @@ export function PluginsPage(): JSX.Element {
   };
 
   const handleInstallMissing = (pluginId: string) => {
-    const match = rows.find((r) => r.entryId === pluginId || (r.providerIds?.includes(pluginId) ?? false));
-    if (match) {
-      setDialog({ kind: 'detail', row: match });
+    const matches = rows.filter(r => r.entryId === pluginId);
+    if (matches.length === 1) {
+      setDialog({ kind: 'detail', row: matches[0] });
+    } else if (matches.length > 1) {
+      setDialog(null);
+      setNotice({ tone: 'alert', text: t('未找到可唯一确认的插件详情。') });
     } else {
       setDialog({ kind: 'upload', initialTab: 'remote' });
     }
@@ -807,7 +809,7 @@ export function PluginsPage(): JSX.Element {
   const activeDialog = useMemo<DialogsState>(() => {
     if (!dialog || dialog.kind !== 'detail') return dialog;
     const latest = rows.find((r) => r.key === dialog.row.key);
-    return latest ? { kind: 'detail', row: latest } : dialog;
+    return latest ? { kind: 'detail', row: latest } : null;
   }, [dialog, rows]);
 
   const loading = data.sources.kind === 'loading' || data.installs.kind === 'loading';

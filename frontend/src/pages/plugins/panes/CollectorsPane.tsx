@@ -144,11 +144,17 @@ export default function CollectorsPane({
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
+    setRuntime({ kind: 'loading' });
     listLocalCollectors(controller.signal).then(
       (res) => {
         if (!active) return;
         const byId = new Map<string, LocalCollectorRuntime>();
-        for (const item of res.collectors) byId.set(item.plugin_id, item);
+        const duplicateIds = new Set<string>();
+        for (const item of res.collectors) {
+          if (byId.has(item.plugin_id)) duplicateIds.add(item.plugin_id);
+          byId.set(item.plugin_id, item);
+        }
+        for (const id of duplicateIds) byId.delete(id);
         setRuntime({ kind: 'ready', storageAvailable: res.storage_available, byId });
       },
       () => {
@@ -180,10 +186,30 @@ export default function CollectorsPane({
     return base;
   }, [allRows, query, source, install, installRecordById, sort]);
 
-  const installedCount = allRows.filter((row) => row.installed === true).length;
-  const readyRunnerCount = runtime.kind === 'ready'
-    ? [...runtime.byId.values()].filter((r) => r.runtime_authorized).length
-    : 0;
+  // Independent reads may straddle an install/disable/upgrade. Never attach an
+  // old runner's status, permissions or counters to the new install revision.
+  const matchedRuntime = useMemo(() => {
+    const map = new Map<string, LocalCollectorRuntime>();
+    if (runtime.kind === 'ready') {
+      for (const [id, state] of runtime.byId) {
+        const record = installRecordById.get(id);
+        if (record && record.revision === state.revision && record.active_version === state.active_version
+          && record.state === state.state) {
+          const active = record.state === 'enabled' && record.active_version !== null
+            && state.runner_version === record.active_version
+            && record.versions[record.active_version]?.category === 'local_collector';
+          map.set(id, { ...state, runtime_authorized: active && state.runtime_authorized });
+        }
+      }
+    }
+    return map;
+  }, [runtime, installRecordById]);
+  const installedRows = allRows.filter((row) => row.installed === true);
+  const installedCount = installs.kind === 'ready' ? installedRows.length : null;
+  const readyRunnerCount = installedCount !== null && runtime.kind === 'ready'
+    && installedRows.every((row) => matchedRuntime.has(row.id))
+    ? installedRows.filter((row) => matchedRuntime.get(row.id)?.runtime_authorized).length
+    : null;
 
   const fmtTime = (ms: number | null | undefined) => (
     ms == null ? '—' : new Date(ms).toLocaleString(i18n?.language)
@@ -199,7 +225,10 @@ export default function CollectorsPane({
   const handleToggleInstall = (row: CollectorRow, record: PluginInstall) => {
     if (busyKey) return;
     const enabling = record.state !== 'enabled';
-    const version = record.active_version ?? row.versions[row.versions.length - 1];
+    const installedVersions = Object.values(record.versions).filter((candidate) =>
+      candidate.category === 'local_collector' && candidate.installed);
+    const version = installedVersions.find((candidate) => candidate.version === record.active_version)?.version
+      ?? (record.active_version === null && installedVersions.length === 1 ? installedVersions[0].version : undefined);
     if (enabling && !version) {
       setRowFeedback((prev) => ({
         ...prev,
@@ -375,7 +404,7 @@ export default function CollectorsPane({
           options={(Object.keys(SOURCE_LABEL) as ManageSourceBucket[]).map((key) => ({
             value: key,
             label: t(SOURCE_LABEL[key]),
-            count: sourceCounts[key],
+            count: sources.kind === 'ready' && installs.kind === 'ready' ? sourceCounts[key] : undefined,
           }))}
         />
         <Segmented<CollectorInstallFilter>
@@ -400,11 +429,11 @@ export default function CollectorsPane({
       </div>
 
       <div className="manage-summary" aria-label={t('采集器汇总')}>
-        <Badge tone="neutral">{t('采集器 {{count}}', { count: allRows.length })}</Badge>
-        <Badge tone={installedCount > 0 ? 'success' : 'neutral'}>{t('已安装 {{count}}', { count: installedCount })}</Badge>
+        <Badge tone="neutral">{sources.kind === 'ready' && installs.kind === 'ready' ? t('采集器 {{count}}', { count: allRows.length }) : t('本机用量采集器') + ' —'}</Badge>
+        <Badge tone={installedCount !== null && installedCount > 0 ? 'success' : 'neutral'}>{installedCount !== null ? t('已安装 {{count}}', { count: installedCount }) : t('已安装') + ' —'}</Badge>
         {runtime.kind === 'ready' ? (
-          <Badge tone={readyRunnerCount > 0 ? 'success' : 'warning'}>
-            {t('运行器已就绪 {{ready}} / {{total}}', { ready: readyRunnerCount, total: installedCount })}
+          <Badge tone={readyRunnerCount === null ? 'neutral' : readyRunnerCount > 0 ? 'success' : 'warning'}>
+            {t('运行器已就绪 {{ready}} / {{total}}', { ready: readyRunnerCount ?? '—', total: installedCount ?? '—' })}
           </Badge>
         ) : runtime.kind === 'unavailable' ? (
           <Badge tone="warning">{t('采集运行未提供')}</Badge>
@@ -440,7 +469,7 @@ export default function CollectorsPane({
                   selected={selectedIds?.has(row.id) ?? false}
                   onToggleSelect={onToggleSelect}
                   runtimeAvailable={runtime.kind === 'ready'}
-                  runtimeState={runtime.kind === 'ready' ? runtime.byId.get(row.id) : undefined}
+                  runtimeState={matchedRuntime.get(row.id)}
                   busyKey={busyKey}
                   feedback={rowFeedback[row.id]}
                   fmtTime={fmtTime}
@@ -466,7 +495,7 @@ export default function CollectorsPane({
           receipt={rowFeedback[detailRow.id]}
           installRecord={installRecordById.get(detailRow.id)}
           runtimeAvailable={runtime.kind === 'ready'}
-          runtimeState={runtime.kind === 'ready' ? runtime.byId.get(detailRow.id) : undefined}
+          runtimeState={matchedRuntime.get(detailRow.id)}
           fmtTime={fmtTime}
           busyKey={busyKey}
           onScan={() => handleScan(detailRow.id)}
@@ -538,7 +567,7 @@ function CollectorRowItem({
         {installRecord?.updatable && <Badge tone="warning">{t('有更新')}</Badge>}
         {runtimeAvailable && row.installed === true && (
           <Badge tone={canRun ? 'success' : 'warning'}>
-            {canRun ? t('运行器已就绪') : t('运行器未就绪')}
+            {canRun ? t('运行器已就绪') : runtimeState ? t('运行器未就绪') : t('未确认')}
           </Badge>
         )}
         <Badge tone="neutral">{t('本地')}</Badge>

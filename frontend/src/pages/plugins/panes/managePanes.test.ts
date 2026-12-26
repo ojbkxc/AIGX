@@ -142,6 +142,20 @@ describe('collector rows', () => {
     expect(unknown[0].installed).toBeNull();
   });
 
+  it('uses the installed source and version for identity rather than the first catalog alias', () => {
+    const entries = [
+      entry({ id: 'shared', sourceId: 'custom-x', name: 'Mirror', versions: ['1.0.0'] }),
+      entry({ id: 'shared', sourceId: 'official', name: 'Publisher', versions: ['1.0.0'] }),
+    ];
+    const rows = buildCollectorRows(entries, [install({ pluginId: 'shared', active: true })], true);
+    expect(rows[0].name).toBe('Publisher');
+    expect(buildCollectorRows(entries, [], true)[0].name).toBe('shared');
+    const orphan = buildCollectorRows(entries, [install({ pluginId: 'shared', sourceId: 'retired', version: '0.9.0' })], true)[0];
+    expect(orphan.name).toBe('shared');
+    expect(orphan.sourceIds).toContain('retired');
+    expect(orphan.versions).toContain('0.9.0');
+  });
+
   it('keeps installed collectors that are absent from the catalog', () => {
     const rows = buildCollectorRows([], [install({ pluginId: 'orphan' })], true);
     expect(rows.map((row) => row.id)).toEqual(['orphan']);

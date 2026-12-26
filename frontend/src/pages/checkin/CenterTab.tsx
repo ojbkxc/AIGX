@@ -6,7 +6,7 @@ import FilterDisclosure from '../../components/ui/FilterDisclosure';
 import PluginIcon from '../../components/plugins/PluginIcon';
 import AsyncCheckinProgress from '../../components/AsyncCheckinProgress';
 import CheckinBatch from '../../components/CheckinBatch';
-import { readCheckinSchedule, requestCheckin, runMessage, updateCheckinParticipation } from '../../components/PluginAccountCheckin';
+import { checkinRunNotice, readCheckinSchedule, requestCheckin, updateCheckinParticipation } from '../../components/PluginAccountCheckin';
 import type { BatchMonitor } from '../../api/checkinBatch';
 import {
   CLIENT_PAGE_SIZES, TablePaginationFooter, usePageSize,
@@ -76,17 +76,6 @@ function ParticipationSwitch({ row, onChanged, disabled }: {
   </span>;
 }
 
-export function inlineRunNotice(data: Record<string, unknown>, t: (key: string, opts?: Record<string, unknown>) => string): string {
-  const outcome = typeof data.outcome === 'string' ? data.outcome : '';
-  const checkedIn = data.checked_in === true;
-  const reason = typeof data.reason === 'string' && data.reason ? data.reason : null;
-  const base = runMessage({ outcome, checked_in: checkedIn, reason }, (key) => t(key));
-  if (reason && reason !== 'provider_account_unavailable') {
-    return `${base} · ${t('原因：{{reason}}', { reason })}`;
-  }
-  return base;
-}
-
 function InlineRunButton({ row, hostAvailable, done, onChanged }: {
   row: CheckinAccount;
   hostAvailable: boolean;
@@ -110,7 +99,7 @@ function InlineRunButton({ row, hostAvailable, done, onChanged }: {
         { expected_account_revision: row.account_revision },
       );
       if (controller.signal.aborted) return;
-      setNotice(inlineRunNotice(data, t));
+      setNotice(checkinRunNotice(data, row.account_id, t));
       onChanged?.();
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -213,7 +202,7 @@ export default function CenterTab({ index, scoped, filter, monitor, onChanged }:
   const filterText = query.trim().toLowerCase();
   const searched = scoped.filter(row =>
     (!filterText || [row.account_id, row.plugin_id, row.current_display_name].some(value => value?.toLowerCase().includes(filterText))) &&
-    (outcome === 'all' || (row.today?.occurrence?.status ?? 'none') === outcome)
+    (outcome === 'all' || (row.latest?.status ?? 'none') === outcome)
   );
   const visible = byStatus(searched, status, accountIsDone)
     .filter(row => statusFilter === 'all' || deriveDailyCheckinStatus(row) === statusFilter);

@@ -95,6 +95,7 @@ export default function AddAccountDialog({
   const titleId = useId();
   const cardNodes = useRef(new Map<string, HTMLButtonElement>());
   const focusProvider = useRef<string | null>(null);
+  const draftProvider = useRef<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const [options, setOptions] = useState<{ kind: 'loading' | 'error' } | { kind: 'ready'; value: ProviderOption[] }>({ kind: 'loading' });
   const [providerId, setProviderId] = useState<string | null>(null);
@@ -141,6 +142,7 @@ export default function AddAccountDialog({
     const controller = new AbortController();
     submitted.current = false;
     focusProvider.current = null;
+    draftProvider.current = null;
     setPending(false);
     setOptions({ kind: 'loading' });
     setProviderId(null);
@@ -273,6 +275,17 @@ export default function AddAccountDialog({
 
   const pickProvider = (item: ProviderOption) => {
     if (item.sourceLocks.length === 0) return;
+    // Back → same plugin may resume its unsaved settings; switching must never
+    // route another plugin's new account into that tenant or reuse its settings.
+    if (draftProvider.current !== null && draftProvider.current !== item.provider) {
+      setTenant('');
+      setLabel('');
+      setGroup('');
+      setPreCreateDraft(defaultPreCreateDraft());
+      setWbAuthUrl('');
+      setWbBrowserOpened(undefined);
+    }
+    draftProvider.current = item.provider;
     setProviderId(item.provider);
     setLockIndex(item.sourceLocks.length === 1 ? '0' : '');
     setPreEnrollId('');

@@ -46,7 +46,8 @@ export default function ModelRegistryDirectory({ rows, focused, reload }: {
   const { t } = useTranslation();
   const [query, setQuery] = useState(''), [limit, setLimit] = useState(25);
   const q = query.trim().toLowerCase();
-  const list = focused ? rows : rows.filter(r => [modelRegistryName(r), r.provider_account_id, r.provider, r.plugin_id].some(s => s?.toLowerCase().includes(q)));
+  const list = focused ? rows : rows.filter(r => [r.label, r.display_profile?.name, r.display_profile?.nickname,
+    r.display_profile?.email, r.provider_account_id, r.provider, r.plugin_id].some(s => s?.toLowerCase().includes(q)));
   return <section className="mr-registry" aria-label={t('插件账号')}>
     <h3>{t('插件账号')}</h3>
     {!focused && <Input type="search" label={t('搜索插件账号')} value={query} onChange={ev => { setQuery(ev.target.value); setLimit(25); }} />}

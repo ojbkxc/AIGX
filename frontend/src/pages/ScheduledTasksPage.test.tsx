@@ -647,7 +647,7 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     const card = await screen.findByTestId('scheduled-draft-card');
 
     fireEvent.click(within(card).getByRole('button', { name: '导出' }));
-    await waitFor(() => expect(mocks.exportTaskPlugin).toHaveBeenCalledWith('draft-a'));
+    await waitFor(() => expect(mocks.exportTaskPlugin).toHaveBeenCalledWith('draft-a', '0.1.0'));
     expect((await screen.findByTestId('scheduled-export-content')).textContent).toBe('/* script body */');
     expect(screen.getByText(/仅导出草稿脚本头部与脚本体/)).toBeTruthy();
     fireEvent.click(screen.getAllByRole('button', { name: '关闭' }).slice(-1)[0]);
@@ -656,6 +656,26 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     expect(await screen.findByText('删除脚本草稿')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
     await waitFor(() => expect(mocks.deleteTaskPluginDraft).toHaveBeenCalledWith('draft-a'));
+  });
+
+  it('does not present a same-id draft as an export of the enabled task plugin', async () => {
+    mocks.getTaskPluginsPayload.mockResolvedValue(payload([plugin({ id: 'signin' })]));
+    const receipt = {
+      filename: 'signin-1.0.0.task-plugin.js', content: 'enabled script',
+      version: '1.0.0', sha256: 'abcdef0123456789', draft: false, approvalRequired: false, runnable: true,
+    };
+    mocks.exportTaskPlugin.mockResolvedValueOnce({ ...receipt, draft: true }).mockResolvedValueOnce(receipt);
+    render(<ToastProvider><MemoryRouter initialEntries={['/scheduled-tasks?tab=plugins']}>
+      <ScheduledTasksPage />
+    </MemoryRouter></ToastProvider>);
+    const card = await screen.findByTestId('scheduled-plugin-card');
+    const exportButton = within(card).getByRole('button', { name: '导出' });
+    fireEvent.click(exportButton);
+    await screen.findByText('导出任务脚本失败：signin');
+    expect(mocks.exportTaskPlugin).toHaveBeenCalledWith('signin', '1.0.0');
+    expect(screen.queryByTestId('scheduled-export-content')).toBeNull();
+    fireEvent.click(exportButton);
+    expect((await screen.findByTestId('scheduled-export-content')).textContent).toBe('enabled script');
   });
 
   it('separates 失败 / 已停止 / 结果未知 / 执行中 in the job table and history', async () => {

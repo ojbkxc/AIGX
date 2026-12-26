@@ -67,7 +67,7 @@ function AutoBadge({ index, accounts }: { index: CheckinIndex | null; accounts: 
   // 总开关关闭时，无论账号级计划怎样都显示「已暂停」（照 A2A AutoBadge）。
   if (!readMasterEnabled(index)) return <Badge>{t('自动执行已暂停')}</Badge>;
   const enabledAccounts = accounts.filter(row =>
-    row.account_active
+    row.account_active && participates(row)
     && row.capability.state === 'supported'
     && ENABLED_SCHEDULE.has(readCheckinSchedule(row).state));
   if (enabledAccounts.length === 0) return <Badge>{t('自动执行已暂停')}</Badge>;
@@ -104,8 +104,8 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
     return next;
   }, { replace: true });
 
-  const selectTab = (next: CheckinTabKey) => update({ tab: next === 'center' ? null : next, account: null, registry_account: null, tenant: null, provider: null, generation: null });
-  const selectPlugin = (id: string) => update({ plugin: id || null, account: null, registry_account: null, tenant: null, provider: null, generation: null });
+  const selectTab = (next: CheckinTabKey) => update({ tab: next === 'center' ? null : next, account: null, account_plugin: null, registry_account: null, tenant: null, provider: null, generation: null });
+  const selectPlugin = (id: string) => update({ plugin: id || null, account: null, account_plugin: null, registry_account: null, tenant: null, provider: null, generation: null });
   /** 返回列表时保留当前供应商筛选（`?plugin=`），不丢筛选条件。 */
   const listHref = (tabKey: CheckinTabKey): string => {
     const query = new URLSearchParams();
@@ -120,7 +120,13 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
   const target = pinnedRegistry && !params.has('account') && !params.has('batch') ? registryAccountFromQuery(params) : null;
   const registry = index?.registryAccounts;
   const pinned = target && registry?.find(row => matchesRegistryTarget({ ...row, id: row.provider_account_id }, target));
-  const selected = !pinnedRegistry && accountId ? accounts.find(row => row.account_id === accountId && (!pluginParam || row.plugin_id === pluginParam)) : undefined;
+  // A records query may explicitly override the sidebar's provider. Its detail
+  // pins the returned enrollment + provider; the sidebar remains the return context.
+  const recordPlugin = tab === 'records' ? params.get('account_plugin') : null;
+  const detailPlugin = recordPlugin ?? pluginParam;
+  const selected = accountId && !pinnedRegistry && !params.has('batch') && recordPlugin !== ''
+    ? accounts.find(row => row.account_id === accountId && (!detailPlugin || row.plugin_id === detailPlugin))
+    : undefined;
   // 记录 tab 的账号下钻：列表随详情打开而隐藏，把焦点交给账号标题，键盘用户不会掉回 body。
   const detailHeading = useRef<HTMLHeadingElement | null>(null);
   const fromRecords = tab === 'records';
@@ -146,6 +152,12 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
       pinned ? <RegistryCheckinDirectory rows={[pinned]} enrollments={accounts} focused /> :
         <EmptyState variant="error" message={registry === undefined ? t('当前服务器未提供插件账号签到关联。') : t('未找到匹配的插件账号，请返回账号页重新打开。')}
           action={<Link to="/channels?tab=provider-accounts">{t('前往账号页')}</Link>} />}
+  </div>;
+
+  if (index && params.has('account') && !selected) return <div className="ck-page">
+    <h1>{t('签到中心')}</h1>
+    <EmptyState variant="error" message={t('未找到该上游账号。')}
+      action={<Link to={listHref(tab)}>{fromRecords ? t('返回签到记录') : t('返回签到中心')}</Link>} />
   </div>;
 
   const groups = groupAccounts(accounts, registry);
@@ -205,7 +217,7 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
               <div role="tabpanel" id="ck-tab-panel-records" aria-labelledby="ck-tab-tab-records"
                 hidden={tab !== 'records' || Boolean(selected)}>
                 <Card className="ck-task-panel-wrap">
-                  <RecordsTab accounts={accounts} plugins={[...new Set(accounts.map(row => row.plugin_id))].sort()} visible={!selected}
+                  <RecordsTab accounts={accounts} plugins={groups.map(group => group.id).sort()} visible={!selected}
                     pluginContext={activePlugin} onChanged={reloadIndexOnly}
                     initialFilters={{
                       outcome: params.get('outcome') ?? '',

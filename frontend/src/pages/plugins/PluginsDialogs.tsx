@@ -85,10 +85,15 @@ export function PluginsDialogs({
   onReload,
   batchState,
 }: PluginsDialogsProps): JSX.Element | null {
+  const detailSource = state?.kind === 'detail' && sources.kind === 'ready'
+    ? sources.value.find(source => source.id === state.row.sourceName)
+    : undefined;
   return (
     <>
       {state?.kind === 'detail' && (
         <PluginPackSettingsDialog
+          key={JSON.stringify([state.row.key, state.row.installRevision, detailSource?.revision,
+            detailSource?.snapshot?.revision, detailSource?.snapshot?.catalog_sha256])}
           row={state.row}
           sources={sources}
           installs={installs}

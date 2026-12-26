@@ -79,6 +79,7 @@ function projection() {
     aliases: [
       {
         alias_key: 'shared-alias', public_model: 'Shared-Alias', route_available: true, conflict: true,
+        customer_available: true, customer_reason_code: 'eligible',
         sources: [
           { account_id: A1, provider: 'demo', model_id: 'up/Shared', alias: 'Shared-Alias', audited: true, published: true, route_available: true, reason_code: 'eligible', customer_available: true, customer_reason_code: 'eligible' },
           { account_id: A2, provider: 'demo', model_id: 'up/Shared', alias: 'Shared-Alias', audited: true, published: true, route_available: false, reason_code: 'runner_unavailable', customer_available: false, customer_reason_code: 'route_unavailable' },
@@ -294,6 +295,15 @@ describe('ModelReviewPane', () => {
     renderPane(`/model-manage?tab=review&account=${A2}&model=Only-Two`);
     await screen.findByRole('alert');
     expect(screen.getByRole('alert').textContent).toContain('该公开别名尚未发布或已下架。');
+    expect(document.querySelector('tr[data-model-key]')).toBeNull();
+    cleanup();
+
+    // Another alias on this same model goes live, but this link still targets Only-Two.
+    mutableModel.published = true;
+    mutableModel.published_aliases = ['Other-Live-Alias'];
+    stubFetch({ projection: unpublished });
+    renderPane(`/model-manage?tab=review&account=${A2}&model=Only-Two`);
+    expect((await screen.findByRole('alert')).textContent).toContain('该公开别名尚未发布或已下架。');
     expect(document.querySelector('tr[data-model-key]')).toBeNull();
     cleanup();
 

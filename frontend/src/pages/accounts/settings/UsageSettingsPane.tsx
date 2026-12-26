@@ -14,7 +14,8 @@ import {
   USAGE_MAX_SECONDS,
   USAGE_MIN_SECONDS,
   USAGE_MIN_TIMEOUT,
-  buildUsageQuery,
+  verifySavedFields,
+  isNewerSettingsReceipt,
   intervalSecondsOf,
   usageCredentialConfigured,
 } from './draft';
@@ -28,6 +29,7 @@ export default function UsageSettingsPane({
   dirty,
   error,
   onSaving,
+  onCredentialCleared,
 }: {
   account: Account;
   draft: SettingsDraft;
@@ -36,21 +38,25 @@ export default function UsageSettingsPane({
   dirty: boolean;
   error?: string;
   onSaving?: (busy: boolean) => void;
+  onCredentialCleared: (saved: Account) => void;
 }) {
   const { t } = useTranslation();
   ensureSettingsI18n();
   const [clearConfirm, setClearConfirm] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
   const [clearNotice, setClearNotice] = useState('');
-  const [localAccount, setLocalAccount] = useState(account);
-  useEffect(() => { setLocalAccount(account); }, [account]);
+  const clearRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => { clearRequest.current?.abort(); }, []);
 
   const queryFn = apiExport('querySingleAccountUsage');
   const [queryState, setQueryState] = useState<
     { kind: 'idle' } | { kind: 'loading' } | { kind: 'done'; text: string } | { kind: 'error'; text: string }
   >({ kind: 'idle' });
   const queryAbort = useRef<AbortController | null>(null);
-  useEffect(() => () => { queryAbort.current?.abort(); }, []);
+  useEffect(() => {
+    setQueryState({ kind: 'idle' });
+    return () => { queryAbort.current?.abort(); queryAbort.current = null; };
+  }, [account.id, account.tenant_id, account.provider, account.generation, account.revision]);
 
   const runQuery = async () => {
     if (!queryFn || queryAbort.current || dirty || disabled) return;
@@ -59,6 +65,7 @@ export default function UsageSettingsPane({
     setQueryState({ kind: 'loading' });
     try {
       const row = await queryFn(controller.signal, account.id);
+      if (row.account_id !== account.id || row.provider !== account.provider) throw new Error('Invalid account usage receipt');
       if (!controller.signal.aborted) setQueryState({ kind: 'done', text: usageSummary(row, key => t(key)) });
     } catch {
       if (!controller.signal.aborted) setQueryState({ kind: 'error', text: t('余额 / 用量查询失败。') });
@@ -74,33 +81,39 @@ export default function UsageSettingsPane({
   };
 
   const seconds = intervalSecondsOf(draft);
-  const configured = usageCredentialConfigured(localAccount) && !draft.credentialCleared;
+  const configured = usageCredentialConfigured(account);
 
   const clearCredential = async () => {
-    if (!clearConfirm || clearBusy) return;
+    if (!clearConfirm || dirty || disabled || clearRequest.current || !account.usageQuery) return;
+    const controller = new AbortController();
+    clearRequest.current = controller;
     setClearBusy(true);
+    onSaving?.(true);
     setClearNotice('');
     try {
       const updateFn = apiExport('updateAccountConfig');
       if (!updateFn) throw new Error(t('当前后端不支持保存以下字段：{{fields}}').replace('{{fields}}', 'usageQuery'));
-      // 后端约定：空串 '' 显式清除已存查询凭证（省略字段为保留），明文不回显。
+      // This PATCH replaces the entire query config. Preserve optional fields as
+      // stored, never submit defaults, screen-only flags or unrelated drafts.
+      const { interval_seconds, timeout_seconds, retry_count, credential_mode, low_balance_threshold } = account.usageQuery;
       const nextUsage: AccountUsageQueryConfig = {
-        ...buildUsageQuery({ ...draft, credentialDraft: '' }, account),
-        credential_value: '',
+        interval_seconds, timeout_seconds, retry_count, credential_mode, low_balance_threshold, credential_value: '',
       };
-      const saved = await updateFn(new AbortController().signal, localAccount, { usageQuery: nextUsage });
-      const got = saved?.usageQuery as (AccountUsageQueryConfig & { credential_configured?: boolean }) | null | undefined;
-      if (got && got.credential_configured === true) {
+      const patch = { usageQuery: nextUsage };
+      const saved = await updateFn(controller.signal, account, patch);
+      if (controller.signal.aborted) return;
+      if (!isNewerSettingsReceipt(saved, account)
+        || saved.usageQuery?.credential_configured !== false || !verifySavedFields(saved, patch).ok) {
         throw new Error(t('保存结果未确认，请刷新后核对设置'));
       }
-      setLocalAccount(saved ?? { ...localAccount, usageQuery: nextUsage });
-      onChange({ credentialDraft: '', credentialCleared: true });
+      onCredentialCleared(saved);
       setClearConfirm(false);
       setClearNotice(t('已清除查询凭证'));
     } catch (err) {
-      setClearNotice(translateWithVars(t, '清除失败：{{message}}', { message: err instanceof Error ? err.message : String(err) }));
+      if (!controller.signal.aborted) setClearNotice(translateWithVars(t, '清除失败：{{message}}', { message: err instanceof Error ? err.message : String(err) }));
     } finally {
-      setClearBusy(false);
+      if (clearRequest.current === controller) clearRequest.current = null;
+      if (!controller.signal.aborted) { setClearBusy(false); onSaving?.(false); }
     }
   };
 
@@ -192,7 +205,11 @@ export default function UsageSettingsPane({
             value={draft.credentialMode}
             disabled={disabled}
             aria-label={t('查询凭证方案')}
-            onChange={event => onChange({ credentialMode: event.target.value })}
+            onChange={event => {
+              const mode = event.target.value;
+              setClearConfirm(false);
+              onChange({ credentialMode: mode, ...(mode === 'custom' ? {} : { credentialDraft: '' }) });
+            }}
           >
             <option value="default">{t('默认（使用登录凭证）')}</option>
             <option value="custom">{t('自定义查询凭证')}</option>
@@ -209,13 +226,13 @@ export default function UsageSettingsPane({
               type="password"
               autoComplete="new-password"
               value={draft.credentialDraft}
-              disabled={disabled || draft.credentialCleared}
+              disabled={disabled}
               placeholder={configured ? t('已配置查询凭证（明文不回显）；留空保持原凭证，输入新值则替换。') : t('一般留空即可复用登录凭证；只有特殊方案需要单独填写。')}
               aria-label={t('自定义凭证')}
-              onChange={event => onChange({ credentialDraft: event.target.value, credentialCleared: false })}
+              onChange={event => onChange({ credentialDraft: event.target.value })}
             />
             {configured && !clearConfirm && (
-              <Button type="button" size="sm" variant="ghost" disabled={disabled || clearBusy} onClick={() => setClearConfirm(true)}>
+              <Button type="button" size="sm" variant="ghost" disabled={disabled || dirty || clearBusy} onClick={() => setClearConfirm(true)}>
                 {t('清除查询凭证')}
               </Button>
             )}
@@ -223,7 +240,7 @@ export default function UsageSettingsPane({
               <div role="group" aria-label={t('清除查询凭证')}>
                 <p className="pa-muted">{t('确认清除查询凭证？清除后立即生效，不受底部保存按钮控制。')}</p>
                 <div className="pa-login-actions">
-                  <Button type="button" size="sm" variant="danger" disabled={disabled || clearBusy} onClick={() => void clearCredential()}>
+                  <Button type="button" size="sm" variant="danger" disabled={disabled || dirty || clearBusy} onClick={() => void clearCredential()}>
                     {clearBusy ? t('保存中…') : t('确认清除查询凭证')}
                   </Button>
                   <Button type="button" size="sm" variant="ghost" disabled={clearBusy} onClick={() => setClearConfirm(false)}>

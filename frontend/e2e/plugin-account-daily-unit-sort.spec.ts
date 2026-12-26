@@ -17,7 +17,7 @@ test('plugin accounts: sorting today’s reading is local and only compares the 
       login_session: null, created_at_ms: 10 + i, updated_at_ms: 10 + i };
   });
   const writes: string[] = [];
-  const results = accounts.slice(1).map((a,i) => ({ account_id: a.id, provider, supported: true, fields: {},
+  const results = accounts.slice(1).map((a,i) => ({ account_id: a.id, provider, supported: true, fields: { generation, checked_at: now },
     daily_usage: { account_id: a.id, tenant_id, provider, generation, started_at_ms: now - 10,
       checked_at_ms: now, resets_at_ms: reset, used: [100,0,5][i], unit: ['USD','points','points'][i] } }));
   await page.route(/\/api\/plugins\/provider-accounts(?:\/.*)?(?:\?.*)?$/, async route => {

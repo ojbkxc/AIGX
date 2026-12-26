@@ -168,9 +168,9 @@ describe('account model review index', () => {
     expect(rowLines(r2, index)[0].conflict).toBe(true);
     expect(rowLineCounts(r1, index)).toEqual({ available: 1, total: 2 });
     expect(rowLineCounts(r2, index)).toEqual({ available: 1, total: 2 });
-    expect(rowHasAlias(r1, index, 'Shared-Alias')).toBe(true);
-    expect(rowHasAlias(r1, index, 'shared-alias')).toBe(false); // 精确、区分大小写
-    expect(rowHasAlias(index.rows[2], index, 'Shared-Alias')).toBe(false);
+    expect(rowHasAlias(r1, 'Shared-Alias')).toBe(true);
+    expect(rowHasAlias(r1, 'shared-alias')).toBe(false); // 精确、区分大小写
+    expect(rowHasAlias(index.rows[2], 'Shared-Alias')).toBe(false);
   });
 
   it('computes customer availability per row only when the projection carries customer_* fields', () => {
@@ -179,6 +179,17 @@ describe('account model review index', () => {
     expect(rowCustomerState(r1, index)).toEqual({ available: true, reasonCode: 'eligible' });
     expect(rowCustomerState(r2, index)).toEqual({ available: false, reasonCode: 'route_unavailable' });
     expect(rowCustomerState(only2, index)).toBeNull();
+  });
+
+  it('does not borrow alias-wide availability when this source has no customer receipt', () => {
+    const data = projection();
+    const shared = data.aliases[0];
+    shared.customer_available = true;
+    shared.customer_reason_code = 'eligible';
+    delete shared.sources[1].customer_available;
+    delete shared.sources[1].customer_reason_code;
+    const index = buildReviewIndex(data);
+    expect(rowCustomerState(index.rows[1], index)).toBeNull();
   });
 
   it('offers source/provider/account filter options and filters by them plus case-insensitive alias', () => {
@@ -259,6 +270,28 @@ describe('review URL parsing and legacy focus resolution', () => {
       .toMatchObject({ kind: 'alias-missing', account: A1, alias: 'Only-Two' });
     expect(resolveReviewFocus(idx(), { account: A1, alias: 'shared-alias', invalid: false, fromProvider: null }))
       .toMatchObject({ kind: 'alias-missing' }); // 大小写不兜底
+  });
+
+  it('does not take the spelling of a case-sensitive link from another account’s aggregate alias', () => {
+    const data = projection();
+    Object.assign(data.accounts[1].models[0], { aliases:['SHARED-ALIAS'], published_aliases:['SHARED-ALIAS'] });
+    data.aliases[0].sources[1].alias = 'SHARED-ALIAS';
+    const index = buildReviewIndex(data);
+    expect(resolveReviewFocus(index, { account:A2, alias:'Shared-Alias', invalid:false, fromProvider:null }).kind).toBe('alias-missing');
+    expect(resolveReviewFocus(index, { account:A2, alias:'SHARED-ALIAS', invalid:false, fromProvider:null }).kind).toBe('resolved');
+  });
+
+  it('resolves only rows whose published snapshot contains the exact target alias', () => {
+    const data = projection();
+    data.accounts[1].models.push(modelRow(A2, 'up/Other', {
+      aliases: ['Shared-Alias'], published_aliases: ['Other-Live'], published: true,
+    }));
+    const res = resolveReviewFocus(buildReviewIndex(data), { account:A2, alias:'Shared-Alias', invalid:false, fromProvider:null });
+    expect(res.kind).toBe('resolved');
+    if (res.kind === 'resolved') {
+      expect(res.rows.map(r => r.key)).toEqual([`${A2}:up/Shared`]);
+      expect(res.focusedRowKey).toBe(`${A2}:up/Shared`);
+    }
   });
 
   it('does not silently pick the first row when one alias maps to multiple rows', () => {

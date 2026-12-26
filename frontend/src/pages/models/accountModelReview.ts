@@ -73,8 +73,6 @@ export type ReviewAliasLine = {
   routeAvailable: boolean;
   conflict: boolean;
   sources: AccountCatalogAliasSource[];
-  customerAvailable?: boolean;
-  customerReasonCode?: AccountCatalogAlias['customer_reason_code'];
 };
 
 export type ReviewIndex = {
@@ -158,8 +156,6 @@ export function rowLines(row: ReviewRow, index: ReviewIndex): ReviewAliasLine[] 
       routeAvailable: entry.route_available,
       conflict: entry.conflict,
       sources: entry.sources,
-      ...(entry.customer_available === undefined ? {} : { customerAvailable: entry.customer_available }),
-      ...(entry.customer_reason_code === undefined ? {} : { customerReasonCode: entry.customer_reason_code }),
     });
   }
   return out;
@@ -183,16 +179,14 @@ export function rowCustomerState(row: ReviewRow, index: ReviewIndex): CustomerSt
   let fallback: CustomerState = null;
   for (const line of rowLines(row, index)) {
     for (const source of line.sources) {
-      if (source.account_id !== row.accountId || source.model_id !== row.modelId) continue;
+      if (source.account_id !== row.accountId || source.provider !== row.provider || source.model_id !== row.modelId ||
+          aliasKeyOf(source.alias) !== line.aliasKey) continue;
       if (typeof source.customer_available === 'boolean') {
         if (source.customer_available) return { available: true, ...(source.customer_reason_code ? { reasonCode: source.customer_reason_code } : {}) };
         if (!fallback) fallback = { available: false, ...(source.customer_reason_code ? { reasonCode: source.customer_reason_code } : {}) };
       }
     }
-    if (line.customerAvailable === true) return { available: true, ...(line.customerReasonCode ? { reasonCode: line.customerReasonCode } : {}) };
-    if (line.customerAvailable === false && !fallback) {
-      fallback = { available: false, ...(line.customerReasonCode ? { reasonCode: line.customerReasonCode } : {}) };
-    }
+    // The alias-wide result includes other accounts; it is never evidence for this model row.
   }
   return fallback;
 }
@@ -237,10 +231,7 @@ export function filterReviewRows(rows: readonly ReviewRow[], index: ReviewIndex,
 }
 
 /** 行级公开别名是否命中（用于按别名定位行，精确匹配、区分大小写）。 */
-export function rowHasAlias(row: ReviewRow, index: ReviewIndex, alias: string): boolean {
-  for (const line of rowLines(row, index)) {
-    if (line.alias === alias) return true;
-  }
+export function rowHasAlias(row: ReviewRow, alias: string): boolean {
   return row.aliases.includes(alias) || row.publishedAliases.includes(alias);
 }
 
@@ -339,13 +330,13 @@ export function resolveReviewFocus(index: ReviewIndex, focus: ReviewFocus): Focu
   if (focus.alias === null) {
     return { kind: 'resolved', account: focus.account, alias: null, rows: accountRows, focusedRowKey: null };
   }
-  const matched = accountRows.filter((row) => rowHasAlias(row, index, focus.alias as string));
+  const matched = accountRows.filter((row) => rowHasAlias(row, focus.alias as string));
   if (matched.length === 0) return { kind: 'alias-missing', account: focus.account, alias: focus.alias };
-  const published = matched.filter((row) => row.published || row.publishedAliases.includes(focus.alias as string));
+  const published = matched.filter((row) => row.published && row.publishedAliases.includes(focus.alias as string));
   if (published.length === 0) return { kind: 'alias-unpublished', account: focus.account, alias: focus.alias };
   return {
     kind: 'resolved', account: focus.account, alias: focus.alias,
-    rows: matched, focusedRowKey: matched.length === 1 ? matched[0].key : null,
+    rows: published, focusedRowKey: published.length === 1 ? published[0].key : null,
   };
 }
 

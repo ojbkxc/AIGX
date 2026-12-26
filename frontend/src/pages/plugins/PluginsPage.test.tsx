@@ -170,8 +170,8 @@ vi.mock('../../api/pluginCenter', async (importOriginal) => {
     refreshPluginSource: () => Promise.resolve({}),
     refreshAllPluginSources: () => Promise.resolve({ refreshed: 1, failed: 0, results: [] }),
     listPluginInstalls: () => Promise.resolve([
-      { plugin_id: installedProviderId, revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },
-      { plugin_id: 'col-a', revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true } }, updatable: false },
+      { plugin_id: installedProviderId, revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true, version: '1.0.0', source_id: 'official', archive_sha256: 'a'.repeat(64), archive_bytes: 1024, permissions_digest: 'c'.repeat(64) } }, updatable: false },
+      { plugin_id: 'col-a', revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true, version: '1.0.0', source_id: 'official', archive_sha256: 'b'.repeat(64), archive_bytes: 1024 } }, updatable: false },
     ]),
   };
 });
