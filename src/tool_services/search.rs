@@ -773,7 +773,8 @@ mod tests {
         let deny_key = key_with_provider_scope(Some(vec!["tavily"]), "deny");
         let err = run_fetch(&services, &client, allow_urls(), Some(&deny_key))
             .await
-            .expect_err("deny 名单内的 fetch provider 必须拒绝");
+            .err()
+            .expect("deny 名单内的 fetch provider 必须拒绝");
         assert_eq!(err.code, SearchErrorCode::PermissionDenied);
         assert_eq!(err.code.http_status(), 403);
         let err = run_search(
@@ -783,13 +784,15 @@ mod tests {
             Some(&deny_key),
         )
         .await
-        .expect_err("deny 名单内的 search provider 必须拒绝");
+        .err()
+        .expect("deny 名单内的 search provider 必须拒绝");
         assert_eq!(err.code, SearchErrorCode::PermissionDenied);
 
         let allow_miss = key_with_provider_scope(Some(vec!["querit"]), "allow");
         let err = run_fetch(&services, &client, allow_urls(), Some(&allow_miss))
             .await
-            .expect_err("allow 名单外的 fetch provider 必须拒绝");
+            .err()
+            .expect("allow 名单外的 fetch provider 必须拒绝");
         assert_eq!(err.code, SearchErrorCode::PermissionDenied);
         let err = run_search(
             &services,
@@ -798,7 +801,8 @@ mod tests {
             Some(&allow_miss),
         )
         .await
-        .expect_err("allow 名单外的 search provider 必须拒绝");
+        .err()
+        .expect("allow 名单外的 search provider 必须拒绝");
         assert_eq!(err.code, SearchErrorCode::PermissionDenied);
 
         // 场景 2：提供商未启用（不触发网络调用）—— scope 放行时必须通过 scope 门进入配置校验，
@@ -808,7 +812,8 @@ mod tests {
         let allow_hit = key_with_provider_scope(Some(vec!["tavily"]), "allow");
         let err = run_fetch(&disabled_services, &client, allow_urls(), Some(&allow_hit))
             .await
-            .expect_err("未启用 provider 应报配置错误");
+            .err()
+            .expect("未启用 provider 应报配置错误");
         assert_eq!(err.code, SearchErrorCode::Configuration);
         let err = run_search(
             &disabled_services,
@@ -817,18 +822,21 @@ mod tests {
             Some(&allow_hit),
         )
         .await
-        .expect_err("未启用 provider 应报配置错误");
+        .err()
+        .expect("未启用 provider 应报配置错误");
         assert_eq!(err.code, SearchErrorCode::Configuration);
 
         let deny_other = key_with_provider_scope(Some(vec!["querit"]), "deny");
         let err = run_fetch(&disabled_services, &client, allow_urls(), Some(&deny_other))
             .await
-            .expect_err("deny 名单外的 provider 应放行过 scope 门");
+            .err()
+            .expect("deny 名单外的 provider 应放行过 scope 门");
         assert_eq!(err.code, SearchErrorCode::Configuration);
 
         let err = run_fetch(&disabled_services, &client, allow_urls(), None)
             .await
-            .expect_err("无 key 内部调用不应被 scope 拒绝");
+            .err()
+            .expect("无 key 内部调用不应被 scope 拒绝");
         assert_eq!(err.code, SearchErrorCode::Configuration);
     }
 }

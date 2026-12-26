@@ -1683,6 +1683,70 @@ mod tests {
             .unwrap());
         assert!(!rules.is_disabled("openai_compatible", "deepseek-v4.1-flash"));
     }
+    #[test]
+    fn plugin_published_rows_share_model_rules_and_dedupe_by_plugin_and_public_model() {
+        let store = temp_store("plugin-published-merge");
+        let rules = ModelRules::new(store.clone());
+        rules.load().unwrap();
+        let metadata = ModelMetadataRegistry::new(store.clone());
+        let pricing = PricingStore::new(store.clone());
+        let mapper = ModelMapper::new(store);
+        let entries = vec![
+            PluginPublishedSource {
+                plugin_id: "plug-pkg-1".into(),
+                public_model: "pub-claude".into(),
+                model_id: "claude-upstream".into(),
+                account_id: "acc-1".into(),
+                channel_id: "ch-route-1".into(),
+                channel_name: "Channel One".into(),
+            },
+            PluginPublishedSource {
+                plugin_id: "plug-pkg-1".into(),
+                public_model: "pub-claude".into(),
+                model_id: "claude-upstream".into(),
+                account_id: "acc-2".into(),
+                channel_id: "ch-route-1".into(),
+                channel_name: "Channel Two".into(),
+            },
+            PluginPublishedSource {
+                plugin_id: "plug-pkg-1".into(),
+                public_model: "pub-gpt".into(),
+                model_id: "gpt-upstream".into(),
+                account_id: "acc-1".into(),
+                channel_id: "ch-route-1".into(),
+                channel_name: "Channel One".into(),
+            },
+        ];
+        let mut view =
+            build_view_with_plugin_published(&[], &rules, &metadata, &pricing, &mapper, &entries);
+        assert_eq!(view.models.len(), 2);
+        let merged = view.models.iter().find(|m| m.id == "pub-claude").unwrap();
+        assert_eq!(merged.provider, "plug-pkg-1");
+        assert_eq!(
+            merged.sources.len(),
+            2,
+            "two accounts contribute two sources on one row"
+        );
+        assert!(merged.default_enabled && merged.enabled);
+
+        rules
+            .set_enabled("plug-pkg-1", "pub-claude", false)
+            .unwrap();
+        view =
+            build_view_with_plugin_published(&[], &rules, &metadata, &pricing, &mapper, &entries);
+        let disabled = view.models.iter().find(|m| m.id == "pub-claude").unwrap();
+        assert!(
+            !disabled.default_enabled && !disabled.enabled,
+            "ModelRules toggle drives plugin published row"
+        );
+        assert!(
+            view.models
+                .iter()
+                .find(|m| m.id == "pub-gpt")
+                .unwrap()
+                .enabled
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1753,70 +1817,5 @@ mod auto_enable_tests {
             .unwrap();
         assert_eq!(n, 1);
         assert!(reloaded.default_enabled("openai_compatible", "brand-new"));
-    }
-
-    #[test]
-    fn plugin_published_rows_share_model_rules_and_dedupe_by_plugin_and_public_model() {
-        let store = temp_store("plugin-published-merge");
-        let rules = ModelRules::new(store.clone());
-        rules.load().unwrap();
-        let metadata = ModelMetadataRegistry::new(store.clone());
-        let pricing = PricingStore::new(store.clone());
-        let mapper = ModelMapper::new(store);
-        let entries = vec![
-            PluginPublishedSource {
-                plugin_id: "plug-pkg-1".into(),
-                public_model: "pub-claude".into(),
-                model_id: "claude-upstream".into(),
-                account_id: "acc-1".into(),
-                channel_id: "ch-route-1".into(),
-                channel_name: "Channel One".into(),
-            },
-            PluginPublishedSource {
-                plugin_id: "plug-pkg-1".into(),
-                public_model: "pub-claude".into(),
-                model_id: "claude-upstream".into(),
-                account_id: "acc-2".into(),
-                channel_id: "ch-route-1".into(),
-                channel_name: "Channel Two".into(),
-            },
-            PluginPublishedSource {
-                plugin_id: "plug-pkg-1".into(),
-                public_model: "pub-gpt".into(),
-                model_id: "gpt-upstream".into(),
-                account_id: "acc-1".into(),
-                channel_id: "ch-route-1".into(),
-                channel_name: "Channel One".into(),
-            },
-        ];
-        let mut view =
-            build_view_with_plugin_published(&[], &rules, &metadata, &pricing, &mapper, &entries);
-        assert_eq!(view.models.len(), 2);
-        let merged = view.models.iter().find(|m| m.id == "pub-claude").unwrap();
-        assert_eq!(merged.provider, "plug-pkg-1");
-        assert_eq!(
-            merged.sources.len(),
-            2,
-            "two accounts contribute two sources on one row"
-        );
-        assert!(merged.default_enabled && merged.enabled);
-
-        rules
-            .set_enabled("plug-pkg-1", "pub-claude", false)
-            .unwrap();
-        view =
-            build_view_with_plugin_published(&[], &rules, &metadata, &pricing, &mapper, &entries);
-        let disabled = view.models.iter().find(|m| m.id == "pub-claude").unwrap();
-        assert!(
-            !disabled.default_enabled && !disabled.enabled,
-            "ModelRules toggle drives plugin published row"
-        );
-        assert!(
-            view.models
-                .iter()
-                .find(|m| m.id == "pub-gpt")
-                .unwrap()
-                .enabled
-        );
     }
 }

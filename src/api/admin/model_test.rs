@@ -20,7 +20,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Json,
 };
-use base64::engine::general_purpose::STANDARD as Base64;
+use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use futures::StreamExt;
 use serde::Deserialize;
@@ -444,6 +444,19 @@ enum TimedRun<T> {
     Done(Result<T, BridgeError>),
     TimedOut,
     Cancelled,
+}
+
+impl<T> TimedRun<T> {
+    fn map<U, F>(self, f: F) -> TimedRun<U>
+    where
+        F: FnOnce(Result<T, BridgeError>) -> Result<U, BridgeError>,
+    {
+        match self {
+            TimedRun::Done(result) => TimedRun::Done(f(result)),
+            TimedRun::TimedOut => TimedRun::TimedOut,
+            TimedRun::Cancelled => TimedRun::Cancelled,
+        }
+    }
 }
 
 async fn run_with_budget_and_cancel<F, T>(
@@ -1173,7 +1186,7 @@ fn summarize_embeddings(response: &EmbeddingResponse, upstream_model: &str) -> V
         .map(|item| {
             let mut preview = item.embedding.iter().copied().take(8).collect::<Vec<_>>();
             for value in &mut preview {
-                *value = (value * 1e6).round() / 1e6;
+                *value = (*value * 1e6).round() / 1e6;
             }
             preview
         })
@@ -1270,7 +1283,7 @@ fn image_edit_parts(
         let Some((_, payload)) = reference.data_url.split_once(',') else {
             continue;
         };
-        let Ok(bytes) = Base64::decode(payload.trim()) else {
+        let Ok(bytes) = STANDARD.decode(payload.trim()) else {
             continue;
         };
         parts.push(ImageEditFormPart::File {
@@ -1296,7 +1309,7 @@ fn embed_usage(response: &EmbeddingResponse) -> UsageStats {
 }
 
 fn inspect_base64_image(payload: &str) -> Option<(&'static str, u32, u32)> {
-    let bytes = Base64::decode(payload.trim()).ok()?;
+    let bytes = STANDARD.decode(payload.trim()).ok()?;
     if bytes.len() >= 24 && bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
         let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);

@@ -294,7 +294,7 @@ impl RuntimeLogFilter {
         if self
             .category
             .as_deref()
-            .is_some_and(|cat| !entry.category.to_lowercase().contains(cat.as_str()))
+            .is_some_and(|cat| !entry.category.to_lowercase().contains(cat))
         {
             return false;
         }

@@ -6,7 +6,7 @@
 //! 拼接前对 `api_key` 与敏感请求头值在摘要和正文中统一脱敏，并把正文上限压到 16 KiB
 //! 且按 UTF-8 字符边界回退（绝不劈开多字节字符）。
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 pub const MODEL_UPSTREAM_RESPONSE_MARKER: &str = "\n\n[AGENT2API_MODEL_UPSTREAM_RESPONSE_V1]:";
 pub const MAX_MODEL_UPSTREAM_RESPONSE_BYTES: usize = 16 * 1024;
@@ -103,7 +103,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    fn split_evidence(message: &str) -> (&str, Value) {
+    fn split_evidence(message: &str) -> (&str, serde_json::Value) {
         let (summary, encoded) = message.split_once(MODEL_UPSTREAM_RESPONSE_MARKER).unwrap();
         (summary, serde_json::from_str(encoded).unwrap())
     }
