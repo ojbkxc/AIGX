@@ -735,6 +735,12 @@ fn paths_model_manage() -> Value {
         "/api/models/state": {
             "post": op_body("模型管理", "按 (provider, model) 启停模型", "provider: string, id: string, enabled: bool")
         },
+        "/api/models/state/batch": {
+            "post": op_body("模型管理", "批量启停某 provider 下多个模型（单次落盘，返回完整视图）", "provider: string, items: [{id, enabled}]")
+        },
+        "/api/models/auto-enable": {
+            "post": op_body("模型管理", "设置刷新目录发现新模型是否自动启用；关闭后仅新发现模型默认停用，存量不变", "enabled: bool")
+        },
         "/api/models/test": {
             "post": op_body("模型管理", "模型测试：钉 provider+model（可选 account_id/channel_id）走真实链路发最小对话，返回用时/首字/用量/回复/错误；protocol 选 chat_completions/responses/anthropic，proxy/node 临时指定出口，timeout_secs 10..=600 缺省 180；非对话协议返回可识别 400", "provider/model: string, account_id?/channel_id?/prompt?/system_prompt?/reasoning_effort?/stream?/protocol?/proxy?/node?/timeout_secs?")
         },
@@ -3109,6 +3115,8 @@ mod tests {
         add("/api/models/price", &["post"]);
         add("/api/models/price/remove", &["post"]);
         add("/api/models/state", &["post"]);
+        add("/api/models/state/batch", &["post"]);
+        add("/api/models/auto-enable", &["post"]);
         add("/api/models/test", &["post"]);
         add("/api/models/test/batch", &["post"]);
         add("/api/models/fingerprint/status", &["get"]);

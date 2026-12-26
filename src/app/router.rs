@@ -398,6 +398,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         // 统一模型管理（渠道模型 + 账号池模型聚合视图）
         .route("/api/models/manage", get(api::admin::handle_manage_view))
         .route("/api/models/state", post(api::admin::handle_set_state))
+        .route(
+            "/api/models/state/batch",
+            post(api::admin::handle_set_model_states_batch),
+        )
+        .route(
+            "/api/models/auto-enable",
+            post(api::admin::handle_set_auto_enable_new_models),
+        )
         // 模型测试（模型管理页「测试」按钮：钉 provider+model 走真实链路）
         .route("/api/models/test", post(api::admin::handle_model_test))
         .route(

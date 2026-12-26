@@ -5,7 +5,7 @@ use super::*;
 use super::resolve::{
     attempt_provider, is_key_auth_failure, provider_of_channel_id, recover_rejected_key,
     resolve_failure_channel_id, resolve_log_provider, resolve_scoped_bridges_with_affinity,
-    select_chat_key_bridge, verify_api_key_catalog, verify_api_key_for_call,
+    select_chat_key_bridge, verify_api_key_catalog, verify_api_key_for_call, KeyScopeFilter,
 };
 use crate::api::common::extract_client_ip;
 use crate::bridge::{tool_repair, Bridge, BridgeContext, ChatFormat};
@@ -39,6 +39,7 @@ pub(crate) fn build_attempt_plan<'a>(
     model: &'a str,
     candidates: Vec<BridgeCandidate>,
     provider_filter: Option<&[String]>,
+    key_scope: Option<&KeyScopeFilter>,
     needs: crate::channel::routing_policy::RequestNeeds,
     cfg: &'a crate::purge::PurgeSettings,
 ) -> Vec<(&'a str, BridgeCandidate)> {
@@ -53,11 +54,12 @@ pub(crate) fn build_attempt_plan<'a>(
             if ensure_model_priced(state, fallback).is_err() {
                 continue;
             }
-            let extra = resolve_bridges_with_affinity_needs(
+            let extra = super::resolve_bridges_with_affinity_needs_scope(
                 state,
                 fallback,
                 None,
                 provider_filter,
+                key_scope,
                 None,
                 needs,
             );
@@ -517,6 +519,7 @@ pub(crate) async fn handle_chat_completions(
         }
     }
     let provider_filter = api_key.provider_filter();
+    let key_scope = KeyScopeFilter::for_api_key(&api_key);
     let candidates = resolve_scoped_bridges_with_affinity(
         &state,
         &model,
@@ -525,6 +528,7 @@ pub(crate) async fn handle_chat_completions(
         route_capture.as_mut(),
         body_needs,
         pinned_provider,
+        key_scope.as_ref(),
     );
     if candidates.is_empty() {
         // C2：no_bridge 早退也写请求日志（此前这条 503 完全无日志行）。
@@ -904,6 +908,7 @@ pub(crate) async fn handle_chat_completions(
             &model,
             candidates,
             provider_filter.as_deref(),
+            key_scope.as_ref(),
             body_needs,
             &purge_cfg,
         );
@@ -2707,6 +2712,7 @@ pub(crate) async fn handle_chat_completions(
             &model,
             candidates,
             provider_filter.as_deref(),
+            key_scope.as_ref(),
             body_needs,
             &purge_cfg,
         );
