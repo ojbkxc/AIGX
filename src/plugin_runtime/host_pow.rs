@@ -393,7 +393,7 @@ fn permutation(state: &mut [u64; 25]) {
 }
 
 fn absorb(state: &mut [u64; 25], block: &[u8]) {
-    for (index, lane) in block.as_chunks::<8>().0.iter() {
+    for (index, lane) in block.as_chunks::<8>().0.iter().enumerate() {
         state[index] ^= u64::from_le_bytes(*lane);
     }
     permutation(state);
