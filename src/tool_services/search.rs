@@ -395,7 +395,7 @@ fn assemble_searches(
 /// 网关 Key 的 provider scope 判定：`None`（无网关 Key 的内部/管理调用）= 不限；
 /// 有 Key 时严格走 `ApiKey::allows_provider`（allow / deny 名单模式、空名单不限）。
 pub(crate) fn provider_allowed_by_key(api_key: Option<&ApiKey>, provider: &str) -> bool {
-    api_key.map_or(true, |key| key.allows_provider(provider))
+    api_key.is_none_or(|key| key.allows_provider(provider))
 }
 
 /// 按网关 Key 的 provider scope 过滤搜索候选来源：被排除的来源既不会执行，

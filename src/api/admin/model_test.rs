@@ -995,7 +995,6 @@ async fn handle_non_chat_test(
     picked: &Picked,
 ) -> Value {
     let model = body.model.trim().to_string();
-    let provider = body.provider.trim().to_string();
     let size = match parse_image_size(body.size.as_deref()) {
         Ok(size) => size,
         Err(message) => {
@@ -2657,7 +2656,7 @@ mod tests {
     fn non_chat_summaries_report_real_fields() {
         let png_1x1: [u8; 24] =
             *b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01";
-        let encoded = Base64.encode(png_1x1);
+        let encoded = STANDARD.encode(png_1x1);
         let summary = summarize_generated_images(
             &json!({ "data": [{ "b64_json": encoded, "revised_prompt": "rp" }] }),
             "img-upstream",

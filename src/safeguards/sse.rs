@@ -16,6 +16,9 @@ use serde_json::{json, Value};
 
 use super::{SafeguardPlan, ToolUseCall};
 
+/// 上游字节流统一别名：`clippy::type_complexity` 要求拆出具体类型。
+type UpstreamByteStream<E> = std::pin::Pin<Box<dyn Stream<Item = Result<Bytes, E>> + Send>>;
+
 pub(super) fn wrap_anthropic_sse_bytes<S, E>(
     plan: SafeguardPlan,
     upstream: S,
@@ -88,7 +91,7 @@ struct PendingToolBlock {
 }
 
 struct ByteWrapState<E> {
-    upstream: Option<std::pin::Pin<Box<dyn Stream<Item = Result<Bytes, E>> + Send>>>,
+    upstream: Option<UpstreamByteStream<E>>,
     plan: SafeguardPlan,
     raw_buf: Vec<u8>,
     out_queue: VecDeque<Result<Bytes, E>>,

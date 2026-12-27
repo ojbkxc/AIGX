@@ -160,7 +160,12 @@ impl Default for UsageScheduleSettings {
 }
 
 /// PUT /api/usage-schedule 的部分更新补丁（`None` = 保持当前值）。
+///
+/// 字段仅由 [`UsageScheduleSettings::apply`] 读取：当前版本 PUT 对非空补丁一律 400
+/// （无全局 sweep 消费者），`apply` 只服务单测。`allow(dead_code)` 避免 rustc
+/// dead_code 分析忽略派生 `PartialEq` 后把字段误报为「只写不读」。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
 pub struct UsageSchedulePatch {
     pub active_recheck_enabled: Option<bool>,
     pub active_window_minutes: Option<i64>,
@@ -177,6 +182,10 @@ pub struct UsageSchedulePatch {
 
 impl UsageScheduleSettings {
     /// 应用部分更新（未给出的字段保持当前值）。
+    ///
+    /// 当前版本无全局 sweep 消费者：管理面 PUT 一律拒绝非空补丁（见
+    /// `api/admin/usage_schedule.rs`），生产路径不调用，保留给单测锁口径。
+    #[allow(dead_code)]
     pub fn apply(mut self, patch: UsageSchedulePatch) -> Self {
         if let Some(value) = patch.active_recheck_enabled {
             self.active_recheck_enabled = value;
@@ -214,7 +223,10 @@ impl UsageScheduleSettings {
         self
     }
 
-    /// 全量校验（管理面 PUT 用；任一越界拒绝保存）。
+    /// 全量校验（任一越界拒绝保存）。
+    ///
+    /// 与 `apply` 同理：PUT 已不消费补丁，仅单测锁口径（越界/边界值断言）。
+    #[allow(dead_code)]
     pub fn validate(&self) -> Result<(), String> {
         if !(MIN_ACTIVE_WINDOW_MINUTES..=MAX_ACTIVE_WINDOW_MINUTES)
             .contains(&self.active_window_minutes)

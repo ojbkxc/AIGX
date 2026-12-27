@@ -466,6 +466,7 @@ fn validate_channel_endpoints(
 /// - `api_key` 必须是可解析的服务账号 JSON（含 client_email/private_key）；
 /// - 项目 ID：`quirks.vertex_project` 优先，空则取服务账号 JSON 的 project_id；
 /// - Location 为空 = global；非空只允许小写字母/数字/连字符。
+///
 /// 拒绝「只落展示字段、不改底层转发」的协议/格式假配置：
 /// - `quirks.protocol` 为 `tts` / `gemini_tts`：`/v1/audio/speech` 在 AIGX 走 Hub 音频链路，
 ///   不按该协议的 `quirks.protocol` 改渠道分发；写入 `tts` 后用户以为自建了语音渠道，实际一调全废。

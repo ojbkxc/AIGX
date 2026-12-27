@@ -90,7 +90,6 @@ fn resolve_with_registry(
         view,
         version: version.version.clone(),
         archive_sha256: version.archive_sha256.clone(),
-        module_sha256: version.module_sha256.clone(),
         runtime_ready,
     })
 }

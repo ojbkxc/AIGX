@@ -624,7 +624,6 @@ pub struct PluginPublishedSource {
     /// 插件包 id（与 `ModelRules` provider 键、`allowed_providers` 过滤键一致）。
     pub plugin_id: String,
     pub public_model: String,
-    pub model_id: String,
     pub account_id: String,
     pub channel_id: String,
     pub channel_name: String,
@@ -633,6 +632,10 @@ pub struct PluginPublishedSource {
 /// 构建统一模型视图。
 ///
 /// 只读：不改任何存储。调用方（HTTP handler）负责鉴权。
+///
+/// 生产路径一律走 [`build_view_with_plugin_published`]（插件已发布模型必须并入），
+/// 本函数保留为空来源便捷入口，仅单测使用。
+#[cfg(test)]
 pub fn build_view(
     channels: &[Channel],
     rules: &ModelRules,
@@ -1695,7 +1698,6 @@ mod tests {
             PluginPublishedSource {
                 plugin_id: "plug-pkg-1".into(),
                 public_model: "pub-claude".into(),
-                model_id: "claude-upstream".into(),
                 account_id: "acc-1".into(),
                 channel_id: "ch-route-1".into(),
                 channel_name: "Channel One".into(),
@@ -1703,7 +1705,6 @@ mod tests {
             PluginPublishedSource {
                 plugin_id: "plug-pkg-1".into(),
                 public_model: "pub-claude".into(),
-                model_id: "claude-upstream".into(),
                 account_id: "acc-2".into(),
                 channel_id: "ch-route-1".into(),
                 channel_name: "Channel Two".into(),
@@ -1711,7 +1712,6 @@ mod tests {
             PluginPublishedSource {
                 plugin_id: "plug-pkg-1".into(),
                 public_model: "pub-gpt".into(),
-                model_id: "gpt-upstream".into(),
                 account_id: "acc-1".into(),
                 channel_id: "ch-route-1".into(),
                 channel_name: "Channel One".into(),

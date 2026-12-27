@@ -71,12 +71,11 @@ fn plugin_published_sources(state: &AppState) -> Vec<PluginPublishedSource> {
         let Ok(bindings) = registry.eligible_bindings() else {
             return Vec::new();
         };
-        return bindings
+        bindings
             .into_iter()
             .map(|b| PluginPublishedSource {
                 plugin_id: b.plugin_id,
                 public_model: b.public_model,
-                model_id: b.model_id,
                 account_id: b.account_id,
                 channel_id: b.channel_id,
                 channel_name: b.channel_name,

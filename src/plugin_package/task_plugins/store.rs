@@ -818,7 +818,6 @@ export async function onSchedule(ctx) { return null; }
             view,
             version: "1.0.0".to_string(),
             archive_sha256: "a".repeat(64),
-            module_sha256: "b".repeat(64),
             runtime_ready: true,
         };
         (dir, tasks, plugin)
