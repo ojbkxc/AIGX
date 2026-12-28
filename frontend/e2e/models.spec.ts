@@ -468,8 +468,9 @@ test.describe('模型管理', () => {
     await fetchRow.getByRole('button', { name: '拉取' }).click();
 
     // 失败不静默：行内渲染失败文案 + 按钮回到可重试的「重试」
-    await expect(fetchRow.locator('.mm-fetch-err')).toBeVisible();
-    await expect(fetchRow.locator('.mm-fetch-err')).toContainText('403');
+    // 新版拉取失败块类名为 .mm-fetch-error（role=alert，含摘要 + 上游原文证据）
+    await expect(fetchRow.locator('.mm-fetch-error')).toBeVisible();
+    await expect(fetchRow.locator('.mm-fetch-error')).toContainText('403');
     await expect(fetchRow.getByRole('button', { name: '重试' })).toBeVisible();
 
     // 本次是**故意**打一个 400：浏览器必然在 console 记一条 resource-load 错误，
@@ -501,10 +502,12 @@ test.describe('模型管理', () => {
 
     await modal.locator('.btn-primary', { hasText: '开始测试' }).click();
 
-    // 结果层：成功徽标（用时/首字）+ 回复正文 + tokens 行
-    const results = modal.locator('.mt-results');
+    // 开始测试后交给全局后台 runner，结论渲染在独立的「测试结果」弹窗里：
+    // 成功徽标（用时/首字）+ 回复正文 + tokens 行
+    const resultsDialog = page.getByTestId('model-test-result-dialog');
+    const results = resultsDialog.locator('.mt-results');
     await expect(results).toBeVisible();
-    await expect(results.locator('.mm-badge-ok')).toContainText('200');
+    await expect(results.locator('.mm-badge-ok')).toContainText('成功');
     await expect(results.locator('.mt-reply')).toContainText('你好！我是测试回复。');
     await expect(results.locator('.mt-slot-meta')).toContainText('tokens: 2 + 9 = 11');
 
@@ -529,9 +532,8 @@ test.describe('模型管理', () => {
       const testBtn = row.locator('.mm-act-btn', { hasText: '测试' });
       await testBtn.scrollIntoViewIfNeeded();
       await testBtn.click();
-      const modal = page.locator('.mt-modal');
-      await modal.getByRole('button', { name: '开始测试' }).click();
-      const result = modal.locator('.mt-results .mt-slot-err');
+      await page.locator('.mt-modal').getByRole('button', { name: '开始测试' }).click();
+      const result = page.getByTestId('model-test-result-dialog').locator('.mt-results .mt-slot-err');
       if (cooling) {
         await expect(result).toContainText('上游网关暂未转发：');
         await expect(result).toContainText(detail);
