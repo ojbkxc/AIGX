@@ -80,7 +80,7 @@ fn plugin_published_sources(state: &AppState) -> Vec<PluginPublishedSource> {
                 channel_id: b.channel_id,
                 channel_name: b.channel_name,
             })
-            .collect();
+            .collect()
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
