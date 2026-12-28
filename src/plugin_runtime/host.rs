@@ -526,6 +526,7 @@ impl ProviderHost {
             | "codearts.login.callback"
             | "codearts.login.cancel" => "login.codearts.v1",
             "credential.codearts.refresh" => "credential.codearts-refresh.v1",
+            "crypto.pow.solve" => "crypto.pow.v1",
             "log.write" => "",
             _ => {
                 return Err(HostFailure::forbidden(format!(
@@ -572,10 +573,25 @@ impl ProviderHost {
         )
         .map_err(|_| HostFailure::bad_params("http.open method is invalid"))?;
         let mut client_builder = reqwest::Client::builder()
-            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15).min(timeout))
             .timeout(timeout);
+        if params.get("account_direct").and_then(Value::as_bool) == Some(true) {
+            client_builder = client_builder.no_proxy();
+        } else if let Some(proxy_url) = params
+            .get("account_proxy_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let normalized = proxy_url
+                .strip_prefix("socks5://")
+                .map(|rest| format!("socks5h://{rest}"))
+                .unwrap_or_else(|| proxy_url.to_owned());
+            let proxy = reqwest::Proxy::all(&normalized)
+                .map_err(|_| HostFailure::failed("account proxy configuration is invalid"))?;
+            client_builder = client_builder.proxy(proxy);
+        }
         if !pinned_addrs.is_empty() {
             client_builder = client_builder.resolve_to_addrs(&pinned_host, &pinned_addrs);
         }
@@ -2194,10 +2210,89 @@ impl HostBridge for ProviderHost {
                     "CodeArts DPoP token refresh exchange is not enabled on this host; account credentials were not modified",
                 ))
             }
+            "crypto.pow.solve" => self.crypto_pow_solve(&request).await,
             "log.write" => log_call(&self.logs, &request.params),
             other => Err(HostFailure::forbidden(format!(
                 "provider host does not implement method {other}"
             ))),
+        }
+    }
+}
+
+impl ProviderHost {
+    /// 通用反机器人算力（`crypto.pow.v1` / `crypto.pow.solve`）。
+    ///
+    /// 对齐 A2A v3.7.6：求解在阻塞线程执行，受全局并发信号量、调用级截止时间
+    /// 与取消令牌三重约束。取消/截止时间任一触发都会在预算点中止求解并返回
+    /// 明确错误码，绝不冒充成功。
+    async fn crypto_pow_solve(&self, request: &HostCallRequest) -> Result<Value, HostFailure> {
+        use std::sync::OnceLock;
+        use std::time::{Duration, Instant};
+        use tokio::sync::Semaphore;
+
+        const MAX_CONCURRENT_SOLVERS: usize = 4;
+        const MAX_SECONDS: u64 = 60;
+        const MAX_HASHES_PER_CALL: u64 = 8_000_000;
+
+        let expires = request.params.get("expires").and_then(Value::as_i64);
+        let mut deadline = Instant::now() + Duration::from_secs(MAX_SECONDS);
+        if let Some(exp_ms) = expires {
+            let now = crate::clock::now_ms();
+            let lifetime = exp_ms
+                .checked_sub(now)
+                .filter(|ms| (1..=600_000).contains(ms))
+                .ok_or_else(|| HostFailure::new("pow_expired", "算力挑战已过期或有效期无效"))?;
+            deadline = deadline.min(Instant::now() + Duration::from_millis(lifetime as u64));
+        }
+
+        static SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+        let slots = SLOTS
+            .get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_SOLVERS)))
+            .clone();
+        let permit = match slots.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => slots
+                .acquire_owned()
+                .await
+                .map_err(|_| HostFailure::new("pow_unavailable", "算力计算队列已关闭"))?,
+        };
+
+        let params = request.params.clone();
+        let cancel = request.cancel.clone();
+        let cancel_for_solver = cancel.clone();
+        let handle = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            super::host_pow::solve_with(&params, MAX_HASHES_PER_CALL, || {
+                if cancel_for_solver
+                    .as_ref()
+                    .is_some_and(|cancel| cancel.is_cancelled())
+                {
+                    return Ok(true);
+                }
+                if Instant::now() >= deadline {
+                    return Ok(true);
+                }
+                Ok(false)
+            })
+        });
+
+        let abort = async {
+            wait_cancel(cancel.as_ref()).await;
+        };
+        tokio::select! {
+            biased;
+            _ = abort => Err(HostFailure::new(failure_code::CANCELLED, "算力计算已取消")),
+            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                Err(HostFailure::new("pow_timeout", "算力计算超时"))
+            }
+            joined = handle => match joined {
+                Ok(Ok(value)) => Ok(value),
+                Ok(Err(error)) => {
+                    let (code, message) = super::host_pow::describe(&error);
+                    Err(HostFailure::new(code, message))
+                }
+                Err(_) => Err(HostFailure::failed("算力计算任务已中断")),
+            },
         }
     }
 }
@@ -3829,6 +3924,76 @@ mod tests {
         ))
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn provider_host_crypto_pow_solves_and_enforces_capability() {
+        // Declaring crypto.pow.v1 lets the generic solver run (v3.7.6).
+        let policy = host_policy("agent", &["crypto.pow.v1"], &[]);
+        let host = ProviderHost::new(policy);
+        let solved = host
+            .call(HostCallRequest::new(
+                "crypto.pow.solve",
+                json!({ "algorithm": "sha256_prefix", "items": [{ "prefix": "challenge-x", "target_hex": "00", "max_nonce": 200_000u64 }] }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(solved["solutions"].as_array().unwrap().len(), 1);
+
+        // Without the capability the host rejects the call as forbidden, not silently.
+        let host = ProviderHost::new(host_policy("agent", &["clock.v1"], &[]));
+        assert_eq!(
+            host.call(HostCallRequest::new(
+                "crypto.pow.solve",
+                json!({ "algorithm": "sha256_prefix", "items": [{ "prefix": "x", "target_hex": "00" }] }),
+            ))
+            .await
+            .unwrap_err()
+            .code,
+            "forbidden"
+        );
+
+        // Invalid parameters surface as bad_params, never a fabricated answer.
+        let host = ProviderHost::new(host_policy("agent", &["crypto.pow.v1"], &[]));
+        assert_eq!(
+            host.call(HostCallRequest::new("crypto.pow.solve", json!({})))
+                .await
+                .unwrap_err()
+                .code,
+            "bad_params"
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_host_crypto_pow_surfaces_solver_budget_as_unsolved() {
+        // A 3-nibble target with a tiny nonce budget cannot be solved -> pow_unsolved.
+        let host = ProviderHost::new(host_policy("agent", &["crypto.pow.v1"], &[]));
+        assert_eq!(
+            host.call(HostCallRequest::new(
+                "crypto.pow.solve",
+                json!({ "algorithm": "sha256_prefix", "items": [{ "prefix": "x", "target_hex": "fff", "max_nonce": 4u64 }] }),
+            ))
+            .await
+            .unwrap_err()
+            .code,
+            "pow_unsolved"
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_host_crypto_pow_cancellation_aborts_solver() {
+        let host = ProviderHost::new(host_policy("agent", &["crypto.pow.v1"], &[]));
+        let cancel = crate::plugin_runtime::CancelHandle::new();
+        cancel.cancel();
+        let mut request = HostCallRequest::new(
+            "crypto.pow.solve",
+            json!({ "algorithm": "sha256_prefix", "items": [{ "prefix": "x", "target_hex": "ffffff", "max_nonce": 4_000_000u64 }] }),
+        );
+        request.cancel = Some(cancel);
+        assert_eq!(
+            host.call(request).await.unwrap_err().code,
+            failure_code::CANCELLED
+        );
     }
 
     #[test]

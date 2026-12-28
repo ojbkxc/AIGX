@@ -63,6 +63,24 @@ describe('preCreateSettings rules', () => {
     expect(validatePreCreateDraft({ ...base, proxy: { mode: 'custom', url: 'ftp://bad' } })?.pane).toBe(5);
     expect(validatePreCreateDraft(withZeroConcurrency)).toBeNull();
   });
+
+  it('accepts A2A rpm ranges (100000/300), sends allowRouteSkip:false, and persists an explicit direct proxy', () => {
+    const base = defaultPreCreateDraft();
+    // 上限放宽到 A2A 口径：0～100000 rpm / 0～300 秒
+    expect(validatePreCreateDraft({ ...base, maxRpm: '100000', rpmWaitSeconds: '300' })).toBeNull();
+    expect(validatePreCreateDraft({ ...base, maxRpm: '100001' })?.pane).toBe(2);
+    expect(validatePreCreateDraft({ ...base, maxRpm: '1000', rpmWaitSeconds: '301' })?.pane).toBe(2);
+
+    // 关闭「失败后换号」时必须显式下发 allowRouteSkip:false（默认 true 不下发）
+    expect(draftToConfigPatch({ ...base, allowRouteSkip: false }).allowRouteSkip).toBe(false);
+    expect(draftToConfigPatch(base)).not.toHaveProperty('allowRouteSkip');
+    expect(dirtyPaneFlags({ ...base, allowRouteSkip: false })[2]).toBe(true);
+
+    // 显式选择「直连」代理也必须持久化，不能被当作「未修改」丢弃
+    const directProxy = { ...base, proxy: { mode: 'direct' as const } };
+    expect(draftToConfigPatch(directProxy).proxy).toEqual({ mode: 'direct' });
+    expect(dirtyPaneFlags(directProxy)[5]).toBe(true);
+  });
 });
 
 describe('AddAccountDialog Step 1 picker dedup & cross-category search', () => {

@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   createTaskJob: vi.fn(),
   updateTaskJob: vi.fn(),
   patchTaskJob: vi.fn(),
+  patchTaskPluginEnabled: vi.fn(),
   runTaskJob: vi.fn(),
   stopTaskJob: vi.fn(),
   duplicateTaskJob: vi.fn(),
@@ -237,6 +238,7 @@ beforeEach(() => {
   mocks.createTaskJob.mockResolvedValue(job({ id: 'new-job', name: '新任务' }));
   mocks.updateTaskJob.mockResolvedValue(job({ id: 'j1' }));
   mocks.patchTaskJob.mockResolvedValue(job({ id: 'j1' }));
+  mocks.patchTaskPluginEnabled.mockImplementation(async (id: string, enabled: boolean) => plugin({ id, enabled }));
   mocks.runTaskJob.mockResolvedValue({ outcome: outcome(), job: job({ id: 'j1' }) });
   mocks.stopTaskJob.mockResolvedValue(undefined);
   mocks.duplicateTaskJob.mockResolvedValue(job({ id: 'copy' }));
@@ -718,6 +720,44 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     expect(screen.getByText('结果未知').closest('[title]')?.getAttribute('title')).toContain('不会自动重跑');
   });
 
+  it('toggles installed task plugins via enabled PATCH and keeps disabled items manageable', async () => {
+    const rows = [
+      plugin({ id: 'signin', name: '每日签到', enabled: true, runtimeReady: true }),
+      plugin({ id: 'mail', name: '邮件任务', enabled: false, runtimeReady: false }),
+    ];
+    mocks.getTaskPluginsPayload.mockImplementation(async () => payload(rows));
+    mocks.patchTaskPluginEnabled.mockImplementation(async (id: string, enabled: boolean) => {
+      const index = rows.findIndex((item) => item.id === id);
+      rows[index] = { ...rows[index], enabled };
+      return rows[index];
+    });
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /任务插件/ }));
+    // 停用项仍出现在任务插件列表中，不被过滤隐藏
+    expect(await screen.findAllByTestId('scheduled-plugin-card')).toHaveLength(2);
+
+    const onSwitch = screen.getByRole('switch', { name: '启停 每日签到' });
+    expect(onSwitch.getAttribute('aria-checked')).toBe('true');
+    mocks.patchTaskPluginEnabled.mockClear();
+    fireEvent.click(onSwitch);
+    await waitFor(() => expect(mocks.patchTaskPluginEnabled).toHaveBeenCalledWith('signin', false));
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: '启停 每日签到' }).getAttribute('aria-checked')).toBe('false');
+    });
+
+    const offSwitch = screen.getByRole('switch', { name: '启停 邮件任务' });
+    expect(offSwitch.getAttribute('aria-checked')).toBe('false');
+    const offCard = screen.getAllByTestId('scheduled-plugin-card').find((el) => el.textContent?.includes('邮件任务'));
+    expect(offCard).toBeTruthy();
+    expect((within(offCard as HTMLElement).getByRole('button', { name: '新建任务' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(offSwitch);
+    await waitFor(() => expect(mocks.patchTaskPluginEnabled).toHaveBeenCalledWith('mail', true));
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: '启停 邮件任务' }).getAttribute('aria-checked')).toBe('true');
+    });
+  });
+
   it('classifies unavailable job plugins as 未安装 / 已停用 / 运行器未就绪', async () => {
     mocks.getTaskPluginsPayload.mockResolvedValue(payload(
       [plugin({ id: 'signin', name: '每日签到' })],
@@ -1059,5 +1099,27 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     } finally {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard });
     }
+  });
+
+  it('opens the draft script editor from /scheduled-tasks?tab=plugins&draft=<id> deep link', async () => {
+    mocks.getTaskPluginsPayload.mockResolvedValue(
+      payload([plugin({ id: 'signin', name: '每日签到' })], [draft({ id: 'draft-a', name: '草稿 A' })]),
+    );
+    renderPage('/scheduled-tasks?tab=plugins&draft=draft-a');
+    await waitFor(() => expect(mocks.getTaskPluginDraft).toHaveBeenCalledWith('draft-a'));
+    expect(await screen.findByDisplayValue('old-script')).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toBe('/scheduled-tasks?tab=plugins');
+    });
+  });
+
+  it('opens script editor prefilled with template from 编写脚本任务 button in empty jobs state', async () => {
+    renderPage('/scheduled-tasks');
+    await screen.findByTestId('scheduled-jobs-empty');
+    fireEvent.click(screen.getByRole('button', { name: '编写脚本任务' }));
+    await waitFor(() => expect(mocks.parseTaskPluginScript).toHaveBeenCalled(), { timeout: 3000 });
+    const scriptArg = mocks.parseTaskPluginScript.mock.calls[0]?.[0] as string;
+    expect(scriptArg).toContain('@agent2api-task-plugin');
+    expect(scriptArg).toContain('login-checkin');
   });
 });

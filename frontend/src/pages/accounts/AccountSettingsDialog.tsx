@@ -204,6 +204,27 @@ function SettingsDialogBody(props: AccountSettingsDialogProps & { account: Accou
 
     const updateConfigFn = apiExport('updateAccountConfig');
     const onlyBasicMeta = Object.keys(configPatch).every(key => key === 'label' || key === 'group');
+    if (enabledChanged && Object.keys(configPatch).every(key => key === 'enabled') && onSaveEnabled) {
+      setErrors({});
+      setSaving(true);
+      const controller = new AbortController();
+      saveAbort.current = controller;
+      try {
+        await onSaveEnabled(saved, draft.enabled);
+        if (controller.signal.aborted) return;
+        const nextSaved: Account = { ...saved, status: draft.enabled ? 'active' : 'disabled' };
+        setSaved(nextSaved);
+        onSaved?.(nextSaved);
+        onClose();
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setStatus({ ok: false, text: error instanceof Error ? error.message : String(error) });
+        }
+      } finally {
+        if (!controller.signal.aborted) setSaving(false);
+      }
+      return;
+    }
     if (Object.keys(configPatch).length === 0 && !enabledChanged) {
       // 备注/分组单独改动且外部给了 onSaveMeta 时优先走它（保持页面既有回调兼容）；
       // 跨分区多字段统一走一次 PATCH 避免 expected_revision 并发冲突。

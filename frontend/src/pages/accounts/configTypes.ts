@@ -68,6 +68,7 @@ export type AccountConfigPatch = {
   usageQuery?: AccountUsageQueryConfig | null;
   priority?: number | null;
   limiters?: AccountLimiterRule[] | null;
+  allowRouteSkip?: boolean;
 };
 
 /** 可持久化到账号记录上的配置字段名（用于表单脏检查）。 */

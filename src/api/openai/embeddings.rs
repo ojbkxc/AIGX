@@ -92,9 +92,16 @@ pub(crate) async fn handle_embeddings(
 
     // B06：获取候选渠道列表（priority/weight 排序），失败时逐个 failover
     let provider_filter = api_key.provider_filter();
+    let key_scope = super::KeyScopeFilter::for_api_key(&api_key);
     // 别名选路键（上游真名）：失败归因/过滤解释与 resolve 同口径
     let routing_model = routing_model_for(&state.model_mapper, &model_owned);
-    let candidates = resolve_bridges(&state, &model_owned, provider_filter.as_deref(), None);
+    let candidates = super::resolve_bridges_with_key_scope(
+        &state,
+        &model_owned,
+        provider_filter.as_deref(),
+        key_scope.as_ref(),
+        None,
+    );
     if candidates.is_empty() {
         // C2：no_bridge 早退也写请求日志（此前这条 503 完全无日志行）。
         let log = no_bridge_log(

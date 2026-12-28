@@ -16,18 +16,21 @@ function buildCaptchaFrameDoc(challenge: LoginCaptchaChallenge, nonce: string): 
   const cfg = JSON.stringify(challenge.config ?? {}).replace(/</g, '\\u003c');
   const type = challenge.type;
   const scriptSrc = type === 'geetest'
-    ? 'https://static.geetest.com/static/js/gt.0.4.9.js'
+    ? 'https://static.geetest.com/static/tools/gt.js'
     : type === 'alicom4'
-      ? 'https://static.geetest.com/v4/gt4.js'
+      ? 'https://static.alicaptcha.com/v4/ct4.js'
       : 'https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js';
   const connectHost = type === 'aliyun'
     ? 'https://*.aliyuncs.com https://*.aliyun.com https://*.alicdn.com'
-    : 'https://*.geetest.com https://*.geevisit.com';
+    : type === 'alicom4'
+      ? 'https://*.alicaptcha.com https://*.alicdn.com https://*.aliyuncs.com'
+      : 'https://*.geetest.com https://*.geevisit.com';
+  const extraScriptHost = type === 'alicom4' ? ' https://static.alicaptcha.com https://captcha.alicaptcha.com' : '';
   return `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://static.geetest.com https://o.alicdn.com https://g.alicdn.com; style-src 'unsafe-inline' https://static.geetest.com https://o.alicdn.com https://g.alicdn.com; img-src data: https:; connect-src ${connectHost}; frame-src https:;" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://static.geetest.com https://o.alicdn.com https://g.alicdn.com${extraScriptHost}; style-src 'unsafe-inline' https://static.geetest.com https://o.alicdn.com https://g.alicdn.com${extraScriptHost}; img-src data: https:; connect-src ${connectHost}; frame-src https:;" />
 <style>html,body{margin:0;padding:8px;font-family:system-ui,sans-serif;background:transparent;}#captcha-box{display:flex;justify-content:center;align-items:center;min-height:80px;}</style>
 <script src="${scriptSrc}"></script>
 </head>
@@ -39,10 +42,17 @@ function buildCaptchaFrameDoc(challenge: LoginCaptchaChallenge, nonce: string): 
   var cfg = ${cfg};
   function send(kind, payload){ parent.postMessage({ source: 'aigx-captcha', nonce: nonce, kind: kind, payload: payload }, '*'); }
   try {
-    if (${JSON.stringify(type)} === 'alicom4' && typeof initGeetest4 === 'function') {
-      initGeetest4(Object.assign({ product: 'bind' }, cfg), function(c){
+    if (${JSON.stringify(type)} === 'alicom4' && typeof initAlicom4 === 'function') {
+      initAlicom4(Object.assign({ captchaId: cfg.captchaId, product: 'bind' }, cfg), function(c){
         c.onReady(function(){ send('ready', null); c.showCaptcha(); });
-        c.onSuccess(function(){ send('success', c.getValidate()); });
+        c.onSuccess(function(){
+          var v = c.getValidate() || {};
+          if (v.lot_number && v.captcha_output && v.pass_token && v.gen_time) {
+            send('success', v);
+          } else {
+            send('error', 'alicom4_incomplete_token');
+          }
+        });
         c.onError(function(e){ send('error', String(e && e.msg || 'error')); });
         c.onClose(function(){ send('close', null); });
       });
@@ -57,7 +67,14 @@ function buildCaptchaFrameDoc(challenge: LoginCaptchaChallenge, nonce: string): 
       initAliyunCaptcha(Object.assign({
         element: '#captcha-box',
         button: '#captcha-box',
-        success: function(param){ send('success', { captchaVerifyParam: param }); },
+        mode: cfg.mode || 'popup',
+        success: function(param){
+          if (typeof param === 'string' && param && param.length <= 32768 && !/[\x00-\x1f]/.test(param)) {
+            send('success', { engine: 'aliyun', param: param });
+          } else {
+            send('error', 'aliyun_invalid_token');
+          }
+        },
         fail: function(e){ send('error', String(e || 'error')); }
       }, cfg));
       send('ready', null);
@@ -103,6 +120,7 @@ export default function LoginCaptchaWidget({
     const handler = (event: MessageEvent) => {
       const data = event.data as { source?: string; nonce?: string; kind?: string; payload?: unknown } | null;
       if (!data || data.source !== 'aigx-captcha' || data.nonce !== nonce) return;
+      if (event.origin !== 'null' && event.origin !== window.location.origin) return;
       if (data.kind === 'success') {
         const result = data.payload && typeof data.payload === 'object'
           ? data.payload as Record<string, unknown>

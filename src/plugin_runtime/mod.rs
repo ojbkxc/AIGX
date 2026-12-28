@@ -50,6 +50,7 @@ pub mod collector;
 pub mod compat;
 pub mod desktop_credentials;
 pub mod host;
+pub mod host_pow;
 pub mod host_protocol;
 pub mod ipc;
 pub mod limits;

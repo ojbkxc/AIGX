@@ -21,7 +21,6 @@ import {
 import MaintenanceRecords from './MaintenanceRecords';
 import MaintenanceSettingsDialog from './MaintenanceSettingsDialog';
 import MaintenanceSummary from './MaintenanceSummary';
-import UsageScheduleDialog from './UsageScheduleDialog';
 import './maintenance.css';
 
 const LIMIT = 10;
@@ -53,7 +52,6 @@ export default function MaintenancePage({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [usageScheduleOpen, setUsageScheduleOpen] = useState(false);
   const [openId, setOpenId] = useState('');
   const [details, setDetails] = useState<Record<string, MaintenanceDetailView>>({});
   const [detailLoading, setDetailLoading] = useState('');
@@ -287,14 +285,14 @@ export default function MaintenancePage({
             {loading ? <Loader2 size={13} className="mm-spin" /> : <RefreshCw size={13} />}
             {loading ? t('加载中…') : t('刷新记录')}
           </Button>
-          <Button variant="outline" size="sm" onClick={() => setUsageScheduleOpen(true)}>
-            {t('额度查询调度')}
-          </Button>
           <Button variant="outline" size="sm" disabled={!tasks.length} onClick={() => setSettingsOpen(true)}>
             {t('维护设置')}
           </Button>
         </div>
       </div>
+      <p className="mm-muted" data-testid="usage-schedule-unavailable-note">
+        {t('额度查询调度当前未执行：本版本未接入全局补查、空闲降频与错峰策略的定时查询循环，已停用该配置入口；按账号定时查询额度请在账号页设置。')}
+      </p>
 
       {error ? (
         <div className="mm-alert" role="alert">
@@ -361,13 +359,6 @@ export default function MaintenancePage({
           tasks={tasks}
           onClose={() => setSettingsOpen(false)}
           onSaved={() => { void load(true); onMutated?.(); }}
-          notify={notify}
-        />
-      ) : null}
-      {usageScheduleOpen ? (
-        <UsageScheduleDialog
-          t={t}
-          onClose={() => setUsageScheduleOpen(false)}
           notify={notify}
         />
       ) : null}

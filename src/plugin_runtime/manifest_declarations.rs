@@ -500,6 +500,23 @@ fn approved_loopback_profile(
     }
 }
 
+/// Built-in profile ids that custom loopback profiles may not reuse
+/// (`managed_policy::LEGACY_BUILTIN_PROFILE_IDS` in A2A v3.7.6). Only exact
+/// collisions are rejected — migrated ids such as `trae.pkce.v2` or
+/// `kiro.aws.v2` remain valid custom ids.
+const LEGACY_BUILTIN_PROFILE_IDS: &[&str] = &[
+    "autoclaw-intl.zai.v1",
+    "autoclaw-intl.google.v1",
+    "catpaw.passport.v1",
+    "kiro.portal.v1",
+    "kiro.aws.v1",
+    "trae.pkce.v1",
+];
+/// `managed_policy::MAX_CUSTOM_PORTS` (A2A v3.7.6).
+const MAX_CUSTOM_PORTS: usize = 16;
+/// `managed_policy::MAX_AUTHORIZATION_ORIGINS` (A2A v3.7.6).
+const MAX_AUTHORIZATION_ORIGINS: usize = 48;
+
 fn valid_custom_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     !bytes.is_empty()
@@ -510,9 +527,7 @@ fn valid_custom_id(id: &str) -> bool {
                 || byte.is_ascii_digit()
                 || matches!(*byte, b'.' | b'_' | b'-')
         })
-        && !["autoclaw-intl.", "catpaw.", "kiro.", "trae."]
-            .iter()
-            .any(|prefix| id.starts_with(prefix))
+        && !LEGACY_BUILTIN_PROFILE_IDS.contains(&id)
 }
 
 fn valid_custom_path(path: &str) -> bool {
@@ -574,12 +589,7 @@ pub(super) fn validate_managed_login(provider: &str, value: &Value) -> Result<()
         || declaration.methods.iter().collect::<HashSet<_>>().len() != declaration.methods.len()
         || declaration.loopback_profiles.len() > 8
         || declaration.custom_loopback_profiles.len() > 8
-        || declaration.authorization_origins.len()
-            > if provider == "kiro" {
-                KIRO_AWS_ORIGINS.len() + 1
-            } else {
-                16
-            }
+        || declaration.authorization_origins.len() > MAX_AUTHORIZATION_ORIGINS
     {
         return Err("managed_login declaration is invalid".into());
     }
@@ -615,8 +625,8 @@ pub(super) fn validate_managed_login(provider: &str, value: &Value) -> Result<()
                     .into(),
             );
         }
-        if custom.ports.is_empty() || custom.ports.len() > 8 {
-            return Err("managed_login custom loopback port list count is invalid".into());
+        if custom.ports.is_empty() || custom.ports.len() > MAX_CUSTOM_PORTS {
+            return Err("managed_login custom loopback requires 1..=16 ports".into());
         }
         let mut seen_ports = HashSet::new();
         for port in &custom.ports {
@@ -627,9 +637,11 @@ pub(super) fn validate_managed_login(provider: &str, value: &Value) -> Result<()
                 );
             }
         }
-        if custom.authorization_origins.is_empty() || custom.authorization_origins.len() > 4 {
+        if custom.authorization_origins.is_empty()
+            || custom.authorization_origins.len() > MAX_AUTHORIZATION_ORIGINS
+        {
             return Err(
-                "managed_login custom loopback requires 1..=4 exact HTTPS authorization origins"
+                "managed_login custom loopback requires 1..=48 exact HTTPS authorization origins"
                     .into(),
             );
         }
@@ -1035,4 +1047,162 @@ pub(super) fn validate_sanitize_rules(value: &Value) -> Result<(), String> {
         let _ = rule.roles;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn custom_login(custom: Value, top_origins: Option<Vec<String>>) -> Value {
+        let mut obj = json!({
+            "methods": [0],
+            "custom_loopback_profiles": [custom],
+        });
+        if let Some(origins) = top_origins {
+            obj["authorization_origins"] = json!(origins);
+        }
+        obj
+    }
+
+    #[test]
+    fn custom_loopback_allows_migrated_v2_ids_ten_ports_and_blocks_legacy_collisions() {
+        // Mirrors A2A v3.7.6 managed_policy.rs
+        // `custom_loopback_allows_migrated_v2_ids_ten_ports_and_blocks_legacy_collisions`.
+        let valid = json!({
+            "methods": [0],
+            "custom_loopback_profiles": [
+                {
+                    "id": "trae.pkce.v2",
+                    "method": 0,
+                    "host": "127.0.0.1",
+                    "path": "/authorize",
+                    "ports": [0],
+                    "authorization_origins": ["https://www.trae.cn"]
+                },
+                {
+                    "id": "kiro.aws.v2",
+                    "method": 0,
+                    "host": "127.0.0.1",
+                    "path": "/oauth/callback",
+                    "ports": [3128, 4649, 6588, 8008, 9091, 49153, 50153, 51153, 52153, 53153],
+                    "authorization_origins": [
+                        "https://oidc.us-east-1.amazonaws.com",
+                        "https://oidc.eu-central-1.amazonaws.com",
+                        "https://oidc.ap-northeast-1.amazonaws.com",
+                        "https://oidc.ap-southeast-1.amazonaws.com",
+                        "https://oidc.us-west-2.amazonaws.com"
+                    ]
+                }
+            ]
+        });
+        validate_managed_login("any-provider", &valid).expect("v2 ids and 10 ports must validate");
+
+        for legacy in LEGACY_BUILTIN_PROFILE_IDS {
+            let collides = custom_login(
+                json!({
+                    "id": legacy,
+                    "method": 0,
+                    "host": "127.0.0.1",
+                    "path": "/cb",
+                    "ports": [0],
+                    "authorization_origins": ["https://auth.example.com"]
+                }),
+                None,
+            );
+            assert!(
+                validate_managed_login("any-provider", &collides).is_err(),
+                "{legacy} must be rejected as exact legacy id collision"
+            );
+        }
+
+        // Non-legacy ids sharing the old prefixes stay allowed.
+        for id in [
+            "trae.custom.v2",
+            "kiro.custom.v2",
+            "catpaw.custom",
+            "autoclaw-intl.custom",
+        ] {
+            let value = custom_login(
+                json!({
+                    "id": id,
+                    "method": 0,
+                    "host": "127.0.0.1",
+                    "path": "/cb",
+                    "ports": [18432],
+                    "authorization_origins": ["https://auth.example.com"]
+                }),
+                None,
+            );
+            assert!(
+                validate_managed_login("any-provider", &value).is_ok(),
+                "{id} should pass"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_loopback_enforces_16_ports_and_48_origins_limits() {
+        let sixteen_ports: Vec<u16> = (18432..18448).collect();
+        let origins_48: Vec<String> = (0..48)
+            .map(|i| format!("https://a{i}.example.com"))
+            .collect();
+        let ok_value = custom_login(
+            json!({
+                "id": "demo.oauth.v2",
+                "method": 0,
+                "host": "localhost",
+                "path": "/oauth/callback",
+                "ports": sixteen_ports,
+                "authorization_origins": origins_48.clone(),
+            }),
+            Some(origins_48),
+        );
+        validate_managed_login("demo", &ok_value).expect("16 ports and 48 origins must validate");
+
+        let seventeen_ports: Vec<u16> = (18432..18449).collect();
+        let too_many_ports = custom_login(
+            json!({
+                "id": "demo.oauth.v2",
+                "method": 0,
+                "host": "127.0.0.1",
+                "path": "/cb",
+                "ports": seventeen_ports,
+                "authorization_origins": ["https://a0.example.com"],
+            }),
+            None,
+        );
+        assert!(validate_managed_login("demo", &too_many_ports).is_err());
+
+        let origins_49: Vec<String> = (0..49)
+            .map(|i| format!("https://a{i}.example.com"))
+            .collect();
+        let too_many_custom_origins = custom_login(
+            json!({
+                "id": "demo.oauth.v2",
+                "method": 0,
+                "host": "127.0.0.1",
+                "path": "/cb",
+                "ports": [0],
+                "authorization_origins": origins_49.clone(),
+            }),
+            None,
+        );
+        assert!(validate_managed_login("demo", &too_many_custom_origins).is_err());
+
+        // Top-level authorization_origins cap also aligns with upstream 48.
+        let too_many_top_origins = json!({
+            "methods": [0],
+            "custom_loopback_profiles": [{
+                "id": "demo.oauth.v2",
+                "method": 0,
+                "host": "127.0.0.1",
+                "path": "/cb",
+                "ports": [0],
+                "authorization_origins": ["https://a0.example.com"]
+            }],
+            "authorization_origins": (0..49).map(|i| format!("https://a{i}.example.com")).collect::<Vec<_>>(),
+        });
+        assert!(validate_managed_login("demo", &too_many_top_origins).is_err());
+    }
 }

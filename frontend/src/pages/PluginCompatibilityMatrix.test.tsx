@@ -3,7 +3,13 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PluginCompatibilityMatrix from './PluginCompatibilityMatrix';
 
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (value: string) => value }) }));
+// `t` 必须自始至终是同一个函数引用：LivePluginCompatibility 的 useEffect 依赖
+// `[reload, t]`，若每次渲染都返回新函数就会 effect -> setState -> 重渲染 -> effect
+// 无限循环（单跑本文件即 163s 后 ERR_WORKER_OUT_OF_MEMORY）。
+vi.mock('react-i18next', () => {
+  const t = (value: string) => value;
+  return { useTranslation: () => ({ t }) };
+});
 afterEach(() => cleanup());
 
 function renderPage(entry = '/plugin-compatibility') {

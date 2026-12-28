@@ -58,6 +58,10 @@ async fn audit_ssrf_reject(
 #[derive(Debug, Deserialize)]
 pub struct UpdateNotifyConfigRequest {
     pub enabled: Option<bool>,
+    // 事件开关（对照 Agent2API notifications.EventSwitches）
+    pub login_success: Option<bool>,
+    pub login_failure: Option<bool>,
+    pub checkin_failure: Option<bool>,
     pub telegram_bot_token: Option<String>,
     pub telegram_chat_id: Option<String>,
     pub smtp_host: Option<String>,
@@ -99,6 +103,11 @@ pub async fn handle_get_notify_config(
         "success": true,
         "data": {
             "enabled": cfg.enabled,
+            "events": {
+                "loginSuccess": cfg.login_success,
+                "loginFailure": cfg.login_failure,
+                "checkinFailure": cfg.checkin_failure,
+            },
             "telegram_bot_token": "...", // 脱敏
             "telegram_chat_id": cfg.telegram_chat_id,
             "smtp_host": cfg.smtp_host,
@@ -164,6 +173,15 @@ pub async fn handle_update_notify_config(
     // 统一过滤 *** / 裸 ... / **** 三种脱敏形态。
     if let Some(v) = body.enabled {
         cfg.enabled = v;
+    }
+    if let Some(v) = body.login_success {
+        cfg.login_success = v;
+    }
+    if let Some(v) = body.login_failure {
+        cfg.login_failure = v;
+    }
+    if let Some(v) = body.checkin_failure {
+        cfg.checkin_failure = v;
     }
     if let Some(v) = body.telegram_bot_token {
         let t = v.trim();

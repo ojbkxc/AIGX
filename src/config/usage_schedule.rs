@@ -1,16 +1,15 @@
-//! 余额自动查询调度策略配置（对齐 A2A beta 0d0f00c1 `config/usage_schedule.rs`）。
+//! 余额自动查询调度策略配置（结构源自 A2A `config/usage_schedule.rs`）。
 //!
-//! 原统一控制账号余额自动查询的四组调度参数——该调度器已随功能下线移除，
-//! 配置面保留只为老配置文件/管理页形状兼容（不再有运行期消费者）：
+//! 原统一控制账号余额自动查询的四组调度参数——AIGX 未移植 A2A 的 `usage_query`
+//! 全局定时 sweep（该配置无运行期消费者）：
 //! 1. **活跃调用后快速补查**：近期发生真实模型调用后缩短冷却补查，兼顾余额限制器时效；
 //! 2. **空闲账号自动降频**：长期无模型调用的启用账号进入长间隔队列，减少无意义探测；
 //! 3. **已禁用账号策略**：按最低间隔降频、跟随账号间隔或跳过自动查询；
 //! 4. **同出口防风控错峰**：同提供商多账号共用直连或同一代理时按出口串行错峰。
 //!
-//! 单账号可在 `usageQuery.scheduleMode = "fixed"` 下跳过上述全局策略，严格按其设定间隔执行。
-//!
-//! 存储：AIGX 落在 `config.toml` 的 `[usage_schedule]` 段（键形与云端 JSON 一致，
-//! 扁平 camelCase），进程内快照由 [`install_usage_schedule`] 刷新。
+//! 诚实口径：`PUT /api/usage-schedule` 已拒绝写入任何非空补丁（返回 400），本结构仅用于
+//! 兼容读取存量 `config.toml` 的 `[usage_schedule]` 段与 `GET` 回显；请勿在 UI 暗示其生效。
+//! AIGX 实际的按账号定时读额度由 `provider_accounts/usage_jobs.rs` 的按账号间隔独立驱动。
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -161,7 +160,12 @@ impl Default for UsageScheduleSettings {
 }
 
 /// PUT /api/usage-schedule 的部分更新补丁（`None` = 保持当前值）。
+///
+/// 字段仅由 [`UsageScheduleSettings::apply`] 读取：当前版本 PUT 对非空补丁一律 400
+/// （无全局 sweep 消费者），`apply` 只服务单测。`allow(dead_code)` 避免 rustc
+/// dead_code 分析忽略派生 `PartialEq` 后把字段误报为「只写不读」。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
 pub struct UsageSchedulePatch {
     pub active_recheck_enabled: Option<bool>,
     pub active_window_minutes: Option<i64>,
@@ -178,6 +182,10 @@ pub struct UsageSchedulePatch {
 
 impl UsageScheduleSettings {
     /// 应用部分更新（未给出的字段保持当前值）。
+    ///
+    /// 当前版本无全局 sweep 消费者：管理面 PUT 一律拒绝非空补丁（见
+    /// `api/admin/usage_schedule.rs`），生产路径不调用，保留给单测锁口径。
+    #[allow(dead_code)]
     pub fn apply(mut self, patch: UsageSchedulePatch) -> Self {
         if let Some(value) = patch.active_recheck_enabled {
             self.active_recheck_enabled = value;
@@ -215,7 +223,10 @@ impl UsageScheduleSettings {
         self
     }
 
-    /// 全量校验（管理面 PUT 用；任一越界拒绝保存）。
+    /// 全量校验（任一越界拒绝保存）。
+    ///
+    /// 与 `apply` 同理：PUT 已不消费补丁，仅单测锁口径（越界/边界值断言）。
+    #[allow(dead_code)]
     pub fn validate(&self) -> Result<(), String> {
         if !(MIN_ACTIVE_WINDOW_MINUTES..=MAX_ACTIVE_WINDOW_MINUTES)
             .contains(&self.active_window_minutes)
@@ -417,8 +428,9 @@ pub fn from_object(obj: &Map<String, Value>) -> UsageScheduleSettings {
 
 // ── 进程级快照 ──────────────────────────────────────────────────────
 
-/// 进程级快照：调度纯函数（`usage_query::sweep`）是同步路径，无法 await
-/// `ConfigManager`；启动加载与每次配置落盘后由 [`install_usage_schedule`] 刷新。
+/// 进程级快照：**当前只写不读**——AIGX 未实现消费它的 `usage_query` 全局 sweep，
+/// `PUT /api/usage-schedule` 非空写入已被拒绝；`install_usage_schedule` 仅由
+/// `ConfigManager` 加载存量配置时同步，不代表任何后台定时查询在按此执行。
 static INSTALLED: std::sync::OnceLock<std::sync::RwLock<UsageScheduleSettings>> =
     std::sync::OnceLock::new();
 

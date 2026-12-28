@@ -557,6 +557,9 @@ pub struct RoutingGroup {
     /// 生效优先级（三态，与 strategy/sticky 同一套语义）：`None` = 继承上层。
     #[serde(default)]
     pub priority: Option<RoutingPriority>,
+    /// 组用途备注（对齐 A2A `RoutingGroup.description`）；仅作展示说明，不参与选路判定。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     /// 上限 [`caps::MAX_MEMBERS`]
     #[serde(default)]
     pub members: Vec<RoutingMember>,
@@ -614,6 +617,12 @@ impl RoutingProfiles {
             check_profile(name, p)?;
         }
         for g in &self.groups {
+            if g.description.chars().count() > 512 || g.description.chars().any(char::is_control) {
+                return Err(format!(
+                    "路由组 `{}` 描述超长（上限 512 字）或含控制字符",
+                    g.id
+                ));
+            }
             if g.members.len() > caps::MAX_MEMBERS {
                 return Err(format!(
                     "路由组 `{}` 成员数 {} 超上限 {}",
@@ -1535,6 +1544,7 @@ mod tests {
             strategy: None,
             sticky: None,
             priority: Some(RoutingPriority::Consumption),
+            description: String::new(),
             members: Vec::new(),
         });
         let r = resolve_profile(&policy, "gpt-4o", &m, Some("g1"));
@@ -1819,6 +1829,7 @@ mod tests {
             strategy: Some(RouteStrategy::RoundRobin),
             sticky: Some(StickyMode::Session),
             priority: None,
+            description: String::new(),
             members: Vec::new(),
         });
 
@@ -1865,6 +1876,7 @@ mod tests {
             strategy: None,
             sticky: None,
             priority: None,
+            description: String::new(),
             members: vec![RoutingMember {
                 provider: "anthropic".to_string(),
                 model: "gpt-4o".to_string(),
@@ -1907,6 +1919,7 @@ mod tests {
             strategy: None,
             sticky: None,
             priority: None,
+            description: String::new(),
             members: Vec::new(),
         };
 
@@ -2095,6 +2108,7 @@ mod tests {
                 strategy: None,
                 sticky: None,
                 priority: None,
+                description: String::new(),
                 members: Vec::new(),
             })
             .collect();
@@ -2107,6 +2121,7 @@ mod tests {
             strategy: None,
             sticky: None,
             priority: None,
+            description: String::new(),
             members: (0..=caps::MAX_MEMBERS)
                 .map(|i| RoutingMember {
                     provider: "p".to_string(),
@@ -2183,6 +2198,36 @@ mod tests {
         assert_eq!(all.required_tags().count(), 3);
         assert!(RequestNeeds::default().is_empty());
         assert_eq!(RequestNeeds::default().required_tags().count(), 0);
+    }
+
+    #[test]
+    fn group_description_roundtrips_and_validates() {
+        let g: RoutingGroup = serde_json::from_value(serde_json::json!({
+            "id": "g-desc",
+            "name": "备注组",
+            "model": "",
+            "description": "省钱优先分组"
+        }))
+        .unwrap();
+        assert_eq!(g.description, "省钱优先分组");
+        let j = serde_json::to_value(&g).unwrap();
+        assert_eq!(j["description"], serde_json::json!("省钱优先分组"));
+
+        let mut profiles = RoutingProfiles {
+            groups: vec![g],
+            ..RoutingProfiles::default()
+        };
+        assert!(profiles.validate().is_ok());
+        // 空描述不序列化出 description 键（保持旧存档紧凑）。
+        profiles.groups[0].description = String::new();
+        let empty_j = serde_json::to_value(&profiles.groups[0]).unwrap();
+        assert!(empty_j.get("description").is_none());
+        // 控制字符拒绝。
+        profiles.groups[0].description = "bad	ctrl".to_string();
+        assert!(profiles.validate().is_err());
+        // 超长拒绝。
+        profiles.groups[0].description = "长".repeat(513);
+        assert!(profiles.validate().is_err());
     }
 
     /// `enabled` 的唯一真相是快照字段：store 热更后 `snapshot().enabled` 翻转

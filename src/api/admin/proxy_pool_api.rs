@@ -213,6 +213,53 @@ pub async fn handle_pool_test(
     Ok(Json(data))
 }
 
+/// POST /api/proxy-pool/import — 批量导入代理（对齐 A2A ProxyBatchEditor 保存）。
+///
+/// 请求体 `{items:[{name,protocol,host,port,username,password,enabled}]}`；
+/// 逐条校验，单条失败不阻塞其余；重复地址（与池内或本批内同协议+主机+端口+
+/// 认证）跳过。响应回整份池 + `report`（added/duplicates/errors，下标均指
+/// 请求体），与既有写接口同样就地替换列表。
+pub async fn handle_pool_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    verify_admin(&state, &headers).await?;
+    let items = body
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| error_response("请求体缺少 items 数组", StatusCode::BAD_REQUEST))?;
+    let inputs: Vec<pool::ImportEntryInput> = items
+        .iter()
+        .map(|item| {
+            serde_json::from_value::<pool::ImportEntryInput>(item.clone())
+                .map_err(|e| error_response(&format!("代理条目无效：{e}"), StatusCode::BAD_REQUEST))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    match pool::import_entries(&inputs) {
+        Ok(report) => {
+            let mut payload = pool_payload();
+            if let Some(object) = payload.as_object_mut() {
+                object.insert(
+                    "report".to_string(),
+                    serde_json::to_value(&report).unwrap_or_else(|_| json!({})),
+                );
+            }
+            Ok(Json(payload))
+        }
+        Err(message) => Err(error_response(&message, StatusCode::BAD_REQUEST)),
+    }
+}
+
+/// POST /api/proxies/pool/import — 批量导入的 data 信封别名（同 handler）。
+pub async fn handle_proxies_pool_import(
+    state: State<AppState>,
+    headers: HeaderMap,
+    body: Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    into_data_envelope(handle_pool_import(state, headers, body).await)
+}
+
 /// POST /api/proxy-pool/sync-clash — 手动同步 Clash Verge 出口到池。
 ///
 /// 读取 Clash Verge 的 verge.yaml，把混合端口 + 各监听器镜像进池。

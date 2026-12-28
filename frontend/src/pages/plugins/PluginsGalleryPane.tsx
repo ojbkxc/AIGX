@@ -120,20 +120,23 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
   if (rail === 'collectors') {
     return CollectorsPane
       ? (
-        <CollectorsPane
-          query={query}
-          view={view}
-          sort={sort}
-          selecting={selecting}
-          selectedIds={selectedIds}
-          onToggleSelect={onToggleSelect}
-          reloadToken={reloadToken}
-          onRefresh={onRefresh}
-          onClearQuery={onClearQuery}
-          onOpenSources={onOpenSources}
-          sharedSources={sharedSources}
-          sharedInstalls={sharedInstalls}
-        />
+        <>
+          <CollectorsScopeNotice />
+          <CollectorsPane
+            query={query}
+            view={view}
+            sort={sort}
+            selecting={selecting}
+            selectedIds={selectedIds}
+            onToggleSelect={onToggleSelect}
+            reloadToken={reloadToken}
+            onRefresh={onRefresh}
+            onClearQuery={onClearQuery}
+            onOpenSources={onOpenSources}
+            sharedSources={sharedSources}
+            sharedInstalls={sharedInstalls}
+          />
+        </>
       )
       : (
         <>
@@ -147,6 +150,7 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
     view === 'cards' ? (
       <PluginCards
         rows={rows}
+        sort={sort}
         selecting={selecting}
         selectedIds={selectedIds}
         onToggleSelect={onToggleSelect}
@@ -159,6 +163,7 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
     ) : (
       <PluginRows
         rows={rows}
+        sort={sort}
         selecting={selecting}
         selectedIds={selectedIds}
         onToggleSelect={onToggleSelect}

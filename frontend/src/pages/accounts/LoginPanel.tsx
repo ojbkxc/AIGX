@@ -20,6 +20,7 @@ import SearchableSelect from './login/SearchableSelect';
 import SecretTextarea from './login/SecretTextarea';
 import { useDeclaredPrompts } from './login/useDeclaredPrompts';
 import './accounts.css';
+import QRCode from 'react-qr-code';
 
 export type LoginPanelState =
   | { kind: 'idle' }
@@ -672,6 +673,7 @@ function ChallengeBox({ session, disabled, autoPoll, diagnostic, onStep, onCallb
       {qr && (
         <div className="pa-qr-box">
           {qrImgSrc && <img className="pa-qr-img" src={qrImgSrc} alt={t('扫码登录二维码')} />}
+          {!qrImgSrc && qr.text && <QRCode value={qr.text} size={180} level="M" />}
           {qr.hint && <p className="pa-login-hint">{qr.hint}</p>}
           {qr.url && !qrImgSrc && <LoginExternalLink authUrl={qr.url} />}
         </div>
@@ -735,7 +737,7 @@ function ChallengeBox({ session, disabled, autoPoll, diagnostic, onStep, onCallb
             <p className="pa-login-hint">{t('当前插件支持直接粘贴授权码或令牌提交。')}</p>
           )}
           <Button size="sm" disabled={disabled || callbackUrl.trim() === ''} onClick={() => {
-            const value = callbackUrl.trim();
+            const value = callbackUrl;
             setCallbackUrl('');
             onCallback(value);
           }}>

@@ -63,6 +63,7 @@ export default function ScheduledJobConfigDialog({
   const manifest = useMemo(() => manifestOf(draftPlugin), [draftPlugin]);
   const busy = saving || Boolean(actionBusyId);
   const notifyConfigured = Boolean(draftPlugin && draftPlugin.notifyChannel && draftPlugin.notifyChannel !== 'not_configured');
+  const captchaConfigured = Boolean(draftPlugin && draftPlugin.captchaChannel && draftPlugin.captchaChannel !== 'not_configured');
 
   useEffect(() => { setPreset(''); }, [draft?.id, draft?.pluginId]);
 
@@ -273,15 +274,32 @@ export default function ScheduledJobConfigDialog({
                     <span>
                       {t('允许系统通知')}
                       {!notifyConfigured && (
-                        <span className="scheduled-hint"> · {t('AIGX 未配置系统通知通道，当前不可开启')}</span>
+                        <span className="scheduled-hint"> · {t('AIGX 未配置系统通知通道（通知中心渠道已可用，但任务脚本 ctx.notify 桥未接入），当前不可开启')}</span>
                       )}
                     </span>
                     <Switch
                       checked={notifyConfigured && draftPlugin.notifyAllowed === true}
                       disabled={!notifyConfigured || !onTogglePluginNotify}
                       ariaLabel={t('允许系统通知')}
-                      title={notifyConfigured ? undefined : t('AIGX 未配置系统通知通道')}
+                      title={notifyConfigured ? undefined : t('AIGX 未配置系统通知通道：任务脚本通知桥未接入通知中心')}
                       onChange={(checked) => onTogglePluginNotify?.(draftPlugin, checked)}
+                    />
+                  </div>
+                ) : null}
+                {draftPlugin.declaresCaptcha ? (
+                  <div className="scheduled-perm-row">
+                    <span>
+                      {t('允许人机验证')}
+                      {!captchaConfigured && (
+                        <span className="scheduled-hint"> · {t('人机验证交互桥未接入（缺任务验证码队列与轮询通道），触发时记为需人工处理')}</span>
+                      )}
+                    </span>
+                    <Switch
+                      checked={captchaConfigured && draftPlugin.captchaAllowed === true}
+                      disabled={!captchaConfigured}
+                      ariaLabel={t('允许人机验证')}
+                      title={captchaConfigured ? undefined : t('人机验证交互桥未接入（缺任务验证码队列与轮询通道），触发时记为需人工处理')}
+                      onChange={() => undefined}
                     />
                   </div>
                 ) : null}

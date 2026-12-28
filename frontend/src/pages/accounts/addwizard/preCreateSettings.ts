@@ -47,7 +47,7 @@ export function defaultPreCreateDraft(): PreCreateSettingsDraft {
 }
 
 function isProxyModified(proxy: AccountProxyConfig | null): boolean {
-  return proxy !== null && (proxy.mode !== 'direct' || proxy.use_system === true);
+  return proxy !== null;
 }
 
 export function dirtyPaneFlags(draft: PreCreateSettingsDraft): [boolean, boolean, boolean, boolean, boolean, boolean] {
@@ -78,14 +78,14 @@ export function validatePreCreateDraft(draft: PreCreateSettingsDraft): { pane: n
   }
   if (draft.maxRpm.trim() !== '') {
     const val = parseOptionalInt(draft.maxRpm);
-    if (val === undefined || val < 0 || val > 600) {
-      return { pane: 2, message: '每分钟请求上限需为 0～600 之间的整数。' };
+    if (val === undefined || val < 0 || val > 100_000) {
+      return { pane: 2, message: '每分钟请求上限需为 0～100000 之间的整数。' };
     }
   }
   if (draft.rpmWaitSeconds.trim() !== '' && Number(draft.maxRpm) > 0) {
     const val = parseOptionalInt(draft.rpmWaitSeconds);
-    if (val === undefined || val < 0 || val > 120) {
-      return { pane: 2, message: '超速等待秒数需为 0～120 之间的整数。' };
+    if (val === undefined || val < 0 || val > 300) {
+      return { pane: 2, message: '超速等待秒数需为 0～300 之间的整数。' };
     }
   }
   if (draft.usageQuery) {
@@ -140,6 +140,7 @@ export function draftToConfigPatch(draft: PreCreateSettingsDraft): Omit<AccountC
   const rpmWait = parseOptionalInt(draft.rpmWaitSeconds);
   if (rpmWait !== undefined && rpmWait >= 0 && (maxRpm ?? 0) > 0) patch.rpmWaitSeconds = rpmWait;
   if (draft.userAgent.trim()) patch.userAgent = draft.userAgent.trim();
+  if (!draft.allowRouteSkip) patch.allowRouteSkip = false;
   if (draft.usageQuery) patch.usageQuery = { ...draft.usageQuery };
   if (draft.limiters.length > 0) patch.limiters = draft.limiters;
   if (draft.proxy && isProxyModified(draft.proxy)) patch.proxy = draft.proxy;

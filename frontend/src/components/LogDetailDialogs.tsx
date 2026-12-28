@@ -17,6 +17,79 @@ const RouteReplayView = lazy(() => import('./RouteReplay').then((m) => ({ defaul
 /** 详情弹窗的视图分档：概览 / 对话 / 路由 / 原始报文 */
 type DetailTab = 'overview' | 'conversation' | 'route' | 'raw';
 
+/**
+ * 请求耗时阶段拆解（对齐 Agent2API `request-timing-waterfall.tsx`）：
+ * 首字等待（TTFB）+ 吐字生成两段进度条；非流式/无首字拆分时给整包或仅总耗时形态；
+ * 失败请求给失败段。纯前端用已有 latency_ms / first_response_ms 现算，零新增请求。
+ */
+export function RequestTimingWaterfall({ latencyMs, firstResponseMs, failed, cacheHit }: {
+  latencyMs?: number;
+  firstResponseMs?: number;
+  failed: boolean;
+  cacheHit?: boolean;
+}): JSX.Element {
+  const { t } = useTranslation();
+  const totalMs = Math.max(0, Number(latencyMs) || 0);
+  const firstMs = Math.max(0, Number(firstResponseMs) || 0);
+  const hasSplit = !failed && totalMs > 0 && firstMs > 0 && firstMs <= totalMs;
+  const ttftPct = hasSplit ? Math.min(96, Math.max(4, Math.round((firstMs / totalMs) * 100))) : 0;
+  const genMs = hasSplit ? Math.max(0, totalMs - firstMs) : 0;
+  const genPct = hasSplit ? Math.max(0, 100 - ttftPct) : 0;
+
+  const fmtMs = (ms: number): string => {
+    const rounded = Math.max(0, Math.round(ms));
+    return rounded < 1000 ? `${rounded}ms` : `${(rounded / 1000).toFixed(2)}s`;
+  };
+
+  return (
+    <div className="log-wf" data-testid="request-timing-waterfall">
+      <div className="log-wf-head">
+        <span className="log-wf-title">{t('请求耗时阶段拆解')}</span>
+        <span className="log-wf-total">{t('总计 {{time}}', { time: fmtMs(totalMs) })}</span>
+      </div>
+      {failed ? (
+        <>
+          <div className="log-wf-track"><div className="log-wf-seg is-fail" style={{ width: '100%' }} /></div>
+          <div className="log-wf-legend"><span>{t('请求中止于 {{time}}', { time: fmtMs(totalMs) })}</span></div>
+        </>
+      ) : hasSplit ? (
+        <>
+          <div className="log-wf-track">
+            <div className="log-wf-seg is-ttft" style={{ width: `${ttftPct}%` }} />
+            {genPct > 0 ? <div className="log-wf-seg is-gen" style={{ width: `${genPct}%` }} /> : null}
+          </div>
+          <div className="log-wf-legend">
+            <span className="log-wf-item"><span className="log-wf-dot is-ttft" />{t('首字等待 {{time}}（{{pct}}%）', { time: fmtMs(firstMs), pct: ttftPct })}</span>
+            <span className="log-wf-item"><span className="log-wf-dot is-gen" />{t('吐字生成 {{time}}（{{pct}}%）', { time: fmtMs(genMs), pct: genPct })}</span>
+          </div>
+        </>
+      ) : cacheHit ? (
+        <>
+          <div className="log-wf-track"><div className="log-wf-seg is-sync" style={{ width: '100%' }} /></div>
+          <div className="log-wf-legend"><span>{t('缓存命中，未回源上游（整包一次返回）')}</span></div>
+        </>
+      ) : totalMs > 0 ? (
+        <>
+          <div className="log-wf-track"><div className="log-wf-seg is-sync" style={{ width: '100%' }} /></div>
+          <div className="log-wf-legend"><span>{t('整包等待与一次返回（无首字拆分记录）')}</span></div>
+        </>
+      ) : (
+        <div className="log-wf-legend"><span>{t('未记录耗时')}</span></div>
+      )}
+    </div>
+  );
+}
+
+/** 触发浏览器下载原始报文 */
+function downloadText(text: string, filename: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /** 请求日志详情弹窗：全字段结构化展示（参照 new-api DetailsDialog） */
 export function RequestLogDetail({ log, admin, onClose }: {
   log: RequestLogItem;
@@ -189,6 +262,12 @@ export function RequestLogDetail({ log, admin, onClose }: {
               </div>
             ))}
           </div>
+          <RequestTimingWaterfall
+            latencyMs={log.latency_ms}
+            firstResponseMs={log.first_response_ms}
+            failed={log.outcome === 'error' || (!log.outcome && Number(log.status_code) >= 400)}
+            cacheHit={log.cache_hit}
+          />
           {replayPath && <Link className="btn btn-outline log-detail-replay-link" to={replayPath}>{t('查看完整路由回放')}</Link>}
           {log.error_msg && !(log.cache_hit === true && log.error_msg === 'cache_hit') && (
             <div className="log-detail-error">
@@ -304,6 +383,18 @@ export function RequestLogDetail({ log, admin, onClose }: {
 
       {active === 'raw' && hasRaw && log.debug && (
         <div className="log-detail-debug">
+          <div className="log-customer-actions" style={{ marginBottom: 8 }}>
+            {log.debug.request_body && (
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => downloadText(log.debug?.request_body || '', `request-${log.id}.json`)}>
+                {t('导出请求体')}
+              </button>
+            )}
+            {log.debug.response_body && (
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => downloadText(log.debug?.response_body || '', `response-${log.id}.txt`)}>
+                {t('导出响应体')}
+              </button>
+            )}
+          </div>
           {log.debug.upstream_url && (
             <div className="log-detail-debug-block">
               <div className="log-detail-label">{t('上游端点')}</div>

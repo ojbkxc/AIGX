@@ -38,6 +38,7 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::channel::{Channel, ChannelType};
@@ -60,15 +61,27 @@ pub struct RuleEntry {
     pub id: String,
 }
 
+/// AIGX 历史默认行为是「新发现模型保持启用」，与 A2A 默认停用新模型不同。
+/// 这里默认 true 保持存量行为不变；管理员关闭后，此后新发现的模型默认停用。
+fn default_auto_enable_new_models() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct RulesFile {
     #[serde(default)]
     disabled: Vec<RuleEntry>,
+    #[serde(default = "default_auto_enable_new_models")]
+    auto_enable_new_models: bool,
+    #[serde(default)]
+    seeded: Vec<String>,
 }
 
 /// 模型启停规则存储（KV `model_rules`）。
 pub struct ModelRules {
     disabled: RwLock<HashSet<RuleEntry>>,
+    auto_enable_new_models: AtomicBool,
+    seeded: RwLock<HashSet<String>>,
     store: Arc<FileStore>,
 }
 
@@ -76,6 +89,8 @@ impl ModelRules {
     pub fn new(store: Arc<FileStore>) -> Self {
         Self {
             disabled: RwLock::new(HashSet::new()),
+            auto_enable_new_models: AtomicBool::new(default_auto_enable_new_models()),
+            seeded: RwLock::new(HashSet::new()),
             store,
         }
     }
@@ -83,17 +98,163 @@ impl ModelRules {
     pub fn load(&self) -> anyhow::Result<()> {
         let raw = self.store.get::<RulesFile>(RULES_KEY)?;
         let mut set = HashSet::new();
+        let mut seeded = HashSet::new();
+        let mut auto_enable = default_auto_enable_new_models();
         if let Some(file) = raw {
             set.extend(file.disabled);
+            seeded.extend(file.seeded.into_iter().map(|k| k.to_ascii_lowercase()));
+            auto_enable = file.auto_enable_new_models;
         }
         *self.disabled.write() = set;
+        *self.seeded.write() = seeded;
+        self.auto_enable_new_models
+            .store(auto_enable, Ordering::SeqCst);
         Ok(())
     }
 
+    /// 快照字段后释放全部读锁再落盘（禁止持锁写 KV 造成锁重入）。
     fn persist(&self) -> anyhow::Result<()> {
-        let mut disabled: Vec<RuleEntry> = self.disabled.read().iter().cloned().collect();
-        disabled.sort();
-        self.store.put(RULES_KEY, &RulesFile { disabled })
+        let (mut disabled, seeded, auto_enable) = {
+            let mut disabled: Vec<RuleEntry> = self.disabled.read().iter().cloned().collect();
+            disabled.sort();
+            let mut seeded: Vec<String> = self.seeded.read().iter().cloned().collect();
+            seeded.sort();
+            (
+                disabled,
+                seeded,
+                self.auto_enable_new_models.load(Ordering::SeqCst),
+            )
+        };
+        disabled.dedup();
+        self.store.put(
+            RULES_KEY,
+            &RulesFile {
+                disabled,
+                auto_enable_new_models: auto_enable,
+                seeded,
+            },
+        )
+    }
+
+    /// 刷新目录发现新模型时是否自动启用。
+    pub fn auto_enable_new_models(&self) -> bool {
+        self.auto_enable_new_models.load(Ordering::SeqCst)
+    }
+
+    /// 批量设置同一 provider 下多个模型的启停；单次锁 + 单次落盘。
+    /// 返回实际发生状态变化的条数。
+    pub fn set_states_batch(
+        &self,
+        provider: &str,
+        items: &[(String, bool)],
+    ) -> anyhow::Result<usize> {
+        let provider = provider.trim();
+        let mut changed = 0usize;
+        {
+            let mut set = self.disabled.write();
+            for (raw_id, enabled) in items {
+                let id = raw_id.trim();
+                if id.is_empty() {
+                    continue;
+                }
+                if *enabled {
+                    let before = set.len();
+                    set.retain(|e| {
+                        !(e.provider.eq_ignore_ascii_case(provider)
+                            && e.id.eq_ignore_ascii_case(id))
+                    });
+                    if set.len() != before {
+                        changed += 1;
+                    }
+                } else if !set.iter().any(|e| {
+                    e.provider.eq_ignore_ascii_case(provider) && e.id.eq_ignore_ascii_case(id)
+                }) {
+                    set.insert(RuleEntry {
+                        provider: provider.to_string(),
+                        id: id.to_string(),
+                    });
+                    changed += 1;
+                }
+            }
+        }
+        if changed > 0 {
+            self.persist()?;
+        }
+        Ok(changed)
+    }
+
+    fn seen_key(provider: &str, id: &str) -> String {
+        format!(
+            "seen:{}:{}",
+            provider.trim().to_ascii_lowercase(),
+            id.trim().to_ascii_lowercase()
+        )
+    }
+
+    /// 把当前已存在的模型登记为「已见过」，避免刚关闭自动启用时存量模型被批量停用。
+    pub fn mark_known_models_seen(&self, known: &[(String, String)]) -> anyhow::Result<()> {
+        let mut dirty = false;
+        {
+            let mut seeded = self.seeded.write();
+            for (provider, id) in known {
+                if provider.trim().is_empty() || id.trim().is_empty() {
+                    continue;
+                }
+                dirty |= seeded.insert(Self::seen_key(provider, id));
+            }
+        }
+        if dirty {
+            self.persist()?;
+        }
+        Ok(())
+    }
+
+    /// 上游模型拉取落地后登记新发现模型（A2A `seed_new_catalog_models_disabled`）：
+    /// - 已见过的模型不动，保留管理员/此前的启停状态；
+    /// - 首次见到时登记 seen 标记；若 `auto_enable_new_models == false`，同时加入 disabled，
+    ///   使后续数据面选路（`model_binding_exclusion`）不再路由到它，直到管理员手动启用。
+    pub fn seed_new_catalog_models(
+        &self,
+        provider: &str,
+        ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        if provider.trim().is_empty() || ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let auto_enable = self.auto_enable_new_models();
+        let mut newly_disabled = Vec::new();
+        let mut dirty = false;
+        {
+            let mut seeded = self.seeded.write();
+            let mut disabled = self.disabled.write();
+            for raw in ids {
+                let id = raw.trim();
+                if id.is_empty() {
+                    continue;
+                }
+                let key = Self::seen_key(provider, id);
+                if seeded.contains(&key) {
+                    continue;
+                }
+                seeded.insert(key);
+                dirty = true;
+                if !auto_enable
+                    && !disabled.iter().any(|e| {
+                        e.provider.eq_ignore_ascii_case(provider) && e.id.eq_ignore_ascii_case(id)
+                    })
+                {
+                    disabled.insert(RuleEntry {
+                        provider: provider.trim().to_string(),
+                        id: id.to_string(),
+                    });
+                    newly_disabled.push(id.to_string());
+                }
+            }
+        }
+        if dirty {
+            self.persist()?;
+        }
+        Ok(newly_disabled)
     }
 
     /// 该 `(provider, model)` 是否被管理员关闭。
@@ -120,6 +281,11 @@ impl ModelRules {
     /// 设置启停；返回是否有变化。
     ///
     /// 大小写不敏感：命中已有条目（任意大小写写法）即更新，不产生重复条目。
+    pub fn set_auto_enable_new_models(&self, enabled: bool) -> anyhow::Result<()> {
+        self.auto_enable_new_models.store(enabled, Ordering::SeqCst);
+        self.persist()
+    }
+
     pub fn set_enabled(&self, provider: &str, model: &str, enabled: bool) -> anyhow::Result<bool> {
         let entry = RuleEntry {
             provider: provider.to_string(),
@@ -156,6 +322,59 @@ impl ModelRules {
             }
         };
         if changed {
+            self.persist()?;
+        }
+        Ok(changed)
+    }
+
+    /// 批量设置同一 provider 下多个模型的启停：一次锁内应用、一次落盘。
+    /// 返回实际发生变更的条数（与 `set_enabled` 同为大小写不敏感语义）。
+    #[allow(dead_code)] // 预留批量启停（当前批量路由走 set_states_batch）
+    pub fn set_enabled_batch(
+        &self,
+        provider: &str,
+        items: &[(String, bool)],
+    ) -> anyhow::Result<usize> {
+        let provider = provider.trim();
+        if provider.is_empty() {
+            return Err(anyhow::anyhow!("provider must not be empty"));
+        }
+        let mut normalized: Vec<(String, bool)> = Vec::with_capacity(items.len());
+        for (id, enabled) in items {
+            let trimmed = id.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 256 {
+                return Err(anyhow::anyhow!("model id must be 1..=256 chars"));
+            }
+            normalized.push((trimmed.to_string(), *enabled));
+        }
+        let mut changed = 0usize;
+        {
+            let mut set = self.disabled.write();
+            for (id, enabled) in normalized {
+                if enabled {
+                    let before = set.len();
+                    set.retain(|e| {
+                        !(e.provider.eq_ignore_ascii_case(provider)
+                            && e.id.eq_ignore_ascii_case(&id))
+                    });
+                    if set.len() != before {
+                        changed += 1;
+                    }
+                } else {
+                    let exists = set.iter().any(|e| {
+                        e.provider.eq_ignore_ascii_case(provider) && e.id.eq_ignore_ascii_case(&id)
+                    });
+                    if !exists {
+                        set.insert(RuleEntry {
+                            provider: provider.to_string(),
+                            id,
+                        });
+                        changed += 1;
+                    }
+                }
+            }
+        }
+        if changed > 0 {
             self.persist()?;
         }
         Ok(changed)
@@ -399,15 +618,43 @@ fn is_account_channel(channel: &Channel) -> bool {
 
 // ── 聚合 ────────────────────────────────────────────────────────────
 
+/// 一条来自插件账号已发布线路的模型来源（纯数据，便于无 `sqlite-kv` 构建复用视图逻辑）。
+#[derive(Debug, Clone)]
+pub struct PluginPublishedSource {
+    /// 插件包 id（与 `ModelRules` provider 键、`allowed_providers` 过滤键一致）。
+    pub plugin_id: String,
+    pub public_model: String,
+    pub account_id: String,
+    pub channel_id: String,
+    pub channel_name: String,
+}
+
 /// 构建统一模型视图。
 ///
 /// 只读：不改任何存储。调用方（HTTP handler）负责鉴权。
+///
+/// 生产路径一律走 [`build_view_with_plugin_published`]（插件已发布模型必须并入），
+/// 本函数保留为空来源便捷入口，仅单测使用。
+#[cfg(test)]
 pub fn build_view(
     channels: &[Channel],
     rules: &ModelRules,
     metadata: &ModelMetadataRegistry,
     pricing: &PricingStore,
     mapper: &ModelMapper,
+) -> ManageView {
+    build_view_with_plugin_published(channels, rules, metadata, pricing, mapper, &[])
+}
+
+/// `build_view` 扩展：把插件账号已发布且当前路由可用的公开模型并入 AIGX 统一模型管理，
+/// 与渠道模型共用同一套 `ModelRules` 启停、`model_mapper` 别名与分组统计。
+pub fn build_view_with_plugin_published(
+    channels: &[Channel],
+    rules: &ModelRules,
+    metadata: &ModelMetadataRegistry,
+    pricing: &PricingStore,
+    mapper: &ModelMapper,
+    plugin_published: &[PluginPublishedSource],
 ) -> ManageView {
     // (provider, model) → 行
     let mut rows: BTreeMap<(String, String), ManageModel> = BTreeMap::new();
@@ -497,6 +744,41 @@ pub fn build_view(
             .entry((entry.provider.clone(), entry.id.clone()))
             .or_insert_with(|| new_row(&entry.provider, &entry.id, metadata, pricing, mapper));
         merge_source(&mut row.source, "manual");
+    }
+
+    // 插件账号已发布线路：按 (plugin_id, public_model) 并入，停用状态完全交给 ModelRules。
+    for entry in plugin_published {
+        if entry.plugin_id.trim().is_empty() || entry.public_model.trim().is_empty() {
+            continue;
+        }
+        let row = rows
+            .entry((entry.plugin_id.clone(), entry.public_model.clone()))
+            .or_insert_with(|| {
+                new_row(
+                    &entry.plugin_id,
+                    &entry.public_model,
+                    metadata,
+                    pricing,
+                    mapper,
+                )
+            });
+        merge_source(&mut row.source, "remote");
+        let label = if entry.channel_name.trim().is_empty() {
+            entry.account_id.clone()
+        } else {
+            entry.channel_name.clone()
+        };
+        if !row.sources.iter().any(|s| {
+            s.kind == "account" && s.account_id.as_deref() == Some(entry.account_id.as_str())
+        }) {
+            row.sources.push(ModelSource {
+                kind: "account".to_string(),
+                channel_id: entry.channel_id.clone(),
+                name: label,
+                account_id: Some(entry.account_id.clone()),
+                supports_direct_model_test: Some(true),
+            });
+        }
     }
 
     // 启停状态 + 分组统计
@@ -1115,6 +1397,37 @@ mod tests {
     }
 
     #[test]
+    fn rules_batch_toggle_persists_once_and_ignores_duplicates_case_insensitively() {
+        let store = temp_store("batch");
+        let rules = ModelRules::new(store.clone());
+        let changed = rules
+            .set_enabled_batch(
+                "workbuddy",
+                &[
+                    ("gpt-4o".to_string(), false),
+                    ("GPT-4O".to_string(), false),
+                    ("claude-3.7-sonnet".to_string(), false),
+                ],
+            )
+            .unwrap();
+        assert_eq!(changed, 2);
+        assert!(rules.is_disabled("workbuddy", "gpt-4o"));
+
+        let changed2 = rules
+            .set_enabled_batch("workbuddy", &[("gpt-4o".to_string(), true)])
+            .unwrap();
+        assert_eq!(changed2, 1);
+
+        let reloaded = ModelRules::new(store);
+        reloaded.load().unwrap();
+        assert!(!reloaded.is_disabled("workbuddy", "gpt-4o"));
+        assert!(reloaded.is_disabled("workbuddy", "claude-3.7-sonnet"));
+        assert!(rules
+            .set_enabled_batch(" ", &[("a".to_string(), true)])
+            .is_err());
+    }
+
+    #[test]
     fn rules_toggle_and_persist() {
         let store = temp_store("rules");
         let rules = ModelRules::new(store.clone());
@@ -1372,5 +1685,137 @@ mod tests {
             .set_enabled("openai_compatible", "DEEPSEEK-V4.1-FLASH", true)
             .unwrap());
         assert!(!rules.is_disabled("openai_compatible", "deepseek-v4.1-flash"));
+    }
+    #[test]
+    fn plugin_published_rows_share_model_rules_and_dedupe_by_plugin_and_public_model() {
+        let store = temp_store("plugin-published-merge");
+        let rules = ModelRules::new(store.clone());
+        rules.load().unwrap();
+        let metadata = ModelMetadataRegistry::new(store.clone());
+        let pricing = PricingStore::new(store.clone());
+        let mapper = ModelMapper::new(store);
+        let entries = vec![
+            PluginPublishedSource {
+                plugin_id: "plug-pkg-1".into(),
+                public_model: "pub-claude".into(),
+                account_id: "acc-1".into(),
+                channel_id: "ch-route-1".into(),
+                channel_name: "Channel One".into(),
+            },
+            PluginPublishedSource {
+                plugin_id: "plug-pkg-1".into(),
+                public_model: "pub-claude".into(),
+                account_id: "acc-2".into(),
+                channel_id: "ch-route-1".into(),
+                channel_name: "Channel Two".into(),
+            },
+            PluginPublishedSource {
+                plugin_id: "plug-pkg-1".into(),
+                public_model: "pub-gpt".into(),
+                account_id: "acc-1".into(),
+                channel_id: "ch-route-1".into(),
+                channel_name: "Channel One".into(),
+            },
+        ];
+        let mut view =
+            build_view_with_plugin_published(&[], &rules, &metadata, &pricing, &mapper, &entries);
+        assert_eq!(view.models.len(), 2);
+        let merged = view.models.iter().find(|m| m.id == "pub-claude").unwrap();
+        assert_eq!(merged.provider, "plug-pkg-1");
+        assert_eq!(
+            merged.sources.len(),
+            2,
+            "two accounts contribute two sources on one row"
+        );
+        assert!(merged.default_enabled && merged.enabled);
+
+        rules
+            .set_enabled("plug-pkg-1", "pub-claude", false)
+            .unwrap();
+        view =
+            build_view_with_plugin_published(&[], &rules, &metadata, &pricing, &mapper, &entries);
+        let disabled = view.models.iter().find(|m| m.id == "pub-claude").unwrap();
+        assert!(
+            !disabled.default_enabled && !disabled.enabled,
+            "ModelRules toggle drives plugin published row"
+        );
+        assert!(
+            view.models
+                .iter()
+                .find(|m| m.id == "pub-gpt")
+                .unwrap()
+                .enabled
+        );
+    }
+}
+
+#[cfg(test)]
+mod auto_enable_tests {
+    use super::ModelRules;
+    use std::sync::Arc;
+
+    #[test]
+    fn batch_states_and_auto_enable_seed_persist_and_reload() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(crate::storage::FileStore::new(dir.path().to_path_buf()));
+        let rules = ModelRules::new(store.clone());
+        assert!(
+            rules.auto_enable_new_models(),
+            "默认保持 AIGX 历史行为（新模型自动启用）"
+        );
+
+        let changed = rules
+            .set_states_batch(
+                "openai_compatible",
+                &[("m1".into(), false), ("m2".into(), false)],
+            )
+            .unwrap();
+        assert_eq!(changed, 2);
+        assert!(rules.is_disabled("openai_compatible", "M1"));
+
+        // 关闭自动启用：先登记存量模型已见，再执行 seed
+        rules
+            .mark_known_models_seen(&[("openai_compatible".into(), "old-1".into())])
+            .unwrap();
+        rules.set_auto_enable_new_models(false).unwrap();
+        assert!(!rules.auto_enable_new_models());
+
+        let newly = rules
+            .seed_new_catalog_models(
+                "openai_compatible",
+                &["old-1".into(), "brand-new".into(), "brand-new".into()],
+            )
+            .unwrap();
+        assert_eq!(newly, vec!["brand-new".to_string()]);
+        assert!(
+            !rules.default_enabled("openai_compatible", "brand-new"),
+            "新发现模型已按规则停用"
+        );
+        assert!(
+            rules.default_enabled("openai_compatible", "old-1"),
+            "存量模型保持原启用状态"
+        );
+
+        // 重新加载（持久化生效）+ 再次 seed 幂等
+        let reloaded = ModelRules::new(store);
+        reloaded.load().unwrap();
+        assert!(!reloaded.auto_enable_new_models());
+        assert!(reloaded.is_disabled("openai_compatible", "brand-new"));
+        assert!(reloaded.is_disabled("openai_compatible", "m1"));
+        assert!(reloaded.is_disabled("openai_compatible", "m2"));
+        let again = reloaded
+            .seed_new_catalog_models("openai_compatible", &["brand-new".into()])
+            .unwrap();
+        assert!(
+            again.is_empty(),
+            "已见过模型不重复停用（若管理员改启用也不覆盖）"
+        );
+
+        // 批量启用生效
+        let n = reloaded
+            .set_states_batch("openai_compatible", &[("brand-new".into(), true)])
+            .unwrap();
+        assert_eq!(n, 1);
+        assert!(reloaded.default_enabled("openai_compatible", "brand-new"));
     }
 }

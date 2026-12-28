@@ -88,6 +88,7 @@ pub const PROVIDER_CAPABILITIES: &[&str] = &[
     "http.doubao-turn.v1",
     "crypto.deepseek-pow.v1",
     "crypto.monkeycode-cap.v1",
+    "crypto.pow.v1",
     "resources.cookie-file.v1",
     "credential.kiro-external-refresh.v1",
     "antigravity.acp.v1",
@@ -97,6 +98,33 @@ pub const PROVIDER_CAPABILITIES: &[&str] = &[
     "credential.codearts-refresh.v1",
     "credentials.legacy-import.v1",
 ];
+
+/// Known A2A v3.7.6 capabilities (`wasm/manifest.rs::CAPABILITIES`) that require
+/// a desktop-only host surface AIGX does not provide. They stay out of
+/// `PROVIDER_CAPABILITIES` (never grantable, runtime stays fail-closed) and are
+/// still rejected at manifest load — matching upstream's required-capability
+/// policy — but diagnosed explicitly instead of reported as "unknown".
+const DESKTOP_ONLY_UNSUPPORTED_CAPABILITIES: &[(&str, &str)] = &[
+    (
+        "login.webview-capture.v1",
+        "requires an embedded desktop webview for web login capture, which AIGX's web host does not provide",
+    ),
+    (
+        "desktop.credentials.declarative.v1",
+        "requires declarative reading of local desktop client credential files, which AIGX's web host does not provide",
+    ),
+];
+
+fn desktop_only_capability_error(capability: &str) -> Option<PolicyError> {
+    DESKTOP_ONLY_UNSUPPORTED_CAPABILITIES
+        .iter()
+        .find(|(name, _)| *name == capability)
+        .map(|(_, reason)| {
+            PolicyError::new(format!(
+                "capability {capability} is not supported on this host: {reason}; use a plugin version without this desktop-only capability"
+            ))
+        })
+}
 
 /// Top-level `wasm.json` fields accepted by A2A v3.7.4 `wasm/manifest.rs`.
 const PROVIDER_WASM_FIELDS: &[&str] = &[
@@ -408,6 +436,19 @@ impl PermissionPolicy {
         let wasm_obj = wasm
             .as_object()
             .ok_or_else(|| PolicyError::new("wasm.json must be an object"))?;
+        if let Some(error) = wasm_obj
+            .get("requires")
+            .and_then(|value| value.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.as_str())
+            .find_map(desktop_only_capability_error)
+        {
+            // Report the real host incompatibility before the generic
+            // `PROVIDER_WASM_FIELDS` check rejects structured keys such as
+            // `webview_capture` / `desktop_credentials` as unknown fields.
+            return Err(error);
+        }
         if wasm_obj
             .keys()
             .any(|key| !PROVIDER_WASM_FIELDS.contains(&key.as_str()))
@@ -1021,6 +1062,9 @@ fn validate_provider_capabilities(requires: &[String]) -> Result<(), PolicyError
         return Err(PolicyError::new("too many capabilities declared"));
     }
     for capability in requires {
+        if let Some(error) = desktop_only_capability_error(capability) {
+            return Err(error);
+        }
         if !PROVIDER_CAPABILITIES.contains(&capability.as_str()) {
             return Err(PolicyError::new(format!(
                 "unknown or unsupported capability: {capability}"
@@ -1634,6 +1678,53 @@ mod tests {
             "requires": ["login.captcha.geetest.v1", "login.forms.v1"]
         }));
         assert!(PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm).is_err());
+        // v3.7.6: crypto.pow.v1 is a generic capability with no provider
+        // restriction and no extra dependency; any agent provider may declare it.
+        let wasm = provider_wasm(json!({"requires": ["crypto.pow.v1"]}));
+        assert!(PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm).is_ok());
+        let wasm = provider_wasm(json!({"requires": ["crypto.pow.v1"]}));
+        assert!(
+            PermissionPolicy::provider_from_manifests(&provider_pack("web"), &wasm).is_ok(),
+            "crypto.pow.v1 must not be provider-restricted"
+        );
+    }
+
+    #[test]
+    fn desktop_only_v376_capabilities_report_host_incompatibility_not_unknown() {
+        for (capability, extra_field) in [
+            ("login.webview-capture.v1", "webview_capture"),
+            ("desktop.credentials.declarative.v1", "desktop_credentials"),
+        ] {
+            // Requires also declared so we exercise the capability check itself.
+            let wasm = provider_wasm(json!({
+                "requires": ["login.forms.v1", "accounts.cas.v1", capability]
+            }));
+            let err = PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm)
+                .expect_err("desktop-only capability must be rejected");
+            assert!(err.0.contains(capability), "{}", err.0);
+            assert!(err.0.contains("is not supported on this host"), "{}", err.0);
+            assert!(!err.0.contains("unknown"), "{}", err.0);
+
+            // With its structured declaration field present, the error must still
+            // name the capability rather than the generic unknown-field message.
+            let mut extra = serde_json::Map::new();
+            extra.insert(extra_field.to_string(), json!({"version": 1}));
+            let with_field = wasm.clone().clone_with(Value::Object(extra));
+            let err =
+                PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &with_field)
+                    .expect_err("desktop-only capability with structured field must be rejected");
+            assert!(err.0.contains(capability), "{}", err.0);
+            assert!(err.0.contains("is not supported on this host"), "{}", err.0);
+        }
+        // Truly unknown capabilities still use the unknown-capability error.
+        let wasm = provider_wasm(json!({"requires": ["made.up.v1"]}));
+        let err = PermissionPolicy::provider_from_manifests(&provider_pack("agent"), &wasm)
+            .expect_err("unknown capability rejected");
+        assert!(
+            err.0.contains("unknown or unsupported capability"),
+            "{}",
+            err.0
+        );
     }
 
     #[test]

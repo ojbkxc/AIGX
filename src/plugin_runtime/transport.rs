@@ -59,6 +59,16 @@ pub struct RouteAccountContext {
 pub trait RouteAccountResolver: Send + Sync {
     fn resolve_route_account(&self, route_account_id: &str) -> Option<RouteAccountContext>;
     fn admit_conversation(&self, route: &str, context: &RouteAccountContext) -> anyhow::Result<()>;
+    /// Optional per-attempt concurrency / rate-limit admission. Returned guard
+    /// (if any) holds the concurrency slot until dropped.
+    fn begin_conversation_attempt(
+        &self,
+        _route: &str,
+        _context: &RouteAccountContext,
+        _model: &str,
+    ) -> anyhow::Result<Option<Box<dyn Send>>> {
+        Ok(None)
+    }
 }
 
 /// Pinned-runner transport used when no isolated HTTP upstream is configured.
@@ -98,14 +108,34 @@ impl RuntimePluginTransport {
         &self,
         route: &str,
         context: &RouteAccountContext,
-    ) -> Result<(), PluginTransportError> {
+        model: &str,
+    ) -> Result<Option<Box<dyn Send>>, PluginTransportError> {
+        let accounts = self.accounts.clone();
+        let route_owned = route.to_owned();
+        let context_owned = context.clone();
+        tokio::task::spawn_blocking(move || {
+            accounts.admit_conversation(&route_owned, &context_owned)
+        })
+        .await
+        .map_err(|_| unavailable("provider admission unavailable"))?
+        .map_err(|_| unavailable("provider account admission denied"))?;
         let accounts = self.accounts.clone();
         let route = route.to_owned();
         let context = context.clone();
-        tokio::task::spawn_blocking(move || accounts.admit_conversation(&route, &context))
-            .await
-            .map_err(|_| unavailable("provider admission unavailable"))?
-            .map_err(|_| unavailable("provider account admission denied"))
+        let model = model.to_owned();
+        tokio::task::spawn_blocking(move || {
+            accounts.begin_conversation_attempt(&route, &context, &model)
+        })
+        .await
+        .map_err(|_| unavailable("provider admission unavailable"))?
+        .map_err(|_| PluginTransportError {
+            message: "plugin account concurrency, limiter or rate-limit admission denied".into(),
+            retryable: true,
+            pre_send: true,
+            status: Some(429),
+            auth: false,
+            aborted: false,
+        })
     }
 
     fn acquire_lease(
@@ -339,7 +369,9 @@ impl PluginTransport for RuntimePluginTransport {
         let cancel = CancelHandle::new();
         let _cancel_guard = CancelOnDrop(cancel.clone());
         let request = build_conversation_request(call, &context, timeout, cancel)?;
-        self.admit(&call.binding.account_id, &context).await?;
+        let _attempt_guard = self
+            .admit(&call.binding.account_id, &context, &call.binding.model_id)
+            .await?;
         crate::bridge::logical_accounts::admitted(
             &context.tenant_id,
             &context.account_id,
@@ -421,7 +453,9 @@ impl PluginTransport for RuntimePluginTransport {
         let timeout = invocation_timeout();
         let cancel = CancelHandle::new();
         let request = build_conversation_request(call, &context, timeout, cancel.clone())?;
-        self.admit(&call.binding.account_id, &context).await?;
+        let attempt_guard = self
+            .admit(&call.binding.account_id, &context, &call.binding.model_id)
+            .await?;
         crate::bridge::logical_accounts::admitted(
             &context.tenant_id,
             &context.account_id,
@@ -433,6 +467,7 @@ impl PluginTransport for RuntimePluginTransport {
             done: Some(done),
             cancel: cancel.clone(),
             _cancel_guard: CancelOnDrop(cancel),
+            _attempt_guard: attempt_guard,
             parser: SseParser::new(),
             pending: VecDeque::new(),
             event_output: None,
@@ -453,6 +488,7 @@ struct RuntimeStreamState {
     done: Option<oneshot::Receiver<Result<Value, RuntimeFailure>>>,
     cancel: CancelHandle,
     _cancel_guard: CancelOnDrop,
+    _attempt_guard: Option<Box<dyn Send>>,
     parser: SseParser,
     pending: VecDeque<PluginStreamEvent>,
     event_output: Option<Value>,
@@ -1232,6 +1268,78 @@ mod stored_accounts {
         }
         fn resolve_route_account(&self, route_account_id: &str) -> Option<RouteAccountContext> {
             self.resolve(route_account_id)
+        }
+
+        fn begin_conversation_attempt(
+            &self,
+            _route: &str,
+            context: &RouteAccountContext,
+            model: &str,
+        ) -> anyhow::Result<Option<Box<dyn Send>>> {
+            use crate::plugin_package::provider_accounts::{
+                read_account_runtime_settings, runtime_stats, settings,
+            };
+            let Some(account_settings) =
+                read_account_runtime_settings(&self.store, &context.account_id)
+            else {
+                return Ok(None);
+            };
+            let now = crate::clock::now_ms().max(0) as u64;
+            if runtime_stats::model_is_limited(&self.store, &context.account_id, model, now) {
+                anyhow::bail!("account model rate limited");
+            }
+            let (_, limiter_blocked) =
+                settings::evaluate_limiter_groups(&account_settings.limiter_groups, None, now);
+            if limiter_blocked {
+                anyhow::bail!("account limiter group skip");
+            }
+            if account_settings.max_rpm > 0 {
+                static RPM_WINDOWS: std::sync::LazyLock<
+                    std::sync::Mutex<
+                        std::collections::BTreeMap<String, std::collections::VecDeque<u64>>,
+                    >,
+                > = std::sync::LazyLock::new(|| {
+                    std::sync::Mutex::new(std::collections::BTreeMap::new())
+                });
+                let mut map = RPM_WINDOWS
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("rpm lock"))?;
+                let window = map.entry(context.account_id.clone()).or_default();
+                let cutoff = now.saturating_sub(60_000);
+                while window.front().is_some_and(|ts| *ts < cutoff) {
+                    window.pop_front();
+                }
+                anyhow::ensure!(
+                    window.len() < account_settings.max_rpm as usize,
+                    "account rpm limit exceeded"
+                );
+                window.push_back(now);
+            }
+            if account_settings.max_concurrent > 0 {
+                use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrd};
+                static INFLIGHT: std::sync::LazyLock<
+                    dashmap::DashMap<String, std::sync::Arc<AtomicUsize>>,
+                > = std::sync::LazyLock::new(dashmap::DashMap::new);
+                struct Guard(std::sync::Arc<AtomicUsize>);
+                impl Drop for Guard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, AtomicOrd::Relaxed);
+                    }
+                }
+                let counter = INFLIGHT
+                    .entry(context.account_id.clone())
+                    .or_insert_with(|| std::sync::Arc::new(AtomicUsize::new(0)))
+                    .value()
+                    .clone();
+                let max = account_settings.max_concurrent as usize;
+                counter
+                    .try_update(AtomicOrd::Relaxed, AtomicOrd::Relaxed, |cur| {
+                        (cur < max).then_some(cur + 1)
+                    })
+                    .map_err(|_| anyhow::anyhow!("account concurrency limit exceeded"))?;
+                return Ok(Some(Box::new(Guard(counter))));
+            }
+            Ok(None)
         }
     }
 

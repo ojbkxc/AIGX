@@ -5,8 +5,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import i18n from 'i18next';
 import ModelManage from './ModelManage';
+import ModelTestTaskHost from '../components/ModelTestTaskHost';
 import { ToastProvider } from '../components/Toast';
 import { api } from '../api';
+import { resetModelTestTasks } from '../lib/modelTestTasks';
 import * as jobsApi from '../api/modelTestJobs';
 import { i18nReady } from '../i18n';
 import type { ManageView, ManagedModel, ModelTestPayload } from '../types';
@@ -102,6 +104,7 @@ const KEY_BETA = 'openai_compatible|beta-model';
 const KEY_GAMMA = 'openai_compatible|gamma-embed';
 
 beforeEach(async () => {
+  resetModelTestTasks();
   localStorage.clear();
   localStorage.setItem('i18n_lang', 'zh');
   await i18nReady;
@@ -112,7 +115,10 @@ beforeEach(async () => {
   vi.spyOn(api, 'listModelMeta').mockResolvedValue({ success: true, data: {} } as never);
 });
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  resetModelTestTasks();
+});
 
 describe('ModelManage — 批量测试入口与勾选保持', () => {
   it('batch bar exposes batch test / fingerprint entries and rows distinguish upstream model from customer aliases', async () => {
@@ -404,10 +410,10 @@ describe('ModelManage — 批量连通性测试', () => {
     expect(screen.getByTestId('batch-open-connectivity')).toBeEnabled();
   }, 20000);
 
-  it('aborts a collapsed queue on unmount without starting an extra probe', async () => {
-    let finish!: () => void;
+  it('keeps a minimized queue running after page unmount and finishes via the global host', async () => {
+    const resolvers: Array<() => void> = [];
     const probe = vi.spyOn(api, 'testModel').mockImplementation(() => new Promise((resolve) => {
-      finish = () => resolve({ data: { ok: true } } as never);
+      resolvers.push(() => resolve({ data: { ok: true, duration_ms: 12 } } as never));
     }));
     const page = renderPage();
     await selectModel('alpha-model');
@@ -419,12 +425,20 @@ describe('ModelManage — 批量连通性测试', () => {
     fireEvent.click(within(dialog).getByTestId('batch-minimize'));
     expect(probe.mock.calls[0][1]?.aborted).toBe(false);
     page.unmount();
-    expect(probe.mock.calls[0][1]?.aborted).toBe(true);
-    await act(async () => finish());
-    expect(probe).toHaveBeenCalledTimes(1);
+    // 后台任务语义：离开页面 / 卸载宿主不中止在途请求
+    expect(probe.mock.calls[0][1]?.aborted).toBe(false);
+
+    render(<ToastProvider><ModelTestTaskHost /></ToastProvider>);
+    expect(screen.getByTestId('batch-session')).toHaveTextContent('进行中');
+    await act(async () => { resolvers[0]?.(); });
+    await waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+    expect(probe.mock.calls[1][1]?.aborted).toBe(false);
+    await act(async () => { resolvers[1]?.(); });
+    await waitFor(() => expect(screen.getByTestId('batch-session')).toHaveTextContent('已完成 · 2/2'));
+    expect(probe).toHaveBeenCalledTimes(2);
   }, 20000);
 
-  it('closes and aborts in-flight requests', async () => {
+  it('close during run minimizes to background without aborting; explicit abort button aborts in-flight', async () => {
     let aborted = false;
     vi.spyOn(api, 'testModel').mockImplementation((_payload, signal) => new Promise((_resolve, reject) => {
       signal?.addEventListener('abort', () => {
@@ -440,7 +454,15 @@ describe('ModelManage — 批量连通性测试', () => {
     await waitFor(() => expect(within(dialog).getByTestId(`batch-status-${KEY_ALPHA}`)).toHaveTextContent('测试中…'));
     fireEvent.click(within(dialog).getByTestId('batch-close'));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '批量模型测试（连通性）' })).toBeNull());
-    expect(aborted).toBe(true);
+    // A2A v3.7.6：运行中点关闭 = 最小化到后台继续跑，不中止请求
+    expect(aborted).toBe(false);
+    const capsule = screen.getByTestId('batch-session');
+    expect(within(capsule).getByRole('status')).toHaveTextContent('进行中');
+    fireEvent.click(within(capsule).getByRole('button'));
+    const reopened = await screen.findByRole('dialog', { name: '批量模型测试（连通性）' });
+    fireEvent.click(within(reopened).getByTestId('batch-abort'));
+    await waitFor(() => expect(aborted).toBe(true));
+    expect(within(reopened).getByTestId(`batch-status-${KEY_ALPHA}`)).toHaveTextContent('已中止');
   });
 
   it('keeps unsupported, no-route, timeout and transport diagnostics away from model or shared alias writes', async () => {

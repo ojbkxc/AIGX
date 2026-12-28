@@ -103,6 +103,22 @@ describe('AccountSettingsDialog (A2A full parity)', () => {
     expect(screen.getByRole('tab', { name: '基本信息' })).toHaveFocus();
   });
 
+  it('persists an enabled-only change through onSaveEnabled instead of silently claiming success', async () => {
+    const onSaveEnabled = vi.fn().mockResolvedValue(undefined);
+    const onSaveMeta = vi.fn();
+    const props = renderDialog({ onSaveEnabled, onSaveMeta });
+    const toggle = screen.getByRole('switch', { name: '启用账号' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: '保存账号信息' }));
+    await waitFor(() => expect(onSaveEnabled).toHaveBeenCalledTimes(1));
+    expect(onSaveEnabled.mock.calls[0][1]).toBe(false);
+    expect(onSaveMeta).not.toHaveBeenCalled();
+    // 没有真正改字段时绝不走「账号元数据已提交保存」的假回执
+    expect(screen.queryByText('账号元数据已提交保存。')).toBeNull();
+    expect(props.onClose).toHaveBeenCalled();
+  });
+
   it('edits concurrency, UA presets and query settings with unit conversion', () => {
     renderDialog();
     const conc = screen.getByLabelText(/并发上限/) as HTMLInputElement;

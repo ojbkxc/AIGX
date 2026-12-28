@@ -17,6 +17,8 @@ export type WindowReading = {
   expiresAtMs: number | undefined;
   unlimited: boolean;
   unit: string;
+  windowSeconds?: number;
+  countdownActive?: boolean;
 };
 
 export type ModelQuotaReading = {
@@ -168,6 +170,11 @@ function normalizeWindow(row: Record<string, unknown>, fallbackCode: string, ind
     expiresAtMs,
     unlimited,
     unit: uLabel,
+    windowSeconds: ((): number | undefined => {
+      const ws = pickNum(row, ['windowSeconds', 'window_seconds']);
+      return ws !== undefined && ws > 0 ? ws : undefined;
+    })(),
+    countdownActive: row.countdownActive === true || undefined,
   };
 }
 

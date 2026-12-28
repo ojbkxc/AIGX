@@ -132,7 +132,7 @@ pub(crate) async fn handle_image_quote(
     // narrow quote cannot prove even a catalogue channel for restricted keys.
     let channel = network
         .enabled
-        .then(|| studio_size_channel(&state, &body.model, key.provider_filter().is_some()))
+        .then(|| studio_size_channel(&state, &body.model, key.has_provider_filter()))
         .flatten();
     let sizes = channel.as_ref().map_or(&[][..], |channel| {
         declared_image_sizes(channel, &body.model)
@@ -145,7 +145,7 @@ pub(crate) async fn handle_image_quote(
     }
     let amount = if body.aigx_image_size.is_none()
         && network.enabled
-        && key.provider_filter().is_none()
+        && !key.has_provider_filter()
         && !state.model_mapper.is_active(&body.model)
         && state.model_metadata.declared_image_output(&body.model)
         && model_declared_by_channel(&state, &body.model)

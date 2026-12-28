@@ -87,7 +87,7 @@ const BASIC_FIELDS: Array<[keyof FormState, string]> = [
   ['breakerEnabled', '断路器'], ['breakerThreshold', '熔断阈值（次）'],
   ['breakerCooldown', '冷却秒数'], ['breakerSuccessThreshold', '半开成功阈值'],
   ['healthWeight', '健康'], ['costWeight', '成本'], ['rpmWeight', 'RPM'],
-  ['providerPrefixedModels', '供应商前缀模型名'],
+  ['providerPrefixedModels', '供应商后缀模型名'],
 ];
 
 const formFor = (d?: RoutingPolicyItem): FormState => ({
@@ -348,10 +348,10 @@ export default function RoutingPanel({ onSaved }: {
                 checked={form.providerPrefixedModels}
                 onChange={(e) => setForm({ ...form, providerPrefixedModels: e.target.checked })}
               />
-              <span>{t('供应商前缀模型名')}</span>
+              <span>{t('供应商后缀模型名')}</span>
             </label>
             <div className="form-hint" id={prefixHintId}>
-              {t('OpenAI 模型列表保留原模型名，并额外列出「供应商标识/模型名」。仅支持 Chat Completions；按渠道协议类型选路，不指定单个供应商或渠道。')}
+              {t('OpenAI 模型列表保留原模型名，并额外列出「模型名/供应商标识」（按模型名排序），兼容旧的「供应商标识/模型名」调用。仅支持 Chat Completions；按渠道协议类型选路，不指定单个供应商或渠道。')}
             </div>
           </div>
 
@@ -468,8 +468,8 @@ export default function RoutingPanel({ onSaved }: {
                 ) : null}
                 {prefixChanged ? (
                   <p>{t(form.providerPrefixedModels
-                    ? '开启供应商前缀模型名，仅用于 Chat Completions。'
-                    : '关闭供应商前缀模型名。原模型名保持可用。')}</p>
+                    ? '开启供应商后缀模型名，仅用于 Chat Completions，兼容旧前缀调用。'
+                    : '关闭供应商后缀模型名。原模型名保持可用。')}</p>
                 ) : null}
               </>,
               confirmText: t('保存更改'),

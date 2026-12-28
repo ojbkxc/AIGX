@@ -26,7 +26,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RefreshCw } from 'lucide-react';
+import { ChevronDown, RefreshCw } from 'lucide-react';
 import { api } from '../api';
 import type {
   RouteStickyEntry,
@@ -95,6 +95,7 @@ export function StickyRebindDialog({ entry, onRebound, onClose }: StickyRebindDi
   const [submitting, setSubmitting] = useState(false);
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState('');
+  const [collapsedProviders, setCollapsedProviders] = useState<Record<string, boolean>>({});
   const [error, setError] = useState('');
 
   const loadCandidates = useCallback(async (options: { clearError?: boolean } = {}): Promise<void> => {
@@ -148,6 +149,19 @@ export function StickyRebindDialog({ entry, onRebound, onClose }: StickyRebindDi
     }
     return Array.from(map.values());
   }, [filtered]);
+
+  const hasSearch = Boolean(search.trim());
+  const allCollapsed = groups.length > 0 && groups.every((group) => Boolean(collapsedProviders[group.provider]));
+  const toggleAllGroups = (): void => {
+    setCollapsedProviders((prev) => {
+      const next = { ...prev };
+      for (const group of groups) {
+        if (allCollapsed) delete next[group.provider];
+        else next[group.provider] = true;
+      }
+      return next;
+    });
+  };
 
   const notice = rebindNotice(data, t);
   const selected = (data?.candidates ?? []).find((item) => item.candidateId === selectedId);
@@ -240,15 +254,20 @@ export function StickyRebindDialog({ entry, onRebound, onClose }: StickyRebindDi
             {notice}
           </p>
         ) : null}
-        <div className="sr-rebind-search">
+        <div className="sr-rebind-search sr-rebind-toolbar">
           <input
             type="search"
-            className="form-input"
+            className="form-input sr-rebind-search-input"
             placeholder={t('搜索提供商、渠道或映射目标模型')}
             aria-label={t('搜索提供商、渠道或映射目标模型')}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
+          {!loading && groups.length > 1 ? (
+            <Button variant="outline" size="sm" disabled={hasSearch} onClick={toggleAllGroups}>
+              {allCollapsed ? t('展开全部') : t('折叠全部')}
+            </Button>
+          ) : null}
         </div>
         <div className="sr-rebind-list">
           {loading ? (
@@ -259,12 +278,32 @@ export function StickyRebindDialog({ entry, onRebound, onClose }: StickyRebindDi
           {!loading && !error
             ? groups.map((group) => {
                 const selectableCount = group.items.filter((item) => item.selectable).length;
+                const isOpen = hasSearch || !collapsedProviders[group.provider];
                 return (
                   <div className="sr-rebind-group" key={group.provider}>
-                    <div className="sr-rebind-group-head">
+                    <button
+                      type="button"
+                      className="sr-rebind-group-head"
+                      aria-expanded={isOpen}
+                      onClick={() => {
+                        if (hasSearch) return;
+                        setCollapsedProviders((prev) => {
+                          const next = { ...prev };
+                          if (next[group.provider]) delete next[group.provider];
+                          else next[group.provider] = true;
+                          return next;
+                        });
+                      }}
+                    >
+                      <ChevronDown
+                        size={14}
+                        aria-hidden="true"
+                        style={{ transform: isOpen ? undefined : 'rotate(-90deg)', flexShrink: 0 }}
+                      />
                       <b>{group.providerLabel || group.provider}</b>
                       <span>{t('{{selectable}} / {{total}} 可选', { selectable: selectableCount, total: group.items.length })}</span>
-                    </div>
+                    </button>
+                    {isOpen ? (
                     <div className="sr-rebind-group-items">
                       {group.items.map((item) => {
                         const badge = candidateBadge(item, t);
@@ -297,6 +336,7 @@ export function StickyRebindDialog({ entry, onRebound, onClose }: StickyRebindDi
                         );
                       })}
                     </div>
+                    ) : null}
                   </div>
                 );
               })

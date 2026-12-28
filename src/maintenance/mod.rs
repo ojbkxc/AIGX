@@ -29,6 +29,7 @@
 //! **越过失败冷却**（Bypass）但不越过在途租约与最短请求间隔。重试按记录里
 //! 的失败项点名重跑（`forced`）。
 
+mod credential;
 pub mod storage;
 pub mod types;
 
@@ -43,6 +44,7 @@ use crate::storage::FileStore;
 
 use self::types::{Detail, Item};
 
+pub const CREDENTIAL: &str = crate::scheduled_tasks::TASK_CREDENTIAL_MAINTENANCE;
 pub const MODEL: &str = crate::scheduled_tasks::TASK_MODEL_REFRESH;
 pub const UPDATE_CHECK: &str = crate::scheduled_tasks::TASK_UPDATE_CHECK;
 pub const PLUGIN_CATALOG_CHECK: &str = crate::scheduled_tasks::TASK_PLUGIN_CATALOG_CHECK;
@@ -53,10 +55,18 @@ pub const INSTALLED_SCRIPT_CHECK: &str = crate::scheduled_tasks::TASK_INSTALLED_
 
 /// 所有维护任务 id（`storage::latest()` / 维护总览遍历用）。
 ///
-/// 三类插件检查彼此独立：`pluginCatalogCheck`（原生目录检查）/
-/// `magpiePluginCheck`（喜鹊清单刷新）/ `installedScriptCheck`（已安装脚本更新检查），
-/// 各有自己的任务行、开关、排期与执行历史，不与任务插件 / 任务实例 / 签到计划混用。
-pub const ALL_TASKS: [&str; 5] = [
+/// **与 A2A v3.7.6 的真实集合差异（已读源码核实，禁止拿数量顶替）**：
+/// A2A `core/maintenance/mod.rs:25` 为
+/// `[credentialMaintenance, accountWarmup, modelRefresh, updateCheck, pluginCatalogCheck, magpiePluginCheck]`。
+/// 其中 **`accountWarmup`（账号预热）在 AIGX 未实现**——上游依赖独立的
+/// `core/account_warmup/`（`WarmupConfig` 周期/满额策略、5h 与每周滑动窗口满额判定、
+/// 钉住账号的上游极简对话与预热后额度回查，以及 `GET/PUT /api/maintenance/warmup/config`、
+/// `POST /api/maintenance/warmup/manual` 与 run/retry 特判），AIGX 当前无该窗口满额底座与路由，
+/// 明确列为**非目标 / 架构差异**（不声称 parity）。
+/// AIGX 的 `ALL_TASKS` 虽同样长度为 6，但末项 `installedScriptCheck` 是 AIGX **自有**的
+/// 「已安装脚本更新检查」真实任务，**绝不是 `accountWarmup` 的替身**；两者长度同为 6 只是巧合。
+pub const ALL_TASKS: [&str; 6] = [
+    CREDENTIAL,
     MODEL,
     UPDATE_CHECK,
     PLUGIN_CATALOG_CHECK,
@@ -98,6 +108,12 @@ pub struct Request {
     /// 模型任务是否刷新元数据（models.dev）
     pub metadata: bool,
     pub retry_of: Option<String>,
+    /// 重试点名重跑的账号 id 集合（`None` = 全部账号；仅凭证维护使用）。
+    pub account_ids: Option<Vec<String>>,
+    /// 重试时越过临期判定强制刷新的账号 id 集合（仅凭证维护使用）。
+    pub forced_account_ids: Vec<String>,
+    /// 重试点名重跑的渠道名/id 集合（`None` = 全部启用渠道；仅模型目录维护使用）。
+    pub providers: Option<Vec<String>>,
 }
 
 impl Request {
@@ -107,6 +123,9 @@ impl Request {
             source: if manual { "manual" } else { "automatic" },
             metadata: task_id == MODEL,
             retry_of: None,
+            account_ids: None,
+            forced_account_ids: Vec::new(),
+            providers: None,
         }
     }
 }
@@ -114,7 +133,12 @@ impl Request {
 pub fn is_maintenance_task(task_id: &str) -> bool {
     matches!(
         task_id,
-        MODEL | UPDATE_CHECK | PLUGIN_CATALOG_CHECK | MAGPIE_PLUGIN_CHECK | INSTALLED_SCRIPT_CHECK
+        CREDENTIAL
+            | MODEL
+            | UPDATE_CHECK
+            | PLUGIN_CATALOG_CHECK
+            | MAGPIE_PLUGIN_CHECK
+            | INSTALLED_SCRIPT_CHECK
     )
 }
 
@@ -132,6 +156,7 @@ pub fn summary(detail: &Detail) -> String {
         }
     }
     let unit = match run.task_id.as_str() {
+        CREDENTIAL => "个账号",
         MODEL => "家提供商",
         PLUGIN_CATALOG_CHECK => "个插件",
         _ => "项",
@@ -1045,32 +1070,49 @@ async fn complete_prepared(
         };
         return complete_plugin_catalog_check(state, request, guard, recorder, interval).await;
     }
+    // 凭证维护：只刷新已过期或临期的插件账号凭证，逐项明细落盘。
+    if request.task_id == CREDENTIAL {
+        let Some(guard) = guard else {
+            return Err("凭证维护缺少维护租约".to_string());
+        };
+        return credential::run(state, &request, guard, recorder, interval).await;
+    }
     let Some(guard) = guard else {
         return Err("维护任务缺少租约".to_string());
     };
     let mut items: Vec<Item> = Vec::new();
 
-    let work = crate::scheduled_tasks::model_refresh_work(state).await;
+    let work = crate::scheduled_tasks::model_refresh_work(
+        state,
+        request.providers.as_deref(),
+        request.metadata,
+    )
+    .await;
     // 逐启用渠道一条明细（成功 / 跳过 / 失败 + 条数）：模型目录刷新此前只留
     // 一条 models.dev 汇总，某家渠道连续 401 时界面上看不出是谁坏了。
     for (index, raw) in work.results.iter().enumerate() {
         items.push(types::item(raw, index));
     }
-    let metadata = Some(types::item(
-        &json!({
-            "provider": "models.dev",
-            "providerLabel": "models.dev",
-            "status": if work.ok { "refreshed" } else { "failed" },
-            "message": if work.ok { Value::Null } else { json!(&work.summary) },
-            "count": work.count,
-        }),
-        0,
-    ));
+    let metadata = if request.metadata {
+        Some(types::item(
+            &json!({
+                "provider": "models.dev",
+                "providerLabel": "models.dev",
+                "status": if work.ok { "refreshed" } else { "failed" },
+                "message": if work.ok { Value::Null } else { json!(&work.summary) },
+                "count": work.count,
+            }),
+            0,
+        ))
+    } else {
+        None
+    };
     // 明细计数 + models.dev 汇总共同决定这一轮成败：任一渠道失败仍是部分
     // 成功（不退避），全失败或元数据失败才退避。
     let (refreshed, hard_failed) = {
         let (item_refreshed, _, item_failed) = types::summary(&items);
-        (item_refreshed, item_failed + if work.ok { 0 } else { 1 })
+        let metadata_failed = if request.metadata && !work.ok { 1 } else { 0 };
+        (item_refreshed, item_failed + metadata_failed)
     };
     tracing::info!("[Maintenance] 模型目录更新：{}", work.summary);
 
@@ -1125,6 +1167,22 @@ fn build_retry_request(previous: &Detail, item_id: Option<&str>) -> Result<Reque
     if failed.is_empty() && !request.metadata {
         return Err("没有可重试的失败项".to_string());
     }
+    // 与 A2A `maintenance::retry` 一致：只点名重跑选中的失败对象，不再整轮重跑。
+    if request.task_id == CREDENTIAL {
+        request.account_ids = Some(
+            failed
+                .iter()
+                .filter_map(|item| item.account_id.clone())
+                .collect(),
+        );
+        request.forced_account_ids = failed
+            .iter()
+            .filter(|item| item.forced)
+            .filter_map(|item| item.account_id.clone())
+            .collect();
+    } else if request.task_id == MODEL {
+        request.providers = Some(failed.iter().map(|item| item.provider.clone()).collect());
+    }
     Ok(request)
 }
 
@@ -1136,7 +1194,8 @@ pub async fn retry_async(
 ) -> Result<Detail, String> {
     let previous = storage::detail(&state.maintenance.store, run_id)?;
     let request = build_retry_request(&previous, item_id)?;
-    // 模型刷新按整轮重跑（AIGX 的渠道级结果不是独立明细项）。
+    // 凭证维护按失败账号点名重跑；模型目录按失败渠道（及失败的元数据）重跑；
+    // 插件检查类属目录快照整体刷新，按整轮复查（与 A2A 一致）。
     launch_async(state, request).await
 }
 
@@ -1146,15 +1205,29 @@ mod tests {
 
     #[test]
     fn task_constants_match_scheduled_tasks() {
+        assert_eq!(CREDENTIAL, "credentialMaintenance");
         assert_eq!(MODEL, "modelRefresh");
         assert_eq!(UPDATE_CHECK, "updateCheck");
         assert_eq!(PLUGIN_CATALOG_CHECK, "pluginCatalogCheck");
         assert_eq!(MAGPIE_PLUGIN_CHECK, "magpiePluginCheck");
         assert_eq!(INSTALLED_SCRIPT_CHECK, "installedScriptCheck");
-        assert_eq!(ALL_TASKS.len(), 5);
+        // AIGX 自有 6 项（非 A2A 集合的子集：缺 A2A 的 accountWarmup，多出自有 installedScriptCheck）
+        assert_eq!(
+            ALL_TASKS,
+            [
+                CREDENTIAL,
+                MODEL,
+                UPDATE_CHECK,
+                PLUGIN_CATALOG_CHECK,
+                MAGPIE_PLUGIN_CHECK,
+                INSTALLED_SCRIPT_CHECK
+            ]
+        );
+        assert_eq!(ALL_TASKS.len(), 6);
+        assert_eq!(ALL_TASKS[0], CREDENTIAL);
         // 三类插件检查各自独立成任务（原生目录 / 喜鹊清单刷新 / 已安装脚本更新）
         assert_eq!(
-            &ALL_TASKS[2..],
+            &ALL_TASKS[3..],
             &[
                 PLUGIN_CATALOG_CHECK,
                 MAGPIE_PLUGIN_CHECK,
@@ -1167,6 +1240,32 @@ mod tests {
         assert!(!is_maintenance_task("logsAutoRefresh"));
         assert!(!is_maintenance_task("pluginCatalog"));
         assert!(!is_maintenance_task("unknown"));
+    }
+
+    /// A2A `accountWarmup` 在 AIGX 未实现：`ALL_TASKS` 与 `is_maintenance_task`（即
+    /// `execute`/`launch_async` 的入口闸门）都必须拒绝 `accountWarmup`，也不得拿
+    /// 自有的 `installedScriptCheck` 顶替其语义。
+    #[test]
+    fn account_warmup_is_not_implemented_or_substituted() {
+        assert!(!ALL_TASKS.contains(&"accountWarmup"));
+        assert!(!is_maintenance_task("accountWarmup"));
+        assert!(ALL_TASKS.contains(&INSTALLED_SCRIPT_CHECK));
+        assert_ne!(INSTALLED_SCRIPT_CHECK, "accountWarmup");
+        // A2A v3.7.6 的其余 5 项仍在（顺序与 A2A 一致的前缀子集核对）。
+        let shared: Vec<&str> = ALL_TASKS
+            .into_iter()
+            .filter(|id| *id != INSTALLED_SCRIPT_CHECK)
+            .collect();
+        assert_eq!(
+            shared,
+            [
+                "credentialMaintenance",
+                "modelRefresh",
+                "updateCheck",
+                "pluginCatalogCheck",
+                "magpiePluginCheck"
+            ]
+        );
     }
 
     /// 未接入脚本安装清单：明确报「未接入」的 skipped 明细，不伪造条目。
@@ -1606,6 +1705,43 @@ mod tests {
         assert!(request.metadata);
         // 有 itemId 时不重试元数据（且没有失败明细 → 无可重试）
         assert!(build_retry_request(&detail, Some("0")).is_err());
+        assert_eq!(request.providers, Some(Vec::new()));
+    }
+
+    #[test]
+    fn retry_request_scopes_credential_and_model_targets() {
+        let mut cred_a = failed_item("a1", false, false);
+        cred_a.account_id = Some("acc-a1".into());
+        let mut cred_invalid = failed_item("i1", true, false);
+        cred_invalid.account_id = Some("acc-invalid".into());
+        let mut cred_forced = failed_item("f1", false, true);
+        cred_forced.account_id = Some("acc-f1".into());
+        let mut detail = detail_with("failed", vec![cred_a, cred_invalid, cred_forced], None);
+        detail.run.task_id = CREDENTIAL.into();
+
+        let request = build_retry_request(&detail, None).unwrap();
+        assert_eq!(
+            request.account_ids,
+            Some(vec!["acc-a1".to_string(), "acc-f1".to_string()])
+        );
+        assert_eq!(request.forced_account_ids, vec!["acc-f1".to_string()]);
+
+        let single = build_retry_request(&detail, Some("f1")).unwrap();
+        assert_eq!(single.account_ids, Some(vec!["acc-f1".to_string()]));
+        assert_eq!(single.forced_account_ids, vec!["acc-f1".to_string()]);
+
+        // 模型目录按失败渠道名收窄，且不连带刷新未失败的 models.dev 元数据
+        let ch_a = types::item(&json!({ "provider": "chan-a", "status": "failed" }), 0);
+        let ch_b = types::item(&json!({ "provider": "chan-b", "status": "failed" }), 1);
+        let mut model_detail = detail_with("partial", vec![ch_a, ch_b], None);
+        model_detail.run.task_id = MODEL.into();
+        model_detail.run.metadata = Some(types::item(
+            &json!({ "provider": "models.dev", "status": "refreshed" }),
+            0,
+        ));
+        let model_retry = build_retry_request(&model_detail, Some("1")).unwrap();
+        assert_eq!(model_retry.providers, Some(vec!["chan-b".to_string()]));
+        assert!(!model_retry.metadata);
     }
 
     /// 版本检查的明细行经 `types::item` 归一后带上版本与变化摘要。

@@ -26,6 +26,14 @@ describe('account authorization challenges', () => {
     expect(start).not.toHaveBeenCalled();
     expect(importer).not.toHaveBeenCalled();
   });
+  it('renders a scannable QR code from qr.text when no image/svg is supplied', () => {
+    render(view(session({ kind: 'qr', instructions: 'Scan to sign in', qr: { text: 'https://login.example.test/qr?t=abc123' } })));
+    const svg = document.querySelector('.pa-qr-box svg');
+    expect(svg).not.toBeNull();
+    // 无位图/矢量图源时不应回退到破图 <img>
+    expect(document.querySelector('.pa-qr-box img')).toBeNull();
+  });
+
   it('shows device hints as text and only polls on manual action after the delay', () => {
     vi.useFakeTimers();
     const step = vi.fn();

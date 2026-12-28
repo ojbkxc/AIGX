@@ -158,7 +158,6 @@ pub(crate) struct ResolvedTaskPlugin {
     pub view: TaskPluginView,
     pub version: String,
     pub archive_sha256: String,
-    pub module_sha256: String,
     pub runtime_ready: bool,
 }
 

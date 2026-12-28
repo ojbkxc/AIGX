@@ -95,7 +95,9 @@ export function PluginSettingsDialog({
   const [newId, setNewId] = useState('');
   const [newUrl, setNewUrl] = useState('');
   const [newFormat, setNewFormat] = useState<SourceSignatureFormat>('detached_zip_sha256');
+  const [newKeysText, setNewKeysText] = useState('');
   const [savingSource, setSavingSource] = useState(false);
+  const [poolSelecting, setPoolSelecting] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -181,7 +183,12 @@ export function PluginSettingsDialog({
               refreshed: summary.refreshed,
               failed: summary.failed,
             })
-            : t('已刷新全部 {{count}} 个插件源。', { count: summary.refreshed }),
+            : (summary.skipped ?? 0) > 0
+              ? t('已刷新 {{count}} 个插件源，跳过 {{skipped}} 个已停用源。', {
+                count: summary.refreshed,
+                skipped: summary.skipped ?? 0,
+              })
+              : t('已刷新全部 {{count}} 个插件源。', { count: summary.refreshed }),
         });
         onReload();
       },
@@ -217,8 +224,9 @@ export function PluginSettingsDialog({
           tone: 'status',
           text: enabled
             ? t('已启用插件源：{{id}}', { id: source.id })
-            : t('已停用插件源：{{id}}', { id: source.id }),
+            : t('已停用插件源：{{id}}（批量/全部刷新将跳过）', { id: source.id }),
         });
+        onReload();
       },
       () => setFeedback({ tone: 'alert', text: t('更新插件源状态失败。') }),
     );
@@ -263,11 +271,25 @@ export function PluginSettingsDialog({
       setFeedback({ tone: 'alert', text: t('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。') });
       return;
     }
+    const trustedKeys: Array<{ key_id: string; public_key: string }> = [];
+    for (const rawLine of newKeysText.split('\n')) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const sep = line.includes(':') ? ':' : ' ';
+      const idx = line.indexOf(sep);
+      const keyId = idx > 0 ? line.slice(0, idx).trim() : '';
+      const publicKey = idx > 0 ? line.slice(idx + 1).trim() : '';
+      if (!keyId || keyId.length > 64 || !publicKey || publicKey.length > 128 || trustedKeys.length >= 8) {
+        setFeedback({ tone: 'alert', text: t('公钥格式无效：请每行填写「keyId:64位公钥hex」，最多 8 条。') });
+        return;
+      }
+      trustedKeys.push({ key_id: keyId, public_key: publicKey });
+    }
     setSavingSource(true);
     setFeedback(null);
     savePluginSource(id, {
       url,
-      trusted_keys: [],
+      trusted_keys: trustedKeys,
       expected_revision: 0,
       signature_format: newFormat,
     }, new AbortController().signal).then(
@@ -280,6 +302,7 @@ export function PluginSettingsDialog({
         setNewName('');
         setNewId('');
         setNewUrl('');
+        setNewKeysText('');
         setAddingSource(false);
         setFeedback({ tone: named ? 'status' : 'alert', text: named ? t('已添加插件源：{{id}}', { id })
           : t('已添加插件源：{{id}}', { id }) + ' · ' + t('来源名称') + '：' + t('未确认') });
@@ -353,7 +376,7 @@ export function PluginSettingsDialog({
             <div className="plugins-settings-pane">
               <h3>{t('检查计划')}</h3>
               <p className="form-hint">
-                {t('默认跟随软件的自动检查和间隔。关闭自动检查后暂停插件自动更新；手动检查、安装和更新不受影响。')}
+                {t('默认跟随软件版本检查计划（开关与间隔真实作用于原生目录检查定时任务）。单独设置后关闭自动检查将暂停自动目录检查；手动刷新、检查更新与安装不受影响。')}
               </p>
               <div className="plugins-setting-row">
                 <label htmlFor="ps-check-mode">{t('检查模式')}</label>
@@ -413,7 +436,7 @@ export function PluginSettingsDialog({
             <div className="plugins-settings-pane">
               <h3>{t('更新通道')}</h3>
               <p className="form-hint">
-                {t('默认跟随软件的正式版和 beta 关注选择；单独设置只影响插件。始终按版本号选择更新，不会降级。')}
+                {t('默认跟随软件更新设置中的预发布版本（beta）关注项；单独设置的正式版/beta 偏好目前作为本地通道偏好保存，版本可用性仍以目录条目启用状态与安装审批为准，不会降级。')}
               </p>
               <div className="plugins-setting-row">
                 <label htmlFor="ps-channel-mode">{t('通道模式')}</label>
@@ -460,15 +483,18 @@ export function PluginSettingsDialog({
               <label className="plugins-check-line">
                 <input
                   type="checkbox"
-                  checked={settings?.autoUpdate === true}
-                  disabled={saving || !settings}
-                  onChange={(e) => savePatch({ autoUpdate: e.target.checked })}
+                  checked={false}
+                  readOnly
+                  disabled
                 />
                 <span>{t('允许自动更新插件')}</span>
               </label>
               <p className="form-hint">
-                {t('仅记录策略偏好；AIGX 默认要求逐版本校验并批准，不会在后台静默替换已启用插件或自动安装未签名版本。')}
+                {t('当前版本不支持后台自动替换插件（后端会明确拒绝开启自动升级）：目录检查只报告可更新项，所有升级均需逐版本校验与批准。可在下方查看计划任务排期。')}
               </p>
+              <Link className="btn btn-outline btn-sm" to="/scheduled-tasks">
+                {t('查看定时任务')}<ExternalLink size={13} aria-hidden="true" />
+              </Link>
             </div>
           )}
 
@@ -508,7 +534,7 @@ export function PluginSettingsDialog({
                     <ul className="plugins-source-list">
                       {sourceList.map((s) => {
                         const meta = sourceMeta[s.id];
-                        const srcEnabled = meta?.enabled !== false;
+                        const srcEnabled = meta?.enabled ?? s.enabled ?? true;
                         return (
                           <li key={s.id} className="plugins-source-item">
                             <div className="plugins-source-head">
@@ -531,7 +557,8 @@ export function PluginSettingsDialog({
                                   variant="outline"
                                   size="xs"
                                   loading={refreshingId === s.id}
-                                  disabled={(refreshingId !== null && refreshingId !== s.id) || removingId !== null}
+                                  disabled={!srcEnabled || (refreshingId !== null && refreshingId !== s.id) || removingId !== null}
+                                  title={!srcEnabled ? t('源已停用，请先启用后再刷新') : undefined}
                                   onClick={() => handleRefreshSource(s)}
                                 >
                                   {t('刷新目录')}
@@ -599,6 +626,20 @@ export function PluginSettingsDialog({
                     disabled={savingSource}
                     onChange={(e) => setNewUrl(e.target.value)}
                   />
+                  <textarea
+                    className="plugins-script-textarea"
+                    aria-label={t('源信任公钥列表')}
+                    placeholder={t('可选：自定义目录源公钥，每行 keyId:64位公钥hex（最多 8 条）')}
+                    rows={3}
+                    value={newKeysText}
+                    disabled={savingSource}
+                    onChange={(e) => setNewKeysText(e.target.value)}
+                  />
+                  {newKeysText.trim() === '' && (
+                    <p className="form-hint" style={{ margin: 0 }}>
+                      {t('未填公钥的非目录 feed 源无法通过可信签名自动评估更新（UntrustedSource）；官方 feed 地址会自动识别。')}
+                    </p>
+                  )}
                   <div className="plugins-verify-row">
                     <select
                       aria-label={t('签名格式')}
@@ -634,7 +675,7 @@ export function PluginSettingsDialog({
             <div className="plugins-settings-pane">
               <h3>{t('出网代理')}</h3>
               <p className="form-hint">
-                {t('配置插件目录检查与包下载所使用的网络出口偏好。')}
+                {t('实时作用于插件目录刷新与插件包下载（保存后立即生效）：跟随系统读取环境代理；直连绕过所有代理；代理池节点使用所选节点的代理地址。')}
               </p>
               <div className="plugins-setting-row">
                 <label htmlFor="ps-proxy-mode">{t('代理模式')}</label>
@@ -642,21 +683,34 @@ export function PluginSettingsDialog({
                   id="ps-proxy-mode"
                   disabled={saving || !settings}
                   value={settings?.proxyMode ?? 'system'}
-                  onChange={(e) => savePatch({ proxyMode: e.target.value as 'system' | 'direct' | 'pool' })}
+                  onChange={(e) => {
+                    const mode = e.target.value as 'system' | 'direct' | 'pool';
+                    if (mode === 'pool') {
+                      setPoolSelecting(true);
+                      if (settings?.proxyId) savePatch({ proxyMode: 'pool', proxyId: settings.proxyId });
+                      else setFeedback({ tone: 'status', text: t('请选择下方代理池节点后自动保存。') });
+                    } else {
+                      setPoolSelecting(false);
+                      savePatch({ proxyMode: mode });
+                    }
+                  }}
                 >
                   <option value="system">{t('跟随系统代理')}</option>
                   <option value="direct">{t('直连')}</option>
                   <option value="pool">{t('使用代理池节点')}</option>
                 </select>
               </div>
-              {settings?.proxyMode === 'pool' && (
+              {(settings?.proxyMode === 'pool' || poolSelecting) && (
                 <div className="plugins-setting-row">
                   <label htmlFor="ps-proxy-id">{t('选择代理节点')}</label>
                   <select
                     id="ps-proxy-id"
                     disabled={saving}
-                    value={settings.proxyId}
-                    onChange={(e) => savePatch({ proxyId: e.target.value })}
+                    value={settings?.proxyMode === 'pool' ? (settings.proxyId ?? '') : ''}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      if (id) savePatch({ proxyMode: 'pool', proxyId: id });
+                    }}
                   >
                     <option value="">{t('请选择节点')}</option>
                     {proxies.map((node) => (

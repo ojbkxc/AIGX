@@ -230,6 +230,7 @@ impl MethodGate {
                     | "codearts.login.callback"
                     | "codearts.login.cancel"
                     | "credential.codearts.refresh"
+                    | "crypto.pow.solve"
                     | "log.write"
             ),
             PluginFamily::LocalCollector => matches!(

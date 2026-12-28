@@ -72,6 +72,7 @@ export function RoutingGroupCreateDialog({ existingIds, catalog, defaultId = '',
         strategy: null,
         sticky: null,
         priority: null,
+        description: fields.description.trim(),
         members: createRouteMembers(memberChoices),
       });
       onClose();
@@ -90,6 +91,7 @@ export function RoutingGroupCreateDialog({ existingIds, catalog, defaultId = '',
       strategy: null,
       sticky: null,
       priority: null,
+      description: fields.description.trim(),
       members: createRouteMembers(picked),
     });
     onClose();

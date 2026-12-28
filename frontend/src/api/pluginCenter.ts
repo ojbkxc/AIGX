@@ -49,6 +49,11 @@ export type CatalogEntry = {
   enabled: boolean;
   releases: CatalogRelease[];
   omitted_releases: number;
+  description?: string | null;
+  repository?: string | null;
+  homepage?: string | null;
+  downloads?: number | null;
+  stars?: number | null;
 };
 export type PluginSnapshot = {
   revision: number;
@@ -68,6 +73,9 @@ export type PluginSource = {
   trusted_keys: TrustedKey[];
   signature_format?: SourceSignatureFormat;
   snapshot: PluginSnapshot | null;
+  /** Effective enabled flag from source meta (defaults to true when omitted). */
+  enabled?: boolean;
+  display_name?: string;
 };
 
 export type PermissionSet = {
@@ -506,11 +514,14 @@ export type PluginSourceRefreshResult = {
   status?: number;
   error?: string;
   code?: string;
+  skipped?: boolean;
+  reason?: string;
 };
 
 export type PluginSourceRefreshSummary = {
   refreshed: number;
   failed: number;
+  skipped?: number;
   results: PluginSourceRefreshResult[];
 };
 
@@ -541,9 +552,16 @@ export async function refreshAllPluginSources(signal: AbortSignal): Promise<Plug
       status: typeof row.status === 'number' ? row.status : undefined,
       error: typeof row.error === 'string' ? row.error : undefined,
       code: typeof row.code === 'string' ? row.code : undefined,
+      skipped: row.skipped === true ? true : undefined,
+      reason: typeof row.reason === 'string' ? row.reason : undefined,
     };
   });
-  return { refreshed: data.refreshed, failed: data.failed, results };
+  return {
+    refreshed: data.refreshed,
+    failed: data.failed,
+    skipped: typeof data.skipped === 'number' ? data.skipped : 0,
+    results,
+  };
 }
 
 export async function verifyPluginRelease(

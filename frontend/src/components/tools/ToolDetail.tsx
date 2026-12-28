@@ -35,6 +35,8 @@ interface ToolDetailProps {
   onBack: () => void;
   /** 启停 / 超时保存成功后回调（父级重新拉列表） */
   onChanged: () => void;
+  /** 打开「安装到网关主机客户端」弹窗（plugin-builder 详情卡用） */
+  onInstall?: () => void;
 }
 
 export type McpClient = 'codex' | 'claude' | 'gemini';
@@ -123,7 +125,7 @@ export function McpConnectCard({ info }: { info: ToolInstallInfo }): JSX.Element
  * 详情是列表页的内存态切换（不换路由）；刷新页面回到列表可接受。
  * 启停 / 超时成功后调用 onChanged()，父级重拉列表后本组件按新对象同步。
  */
-export default function ToolDetail({ service, onBack, onChanged }: ToolDetailProps): JSX.Element {
+export default function ToolDetail({ service, onBack, onChanged, onInstall }: ToolDetailProps): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
 
@@ -212,6 +214,7 @@ export default function ToolDetail({ service, onBack, onChanged }: ToolDetailPro
       Boolean(info?.mcp.tools.includes('edit_images')),
   );
 
+  const isPluginBuilder = service.id === 'plugin-builder' || service.standalone === true;
   const timeoutNum = Number.parseInt(timeoutDraft, 10);
 
   return (
@@ -229,9 +232,9 @@ export default function ToolDetail({ service, onBack, onChanged }: ToolDetailPro
               {enabled ? t('已启用') : t('已停用')}
             </Badge>
             <span className="mcp-detail-meta">
-              {t('能力数量')}: {service.capability_count}
+              {t('能力数量')}: {service.custom ? '—' : service.capability_count}
             </span>
-            <span className="mcp-detail-meta">v{service.version}</span>
+            <span className="mcp-detail-meta">{service.version ? `v${service.version}` : '—'}</span>
           </span>
         }
         actions={
@@ -250,46 +253,50 @@ export default function ToolDetail({ service, onBack, onChanged }: ToolDetailPro
           <p className="mcp-detail-desc">{serviceDesc(t, service.id)}</p>
           <p className="mcp-detail-desc">{protocolDesc(t, service.protocol)}</p>
 
-          <div className="mcp-timeout-row">
-            <div className="mcp-timeout-field">
-              <span className="mcp-field-label">{t('工具执行超时')}</span>
-              <Input
-                type="number"
-                min={5}
-                max={600}
-                value={timeoutDraft}
-                onChange={(e) => setTimeoutDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void saveTimeout();
+          {!isPluginBuilder && (
+            <>
+              <div className="mcp-timeout-row">
+                <div className="mcp-timeout-field">
+                  <span className="mcp-field-label">{t('工具执行超时')}</span>
+                  <Input
+                    type="number"
+                    min={5}
+                    max={600}
+                    value={timeoutDraft}
+                    onChange={(e) => setTimeoutDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void saveTimeout();
+                      }
+                    }}
+                    disabled={savingTimeout}
+                  />
+                </div>
+                <span className="mcp-seconds">{t('秒')}</span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={
+                    loading ||
+                    savingTimeout ||
+                    !timeoutDraft ||
+                    Number.isNaN(timeoutNum) ||
+                    timeoutNum === savedTimeout
                   }
-                }}
-                disabled={savingTimeout}
-              />
-            </div>
-            <span className="mcp-seconds">{t('秒')}</span>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={
-                loading ||
-                savingTimeout ||
-                !timeoutDraft ||
-                Number.isNaN(timeoutNum) ||
-                timeoutNum === savedTimeout
-              }
-              onClick={() => void saveTimeout()}
-            >
-              {savingTimeout ? <Loader2 size={12} className="mcp-spin" /> : null}
-              {t('保存')}
-            </Button>
-          </div>
-          <p className="mcp-hint">
-            {service.id === 'image-generation'
-              ? t('这是后台生成任务的时间上限。单次 MCP 调用最多等待 20 秒，未完成时返回任务编号；查询不会重新生图。')
-              : t('服务端强制单次工具执行的超时上限（同一服务的 Skill / MCP 共用）。安装 MCP 时会按此值写入客户端配置；修改后需在客户端重新「更新」配置并重进会话才会生效。')}
-          </p>
+                  onClick={() => void saveTimeout()}
+                >
+                  {savingTimeout ? <Loader2 size={12} className="mcp-spin" /> : null}
+                  {t('保存')}
+                </Button>
+              </div>
+              <p className="mcp-hint">
+                {service.id === 'image-generation'
+                  ? t('这是后台生成任务的时间上限。单次 MCP 调用最多等待 20 秒，未完成时返回任务编号；查询不会重新生图。')
+                  : t('服务端强制单次工具执行的超时上限（同一服务的 Skill / MCP 共用）。安装 MCP 时会按此值写入客户端配置；修改后需在客户端重新「更新」配置并重进会话才会生效。')}
+              </p>
+            </>
+          )}
 
           {!enabled ? (
             <div className="mcp-alert-warn">{t('该协议已停用，已接入的客户端会收到服务停用错误。')}</div>
@@ -305,14 +312,14 @@ export default function ToolDetail({ service, onBack, onChanged }: ToolDetailPro
         </div>
       ) : service.protocol === 'mcp' && info ? (
         <McpConnectCard info={info} />
-      ) : service.protocol === 'skill' ? (
+      ) : service.protocol === 'skill' && !isPluginBuilder ? (
         <div className="mcp-alert-info">{t('面板只会将 Skill 写入网关主机。自己的设备可使用支持远程 HTTP 的 MCP 客户端接入同一搜索服务。')}</div>
       ) : null}
 
       <Tabs<DetailTab>
         ariaLabel={t('服务配置')}
         items={[
-          { key: 'config', label: t('服务配置') },
+          { key: 'config', label: isPluginBuilder ? t('Skill 说明') : t('服务配置') },
           { key: 'capabilities', label: t('服务能力') },
         ]}
         active={tab}
@@ -320,7 +327,31 @@ export default function ToolDetail({ service, onBack, onChanged }: ToolDetailPro
       />
 
       {tab === 'config' ? (
-        service.id === 'image-generation' ? (
+        isPluginBuilder ? (
+          <Card
+            title={t('Agent 插件制作规范 Skill')}
+            actions={onInstall ? <Button size="sm" onClick={onInstall}>{t('安装到客户端')}</Button> : undefined}
+          >
+            <div className="mcp-detail-body">
+              <p className="mcp-hint">
+                {t('这是一个纯本地的规范文档 Skill，包含 5 个文件，无需 API Key 也不提供运行时端点。落盘动作真实写入所选客户端的 skills 目录。')}
+              </p>
+              <p className="mcp-alert-warn">
+                {t('包内文档是 Agent2API 官方插件规范原文，面向 Agent2API 插件清单/脚本/采集契约；并非 AIGX 自定义插件 SDK 文档。')}
+              </p>
+              {info?.skill?.docs_url && (
+                <p className="mcp-detail-desc">
+                  <a href={info.skill.docs_url} target="_blank" rel="noreferrer">{t('在线文档链接')} ↗</a>
+                </p>
+              )}
+              <div className="mcp-badges">
+                {(info?.skill?.files ?? []).map((f) => <Badge key={f} tone="neutral">{f}</Badge>)}
+              </div>
+              <label className="mcp-connect-label">{t('SKILL.md 预览')}</label>
+              <pre className="mcp-snippet" style={{ maxHeight: 360, overflow: 'auto', whiteSpace: 'pre-wrap' }}>{info?.skill?.skill_md || t('正在加载 SKILL.md…')}</pre>
+            </div>
+          </Card>
+        ) : service.id === 'image-generation' ? (
           <ToolImageConfigPanel serviceEnabled={enabled} onSharedError={setError} />
         ) : service.id === 'vision' ? (
           <ToolVisionPanel onSharedError={setError} />

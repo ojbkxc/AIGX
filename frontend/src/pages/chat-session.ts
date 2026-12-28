@@ -128,6 +128,9 @@ export function toPersistedMessage(m: DebugMessage): { role: string; content: st
   if (m.role === 'assistant' && m.model) extra.model = m.model;
   if (m.reasoning) extra.reasoning = m.reasoning;
   if (m.toolCalls?.length) extra.tool_calls = m.toolCalls;
+  // 工具结果随消息落库（A2A 的 tool 消息 outcome 还原）：确认执行后写入，
+  // 历史回放才能看到「这次调用成功/失败、结果是什么」，而不是只有调用记录。
+  if (m.toolResults?.length) extra.tool_results = m.toolResults;
   if (m.toolState) extra.tool_state = m.toolState;
   if (m.usage) extra.usage = m.usage;
   if (m.attachments?.length) extra.attachments = m.attachments;
@@ -163,6 +166,11 @@ export function fromPersistedMessage(m: { role: string; content: string; extra?:
   }
   if (typeof extra.reasoning === 'string' && extra.reasoning) msg.reasoning = extra.reasoning;
   if (Array.isArray(extra.tool_calls)) msg.toolCalls = extra.tool_calls.filter(isToolCallState);
+  // 工具结果读回（与写入侧对称；非法项逐条丢弃，不让一条坏数据吞掉整段）
+  if (Array.isArray(extra.tool_results)) {
+    const results = extra.tool_results.filter((r): r is string => typeof r === 'string');
+    if (results.length) msg.toolResults = results;
+  }
   if (extra.tool_state === 'done' || extra.tool_state === 'interrupted' || extra.tool_state === 'error') {
     msg.toolState = extra.tool_state;
   }
@@ -327,7 +335,11 @@ export async function loadAssistantConfigFromServer(): Promise<{
   const fn = (api as { getAssistantConfig?: () => Promise<unknown> }).getAssistantConfig;
   if (typeof fn !== 'function') return { available: false, config: null };
   try {
-    return { available: true, config: extractAssistantConfig(await fn()) };
+    const parsed = extractAssistantConfig(await fn());
+    // 后端从未保存过时返回 `config: {}`：空对象不是一份权威配置，按 null 处理，
+    // 否则前端会把本机 model/systemPrompt 用空串/默认值覆盖且不做首次迁移上行。
+    const config = parsed && Object.keys(parsed).length > 0 ? parsed : null;
+    return { available: true, config };
   } catch {
     return { available: false, config: null };
   }

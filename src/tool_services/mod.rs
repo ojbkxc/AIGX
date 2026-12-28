@@ -26,6 +26,9 @@
 
 mod bridge;
 pub(crate) mod config_files;
+pub(crate) mod custom_mcp;
+pub(crate) mod custom_skill;
+mod custom_skill_archive;
 pub(crate) mod image_bridge;
 pub(crate) mod image_config;
 pub(crate) mod image_jobs;
@@ -34,6 +37,7 @@ pub(crate) mod image_runtime;
 mod install;
 mod mcp;
 mod normalize;
+mod plugin_builder_skill;
 mod provider_errors;
 mod provider_keys;
 mod provider_request;
@@ -55,12 +59,17 @@ pub use bridge::VISION_BRIDGE_SCRIPT;
 pub use image_bridge::{ImageBridgeOptions, IMAGE_BRIDGE_SCRIPT};
 pub use image_config::ImageConfig;
 pub use install::{
-    install_mcp, install_skill, mcp_targets, skill_targets, uninstall_mcp, uninstall_skill,
-    InstallOutcome,
+    install_mcp, install_skill, installed_client_ids, mcp_targets, mcp_targets_for,
+    skill_targets_for, uninstall_mcp_by_name, uninstall_skill_by_package, InstallOutcome,
 };
 pub use mcp::{
     dispatch as mcp_dispatch, unsupported as mcp_unsupported, McpRequestContext, McpServerKind,
     McpSpec,
+};
+pub use plugin_builder_skill::{
+    build_plugin_builder_skill_files, skill_markdown as plugin_builder_skill_markdown,
+    PLUGIN_BUILDER_DOCS_URL, PLUGIN_BUILDER_SERVICE_ID, PLUGIN_BUILDER_SKILL_FILES,
+    PLUGIN_BUILDER_SKILL_NAME, PLUGIN_BUILDER_SKILL_VERSION,
 };
 #[allow(unused_imports)] // 对外常量（前端/后续管理面可能用到，与上游同名）
 pub use provider_keys::{ProviderKeyConfig, ProviderKeyUpdate, MAX_PROVIDER_KEYS};
@@ -80,10 +89,11 @@ pub use vision::{
 pub const KEY_TOOL_SERVICES: &str = "toolServices";
 
 /// 固定服务 id（顺序即界面展示顺序）。
-pub const SERVICE_IDS: [&str; 3] = [
+pub const SERVICE_IDS: [&str; 4] = [
     WEB_SEARCH_SERVICE_ID,
     VISION_SERVICE_ID,
     IMAGE_GENERATION_SERVICE_ID,
+    PLUGIN_BUILDER_SERVICE_ID,
 ];
 pub const WEB_SEARCH_SERVICE_ID: &str = "web-search";
 pub const VISION_SERVICE_ID: &str = "vision";
@@ -107,8 +117,11 @@ pub const VISION_PACKAGE: &str = VISION_SERVICE_NAME;
 pub const WEB_SEARCH_VERSION: &str = WEB_SEARCH_SKILL_VERSION;
 pub const VISION_VERSION: &str = VISION_SERVICE_VERSION;
 
-pub const CAPABILITY_COUNTS: [(&str, u32); 2] =
-    [(WEB_SEARCH_SERVICE_ID, 2), (VISION_SERVICE_ID, 1)];
+pub const CAPABILITY_COUNTS: [(&str, u32); 3] = [
+    (WEB_SEARCH_SERVICE_ID, 2),
+    (VISION_SERVICE_ID, 1),
+    (PLUGIN_BUILDER_SERVICE_ID, 3),
+];
 
 /// 工具执行超时（秒）：同一服务各协议共用；服务端强制上限，装 MCP 时写进客户端。
 pub const TIMEOUT_MIN_SECONDS: u64 = 5;
@@ -138,6 +151,34 @@ pub fn is_service(value: &str) -> bool {
     SERVICE_IDS.contains(&value)
 }
 
+/// 含自定义 MCP / 自定义 Skill 的完整服务判定（读取 ToolServices 持久化清单）。
+pub fn has_service(services: &ToolServices, value: &str) -> bool {
+    is_service(value)
+        || custom_mcp::find(services, value).is_some()
+        || custom_skill::find(services, value).is_some()
+}
+
+pub fn is_standalone_skill(services: &ToolServices, service: &str) -> bool {
+    service == PLUGIN_BUILDER_SERVICE_ID || custom_skill::find(services, service).is_some()
+}
+
+pub fn is_custom_mcp(services: &ToolServices, service: &str) -> bool {
+    custom_mcp::find(services, service).is_some()
+}
+
+pub fn supports_protocol_for(services: &ToolServices, service: &str, protocol: &str) -> bool {
+    if custom_mcp::find(services, service).is_some() {
+        return protocol == "mcp";
+    }
+    if custom_skill::find(services, service).is_some() {
+        return protocol == "skill";
+    }
+    if service == PLUGIN_BUILDER_SERVICE_ID {
+        return protocol == "skill";
+    }
+    !endpoint(service, protocol).is_empty()
+}
+
 pub fn is_protocol(value: &str) -> bool {
     PROTOCOLS.contains(&value)
 }
@@ -147,7 +188,18 @@ pub fn service_protocols(service: &str) -> Vec<&'static str> {
     PROTOCOLS
         .iter()
         .copied()
-        .filter(|protocol| !endpoint(service, protocol).is_empty())
+        .filter(|protocol| {
+            !endpoint(service, protocol).is_empty()
+                || (service == PLUGIN_BUILDER_SERVICE_ID && *protocol == "skill")
+        })
+        .collect()
+}
+
+pub fn service_protocols_for(services: &ToolServices, service: &str) -> Vec<&'static str> {
+    PROTOCOLS
+        .iter()
+        .copied()
+        .filter(|protocol| supports_protocol_for(services, service, protocol))
         .collect()
 }
 
@@ -156,8 +208,24 @@ pub fn package_name(service: &str) -> &'static str {
         WEB_SEARCH_SERVICE_ID => WEB_SEARCH_PACKAGE,
         VISION_SERVICE_ID => VISION_PACKAGE,
         IMAGE_GENERATION_SERVICE_ID => "agent2api-image-generation",
+        PLUGIN_BUILDER_SERVICE_ID => PLUGIN_BUILDER_SKILL_NAME,
         _ => "",
     }
+}
+
+/// 含自定义服务的包名（Skill 目录名 / MCP server 名）。
+pub fn package_name_owned(services: &ToolServices, service: &str) -> String {
+    let builtin = package_name(service);
+    if !builtin.is_empty() {
+        return builtin.to_string();
+    }
+    if let Some(mcp) = custom_mcp::find(services, service) {
+        return mcp.server_name;
+    }
+    if let Some(skill) = custom_skill::find(services, service) {
+        return skill.slug;
+    }
+    String::new()
 }
 
 pub fn version(service: &str) -> &'static str {
@@ -165,6 +233,7 @@ pub fn version(service: &str) -> &'static str {
         WEB_SEARCH_SERVICE_ID => WEB_SEARCH_VERSION,
         VISION_SERVICE_ID => VISION_VERSION,
         IMAGE_GENERATION_SERVICE_ID => IMAGE_GENERATION_VERSION,
+        PLUGIN_BUILDER_SERVICE_ID => PLUGIN_BUILDER_SKILL_VERSION,
         _ => "",
     }
 }
@@ -301,17 +370,23 @@ pub struct ToolConfig {
     pub vision: Option<VisionConfig>,
     #[serde(default, deserialize_with = "image_config::deserialize_stored")]
     pub image_generation: Option<ImageConfig>,
+    #[serde(default)]
+    pub custom_mcps: Vec<custom_mcp::CustomMcpServer>,
+    #[serde(default)]
+    pub custom_skills: Vec<custom_skill::CustomSkillRecord>,
 }
 
 impl ToolConfig {
     /// 补齐缺省项（旧版本写入的配置 / 手工改过的 JSON 都走这一层）。
     fn normalized(mut self) -> Self {
+        custom_mcp::normalize_list(&mut self.custom_mcps);
+        custom_skill::normalize_list(&mut self.custom_skills);
         for service in SERVICE_IDS {
             let entry = self.enabled.entry(service.to_string()).or_default();
             for protocol in service_protocols(service) {
-                entry
-                    .entry(protocol.to_string())
-                    .or_insert(service != IMAGE_GENERATION_SERVICE_ID);
+                entry.entry(protocol.to_string()).or_insert(
+                    service != IMAGE_GENERATION_SERVICE_ID && service != PLUGIN_BUILDER_SERVICE_ID,
+                );
             }
             let fallback = DEFAULT_TIMEOUTS
                 .iter()
@@ -373,6 +448,22 @@ fn parse_stored(value: &Value) -> ToolConfig {
 /* ─── 开关与超时 ───────────────────────────────────────────── */
 
 pub fn is_enabled(services: &ToolServices, service: &str, protocol: &str) -> bool {
+    if let Some(mcp) = custom_mcp::find(services, service) {
+        return protocol == "mcp" && mcp.enabled;
+    }
+    if let Some(skill) = custom_skill::find(services, service) {
+        return protocol == "skill" && skill.enabled;
+    }
+    if service == PLUGIN_BUILDER_SERVICE_ID {
+        return protocol == "skill"
+            && services
+                .load()
+                .enabled
+                .get(service)
+                .and_then(|entry| entry.get(protocol))
+                .copied()
+                .unwrap_or(true);
+    }
     if endpoint(service, protocol).is_empty() {
         return false;
     }
@@ -396,7 +487,19 @@ pub fn set_enabled(
     protocol: &str,
     enabled: bool,
 ) -> Result<Value, String> {
-    if endpoint(service, protocol).is_empty() {
+    if custom_mcp::is_custom_mcp_id(service) {
+        if protocol != "mcp" {
+            return Err(format!("自定义 MCP {service} 不支持 {protocol} 协议"));
+        }
+        return custom_mcp::set_enabled(services, service, enabled);
+    }
+    if custom_skill::is_custom_skill_id(service) {
+        if protocol != "skill" {
+            return Err(format!("自定义 Skill {service} 不支持 {protocol} 协议"));
+        }
+        return custom_skill::set_enabled(services, service, enabled);
+    }
+    if !supports_protocol_for(services, service, protocol) {
         return Err(format!("服务 {service} 不支持 {protocol} 协议"));
     }
     services.update(|config_value| {
@@ -410,13 +513,25 @@ pub fn set_enabled(
 }
 
 pub fn timeout_seconds(services: &ToolServices, service: &str) -> u64 {
+    if let Some(mcp) = custom_mcp::find(services, service) {
+        return mcp.timeout_seconds;
+    }
+    if is_standalone_skill(services, service) {
+        return 0;
+    }
     let value = services.load().timeouts.get(service).copied().unwrap_or(30);
     value.clamp(TIMEOUT_MIN_SECONDS, TIMEOUT_MAX_SECONDS)
 }
 
 pub fn set_timeout(services: &ToolServices, service: &str, seconds: u64) -> Result<Value, String> {
+    if custom_mcp::is_custom_mcp_id(service) {
+        return custom_mcp::set_timeout(services, service, seconds);
+    }
     if !is_service(service) {
         return Err("未知的工具服务".into());
+    }
+    if is_standalone_skill(services, service) {
+        return Err("本地 Skill 包不需要配置执行超时".into());
     }
     if !(TIMEOUT_MIN_SECONDS..=TIMEOUT_MAX_SECONDS).contains(&seconds) {
         return Err(format!(
@@ -481,11 +596,19 @@ pub(crate) fn has_service_configuration(services: &ToolServices, service: &str) 
         }
         VISION_SERVICE_ID => services.load().vision.is_some(),
         IMAGE_GENERATION_SERVICE_ID => image_config::load(services).is_some(),
+        PLUGIN_BUILDER_SERVICE_ID => true,
         _ => false,
     }
 }
 
 pub fn service_info(services: &ToolServices, service: &str, protocol: &str) -> Value {
+    if let Some(mcp) = custom_mcp::find(services, service) {
+        return custom_mcp::service_info(&mcp);
+    }
+    if let Some(skill) = custom_skill::find(services, service) {
+        return custom_skill::service_info(&skill);
+    }
+    let standalone = is_standalone_skill(services, service);
     let mut info = json!({
         "id": service,
         "protocol": protocol,
@@ -498,10 +621,15 @@ pub fn service_info(services: &ToolServices, service: &str, protocol: &str) -> V
         "package_name": package_name(service),
         "version": version(service),
         "timeout_seconds": timeout_seconds(services, service),
+        "standalone": standalone,
+        "requires_api_key": !standalone,
     });
     if service == WEB_SEARCH_SERVICE_ID && protocol == "skill" {
         info["recommended_variant"] = json!(recommended_skill_variant());
         info["variants"] = serde_json::to_value(skill_variants()).unwrap_or(Value::Null);
+    } else if service == PLUGIN_BUILDER_SERVICE_ID && protocol == "skill" {
+        info["docs_url"] = json!(PLUGIN_BUILDER_DOCS_URL);
+        info["files"] = json!(PLUGIN_BUILDER_SKILL_FILES);
     }
     info
 }
@@ -513,6 +641,17 @@ pub fn list_services(services: &ToolServices, protocol: Option<&str>) -> Vec<Val
             if protocol.is_none() || protocol == Some(supported) {
                 rows.push(service_info(services, service, supported));
             }
+        }
+    }
+    let config_value = services.load();
+    if protocol.is_none() || protocol == Some("skill") {
+        for skill in &config_value.custom_skills {
+            rows.push(custom_skill::service_info(skill));
+        }
+    }
+    if protocol.is_none() || protocol == Some("mcp") {
+        for mcp in &config_value.custom_mcps {
+            rows.push(custom_mcp::service_info(mcp));
         }
     }
     rows

@@ -974,6 +974,7 @@ fn provider_for_model(state: &crate::api::openai::AppState, model: &str) -> Opti
 /// `capability` 三态来自 [`model_vision_capability`]；`provider` 来自
 /// [`provider_for_model`]（`None` = 未知）；`shared_target` 来自
 /// [`shared_vision_target`]。
+#[allow(dead_code)]
 pub fn vision_decision(
     cfg: &ImageCompatConfig,
     capability: Option<bool>,
@@ -982,9 +983,32 @@ pub fn vision_decision(
     model: &str,
     shared_target: Option<vision::VisionTarget>,
 ) -> VisionDecision {
+    vision_decision_for_request(
+        cfg,
+        capability,
+        has_images,
+        provider,
+        "",
+        model,
+        shared_target,
+    )
+}
+
+/// 带客户端对外请求模型 ID 的视觉决策：公开模型名单（`provider` 空）按
+/// `requested_model` 匹配，提供商绑定名单仍按上游真名 `model` 匹配。
+pub fn vision_decision_for_request(
+    cfg: &ImageCompatConfig,
+    capability: Option<bool>,
+    has_images: bool,
+    provider: Option<&str>,
+    requested_model: &str,
+    model: &str,
+    shared_target: Option<vision::VisionTarget>,
+) -> VisionDecision {
     let settings = effective_vision_settings(cfg);
-    match vision::decide(
+    match vision::decide_for_request(
         &settings,
+        requested_model,
         provider,
         model,
         capability,
@@ -1280,11 +1304,12 @@ impl RequestImageContext {
             let provider = provider_for_model(state, &routing_model);
             let capability = model_vision_capability(state, provider.as_deref(), &routing_model);
             let shared = shared_vision_target(state);
-            vision_decision(
+            vision_decision_for_request(
                 &cfg,
                 capability,
                 has_images,
                 provider.as_deref(),
+                model,
                 &routing_model,
                 shared,
             )

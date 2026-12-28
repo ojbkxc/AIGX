@@ -24,7 +24,7 @@
 //!
 //! ── 与 `cron.rs` 的分工（页面模型只列本模块）──────────────────
 //! `cron.rs` 承载**用户不可配**的运维基础设施任务（会话清扫、预留解冻等），
-//! 不出现在设置页；本模块承载页面上的八条可配任务。新增后台任务先判断
+//! 不出现在设置页；本模块承载页面上的九条可配任务。新增后台任务先判断
 //! 「用户该不该配它」：不该 → `cron.rs`，该 → 本模块 `TASKS`（并同步页面）。
 //!
 //! ── 「软件版本检查」的状态键是特例 ────────────────────────────
@@ -44,11 +44,12 @@ pub mod types;
 use self::task_state::TaskState;
 use self::types::{
     IntervalTask, IntervalTaskPatch, ScheduledSettings, CHECK_MODE_CUSTOM, CHECK_MODE_FOLLOW,
-    DEFAULT_INSTALLED_SCRIPT_CHECK_MINUTES, DEFAULT_LOGS_AUTO_REFRESH_SECONDS,
-    DEFAULT_MAGPIE_PLUGIN_CHECK_MINUTES, DEFAULT_MODEL_REFRESH_MINUTES,
-    DEFAULT_PLUGIN_CATALOG_CHECK_MINUTES, DEFAULT_REPORT_AUTO_REFRESH_SECONDS,
-    DEFAULT_REQUESTS_AUTO_REFRESH_SECONDS, DEFAULT_UPDATE_CHECK_MINUTES, INTERVAL_MAX_MINUTES,
-    INTERVAL_MAX_SECONDS, INTERVAL_MIN_MINUTES, INTERVAL_MIN_SECONDS, KEY_INSTALLED_SCRIPT_CHECK,
+    DEFAULT_CREDENTIAL_MAINTENANCE_MINUTES, DEFAULT_INSTALLED_SCRIPT_CHECK_MINUTES,
+    DEFAULT_LOGS_AUTO_REFRESH_SECONDS, DEFAULT_MAGPIE_PLUGIN_CHECK_MINUTES,
+    DEFAULT_MODEL_REFRESH_MINUTES, DEFAULT_PLUGIN_CATALOG_CHECK_MINUTES,
+    DEFAULT_REPORT_AUTO_REFRESH_SECONDS, DEFAULT_REQUESTS_AUTO_REFRESH_SECONDS,
+    DEFAULT_UPDATE_CHECK_MINUTES, INTERVAL_MAX_MINUTES, INTERVAL_MAX_SECONDS, INTERVAL_MIN_MINUTES,
+    INTERVAL_MIN_SECONDS, KEY_CREDENTIAL_MAINTENANCE, KEY_INSTALLED_SCRIPT_CHECK,
     KEY_LOGS_AUTO_REFRESH, KEY_MAGPIE_PLUGIN_CHECK, KEY_MODEL_REFRESH, KEY_PLUGIN_CATALOG_CHECK,
     KEY_REPORT_AUTO_REFRESH, KEY_REQUESTS_AUTO_REFRESH, KEY_UPDATE_CHECK,
 };
@@ -77,6 +78,7 @@ pub struct TaskDef {
     pub default_interval: i64,
 }
 
+pub const TASK_CREDENTIAL_MAINTENANCE: &str = KEY_CREDENTIAL_MAINTENANCE;
 pub const TASK_MODEL_REFRESH: &str = KEY_MODEL_REFRESH;
 pub const TASK_UPDATE_CHECK: &str = KEY_UPDATE_CHECK;
 pub const TASK_PLUGIN_CATALOG_CHECK: &str = KEY_PLUGIN_CATALOG_CHECK;
@@ -86,7 +88,17 @@ pub const TASK_LOGS_AUTO_REFRESH: &str = KEY_LOGS_AUTO_REFRESH;
 pub const TASK_REQUESTS_AUTO_REFRESH: &str = KEY_REQUESTS_AUTO_REFRESH;
 pub const TASK_REPORT_AUTO_REFRESH: &str = KEY_REPORT_AUTO_REFRESH;
 
-pub const TASKS: [TaskDef; 8] = [
+pub const TASKS: [TaskDef; 9] = [
+    TaskDef {
+        id: TASK_CREDENTIAL_MAINTENANCE,
+        label: "凭证维护",
+        description: "定期遍历插件账号，只刷新已过期或临期的凭证（提前量为任务间隔 + 5 分钟）。重启后沿用上次排期，失败冷却后重试；对话按需续期不受此开关影响。",
+        unit: "minutes",
+        runner: Runner::Backend,
+        min: INTERVAL_MIN_MINUTES,
+        max: INTERVAL_MAX_MINUTES,
+        default_interval: DEFAULT_CREDENTIAL_MAINTENANCE_MINUTES,
+    },
     TaskDef {
         id: TASK_MODEL_REFRESH,
         label: "模型目录刷新",
@@ -176,6 +188,7 @@ pub fn find(id: &str) -> Option<&'static TaskDef> {
 /// 某条任务**生效**的开关与间隔。
 fn settings_of(settings: &ScheduledSettings, id: &str) -> IntervalTask {
     match id {
+        TASK_CREDENTIAL_MAINTENANCE => settings.credential_maintenance,
         TASK_MODEL_REFRESH => settings.model_refresh,
         TASK_UPDATE_CHECK => settings.update_check,
         // `follow` 模式跟随「软件版本检查」计划（A2A v3.7.4 checkMode 语义）。
@@ -313,6 +326,7 @@ pub async fn task_by_id(state: &AppState, id: &str) -> Value {
 /// （仅插件目录检查支持）；`autoUpdate` 仅支持显式关闭（自动升级未实现）。
 fn apply_patch(settings: &mut ScheduledSettings, id: &str, patch: &IntervalTaskPatch) {
     let target = match id {
+        TASK_CREDENTIAL_MAINTENANCE => &mut settings.credential_maintenance,
         TASK_MODEL_REFRESH => &mut settings.model_refresh,
         TASK_UPDATE_CHECK => &mut settings.update_check,
         TASK_PLUGIN_CATALOG_CHECK => &mut settings.plugin_catalog_check,
@@ -480,7 +494,8 @@ async fn run_backend(state: &AppState, task: &TaskDef, manual: bool) -> Result<S
     // 本函数只把结果摘要回给调用方（scheduled_tasks 仍只负责「何时做」）。
     if matches!(
         task.id,
-        TASK_MODEL_REFRESH
+        TASK_CREDENTIAL_MAINTENANCE
+            | TASK_MODEL_REFRESH
             | TASK_UPDATE_CHECK
             | TASK_PLUGIN_CATALOG_CHECK
             | TASK_MAGPIE_PLUGIN_CHECK
@@ -546,8 +561,14 @@ fn model_refresh_row(
 ///
 /// 由 `maintenance::execute`（自动 / 手动 / 重试 / 被动）调用。抽出来是为了让
 /// 「维护明细」与「定时任务循环」共用同一份实现，而不是两边各写一遍。
-pub(crate) async fn model_refresh_work(state: &AppState) -> ModelRefreshWork {
-    if !crate::config::models_dev_enabled() {
+/// `only_providers` 为重试收窄的渠道名/id 集合（`None` = 全部启用渠道）；
+/// `refresh_metadata` 控制是否拉取 models.dev 元数据（对齐 A2A `request.metadata`）。
+pub(crate) async fn model_refresh_work(
+    state: &AppState,
+    only_providers: Option<&[String]>,
+    refresh_metadata: bool,
+) -> ModelRefreshWork {
+    if refresh_metadata && !crate::config::models_dev_enabled() {
         return ModelRefreshWork {
             summary: "models.dev 元数据开关已关闭，跳过".to_string(),
             ok: true,
@@ -556,14 +577,15 @@ pub(crate) async fn model_refresh_work(state: &AppState) -> ModelRefreshWork {
         };
     }
     {
-        let (count, catalog_ok, catalog_note) = match crate::model::models_dev::refresh(
-            &state.http_client,
-            &state.scheduled_task_store,
-        )
-        .await
-        {
-            Ok(count) => (count, true, String::new()),
-            Err(error) => (0, false, format!("models.dev 元数据刷新失败（{error}）")),
+        let (count, catalog_ok, catalog_note) = if refresh_metadata {
+            match crate::model::models_dev::refresh(&state.http_client, &state.scheduled_task_store)
+                .await
+            {
+                Ok(count) => (count, true, String::new()),
+                Err(error) => (0, false, format!("models.dev 元数据刷新失败（{error}）")),
+            }
+        } else {
+            (0, true, String::new())
         };
         // 顺带刷一遍渠道模型清单（对齐 A2A catalog_refresh：上游
         // 关模型后本地目录要等下次发现才收敛，期间请求吃 404/502——
@@ -576,7 +598,13 @@ pub(crate) async fn model_refresh_work(state: &AppState) -> ModelRefreshWork {
         let mut drift_channels: Vec<Value> = Vec::new();
         // 阶段2：清理候选（与对账同口径组装；守卫判定全在 plan_channel_prune）
         let mut prune_candidates: Vec<crate::channel::PruneCandidate> = Vec::new();
-        for ch in model_refresh_targets(&state.channel_store.list()) {
+        for ch in model_refresh_targets(&state.channel_store.list())
+            .into_iter()
+            .filter(|ch| {
+                only_providers
+                    .is_none_or(|names| names.iter().any(|name| name == &ch.name || name == &ch.id))
+            })
+        {
             let started = std::time::Instant::now();
             // 模型目录的「提供商」就是渠道本身：用渠道名做 provider / 展示名，
             // 让维护明细里每一家渠道各成一行（同名渠道罕见，可接受折叠）。
@@ -781,7 +809,11 @@ pub(crate) async fn model_refresh_work(state: &AppState) -> ModelRefreshWork {
                 tracing::warn!("[Tasks] 目录对账报告写入失败：{e}");
             }
         }
-        let mut summary = format!("models.dev 元数据已更新 {count} 条");
+        let mut summary = if refresh_metadata {
+            format!("models.dev 元数据已更新 {count} 条")
+        } else {
+            format!("按失败项重试，刷新 {refreshed_channels} 个渠道清单")
+        };
         if refreshed_channels > 0 {
             summary.push_str(&format!("，刷新 {refreshed_channels} 个渠道清单"));
         }
@@ -994,6 +1026,34 @@ mod tests {
             },
         );
         assert_eq!(settings_of(&settings, TASK_MODEL_REFRESH), before);
+    }
+
+    #[test]
+    fn credential_maintenance_is_registered_backend_task() {
+        let task = super::find(super::TASK_CREDENTIAL_MAINTENANCE).expect("凭证维护应已注册");
+        assert_eq!(task.runner, super::Runner::Backend);
+        assert_eq!(task.unit, "minutes");
+        assert_eq!(task.min, 1);
+        assert_eq!(task.max, 1440);
+        assert_eq!(task.default_interval, 10);
+        let mut settings = ScheduledSettings::default();
+        assert!(settings_of(&settings, super::TASK_CREDENTIAL_MAINTENANCE).enabled);
+        assert_eq!(
+            task_interval_ms(&settings, super::TASK_CREDENTIAL_MAINTENANCE),
+            600_000
+        );
+        super::apply_patch(
+            &mut settings,
+            super::TASK_CREDENTIAL_MAINTENANCE,
+            &IntervalTaskPatch {
+                enabled: Some(false),
+                interval: Some(30),
+                ..Default::default()
+            },
+        );
+        let updated = settings_of(&settings, super::TASK_CREDENTIAL_MAINTENANCE);
+        assert!(!updated.enabled);
+        assert_eq!(updated.interval, 30);
     }
 
     /// 缺口 2：逐渠道结果只覆盖真正会拉取的上游（启用 OpenAI 兼容）；

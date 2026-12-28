@@ -65,6 +65,9 @@ pub struct RequestLogQuery {
     pub user: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// 供应商（`RequestLog.provider`）精确筛选，仅管理员生效。
+    #[serde(default)]
+    pub provider: Option<String>,
     #[serde(default)]
     pub channel: Option<String>,
     /// 状态筛选：`ok`（2xx）/ `error`（非 2xx 或带错误信息）
@@ -216,7 +219,9 @@ pub async fn handle_list_request_logs(
             q.client.as_deref(),
             q.key_suffix.as_deref(),
         )
-        .with_owned_key(key, key_owned),
+        .with_owned_key(key, key_owned)
+        .with_provider(if admin { q.provider.as_deref() } else { None })
+        .with_api_key_id(if admin { q.key_id.as_deref() } else { None }),
         q.page,
         q.effective_size(),
         admin,
@@ -1220,7 +1225,8 @@ pub async fn handle_agg_tz_migrate(
 /// GET /api/logs/runtime — 读取运行日志环形缓冲快照。
 ///
 /// 对照 Agent2API「运行日志页」后端。`since_id` 查询参数用于未读水位筛选
-/// （只返回 id > since_id 的新日志）。
+/// （只返回 id > since_id 的新日志）；`level` / `category` 做不区分大小写的
+/// 子串过滤，`limit` 截断返回条数（缺省不截断）。
 pub async fn handle_get_runtime_logs(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1229,20 +1235,64 @@ pub async fn handle_get_runtime_logs(
     let _config = verify_admin(&state, &headers).await?;
     Ok(Json(serde_json::json!({
         "success": true,
-        "data": crate::runtime_log::snapshot(params.since_id),
+        "data": crate::runtime_log::snapshot(
+            params.since_id,
+            params.level.as_deref(),
+            params.category.as_deref(),
+            params.limit,
+        ),
     })))
 }
 
-/// GET /api/logs/runtime/export — 导出运行日志为 JSONL。
+/// POST /api/logs/runtime/clear — 按筛选清空运行日志环形缓冲。
+///
+/// 只清内存运行日志，不触碰落库的请求日志/审计日志（与 A2A `DELETE /api/logs` 同语义）：
+/// 带生效筛选条件时只删命中条目；无任何收窄筛选时必须显式带 `all=1`（或 `all=true`），
+/// 否则返回 400 拒绝全清（防查询串丢失导致整缓冲被误清）。返回删除条数。
+pub async fn handle_clear_runtime_logs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<RuntimeLogFilterQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _config = verify_admin(&state, &headers).await?;
+    let filter = params.filter();
+    let removed = if filter.has_active_filter() {
+        crate::runtime_log::clear_filtered(&filter)
+    } else if params.explicit_all() {
+        crate::runtime_log::clear()
+    } else {
+        return Err(error_response(
+            "未指定筛选条件：要清空全部运行日志请显式带 all=1",
+            StatusCode::BAD_REQUEST,
+        ));
+    };
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "data": { "removed": removed },
+    })))
+}
+
+/// GET /api/logs/runtime/export — 按当前筛选导出运行日志为 JSONL。
 pub async fn handle_export_runtime_logs(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(params): Query<RuntimeLogFilterQuery>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let _config = verify_admin(&state, &headers).await?;
-    let body = crate::runtime_log::export_jsonl();
+    let filter = params.filter();
+    let body = crate::runtime_log::export_jsonl_filtered(&filter);
     Ok((
         axum::http::StatusCode::OK,
-        [(axum::http::header::CONTENT_TYPE, "application/x-ndjson")],
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/x-ndjson; charset=utf-8",
+            ),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"runtime_logs.jsonl\"",
+            ),
+        ],
         body,
     )
         .into_response())
@@ -1253,6 +1303,57 @@ pub async fn handle_export_runtime_logs(
 pub struct RuntimeLogsQuery {
     /// 未读水位：只返回 id 大于此值的日志（前端轮询用）。
     pub since_id: Option<u64>,
+    /// 按级别过滤（不区分大小写子串，如 error / warn）。
+    #[serde(default)]
+    pub level: Option<String>,
+    /// 按类别过滤（不区分大小写子串，如 aigx::api::admin）。
+    #[serde(default)]
+    pub category: Option<String>,
+    /// 返回条数上限（夹在 1..=MAX_ENTRIES；缺省不截断）。
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// 运行日志导出 / 清空共用的筛选查询参数（与前端面板过滤条件同口径）。
+#[derive(Debug, Default, Deserialize)]
+pub struct RuntimeLogFilterQuery {
+    /// 视图档位：`important`（非 debug/trace）/ `debug`（仅 debug/trace）/ `all`（全部）。
+    #[serde(default)]
+    pub view: Option<String>,
+    /// 级别档位：`error` / `warn`（警告及以上）/ `info`（信息及以上）。
+    #[serde(default)]
+    pub level: Option<String>,
+    /// 分类子串（不区分大小写）。
+    #[serde(default)]
+    pub category: Option<String>,
+    /// 关键词子串（不区分大小写）。
+    #[serde(default)]
+    pub keyword: Option<String>,
+    /// 快照水位：只处理 `id <= until_id` 的条目（防止新到日志被顺手清掉）。
+    #[serde(default, alias = "untilId")]
+    pub until_id: Option<u64>,
+    /// 显式全清标志（`all=1` / `all=true`），仅在无收窄筛选时作为全清护栏凭据。
+    #[serde(default)]
+    pub all: Option<String>,
+}
+
+impl RuntimeLogFilterQuery {
+    fn filter(&self) -> crate::runtime_log::RuntimeLogFilter {
+        crate::runtime_log::RuntimeLogFilter::new(
+            self.view.as_deref(),
+            self.level.as_deref(),
+            self.category.as_deref(),
+            self.keyword.as_deref(),
+            self.until_id,
+        )
+    }
+
+    fn explicit_all(&self) -> bool {
+        self.all
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| value == "1" || value == "true")
+    }
 }
 
 /// GET /api/routing/replay/{request_id} —— 路由回放只读投影（Phase1-B）。
@@ -1267,11 +1368,40 @@ pub async fn handle_get_route_replay(
     Path(request_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
-    let log = state
-        .log_store
-        .requests
-        .get_by_request_id(&request_id)
-        .ok_or_else(|| error_response("Log not found", StatusCode::NOT_FOUND))?;
+    let found = state.log_store.requests.get_by_request_id(&request_id);
+    let Some(log) = found else {
+        // 回放左栏「仅在途」行传的是进程内在途表 id（与落账日志主键不同）：
+        // 在途期间返回真实在途快照并标 `inflight: true`，不伪装成已落账完整回放。
+        if let Some(entry) = state
+            .inflight
+            .list()
+            .into_iter()
+            .find(|entry| entry.id == request_id)
+        {
+            return Ok(Json(serde_json::json!({
+                "success": true,
+                "data": {
+                    "log_id": Value::Null,
+                    "request_id": entry.id,
+                    "inflight": true,
+                    "model": entry.model,
+                    "origin_model": Value::Null,
+                    "created_at": entry.started_at,
+                    "status_code": 0,
+                    "attempts": 0,
+                    "phase": "running",
+                    "candidate_channels": Vec::<String>::new(),
+                    "filtered_channels": Vec::<Value>::new(),
+                    "selected_channel": entry.channel_id,
+                    "channel_name": entry.channel_name,
+                    "latency_ms": entry.elapsed_ms,
+                    "attempt_details": Vec::<Value>::new(),
+                    "route_config": Value::Null,
+                }
+            })));
+        }
+        return Err(error_response("Log not found", StatusCode::NOT_FOUND));
+    };
     Ok(Json(serde_json::json!({
         "success": true,
         "data": {
@@ -1288,6 +1418,7 @@ pub async fn handle_get_route_replay(
             "selected_channel": log.selected_channel,
             "route_attribution": log.route_attribution(),
             "special_route": log.special_route,
+            "latency_ms": log.latency_ms,
             "first_response_ms": log.first_response_ms,
             "output_tokens": log.output_tokens,
             "route_config": log.route_config,
@@ -1997,6 +2128,32 @@ mod tests {
         );
     }
 
+    /// 运行日志导出/清空查询参数：视图归一化、all 护栏与水位不触发「有筛选」判定。
+    #[test]
+    fn runtime_filter_query_maps_view_and_all_guard() {
+        let all_q = RuntimeLogFilterQuery {
+            view: Some("all".to_string()),
+            until_id: Some(50),
+            ..Default::default()
+        };
+        assert!(!all_q.explicit_all());
+        assert!(!all_q.filter().has_active_filter());
+        for token in ["1", "true"] {
+            let q = RuntimeLogFilterQuery {
+                all: Some(token.to_string()),
+                ..Default::default()
+            };
+            assert!(q.explicit_all());
+        }
+        let filtered_q = RuntimeLogFilterQuery {
+            view: Some("important".to_string()),
+            level: Some("error".to_string()),
+            ..Default::default()
+        };
+        assert!(filtered_q.filter().has_active_filter());
+        assert!(!filtered_q.explicit_all());
+    }
+
     /// 列表响应声明的 `size` 必须与实际返回页大小（存储层 100 行硬上限）一致，
     /// 否则前端按更大档位切片分页会跳过行。
     #[test]
@@ -2005,6 +2162,7 @@ mod tests {
         let mut query = RequestLogQuery {
             user: None,
             model: None,
+            provider: None,
             channel: None,
             status: None,
             keyword: None,

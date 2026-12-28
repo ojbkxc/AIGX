@@ -3,6 +3,12 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Button } from './ui';
 import { capabilityReasonText, requestCheckin } from './PluginAccountCheckin';
+
+export function retryableReceiptIds(receipts: Receipt[]): string[] {
+  return receipts
+    .filter(r => !((r.outcome === 'confirmed' || r.outcome === 'already_claimed') && r.checked) && r.outcome !== 'excluded' && r.outcome !== 'captcha')
+    .map(r => r.account_id);
+}
 import { CHECKIN_BATCH_LIMIT, readReview, readReceipts, type BatchMonitor, type Review, type Receipt, type Selection } from '../api/checkinBatch';
 
 type Account = {account_id: string; plugin_id: string};
@@ -147,7 +153,18 @@ export default function CheckinBatch<A extends Account>({accounts,visible,childr
       {receipts && <><h2>{t('本次批量结果')}</h2><ul aria-live="polite" className="divide-y">{receipts.map(r=>
         <li className="flex flex-wrap gap-2 py-2" key={r.account_id}><span className="break-all">{byId.get(r.account_id)} · {r.account_id}</span>
           <span>{describe(r.outcome,t,r.checked)}</span>
-          <Link className="underline" to={historyHref(r.account_id)}>{t('签到历史')}</Link></li>)}</ul></>}
+          {r.reason && r.reason !== 'provider_account_unavailable' && <span className="text-sm opacity-80">{t('原因：{{reason}}', { reason: r.reason })}</span>}
+          {(r.outcome === 'rejected' || r.outcome === 'runtime_unavailable' || r.outcome === 'ineligible' || r.outcome === 'captcha') &&
+            <Link className="underline" to={`/channels?tab=provider-accounts&account=${encodeURIComponent(r.account_id)}`}>{t('前往账号处理')}</Link>}
+          <Link className="underline" to={historyHref(r.account_id)}>{t('签到历史')}</Link></li>)}</ul>
+        {retryableReceiptIds(receipts).length > 0 && <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => {
+            const nextIds = retryableReceiptIds(receipts).slice(0, CHECKIN_BATCH_LIMIT);
+            setIds(nextIds); setReview(null); setReceipts(null); setExcluded([]);
+            setNotice(t('已重新选中 {{n}} 个未成功账号（不含人机验证，单次上限 {{cap}}）。请重新预检后确认执行。', { n: nextIds.length, cap: CHECKIN_BATCH_LIMIT }));
+          }}>{t('重选未成功账号重跑（不含人机验证）')}</Button>
+          {receipts.some(r => r.outcome === 'captcha') && <span className="text-sm">{t('人机验证账号需先人工处理，不会自动重试。')}</span>}
+        </div>}</>}
     </section>}
   </>;
 }

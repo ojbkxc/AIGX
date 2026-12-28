@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import PluginIcon from '../../components/plugins/PluginIcon';
 import { Badge, Button } from '../../components/ui';
+import type { PluginSortKey } from './docs';
 import { ecosystemOf, tierOf, type PluginRow } from './mappers';
 import type { PluginNotesValue } from './PluginNotesDialog';
 
@@ -79,6 +80,26 @@ function formatDate(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+function formatRelative(ms: number, t: (key: string, opts?: Record<string, unknown>) => string): string {
+  if (!ms || ms <= 0) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return t('刚刚');
+  if (diffSec < 3600) return t('{{n}} 分钟前', { n: Math.floor(diffSec / 60) });
+  if (diffSec < 86400) return t('{{n}} 小时前', { n: Math.floor(diffSec / 3600) });
+  if (diffSec < 30 * 86400) return t('{{n}} 天前', { n: Math.floor(diffSec / 86400) });
+  return formatDate(ms);
+}
+
+function timeLabel(ms: number, sort: PluginSortKey | undefined, t: (key: string, opts?: Record<string, unknown>) => string): string {
+  if (sort === 'updated') return formatRelative(ms, t) || t('未知');
+  return formatDate(ms) || t('—');
+}
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  if (typeof Element === 'undefined' || !(target instanceof Element)) return false;
+  return Boolean(target.closest('button, a, input, select, textarea, label, summary'));
+}
+
 function InstallBadge({ row }: { row: PluginRow }): JSX.Element {
   const { t } = useTranslation();
   if (row.installed === true) {
@@ -113,6 +134,7 @@ function detailHref(row: PluginRow): string {
 
 export function PluginCard({
   row,
+  sort = 'default',
   selecting = false,
   selected = false,
   onToggleSelect,
@@ -122,6 +144,7 @@ export function PluginCard({
   onOpenNotes,
 }: {
   row: PluginRow;
+  sort?: PluginSortKey;
   selecting?: boolean;
   selected?: boolean;
   onToggleSelect?: (entryId: string, checked: boolean) => void;
@@ -140,11 +163,22 @@ export function PluginCard({
     && (row.installState === 'enabled' || row.installState === 'disabled' || row.installState === 'approved');
   const nextEnabled = row.installState !== 'enabled';
   const isBusy = actionBusyId === row.entryId;
-  const dateText = formatDate(row.publishedAtMs);
+  const dateText = row.publishedAtMs > 0 ? timeLabel(row.publishedAtMs, sort, t) : '';
   const safeRepo = row.homepage && /^https?:\/\//i.test(row.homepage) ? row.homepage : null;
 
   return (
-    <li className="plugins-card" data-kind={row.kind}>
+    <li
+      className="plugins-card"
+      data-kind={row.kind}
+      onClick={(e) => {
+        if (isInteractiveTarget(e.target)) return;
+        if (selectable && onToggleSelect) {
+          onToggleSelect(row.entryId, !selected);
+          return;
+        }
+        if (!isMagpie) onOpenDetail(row);
+      }}
+    >
       <div className="plugins-card-head">
         {selectable && onToggleSelect && (
           <input
@@ -179,6 +213,9 @@ export function PluginCard({
           {tier === 'official' ? t('官方') : tier === 'recommended' ? t('推荐') : t('社区')}
         </Badge>
         {row.prerelease && <Badge tone="warning">{t('beta 版')}</Badge>}
+        {row.providers && row.providers.length > 1 && (
+          <Badge tone="neutral">{t('{{count}} 家提供商', { count: row.providers.length })}</Badge>
+        )}
         {row.trust === 'verified' ? (
           <span className="plugins-trust" title={t('来源已核验')}><ShieldCheck size={13} aria-hidden="true" /></span>
         ) : (
@@ -201,6 +238,11 @@ export function PluginCard({
       {isMagpie && !row.aigxInstallSupported && (
         <p className="plugins-card-reason" role="note">
           {row.unavailableReason ? t(row.unavailableReason) : t('AIGX 当前无 Magpie 脚本宿主，仅支持目录浏览与筛选')}
+        </p>
+      )}
+      {!isMagpie && row.errored && (
+        <p className="plugins-card-reason" role="note">
+          {t('运行器未就绪或启动异常，可在详情中查看加载诊断。')}
         </p>
       )}
 
@@ -260,9 +302,10 @@ export function PluginCard({
 }
 
 export function PluginCards({
-  rows, selecting, selectedIds, onToggleSelect, actionBusyId, onToggleEnable, onOpenDetail, onOpenNotes, resetKey,
+  rows, sort = 'default', selecting, selectedIds, onToggleSelect, actionBusyId, onToggleEnable, onOpenDetail, onOpenNotes, resetKey,
 }: {
   rows: readonly PluginRow[];
+  sort?: PluginSortKey;
   selecting?: boolean;
   selectedIds?: ReadonlySet<string>;
   onToggleSelect?: (entryId: string, checked: boolean) => void;
@@ -280,6 +323,7 @@ export function PluginCards({
           <PluginCard
             key={row.key}
             row={row}
+            sort={sort}
             selecting={selecting}
             selected={selectedIds?.has(row.entryId) ?? false}
             onToggleSelect={onToggleSelect}
@@ -299,9 +343,10 @@ export function PluginCards({
 
 /** 列表（行）视图：紧凑表格，保留关键列；≤767px 通过 CSS 折叠为卡片布局。 */
 export function PluginRows({
-  rows, selecting, selectedIds, onToggleSelect, actionBusyId, onToggleEnable, onOpenDetail, onOpenNotes, resetKey,
+  rows, sort = 'default', selecting, selectedIds, onToggleSelect, actionBusyId, onToggleEnable, onOpenDetail, onOpenNotes, resetKey,
 }: {
   rows: readonly PluginRow[];
+  sort?: PluginSortKey;
   selecting?: boolean;
   selectedIds?: ReadonlySet<string>;
   onToggleSelect?: (entryId: string, checked: boolean) => void;
@@ -325,6 +370,8 @@ export function PluginRows({
               <th scope="col">{t('分级')}</th>
               <th scope="col">{t('状态')}</th>
               <th scope="col">{t('版本')}</th>
+              <th scope="col">{t('更新时间')}</th>
+              <th scope="col">{t('下载量')}</th>
               <th scope="col"><span className="plugins-visually-hidden">{t('操作')}</span></th>
             </tr>
           </thead>
@@ -335,7 +382,19 @@ export function PluginRows({
               const isTaskPseudo = row.key.startsWith('task-');
               const selectable = selecting && row.kind !== 'magpie-catalog' && !isTaskPseudo && row.installed === true && row.installRevision != null && Boolean(onToggleSelect);
               return (
-                <tr key={row.key} data-kind={row.kind} data-selectable={selectable ? 'true' : undefined}>
+                <tr
+                  key={row.key}
+                  data-kind={row.kind}
+                  data-selectable={selectable ? 'true' : undefined}
+                  onClick={(e) => {
+                    if (isInteractiveTarget(e.target)) return;
+                    if (selectable && onToggleSelect) {
+                      onToggleSelect(row.entryId, !(selectedIds?.has(row.entryId) ?? false));
+                      return;
+                    }
+                    if (row.kind !== 'magpie-catalog') onOpenDetail(row);
+                  }}
+                >
                   {selecting && (
                     <td className="plugins-cell-select">
                       {selectable && onToggleSelect && (
@@ -359,6 +418,8 @@ export function PluginRows({
                   <td data-label={t('分级')}>{tier === 'official' ? t('官方') : tier === 'recommended' ? t('推荐') : t('社区')}</td>
                   <td data-label={t('状态')}><InstallBadge row={row} /></td>
                   <td data-label={t('版本')}>{row.version ? `v${row.version}` : '—'}</td>
+                  <td data-label={t('更新时间')}>{row.publishedAtMs > 0 ? timeLabel(row.publishedAtMs, sort, t) : '—'}</td>
+                  <td data-label={t('下载量')}>{row.downloads === null ? t('未知') : row.downloads.toLocaleString()}</td>
                   <td className="plugins-cell-actions">
                     {row.kind !== 'magpie-catalog' && !isTaskPseudo && row.installed === true && row.installRevision != null && onToggleEnable
                       && (row.installState === 'enabled' || row.installState === 'disabled' || row.installState === 'approved') && (

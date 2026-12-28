@@ -1,12 +1,12 @@
 //! 间隔型定时任务的配置形状与键名常量（移植自 Agent2API `config/types.rs`）。
 //!
 //! ── 两类任务（区别是**谁来执行**，不是可配性）─────────────────
-//!   - `Runner::Backend`：模型目录刷新、软件版本检查、原生目录检查、喜鹊清单刷新、
+//!   - `Runner::Backend`：账号凭证维护、模型目录刷新、软件版本检查、原生目录检查、喜鹊清单刷新、
 //!     已安装脚本更新检查。后端循环执行。
 //!   - `Runner::Frontend`：日志页 / 请求日志页 / 报表页自动刷新。定时器长在页面。
 //!
 //! ── 配置存哪 ───────────────────────────────────────────────
-//! 八条任务的开关与间隔整份存进 `AppConfig.scheduled_tasks`（TOML，随配置持久化），
+//! 九条任务的开关与间隔整份存进 `AppConfig.scheduled_tasks`（TOML，随配置持久化），
 //! 不在 KV 里另存一份 —— 配置是「用户意图」，状态（上次执行 / 冷却）才是「运行记录」。
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 #[allow(dead_code)] // 预留/线表符号（见 main.rs 债务清单）
 pub const KEY_SCHEDULED_TASKS: &str = "scheduledTasks";
 
+/// 账号凭证自动维护（后端任务）：刷新已过期或临期的插件账号凭证。
+pub const KEY_CREDENTIAL_MAINTENANCE: &str = "credentialMaintenance";
 /// 模型目录刷新（后端任务）。
 pub const KEY_MODEL_REFRESH: &str = "modelRefresh";
 /// 日志页自动刷新（前端任务）。
@@ -38,6 +40,9 @@ pub const KEY_INSTALLED_SCRIPT_CHECK: &str = "installedScriptCheck";
 /// AIGX 只做 models.dev 元数据刷新（能力位 + 思考档位），上游变化不频繁，
 /// 默认一天一次足够；Agent2API 的 60 分钟是为「模型上下架频繁」的桌面场景设的。
 pub const DEFAULT_MODEL_REFRESH_MINUTES: i64 = 1440;
+
+/// 账号凭证自动维护默认间隔（分钟），与 A2A `DEFAULT_CREDENTIAL_MAINTENANCE_MINUTES` 一致。
+pub const DEFAULT_CREDENTIAL_MAINTENANCE_MINUTES: i64 = 10;
 
 /// 日志页自动刷新默认间隔（秒）。
 pub const DEFAULT_LOGS_AUTO_REFRESH_SECONDS: i64 = 1;
@@ -86,10 +91,12 @@ fn default_plugin_catalog_check_mode() -> String {
     CHECK_MODE_CUSTOM.to_string()
 }
 
-/// 八条间隔型任务的配置整份（随 `AppConfig` 持久化）。
+/// 九条间隔型任务的配置整份（随 `AppConfig` 持久化）。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ScheduledSettings {
+    /// 账号凭证自动维护（后端）：只刷新过期或临期的凭证。
+    pub credential_maintenance: IntervalTask,
     /// 模型目录刷新（后端）。
     pub model_refresh: IntervalTask,
     /// 软件版本检查（后端）。
@@ -114,6 +121,10 @@ pub struct ScheduledSettings {
 impl Default for ScheduledSettings {
     fn default() -> Self {
         Self {
+            credential_maintenance: IntervalTask {
+                enabled: true,
+                interval: DEFAULT_CREDENTIAL_MAINTENANCE_MINUTES,
+            },
             model_refresh: IntervalTask {
                 enabled: true,
                 interval: DEFAULT_MODEL_REFRESH_MINUTES,

@@ -70,7 +70,7 @@ export default function MaintenanceDetailDialog({
   const targetTitle = targetColumnTitle(t, taskId);
   const scopeTitle = scopeColumnTitle(t, taskId);
   const changeTitle = changeColumnTitle(t, taskId);
-  const emptyScope = taskId === 'modelRefresh' ? t('未使用账号') : '—';
+  const emptyScope = taskId === 'credentialMaintenance' || taskId === 'modelRefresh' ? t('未使用账号') : '—';
   /** 「账号 / 版本 / 来源」列：插件检查用版本摘要，账号类用账号名（与 A2A 同口径）。 */
   const showsVersion = taskId === 'pluginCatalogCheck' || taskId === 'installedScriptCheck' || taskId === 'magpiePluginCheck';
   const scopeText = (item: MaintenanceItemView): string => {
@@ -252,24 +252,28 @@ export function MaintenanceItemDialog({
   onRetry(itemId: string): void;
   onAccount?(accountId: string): void;
 }): JSX.Element {
+  const credential = detail.taskId === 'credentialMaintenance';
   const model = detail.taskId === 'modelRefresh';
   const scopeTitle = scopeColumnTitle(t, detail.taskId);
   const showsVersion = detail.taskId === 'pluginCatalogCheck' || detail.taskId === 'installedScriptCheck' || detail.taskId === 'magpiePluginCheck';
   const scopeValue = showsVersion
     ? (versionSummary(item, detail.taskId) || item.accountName || item.accountId || '—')
-    : (item.accountName || item.accountId || (model ? t('未使用账号') : '—'));
+    : (item.accountName || item.accountId || (credential || model ? t('未使用账号') : '—'));
   const facts: Array<[string, string]> = [
     [t('执行时间'), stamp(detail.startedAt)],
     [t('触发方式'), sourceLabel(t, detail.source)],
     [scopeTitle, scopeValue],
     [t('耗时'), duration(t, item.durationMs)],
-    ...(model
-      ? [[t('模型目录'), itemChange(t, item, 'modelRefresh')] as [string, string],
-          [t('目录最近更新时间'), stamp(item.refreshedAt)] as [string, string]]
-      : [
-          [t('检查结果'), itemChange(t, item, detail.taskId)] as [string, string],
-          ...(item.latestVersion ? [[t('最新版本'), item.latestVersion] as [string, string]] : []),
-        ]),
+    ...(credential
+      ? [[t('刷新前有效期'), stamp(item.expiresBefore)] as [string, string],
+          [t('刷新后有效期'), stamp(item.expiresAfter)] as [string, string]]
+      : model
+        ? [[t('模型目录'), itemChange(t, item, 'modelRefresh')] as [string, string],
+            [t('目录最近更新时间'), stamp(item.refreshedAt)] as [string, string]]
+        : [
+            [t('检查结果'), itemChange(t, item, detail.taskId)] as [string, string],
+            ...(item.latestVersion ? [[t('最新版本'), item.latestVersion] as [string, string]] : []),
+          ]),
     ...(item.retryAt ? [[t('建议重试时间'), stamp(item.retryAt)] as [string, string]] : []),
   ];
   return (
@@ -286,7 +290,7 @@ export function MaintenanceItemDialog({
             </Button>
           ) : null}
           <Button variant="ghost" size="sm" onClick={onClose}>{t('关闭')}</Button>
-          {item.status === 'failed' ? (
+          {item.status === 'failed' && !item.invalid ? (
             <Button size="sm" disabled={busy} onClick={() => { onRetry(item.id); onClose(); }}>
               {t('仅重试这一项')}
             </Button>

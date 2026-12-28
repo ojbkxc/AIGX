@@ -220,7 +220,8 @@ suite: try {
   // URL 刷新测试源并覆盖合成快照（51 条覆盖 2 条）。隔离该 e2e 时关闭全部后端维护
   // 任务（与业务代码无关，只改夹具配置）。
   const maintenanceOff = nativeDiscoveryOnly
-    ? [
+      ? [
+        '[scheduled_tasks.credentialMaintenance]', 'enabled = false', 'interval = 10',
         '[scheduled_tasks.modelRefresh]', 'enabled = false', 'interval = 1440',
         '[scheduled_tasks.updateCheck]', 'enabled = false', 'interval = 20',
         '[scheduled_tasks.pluginCatalogCheck]', 'enabled = false', 'interval = 360',

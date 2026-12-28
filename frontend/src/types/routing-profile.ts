@@ -76,6 +76,8 @@ export interface RoutingGroup {
   sticky: StickyMode | null;
   /** `null` = 继承上层生效优先级（三态，与 strategy/sticky 同套语义） */
   priority: RoutingPriority | null;
+  /** 组用途备注（持久化于后端 RoutingGroup.description，仅展示不参与选路） */
+  description?: string;
   members: RoutingMember[];
 }
 
@@ -178,6 +180,9 @@ export interface RoutingPreviewItem {
   ordered?: RoutingQueueEntryItem[];
   blocked?: RoutingQueueEntryItem[];
   skipped?: SkipSummary;
+  simulatedFailFirst?: boolean;
+  simulatedFirstId?: string | null;
+  draftApplied?: boolean;
 }
 
 /** 预览请求体：model + 能力需求 + 可选显式组 */
@@ -185,6 +190,13 @@ export interface RoutingPreviewRequest {
   model: string;
   needs: RequestNeeds;
   group_id?: string | null;
+  /** 可选路由组草稿（仅内存预演，不写存储） */
+  group?: RoutingGroup;
+  /** 可选档案草稿（按 profile_scope 覆盖模型层或全局层，仅内存预演） */
+  profile?: RoutingProfile;
+  profile_scope?: 'global' | 'model';
+  /** 模拟首选失败：看备选接管，不改真实状态 */
+  fail_first?: boolean;
 }
 
 /** 档案字段名（provenance 表的行序与键） */

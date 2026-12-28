@@ -11,24 +11,13 @@ import {
   blockReasonLabel,
   verdictLabel,
 } from './ModelsBatchTestRow';
-import type { ManagedModel } from '../types';
-import type {
-  FingerprintBankStatus,
-  FingerprintProbeOutput,
-  FingerprintVerdict,
-} from '../types/model-fingerprint';
 import {
   CONN_CONCURRENCY_OPTIONS,
-  DEFAULT_CONN_CONCURRENCY,
-  DEFAULT_FP_CONCURRENCY,
-  DEFAULT_FP_ROUNDS,
-  DEFAULT_PROMPT,
   DEFAULT_TIMEOUT_SECS,
   FP_CONCURRENCY_OPTIONS,
   FP_ROUND_OPTIONS,
   MAX_TIMEOUT_SECS,
   MIN_TIMEOUT_SECS,
-  batchTestReasoningFor,
   computeConnStats,
   computeFpStats,
   connectivityBlockReason,
@@ -37,20 +26,19 @@ import {
   isNonChatModel,
   modelRowKey,
   parseTimeoutSecs,
-  resetAbortedConnMap,
-  resetAbortedFpMap,
   type BatchTestMode,
-  type ConnItemState,
-  type FpItemState,
 } from '../lib/modelBatchTest';
+import type { FingerprintBankStatus } from '../types/model-fingerprint';
+import {
+  focusModelTestTask,
+  minimizeModelTestTask,
+  requestAbortModelTestTask,
+  useModelTestTasks,
+} from '../lib/modelTestTasks';
+import { closeModelTestTask, startBatchModelTest } from '../lib/modelTestRunner';
 
 interface Props {
-  mode: BatchTestMode;
-  /** 全部已选模型（含当前筛选隐藏的） */
-  models: ManagedModel[];
-  /** 当前筛选隐藏、但仍在已选集合里的模型（明确警告并列出） */
-  hiddenModels: ManagedModel[];
-  onClose: () => void;
+  taskId: string;
 }
 
 function errorMessage(err: unknown): string {
@@ -62,49 +50,44 @@ function errorStatus(err: unknown): number | undefined {
   return typeof status === 'number' ? status : undefined;
 }
 
-function isAbortError(err: unknown): boolean {
-  return (err instanceof DOMException && err.name === 'AbortError')
-    || (err instanceof Error && err.name === 'AbortError');
-}
-
-export default function ModelsBatchTestDialog({
-  mode,
-  models,
-  hiddenModels,
-  onClose,
-}: Props): JSX.Element {
+/**
+ * 批量模型测试 / 批量指纹弹窗（v3.7.6 后台任务版）：视图层订阅全局任务 store。
+ * - `batch-run` 把参数交给后台 runner，进度/结果写回 store；
+ * - 收起 / 运行中关闭 = 最小化（任务后台继续运行，可在顶栏胶囊恢复）；
+ * - 显式「中止测试」才会中止在途请求。
+ */
+export default function ModelsBatchTestDialog({ taskId }: Props): JSX.Element | null {
   const { t } = useTranslation();
   const addToast = useToast();
+  const { tasks } = useModelTestTasks();
+  const task = useMemo(
+    () => tasks.find((item) => item.id === taskId && item.kind === 'batch'),
+    [tasks, taskId],
+  );
+
+  const mode: BatchTestMode = task?.kind === 'batch' ? task.mode : 'connectivity';
   const isConn = mode === 'connectivity';
-  const hiddenKeys = useMemo(() => new Set(hiddenModels.map(modelRowKey)), [hiddenModels]);
 
-  const [concurrency, setConcurrency] = useState(isConn ? DEFAULT_CONN_CONCURRENCY : DEFAULT_FP_CONCURRENCY);
-  const [timeoutInput, setTimeoutInput] = useState(String(DEFAULT_TIMEOUT_SECS));
-  const [stream, setStream] = useState(true);
-  const [fpRounds, setFpRounds] = useState(String(DEFAULT_FP_ROUNDS));
-  const [skipNonChat, setSkipNonChat] = useState(true);
+  const [concurrency, setConcurrency] = useState(() => task?.kind === 'batch' ? task.concurrency : (isConn ? '3' : '2'));
+  const [timeoutInput, setTimeoutInput] = useState(() => task?.kind === 'batch' ? task.timeoutInput : String(DEFAULT_TIMEOUT_SECS));
+  const [stream, setStream] = useState(() => task?.kind === 'batch' ? task.stream : true);
+  const [fpRounds, setFpRounds] = useState(() => task?.kind === 'batch' ? task.fpRounds : '3');
+  const [skipNonChat, setSkipNonChat] = useState(() => task?.kind === 'batch' ? task.skipNonChat : true);
 
-  const [running, setRunning] = useState(false);
-  const [minimized, setMinimized] = useState(false);
+  const minimized = Boolean(task?.minimized);
   const restoreButton = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (minimized) restoreButton.current?.focus(); }, [minimized]);
-  const [connMap, setConnMap] = useState<Record<string, ConnItemState>>({});
-  const [fpMap, setFpMap] = useState<Record<string, FpItemState>>({});
+
   const [bankStatus, setBankStatus] = useState<FingerprintBankStatus | null>(null);
   const [bankBusy, setBankBusy] = useState(false);
   const [bankError, setBankError] = useState('');
   const [fpUnavailable, setFpUnavailable] = useState('');
-
-  const abortRef = useRef<AbortController | null>(null);
-  const runSeqRef = useRef(0);
-  const activeCountRef = useRef(0);
 
   const tr = useCallback(
     (key: string, options?: Record<string, unknown>): string => String(t(key, options)),
     [t],
   );
 
-  // 指纹模式打开时查询参考库状态；未就绪自动尝试刷新一次，接口未接入/不可用明确提示。
   useEffect(() => {
     if (mode !== 'fingerprint') return undefined;
     let alive = true;
@@ -143,352 +126,91 @@ export default function ModelsBatchTestDialog({
     return () => { alive = false; };
   }, [mode, tr]);
 
-  // 卸载时中止在途请求（不触发 toast / setState）
-  useEffect(() => () => {
-    runSeqRef.current += 1;
-    abortRef.current?.abort();
-    abortRef.current = null;
-    activeCountRef.current = 0;
-  }, []);
+  if (!task || task.kind !== 'batch') return null;
 
-  const abortAll = useCallback((quiet = false) => {
-    runSeqRef.current += 1;
-    abortRef.current?.abort();
-    abortRef.current = null;
-    const inFlight = activeCountRef.current;
-    activeCountRef.current = 0;
-    setConnMap((prev) => resetAbortedConnMap(prev));
-    setFpMap((prev) => resetAbortedFpMap(prev));
-    setRunning(false);
-    if (!quiet && inFlight > 0) addToast(tr('已中止在途测试（{{n}} 个请求）', { n: inFlight }));
-  }, [addToast, tr]);
+  const models = task.models;
+  const hiddenKeys = new Set(task.hiddenModels.map(modelRowKey));
+  const connMap = task.connMap;
+  const fpMap = task.fpMap;
+  const running = task.running;
+  const connStats = computeConnStats(models, connMap);
+  const fpStats = computeFpStats(models, fpMap);
+  const progressPct = isConn ? connStats.pct : fpStats.pct;
+  const finishedCount = isConn ? connStats.finished : fpStats.finished;
+  const failCount = isConn ? connStats.fail : fpStats.fail;
+  const retryTargets = failedTestTargets(models, mode, connMap, fpMap);
 
-  const handleClose = (): void => {
-    abortAll(true);
-    onClose();
+  const fpStartBlocked = mode === 'fingerprint' && (Boolean(fpUnavailable) || bankBusy || !bankStatus?.ready);
+  const title = isConn ? t('批量模型测试（连通性）') : t('批量模型指纹检测');
+  const startLabel = task.started
+    ? (isConn ? t('重新全部测试') : t('重新全部检测'))
+    : (isConn ? t('开始批量测试') : t('开始批量指纹检测'));
+
+  const labels = {
+    blockReason: (reason: Parameters<typeof blockReasonLabel>[0]) => blockReasonLabel(reason, tr),
+    skipNonChat: tr('非对话模型不支持指纹检测，已自动跳过'),
+    noChallenges: tr('未能生成指纹探针题目'),
+    emptyOutputs: tr('所有探针轮次均未返回有效正文'),
+    analysisEmpty: tr('本地指纹分析返回为空'),
+    noResponse: tr('本机网关未返回有效响应'),
   };
 
-  const refreshBank = async (): Promise<void> => {
-    if (bankBusy || running) return;
-    setBankBusy(true);
-    setBankError('');
-    try {
-      const res = await api.refreshFingerprintBank();
-      if (res?.status) setBankStatus(res.status);
-      if (res?.message) setBankError(res.message);
-      if (!res?.status) setBankError(tr('指纹服务返回为空'));
-    } catch (err) {
-      setBankError(errorMessage(err));
-    } finally {
-      setBankBusy(false);
-    }
-  };
-
-  const validateTimeout = (): number | null => {
+  const launch = (targets?: Parameters<typeof startBatchModelTest>[0]['targets']): void => {
+    if (running) return;
     const secs = parseTimeoutSecs(timeoutInput);
     if (secs === null) {
       addToast(
         tr('超时时间需填写 {{min}}～{{max}} 之间的整数（秒）', { min: MIN_TIMEOUT_SECS, max: MAX_TIMEOUT_SECS }),
         'error',
       );
-    }
-    return secs;
-  };
-
-  async function runConnectivity(targets: ManagedModel[]): Promise<void> {
-    if (!targets.length || running || abortRef.current) return;
-    const timeoutSecs = validateTimeout();
-    if (timeoutSecs === null) return;
-
-    const conc = Math.max(1, Math.min(5, Number(concurrency) || Number(DEFAULT_CONN_CONCURRENCY)));
-    const runId = runSeqRef.current + 1;
-    runSeqRef.current = runId;
-    const ac = new AbortController();
-    abortRef.current = ac;
-    setRunning(true);
-
-    const runnable: ManagedModel[] = [];
-    let preSkipped = 0;
-    const initialStates: Record<string, ConnItemState> = {};
-    for (const model of targets) {
-      const key = modelRowKey(model);
-      const reason = connectivityBlockReason(model);
-      if (reason) {
-        initialStates[key] = { status: 'skipped', detail: blockReasonLabel(reason, tr) };
-        preSkipped += 1;
-      } else {
-        initialStates[key] = { status: 'queued' };
-        runnable.push(model);
-      }
-    }
-    setConnMap((prev) => ({ ...prev, ...initialStates }));
-
-    if (!runnable.length) {
-      abortRef.current = null;
-      setRunning(false);
-      addToast(tr('所选模型均已跳过（{{n}} 个不可测，请查看每行说明）', { n: preSkipped }), 'error');
       return;
     }
-
-    const queue = [...runnable];
-    let okCount = 0;
-    let failCount = 0;
-    const isStale = (): boolean => ac.signal.aborted || runSeqRef.current !== runId;
-
-    const worker = async (): Promise<void> => {
-      while (queue.length && !isStale()) {
-        const model = queue.shift();
-        if (!model) break;
-        const key = modelRowKey(model);
-        setConnMap((prev) => ({ ...prev, [key]: { status: 'running' } }));
-        activeCountRef.current += 1;
-        try {
-          const nonChat = isNonChatModel(model);
-          const res = await api.testModel(
-            {
-              provider: model.provider,
-              model: model.id,
-              prompt: nonChat ? undefined : DEFAULT_PROMPT,
-              reasoning_effort: nonChat ? undefined : (batchTestReasoningFor(model) || undefined),
-              stream: nonChat ? false : stream,
-              protocol: 'chat_completions',
-              timeout_secs: timeoutSecs,
-            },
-            ac.signal,
-          );
-          if (isStale()) break;
-          const data = res?.data;
-          const ok = Boolean(data && data.ok === true && !data.error);
-          if (ok) {
-            okCount += 1;
-            const ttftMs = typeof data?.ttfb_ms === 'number' ? Math.round(data.ttfb_ms) : null;
-            const totalMs = typeof data?.duration_ms === 'number' ? Math.round(data.duration_ms) : null;
-            const detail = `HTTP 200${ttftMs ? ` · TTFT ${ttftMs}ms` : ''}${totalMs ? ` · ${totalMs}ms` : ''}`;
-            setConnMap((prev) => ({
-              ...prev,
-              [key]: { status: 'ok', ttftMs, totalMs, httpStatus: 200, detail },
-            }));
-          } else {
-            failCount += 1;
-            const status = Number(data?.status) || 0;
-            // 只透传后端真实返回的 error_code / status；没返回就留空，不猜不造。
-            const errorCode = typeof data?.error_code === 'string' ? data.error_code.trim() : '';
-            const rawError = data?.error == null ? '' : String(data.error);
-            const detailParts = [errorCode, rawError].filter((part) => part.trim() !== '');
-            // 原错误文案原样保留；HTTP 状态由行内 badge 渲染（httpStatus）。
-            const detail = detailParts.join(' · ')
-              || (status ? '' : tr('本机网关未返回有效响应'));
-            setConnMap((prev) => ({
-              ...prev,
-              [key]: {
-                status: 'fail',
-                httpStatus: status || null,
-                errorCode: errorCode || null,
-                detail,
-              },
-            }));
-          }
-        } catch (err) {
-          if (isStale() || isAbortError(err)) break;
-          failCount += 1;
-          setConnMap((prev) => ({
-            ...prev,
-            [key]: { status: 'fail', detail: errorMessage(err) },
-          }));
-        } finally {
-          if (!isStale()) activeCountRef.current = Math.max(0, activeCountRef.current - 1);
-        }
-      }
-    };
-
-    await Promise.all(Array.from({ length: Math.min(conc, runnable.length) }, () => worker()));
-    if (runSeqRef.current !== runId) return;
-    abortRef.current = null;
-    setRunning(false);
-    if (!ac.signal.aborted) {
-      addToast(
-        tr('批量测试完成：通过 {{ok}} 个，失败 {{fail}} 个', { ok: okCount, fail: failCount }),
-        failCount ? 'error' : 'success',
-      );
-    }
-  }
-
-  async function runFingerprint(targets: ManagedModel[]): Promise<void> {
-    if (!targets.length || running || abortRef.current) return;
-    if (fpUnavailable) {
+    if (mode === 'fingerprint' && fpUnavailable) {
       addToast(fpUnavailable, 'error');
       return;
     }
-    if (bankBusy || !bankStatus?.ready) {
+    if (mode === 'fingerprint' && (bankBusy || !bankStatus?.ready)) {
       addToast(bankError || tr('指纹参考库尚未就绪'), 'error');
       return;
     }
-    const timeoutSecs = validateTimeout();
-    if (timeoutSecs === null) return;
-
-    const rounds = Math.max(1, Math.min(3, Number(fpRounds) || Number(DEFAULT_FP_ROUNDS)));
-    const conc = Math.max(1, Math.min(3, Number(concurrency) || Number(DEFAULT_FP_CONCURRENCY)));
-    const runId = runSeqRef.current + 1;
-    runSeqRef.current = runId;
-    const ac = new AbortController();
-    abortRef.current = ac;
-    setRunning(true);
-
-    const runnable: ManagedModel[] = [];
-    const initialStates: Record<string, FpItemState> = {};
-    for (const model of targets) {
-      const key = modelRowKey(model);
-      if (skipNonChat && isNonChatModel(model)) {
-        initialStates[key] = { status: 'skipped', skipReason: tr('非对话模型不支持指纹检测，已自动跳过') };
-        continue;
-      }
-      const reason = fingerprintBlockReason(model);
-      if (reason) {
-        initialStates[key] = { status: 'skipped', skipReason: blockReasonLabel(reason, tr) };
-        continue;
-      }
-      initialStates[key] = { status: 'queued', round: 0, totalRounds: rounds };
-      runnable.push(model);
-    }
-    setFpMap((prev) => ({ ...prev, ...initialStates }));
-
-    if (!runnable.length) {
-      abortRef.current = null;
-      setRunning(false);
+    const result = startBatchModelTest({
+      taskId: task.id,
+      mode,
+      models,
+      hiddenModels: task.hiddenModels,
+      concurrency,
+      timeoutInput,
+      stream,
+      fpRounds,
+      skipNonChat,
+      labels,
+      targets,
+    });
+    if (!result.ok) {
+      addToast(result.reason || tr('启动批量测试失败'), 'error');
       return;
     }
+    if (result.allSkipped) {
+      addToast(tr('所选模型均已跳过（请查看每行说明）'), 'error');
+    }
+  };
 
-    const queue = [...runnable];
-    const isStale = (): boolean => ac.signal.aborted || runSeqRef.current !== runId;
-
-    const worker = async (): Promise<void> => {
-      while (queue.length && !isStale()) {
-        const model = queue.shift();
-        if (!model) break;
-        const key = modelRowKey(model);
-        try {
-          const chRes = await api.generateFingerprintChallenges({ count: rounds }, ac.signal);
-          if (isStale()) break;
-          const challenges = chRes?.challenges ?? [];
-          if (!challenges.length) throw new Error(tr('未能生成指纹探针题目'));
-
-          const outputs: FingerprintProbeOutput[] = [];
-          let succeededCount = 0;
-          let firstErr = '';
-          let shortCircuit = false;
-
-          for (let i = 0; i < challenges.length; i += 1) {
-            if (isStale()) break;
-            const challenge = challenges[i];
-            setFpMap((prev) => ({
-              ...prev,
-              [key]: { status: 'running', round: i + 1, totalRounds: challenges.length },
-            }));
-            activeCountRef.current += 1;
-            try {
-              const res = await api.testModel(
-                {
-                  provider: model.provider,
-                  model: model.id,
-                  prompt: challenge.prompt,
-                  stream,
-                  protocol: 'chat_completions',
-                  timeout_secs: timeoutSecs,
-                },
-                ac.signal,
-              );
-              const data = res?.data;
-              const status = Number(data?.status) || 0;
-              const ok = Boolean(data && data.ok === true && !data.error);
-              const text = ok ? String(data?.reply || '') : '';
-              if (ok && text.trim().length > 0) {
-                succeededCount += 1;
-              } else if (!firstErr) {
-                firstErr = String(data?.error || tr('上游返回 HTTP {{status}}', { status }));
-              }
-              outputs.push({ text, expected_count: challenge.expected_count });
-              if (!ok && i === 0 && (status === 429 || status === 401 || status === 403 || status === 404)) {
-                shortCircuit = true;
-                break;
-              }
-            } catch (err) {
-              if (isStale() || isAbortError(err)) break;
-              if (!firstErr) firstErr = errorMessage(err);
-              outputs.push({ text: '', expected_count: challenge.expected_count });
-            } finally {
-              if (!isStale()) activeCountRef.current = Math.max(0, activeCountRef.current - 1);
-            }
-          }
-
-          if (isStale()) break;
-          if (shortCircuit || succeededCount === 0) {
-            throw new Error(firstErr || tr('所有探针轮次均未返回有效正文'));
-          }
-
-          const analyzeRes = await api.analyzeFingerprint(
-            { outputs, reference_model: null },
-            ac.signal,
-          );
-          if (isStale()) break;
-          if (analyzeRes?.status) setBankStatus(analyzeRes.status);
-          const analysis = analyzeRes?.analysis;
-          if (!analysis) throw new Error(tr('本地指纹分析返回为空'));
-
-          const candidates = (analysis.results ?? []).slice(0, 3).map((c) => ({
-            model: c.display_name || c.model,
-            share: Math.round((c.relative_share ?? 0) * 100),
-          }));
-          const topModel = analysis.prediction_name || analysis.prediction || '';
-          setFpMap((prev) => ({
-            ...prev,
-            [key]: {
-              status: 'done',
-              round: outputs.length,
-              totalRounds: challenges.length,
-              verdict: analysis.verdict as FingerprintVerdict,
-              topModel,
-              probability: analysis.probability ?? null,
-              summary: analysis.summary || '',
-              candidates,
-            },
-          }));
-        } catch (err) {
-          if (isStale() || isAbortError(err)) break;
-          setFpMap((prev) => ({
-            ...prev,
-            [key]: { status: 'fail', verdict: 'error', summary: errorMessage(err) },
-          }));
-        }
-      }
-    };
-
-    await Promise.all(Array.from({ length: Math.min(conc, runnable.length) }, () => worker()));
-    if (runSeqRef.current !== runId) return;
-    abortRef.current = null;
-    setRunning(false);
-    if (!ac.signal.aborted) addToast(tr('批量指纹检测完成'));
-  }
-
-  const connStats = useMemo(() => computeConnStats(models, connMap), [models, connMap]);
-  const fpStats = useMemo(() => computeFpStats(models, fpMap), [models, fpMap]);
-  const progressPct = isConn ? connStats.pct : fpStats.pct;
-  const finishedCount = isConn ? connStats.finished : fpStats.finished;
-  const failCount = isConn ? connStats.fail : fpStats.fail;
-  const retryTargets = useMemo(
-    () => failedTestTargets(models, mode, connMap, fpMap),
-    [models, mode, connMap, fpMap],
-  );
-
-  const fpStartBlocked = mode === 'fingerprint' && (Boolean(fpUnavailable) || bankBusy || !bankStatus?.ready);
-  const title = isConn ? t('批量模型测试（连通性）') : t('批量模型指纹检测');
-  const startLabel = finishedCount > 0
-    ? (isConn ? t('重新全部测试') : t('重新全部检测'))
-    : (isConn ? t('开始批量测试') : t('开始批量指纹检测'));
+  const handleClose = (): void => {
+    const outcome = closeModelTestTask(task.id);
+    if (outcome === 'minimized') {
+      addToast(t('批量测试已转入顶栏后台运行，如需停止请点「中止测试」'));
+    }
+  };
 
   const footer = (
     <div className="mm-bt-footer">
       {running ? (
-        <Button variant="danger" size="sm" data-testid="batch-abort" onClick={() => abortAll(false)}>
+        <Button
+          variant="danger"
+          size="sm"
+          data-testid="batch-abort"
+          onClick={() => requestAbortModelTestTask(task.id)}
+        >
           {isConn ? t('中止测试') : t('中止检测')}
         </Button>
       ) : (
@@ -498,10 +220,7 @@ export default function ModelsBatchTestDialog({
               variant="outline"
               size="sm"
               data-testid="batch-retry-failed"
-              onClick={() => {
-                if (isConn) void runConnectivity(retryTargets);
-                else void runFingerprint(retryTargets);
-              }}
+              onClick={() => launch(retryTargets)}
             >
               {t('仅重试失败（{{n}}）', { n: failCount })}
             </Button>
@@ -511,20 +230,17 @@ export default function ModelsBatchTestDialog({
             size="sm"
             data-testid="batch-run"
             disabled={!models.length || fpStartBlocked}
-            onClick={() => {
-              if (isConn) void runConnectivity(models);
-              else void runFingerprint(models);
-            }}
+            onClick={() => launch()}
           >
             {startLabel}
           </Button>
         </>
       )}
-      <Button variant="outline" size="sm" data-testid="batch-minimize" onClick={() => setMinimized(true)}>
+      <Button variant="outline" size="sm" data-testid="batch-minimize" onClick={() => minimizeModelTestTask(task.id)}>
         {t('收起')}
       </Button>
       <Button variant="ghost" size="sm" data-testid="batch-close" onClick={handleClose}>
-        {running ? t('关闭并中止') : t('关闭')}
+        {running ? t('最小化到后台') : t('关闭')}
       </Button>
     </div>
   );
@@ -532,14 +248,14 @@ export default function ModelsBatchTestDialog({
   return (
     <>
       {minimized && (
-        <section className="mm-bt-session" aria-label={title} data-testid="batch-session">
+        <section className="mm-bt-session" aria-label={title} data-testid="batch-session" style={{ position: 'fixed', right: 16, bottom: 48, zIndex: 950, margin: 0 }}>
           <strong>{title}</strong>
           <span role="status">
             {running ? t('进行中') : (connStats.aborted + fpStats.aborted > 0 ? t('已中止') : finishedCount > 0 ? t('已完成') : t('待测试'))}
             {' · '}{finishedCount}/{models.length}{failCount > 0 && ` · ${t('失败 {{n}}', { n: failCount })}`}
           </span>
-          <button type="button" className="btn btn-sm" ref={restoreButton} onClick={() => setMinimized(false)}>
-            {t('查看本页批测')}
+          <button type="button" className="btn btn-sm" ref={restoreButton} onClick={() => focusModelTestTask(task.id)}>
+            {t('恢复批测窗口')}
           </button>
         </section>
       )}
@@ -552,7 +268,7 @@ export default function ModelsBatchTestDialog({
       >
         <div className="mm-bt" data-testid="batch-test-dialog">
           <p className="mm-dialog-note">
-            {t('收起后可在本页继续查看。离开模型目录或刷新页面会停止排队并清除结果；已发送的上游请求可能仍会完成。')}
+            {t('最小化或关闭窗口后任务继续在后台运行；可在顶栏胶囊恢复查看或中止，刷新网页才会断开连接。')}
           </p>
           <p className="mm-dialog-note" data-testid="batch-diagnostic-scope">
             {t('诊断结果不会更改模型或客户别名。如需调整，请回到模型管理，核实后再操作。')}
@@ -563,10 +279,10 @@ export default function ModelsBatchTestDialog({
               : t('对已选 {{n}} 个模型发起跨语言随机探针并在本地比对参考指纹库，识别模型漂移与实际底层模型。', { n: models.length })}
           </p>
 
-          {hiddenModels.length > 0 && (
+          {task.hiddenModels.length > 0 && (
             <div className="mm-bt-warning" role="status" data-testid="batch-hidden-warning">
-              <span>{t('当前筛选隐藏了 {{n}} 个已选模型，仍会纳入本次操作：', { n: hiddenModels.length })}</span>
-              {hiddenModels.map((m) => (
+              <span>{t('当前筛选隐藏了 {{n}} 个已选模型，仍会纳入本次操作：', { n: task.hiddenModels.length })}</span>
+              {task.hiddenModels.map((m) => (
                 <code key={modelRowKey(m)}>{m.id}</code>
               ))}
             </div>
@@ -594,7 +310,22 @@ export default function ModelsBatchTestDialog({
                     variant="outline"
                     size="sm"
                     disabled={bankBusy || running}
-                    onClick={() => void refreshBank()}
+                    onClick={() => {
+                      void (async () => {
+                        setBankBusy(true);
+                        setBankError('');
+                        try {
+                          const res = await api.refreshFingerprintBank();
+                          if (res?.status) setBankStatus(res.status);
+                          if (res?.message) setBankError(res.message);
+                          if (!res?.status) setBankError(tr('指纹服务返回为空'));
+                        } catch (err) {
+                          setBankError(errorMessage(err));
+                        } finally {
+                          setBankBusy(false);
+                        }
+                      })();
+                    }}
                   >
                     {t('刷新指纹库')}
                   </Button>

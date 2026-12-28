@@ -272,7 +272,7 @@ export default function AsstSettingsDrawer({
                 ))}
               </div>
               <div className="asst-hint">
-                {t('对话链路暂无工具执行通道；工具的真实执行与审批卡在「AI 运维 Agent」页，这里是同一份清单的只读勾选。')}
+                {t('确认模式下工具先弹确认卡，等你确认后才执行；完全访问模式直接执行，结果回灌给模型继续回答。')}
               </div>
             </div>}
           </Section>
@@ -314,7 +314,7 @@ export default function AsstSettingsDrawer({
           {/* ③ 工具 */}
           {admin && <Section
             title={t('工具')}
-            sub={t('勾选即注入（执行在调试视图）')}
+            sub={t('勾选即注入本轮对话')}
             extra={<span className="asst-badge">{tools === null ? '—' : `${tools.length}`}</span>}
           >
             {tools === null && <div className="asst-hint">{t('正在读取工具清单…')}</div>}

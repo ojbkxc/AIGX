@@ -8,8 +8,10 @@
 
 export type ToolProtocol = 'skill' | 'mcp' | 'api';
 
+export type ToolCustomTransport = 'stdio' | 'http' | 'sse';
+
 export interface ToolServiceItem {
-  /** web-search / vision / image-generation */
+  /** web-search / vision / image-generation / plugin-builder / cmcp-* / cskill-* */
   id: string;
   protocol: ToolProtocol;
   /** 唯一键（同一服务可有多协议行：id + protocol） */
@@ -24,6 +26,94 @@ export interface ToolServiceItem {
   timeout_seconds: number;
   recommended_variant?: string;
   variants?: ToolVariantItem[];
+  /** 自定义 MCP / 自定义 Skill 标记 */
+  custom?: boolean;
+  transport?: ToolCustomTransport | string;
+  name?: string;
+  description?: string;
+  standalone?: boolean;
+  requires_api_key?: boolean;
+  docs_url?: string;
+  files?: string[];
+  file_count?: number;
+  package_missing?: boolean;
+}
+
+export interface ToolKvMaskedItem {
+  key: string;
+  masked_value: string;
+}
+
+export interface ToolKvInput {
+  key: string;
+  value?: string;
+  keep?: boolean;
+}
+
+export interface CustomMcpPayload {
+  server_name: string;
+  name?: string;
+  description?: string;
+  transport: ToolCustomTransport;
+  url?: string;
+  headers?: ToolKvInput[];
+  command?: string;
+  args?: string[];
+  env?: ToolKvInput[];
+  cwd?: string;
+  timeout_seconds?: number;
+  enabled?: boolean;
+}
+
+export interface CustomMcpDetail {
+  id: string;
+  server_name: string;
+  name: string;
+  description: string;
+  transport: ToolCustomTransport;
+  url: string;
+  headers: ToolKvMaskedItem[];
+  command: string;
+  args: string[];
+  env: ToolKvMaskedItem[];
+  cwd: string;
+  timeout_seconds: number;
+  enabled: boolean;
+  snippet_config: Record<string, unknown>;
+}
+
+export interface CustomSkillDetail {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  version: string;
+  files: string[];
+  total_bytes: number;
+  source_kind: 'zip' | 'markdown' | string;
+  package_missing: boolean;
+  enabled: boolean;
+  skill_md: string;
+}
+
+export interface CustomSkillInspectResult {
+  format: 'zip' | 'markdown' | string;
+  suggested_slug: string;
+  name: string;
+  description: string;
+  version: string;
+  files: string[];
+  total_bytes: number;
+  has_frontmatter: boolean;
+  skill_md_preview: string;
+}
+
+export interface CustomCrudResponse<TDetail> {
+  service: ToolServiceItem;
+  mcp?: TDetail;
+  skill?: TDetail;
+  success?: boolean;
+  uninstall_results?: ToolInstallOutcome[];
 }
 
 export interface ToolVariantItem {
@@ -180,26 +270,38 @@ export interface ToolInstallInfo {
   name: string;
   version: string;
   timeout_seconds: number;
+  custom?: boolean;
+  custom_mcp?: CustomMcpDetail;
   mcp: { server_name: string; url: string; tools: string[]; bridge_url: string };
   skill?: {
     name: string;
     version: string;
-    recommended_variant: string;
+    recommended_variant?: string;
     variants?: ToolVariantItem[];
+    standalone?: boolean;
+    requires_api_key?: boolean;
+    docs_url?: string;
+    files?: string[];
+    skill_md?: string;
+    slug?: string;
+    display_name?: string;
+    description?: string;
+    package_missing?: boolean;
   };
 }
 
 // ==================== 维护任务明细（/api/maintenance，后端 maintenance 模块） ====================
 // 契约锚点：A2A api/maintenance.rs + core/maintenance/types.rs（serde camelCase）。
 
-// 2026-12 瘦身：账号凭证维护（credentialMaintenance）随账号池下线；
-// 社区插件检查任务以 `pluginCatalogCheck` 回归：刷新原生插件目录快照并检查更新，
-// 只检查不自动升级。A2A v3.7.4 parity 起三类插件检查各自独立成任务：
+// 账号凭证维护（credentialMaintenance）基于插件账号 `ProviderAccounts::renew_flow` 重新接入：
+// 刷新已过期或临期的凭证并记录逐账号结果，不自动禁用/删除账号。
+// 三类插件检查各自独立成任务：
 //   · pluginCatalogCheck  原生目录检查（原生目录源快照 + 已安装原生插件更新）
 //   · magpiePluginCheck   喜鹊清单刷新（只刷新 Magpie 聚合清单）
 //   · installedScriptCheck 已安装脚本更新检查（依赖插件中心运行时真实安装清单；
 //                          未接入时后端如实返回「未接入」，不伪造条目）
 export type MaintenanceTaskId =
+  | 'credentialMaintenance'
   | 'modelRefresh'
   | 'updateCheck'
   | 'pluginCatalogCheck'
@@ -212,6 +314,7 @@ export type MaintenanceCheckMode = 'follow' | 'custom';
 
 /** 维护任务清单（概览条按顺序渲染）；与后端 maintenance 任务集合一致。 */
 export const MAINTENANCE_TASKS: readonly MaintenanceTaskId[] = [
+  'credentialMaintenance',
   'modelRefresh',
   'updateCheck',
   'pluginCatalogCheck',
@@ -270,6 +373,12 @@ export interface MaintenanceItemView {
   latestVersion?: string | null;
   /** 检查结论短标签（如「已是最新」「可更新 x.y.z」「检查失败」）。 */
   changeLabel?: string | null;
+  /** 凭证维护：刷新前/后有效期（epoch ms）、凭证是否已更新。 */
+  expiresBefore?: number | null;
+  expiresAfter?: number | null;
+  credentialChanged?: boolean | null;
+  /** 失效项标记（refresh_token 被拒等，重试无意义）。 */
+  invalid?: boolean;
   /** 账号预热明细字段（与后端 src/maintenance/types.rs 对齐）。 */
   warmupGroup?: string | null;
   warmupModel?: string | null;

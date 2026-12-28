@@ -214,4 +214,41 @@ describe('StickyRebindDialog（强制改绑）', () => {
     fireEvent.click(container.ownerDocument.querySelector<HTMLButtonElement>('.sr-rebind-error button')!);
     await waitFor(() => expect(container.ownerDocument.querySelectorAll('.sr-rebind-group .sr-rebind-item')).toHaveLength(3));
   });
+
+  it('提供商分组支持折叠/展开、一键折叠全部，搜索时自动展开命中分组', async () => {
+    apiMock.getRouteStickyCandidates.mockResolvedValue(candidates());
+    const { container } = renderDialog();
+    const heads = () => [...container.ownerDocument.querySelectorAll<HTMLButtonElement>('button.sr-rebind-group-head')];
+    await waitFor(() => expect(heads()).toHaveLength(2));
+
+    const openAiHead = heads().find((b) => b.textContent?.includes('OpenAI 兼容'))!;
+    expect(openAiHead.getAttribute('aria-expanded')).toBe('true');
+
+    // 点击组头折叠该提供商
+    fireEvent.click(openAiHead);
+    expect(heads().find((b) => b.textContent?.includes('OpenAI 兼容'))!.getAttribute('aria-expanded')).toBe('false');
+    expect(container.ownerDocument.querySelectorAll('.sr-rebind-item')).toHaveLength(2);
+
+    // 搜索命中已折叠分组时强制展开；清空后恢复折叠状态
+    const input = container.ownerDocument.querySelector('input[aria-label="搜索提供商、渠道或映射目标模型"]')!;
+    fireEvent.change(input, { target: { value: '当前渠道' } });
+    expect(heads()).toHaveLength(1);
+    expect(heads()[0].getAttribute('aria-expanded')).toBe('true');
+    expect(container.ownerDocument.body.textContent).toContain('当前渠道');
+
+    // 只剩单个分组时不显示批量折叠按钮；多分组命中时按钮禁用（A2A 同口径）
+    expect(screen.queryByRole('button', { name: '折叠全部' })).toBeNull();
+    fireEvent.change(input, { target: { value: '渠道' } });
+    expect(heads().length).toBeGreaterThan(1);
+    expect(screen.getByRole('button', { name: '折叠全部' })).toHaveProperty('disabled', true);
+    fireEvent.change(input, { target: { value: '' } });
+    expect(heads().find((b) => b.textContent?.includes('OpenAI 兼容'))!.getAttribute('aria-expanded')).toBe('false');
+
+    // 当前仅 OpenAI 一组折叠（未全部折叠）→ 显示折叠全部；一键收起全部后再一键展开
+    expect(heads().find((b) => b.textContent?.includes('OpenAI 兼容'))!.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: '折叠全部' }));
+    expect(heads().every((b) => b.getAttribute('aria-expanded') === 'false')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '展开全部' }));
+    expect(heads().every((b) => b.getAttribute('aria-expanded') === 'true')).toBe(true);
+  });
 });

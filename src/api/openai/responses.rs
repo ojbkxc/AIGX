@@ -370,11 +370,13 @@ pub(crate) async fn handle_responses(
     // 亲和写入键：与 resolve 的查找同键（全局映射后的 upstream 真名）。
     let affinity_model = routing_model_for(&state.model_mapper, &model);
     let provider_filter = api_key.provider_filter();
-    let candidates = resolve_bridges_with_affinity_needs(
+    let key_scope = super::KeyScopeFilter::for_api_key(&api_key);
+    let candidates = super::resolve_bridges_with_affinity_needs_scope(
         &state,
         &model,
         session_id.as_deref(),
         provider_filter.as_deref(),
+        key_scope.as_ref(),
         None,
         body_needs,
     );

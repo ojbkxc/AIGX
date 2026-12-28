@@ -22,6 +22,8 @@ export function serviceName(t: TFn, id: string): string {
       return t('视觉分析');
     case 'image-generation':
       return t('图片生成');
+    case 'plugin-builder':
+      return t('Agent 插件制作规范');
     default:
       return id;
   }
@@ -36,6 +38,8 @@ export function serviceDesc(t: TFn, id: string): string {
       return t('把图片与提示词交给后台配置的视觉模型分析，并把模型回复返回给调用方的大模型。');
     case 'image-generation':
       return t('使用已有账号生成或编辑图片，支持任务查询与本机文件保存。');
+    case 'plugin-builder':
+      return t('内置 Agent 插件开发规范 Skill（面向 Agent2API 插件契约），免 Key 本地安装。');
     default:
       return '';
   }
@@ -176,6 +180,24 @@ export function capabilityGroups(t: TFn, id: string): CapabilityGroup[] {
               required: true,
             },
           ],
+        },
+      ];
+    case 'plugin-builder':
+      return [
+        {
+          title: t('插件开发总览与目录契约'),
+          desc: t('SKILL.md 总纲：说明 Agent 插件包目录结构、清单字段与最小可运行骨架。'),
+          params: [],
+        },
+        {
+          title: t('提供商与任务插件规范'),
+          desc: t('provider-plugin.md 与 task-plugin.md：约束模型提供商与异步任务插件的协议和脚本接口。'),
+          params: [],
+        },
+        {
+          title: t('离线采集插件规范'),
+          desc: t('collector-plugin.md：说明采集插件的数据格式与离线采集契约（原文面向 Agent2API SDK）。'),
+          params: [],
         },
       ];
     default:

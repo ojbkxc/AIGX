@@ -117,9 +117,143 @@ fn model_choices(state: &AppState) -> Vec<Value> {
         .collect()
 }
 
-/// 目标必须「在目录里 + 已启用 + 明确支持图片」才允许保存（对齐上游
-/// `validate_available`；AIGX 无“转发启用”独立开关，用 `enabled` 行状态表达）。
-fn validate_available(choices: &[Value], target: &VisionTarget) -> Result<(), String> {
+/// 对外公开模型清单（A2A v3.7.5 `publicModels`）：按模型 ID 聚合启用渠道行，
+/// 并合并路由组对外模型 ID。`supportsVision` = 任一承载方支持图片；
+/// `capabilities.supportsImages` = 全支持为 true、有明确不支持为 false、其余为 null。
+fn public_models_from(
+    choices: &[Value],
+    groups: &[crate::channel::routing_policy::RoutingGroup],
+) -> Vec<Value> {
+    use std::collections::HashMap;
+    struct Agg {
+        id: String,
+        provider: String,
+        provider_label: String,
+        providers: Vec<String>,
+        supports: Vec<Option<bool>>,
+    }
+    fn push_provider(agg: &mut Vec<String>, provider: &str) {
+        if !provider.is_empty() && !agg.iter().any(|p| p.eq_ignore_ascii_case(provider)) {
+            agg.push(provider.to_string());
+        }
+    }
+    let mut order: Vec<String> = Vec::new();
+    let mut map: HashMap<String, Agg> = HashMap::new();
+    for row in choices {
+        if row["enabled"].as_bool() != Some(true) {
+            continue;
+        }
+        let id = row["model"].as_str().unwrap_or("").trim();
+        let provider = row["provider"].as_str().unwrap_or("").trim();
+        if id.is_empty() || provider.is_empty() {
+            continue;
+        }
+        let key = id.to_ascii_lowercase();
+        if !map.contains_key(&key) {
+            order.push(key.clone());
+            map.insert(
+                key.clone(),
+                Agg {
+                    id: id.to_string(),
+                    provider: provider.to_string(),
+                    provider_label: row["providerLabel"]
+                        .as_str()
+                        .unwrap_or(provider)
+                        .to_string(),
+                    providers: Vec::new(),
+                    supports: Vec::new(),
+                },
+            );
+        }
+        if let Some(agg) = map.get_mut(&key) {
+            push_provider(&mut agg.providers, provider);
+            agg.supports
+                .push(row["capabilities"]["supportsImages"].as_bool());
+        }
+    }
+    for group in groups {
+        let id = group.model.trim();
+        if id.is_empty() {
+            continue;
+        }
+        let key = id.to_ascii_lowercase();
+        if map.contains_key(&key) {
+            continue;
+        }
+        let mut agg = Agg {
+            id: id.to_string(),
+            provider: String::new(),
+            provider_label: group.name.clone(),
+            providers: Vec::new(),
+            supports: Vec::new(),
+        };
+        for member in group.members.iter().filter(|m| m.included) {
+            if agg.provider.is_empty() {
+                agg.provider = member.provider.clone();
+            }
+            push_provider(&mut agg.providers, &member.provider);
+            for row in choices.iter().filter(|row| {
+                row["model"]
+                    .as_str()
+                    .is_some_and(|m| m.eq_ignore_ascii_case(member.model.trim()))
+            }) {
+                agg.supports
+                    .push(row["capabilities"]["supportsImages"].as_bool());
+            }
+        }
+        if agg.provider.is_empty() && !agg.providers.is_empty() {
+            agg.provider = agg.providers[0].clone();
+        }
+        map.insert(key.clone(), agg);
+        order.push(key);
+    }
+    let mut out = Vec::with_capacity(order.len());
+    for key in order {
+        let Some(agg) = map.get(&key) else { continue };
+        let all_true = !agg.supports.is_empty() && agg.supports.iter().all(|s| *s == Some(true));
+        let any_false = agg.supports.contains(&Some(false));
+        let supports_vision = agg.supports.contains(&Some(true));
+        let supports_images = if all_true {
+            Value::Bool(true)
+        } else if any_false {
+            Value::Bool(false)
+        } else {
+            Value::Null
+        };
+        out.push(json!({
+            "id": agg.id,
+            "name": agg.id,
+            "provider": agg.provider,
+            "providerLabel": agg.provider_label,
+            "providers": agg.providers,
+            "capabilities": { "supportsImages": supports_images },
+            "supportsVision": supports_vision,
+        }));
+    }
+    out
+}
+
+/// 目标必须「在目录里 + 已启用 + 明确支持图片」才允许保存。
+/// `provider` 为空的目标按对外公开模型 ID 校验（`publicModels` 存在且 `supportsVision`）。
+fn validate_available(
+    choices: &[Value],
+    public: &[Value],
+    target: &VisionTarget,
+) -> Result<(), String> {
+    if target.provider.trim().is_empty() {
+        let row = public.iter().find(|row| {
+            row["id"]
+                .as_str()
+                .is_some_and(|id| id.eq_ignore_ascii_case(target.model.trim()))
+        });
+        let Some(row) = row else {
+            return Err("所选视觉模型当前不可用或尚未启用，请先在模型管理中启用".into());
+        };
+        if row["supportsVision"].as_bool() != Some(true) {
+            return Err("请选择已确认支持图片的视觉模型；能力未声明时请先在模型管理中确认".into());
+        }
+        return Ok(());
+    }
     let row = choices.iter().find(|row| {
         row["provider"]
             .as_str()
@@ -157,10 +291,13 @@ fn view(state: &AppState, config: &crate::config::AppConfig) -> Value {
         rule.prefer_current_route = false;
     }
     let shared_target = crate::image_compat::shared_vision_target(state);
+    let choices = model_choices(state);
+    let groups = state.routing_policy.snapshot().profiles.groups.clone();
     json!({
         "config": settings,
         "revision": revision_of(&current_settings(config).0),
-        "models": model_choices(state),
+        "models": choices,
+        "publicModels": public_models_from(&choices, &groups),
         "sharedTarget": shared_target,
         "maxTargets": vision::MAX_TARGETS,
         "maxModels": vision::MAX_MODELS,
@@ -200,6 +337,7 @@ pub async fn handle_update_vision_compatibility(
     // 目录读取（`model_choices`）在闭包外先算好：它要走渠道/账号池，不该在
     // 配置写锁内做。
     let choices = model_choices(&state);
+    let public = public_models_from(&choices, &state.routing_policy.snapshot().profiles.groups);
     let shared_target = crate::image_compat::shared_vision_target(&state);
     let config = super::common::update_admin_config(&state, &headers, move |config| {
         if let Some(expected) = body.revision.as_deref() {
@@ -250,12 +388,12 @@ pub async fn handle_update_vision_compatibility(
                         .ok_or_else(|| {
                             "请先配置辅助识图的视觉模型（工具服务 → 视觉，或指定模型）".to_string()
                         })?;
-                        validate_available(&choices, &target)?;
+                        validate_available(&choices, &public, &target)?;
                     }
                     Mode::Reroute => {
                         if rule.fallback == Fallback::Designated {
                             for target in &rule.targets {
-                                validate_available(&choices, target)?;
+                                validate_available(&choices, &public, target)?;
                             }
                         }
                     }
@@ -311,24 +449,51 @@ mod tests {
     #[test]
     fn validate_available_enforces_catalog_tristate() {
         let choices = choices();
-        validate_available(&choices, &target("openai", "gpt-4o")).expect("支持图片的模型必须通过");
+        let public = public_models_from(&choices, &[]);
+        validate_available(&choices, &public, &target("openai", "gpt-4o"))
+            .expect("支持图片的模型必须通过");
         // 大小写不敏感
-        validate_available(&choices, &target("OpenAI", "GPT-4O")).expect("大小写不敏感");
+        validate_available(&choices, &public, &target("OpenAI", "GPT-4O")).expect("大小写不敏感");
         for (model, needle) in [
             ("gpt-4.1", "支持图片"),
             ("undeclared", "支持图片"),
             ("disabled-vision", "尚未启用"),
             ("ghost", "不在模型目录"),
         ] {
-            let error = validate_available(&choices, &target("openai", model)).unwrap_err();
+            let error =
+                validate_available(&choices, &public, &target("openai", model)).unwrap_err();
             assert!(
                 error.contains(needle),
                 "{model} 应以「{needle}」拒绝: {error}"
             );
         }
         // provider 不匹配 → 视为不在目录（provider+model 精确）
-        let error = validate_available(&choices, &target("anthropic", "gpt-4o")).unwrap_err();
+        let error =
+            validate_available(&choices, &public, &target("anthropic", "gpt-4o")).unwrap_err();
         assert!(error.contains("不在模型目录"), "{error}");
+    }
+
+    #[test]
+    fn public_models_aggregate_and_public_target_validation() {
+        let mut choices = choices();
+        choices.push(json!({
+            "provider": "openrouter", "providerLabel": "OpenRouter", "model": "gpt-4o",
+            "enabled": true, "capabilities": { "supportsImages": false },
+        }));
+        let public = public_models_from(&choices, &[]);
+        let gpt = public.iter().find(|p| p["id"] == "gpt-4o").unwrap();
+        assert_eq!(gpt["supportsVision"], true);
+        assert_eq!(gpt["capabilities"]["supportsImages"], false);
+        assert_eq!(gpt["providers"].as_array().unwrap().len(), 2);
+
+        // 公开目标 provider 为空：支持图片 → 通过；不支持/未启用/不存在 → 400 拒绝
+        validate_available(&choices, &public, &target("", "GPT-4O")).unwrap();
+        for model in ["gpt-4.1", "disabled-vision", "missing"] {
+            assert!(
+                validate_available(&choices, &public, &target("", model)).is_err(),
+                "{model}"
+            );
+        }
     }
 
     /// revision 对同一份配置稳定、配置一变就变（乐观并发的基础）。

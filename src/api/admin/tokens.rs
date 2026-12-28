@@ -43,6 +43,21 @@ pub struct KeyRequest {
     /// Provider 白名单（None/空 = 不限；07 D 章 allowedProviders）
     #[serde(default)]
     pub allowed_providers: Option<Vec<String>>,
+    /// 账号白名单（None/空 = 不限；对齐 A2A v3.7.4 allowedAccounts）
+    #[serde(default)]
+    pub allowed_accounts: Option<Vec<String>>,
+    /// 路由组白名单（None/空 = 不限；对齐 A2A v3.7.4 allowedRoutingGroups）
+    #[serde(default)]
+    pub allowed_routing_groups: Option<Vec<String>>,
+    /// 各维度名单模式（对齐 A2A v3.7.4 ListMode）：allow=白名单 / deny=黑名单
+    #[serde(default)]
+    pub provider_list_mode: Option<String>,
+    #[serde(default)]
+    pub account_list_mode: Option<String>,
+    #[serde(default)]
+    pub routing_group_list_mode: Option<String>,
+    #[serde(default)]
+    pub model_list_mode: Option<String>,
     #[serde(default)]
     pub expires_at: Option<i64>,
     #[serde(default)]
@@ -58,29 +73,98 @@ pub struct KeyRequest {
     pub custom_key: Option<String>,
 }
 
-/// API Key 更新请求
+/// API Key 更新请求（snake_case 原生，兼容 A2A camelCase alias；两写法不要同时给同一字段）。
 #[derive(Debug, Deserialize)]
 pub struct UpdateTokenRequest {
     pub name: Option<String>,
     pub group: Option<String>,
+    #[serde(default, alias = "allowedModels")]
     pub allowed_models: Option<Vec<String>>,
+    #[serde(default, alias = "allowedProviders")]
     pub allowed_providers: Option<Vec<String>>,
-    /// Omitted leaves expiry unchanged; null removes it.
+    /// 账号 / 路由组白名单（对齐 A2A v3.7.4；缺省 = 不动）
+    #[serde(default, alias = "allowedAccounts")]
+    pub allowed_accounts: Option<Vec<String>>,
+    #[serde(default, alias = "allowedRoutingGroups")]
+    pub allowed_routing_groups: Option<Vec<String>>,
+    /// 各维度名单模式（对齐 A2A v3.7.4 ListMode；缺省 = 不动）
+    #[serde(default, alias = "providerListMode")]
+    pub provider_list_mode: Option<String>,
+    #[serde(default, alias = "accountListMode")]
+    pub account_list_mode: Option<String>,
+    #[serde(default, alias = "routingGroupListMode")]
+    pub routing_group_list_mode: Option<String>,
+    #[serde(default, alias = "modelListMode")]
+    pub model_list_mode: Option<String>,
+    /// 过期时刻（unix 秒）。Omitted leaves expiry unchanged; null removes it.
     #[serde(default, deserialize_with = "deserialize_nullable_patch")]
     pub expires_at: Option<Option<i64>>,
+    /// camelCase `expiresAt`（A2A 毫秒口径；独立字段接收避免与秒单位混用）。
+    #[serde(
+        default,
+        rename = "expiresAt",
+        deserialize_with = "deserialize_nullable_patch"
+    )]
+    pub raw_expires_at: Option<Option<Value>>,
     /// Omitted leaves the cap unchanged; null (or legacy 0) removes it.
-    #[serde(default, deserialize_with = "deserialize_nullable_patch")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_nullable_patch",
+        alias = "quotaLimit"
+    )]
     pub quota_limit: Option<Option<i64>>,
+    #[serde(default, alias = "ipLimit")]
     pub ip_limit: Option<Vec<String>>,
     pub status: Option<String>,
     /// 最大并发（三态）：键缺失 = 不动；`null` 或 0 = 清除；正整数 = 设置。
     /// `Option<Option<u32>>` 表达「不改 / 清空 / 设置」。
-    #[serde(default, deserialize_with = "deserialize_nullable_patch")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_nullable_patch",
+        alias = "maxConcurrent"
+    )]
     pub max_concurrent: Option<Option<u32>>,
     /// 用量限额（三态，对齐 Agent2API v3.6.1）：键缺失 = 不动；`null`/全空 =
     /// 清空；对象 = 设置。`Option<Option<...>>` 表达「不改 / 清空 / 设置」。
-    #[serde(default, deserialize_with = "deserialize_usage_limit")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_usage_limit",
+        alias = "usageLimit"
+    )]
     pub usage_limit: Option<Option<Value>>,
+}
+
+const MS_THRESHOLD: i64 = 100_000_000_000;
+
+/// camelCase `expiresAt`（毫秒，或已是秒的较小值）→ unix 秒；非正数 / 非数字拒绝。
+fn parse_expires_at_ms(value: &Value) -> Option<i64> {
+    let raw = value
+        .as_i64()
+        .or_else(|| value.as_u64().and_then(|v| i64::try_from(v).ok()))
+        .or_else(|| {
+            value
+                .as_str()
+                .and_then(|text| text.trim().parse::<i64>().ok())
+        })?;
+    if raw <= 0 {
+        return None;
+    }
+    let secs = if raw >= MS_THRESHOLD { raw / 1000 } else { raw };
+    (secs > 0).then_some(secs)
+}
+
+/// 合并 `expires_at`（秒，优先）与 `expiresAt`（毫秒）：`None` 不动 / `Some(None)` 清除 / `Some(Some(secs))` 设置。
+fn resolve_expires_at_patch(body: &UpdateTokenRequest) -> Result<Option<Option<i64>>, String> {
+    if body.expires_at.is_some() {
+        return Ok(body.expires_at);
+    }
+    match body.raw_expires_at.as_ref() {
+        None => Ok(None),
+        Some(None) | Some(Some(Value::Null)) => Ok(Some(None)),
+        Some(Some(value)) => parse_expires_at_ms(value)
+            .map(|secs| Some(Some(secs)))
+            .ok_or_else(|| "expiresAt 需为毫秒时间戳（或 null 表示永久）".to_string()),
+    }
 }
 
 /// 三态反序列化：字段缺失 → `None`（不改）；显式 `null` → `Some(None)`（清空）；
@@ -145,6 +229,12 @@ pub fn mask_token(k: &ApiKey) -> Value {
         "group": k.group,
         "allowed_models": k.allowed_models,
         "allowed_providers": k.allowed_providers,
+        "allowed_accounts": k.allowed_accounts,
+        "allowed_routing_groups": k.allowed_routing_groups,
+        "provider_list_mode": k.provider_list_mode,
+        "account_list_mode": k.account_list_mode,
+        "routing_group_list_mode": k.routing_group_list_mode,
+        "model_list_mode": k.model_list_mode,
         "expires_at": k.expires_at,
         "quota_limit": k.quota_limit,
         "used_quota": k.used_quota,
@@ -293,6 +383,40 @@ pub async fn handle_list_tokens(
     // 用量限额 + 当前用量：单次聚合（零 N+1）。
     with_usage_batch(&mut tokens);
     let (providers, models_by_provider) = provider_candidates(&state.channel_store.snapshot());
+    // 候选表（对齐 A2A GET /api/keys 的 accounts / routingGroups）：账号候选来自
+    // 带 account_id 的渠道快照，路由组候选来自当前路由策略快照。只在顶层下发
+    // 一次，前端 MultiSelect 直接用，不烤死清单也不另发跨域请求。
+    let mut accounts_seen = BTreeSet::new();
+    let mut accounts_candidates: Vec<Value> = Vec::new();
+    let channel_snapshot = state.channel_store.snapshot();
+    for ch in channel_snapshot.iter() {
+        let acc_id = ch.account_id.trim();
+        if acc_id.is_empty() || !accounts_seen.insert(acc_id.to_string()) {
+            continue;
+        }
+        accounts_candidates.push(json!({
+            "id": acc_id,
+            "name": ch.name,
+            "provider": ch.channel_type.as_str(),
+            "providerLabel": ch.channel_type.as_str(),
+            "enabled": ch.is_enabled(),
+        }));
+    }
+    let routing_groups: Vec<Value> = state
+        .routing_policy
+        .snapshot()
+        .profiles
+        .groups
+        .iter()
+        .map(|group| {
+            json!({
+                "id": group.id,
+                "name": group.name,
+                "model": group.model,
+                "memberCount": group.members.len(),
+            })
+        })
+        .collect();
     Ok(Json(json!({
         "success": true,
         "data": tokens,
@@ -300,6 +424,8 @@ pub async fn handle_list_tokens(
         // 用，避免前端烤死 provider/模型清单
         "providers": providers,
         "modelsByProvider": models_by_provider,
+        "accounts": accounts_candidates,
+        "routingGroups": routing_groups,
     })))
 }
 
@@ -412,10 +538,16 @@ pub async fn handle_add_token(
         group,
         allowed_models: req.allowed_models,
         allowed_providers: req.allowed_providers,
+        allowed_accounts: req.allowed_accounts,
+        allowed_routing_groups: req.allowed_routing_groups,
         expires_at: req.expires_at,
         quota_limit: req.quota_limit.filter(|&quota| quota != 0),
         ip_limit: req.ip_limit,
         max_concurrent,
+        provider_list_mode: req.provider_list_mode.unwrap_or_default(),
+        account_list_mode: req.account_list_mode.unwrap_or_default(),
+        routing_group_list_mode: req.routing_group_list_mode.unwrap_or_default(),
+        model_list_mode: req.model_list_mode.unwrap_or_default(),
         custom_key: req.custom_key,
     };
     // 用量限额（创建时可选）：先严格校验，非法直接 400，不落库。
@@ -521,6 +653,10 @@ pub async fn handle_update_token(
         None => None,
         Some(value) => Some(validate_max_concurrent(value)?),
     };
+    let expires_at_patch = match resolve_expires_at_patch(&body) {
+        Ok(patch) => patch,
+        Err(message) => return Err(error_response(&message, StatusCode::BAD_REQUEST)),
+    };
     match state.api_key_store.update(&id, |k| {
         if let Some(n) = &body.name {
             k.name = n.clone();
@@ -538,7 +674,29 @@ pub async fn handle_update_token(
         if let Some(p) = &body.allowed_providers {
             k.allowed_providers = if p.is_empty() { None } else { Some(p.clone()) };
         }
+        if let Some(a) = &body.allowed_accounts {
+            k.allowed_accounts = if a.is_empty() { None } else { Some(a.clone()) };
+        }
+        if let Some(g) = &body.allowed_routing_groups {
+            k.allowed_routing_groups = if g.is_empty() { None } else { Some(g.clone()) };
+        }
+        // 名单模式（对齐 A2A v3.7.4 ListMode）：显式传才覆盖，空串归 allow
+        if let Some(m) = &body.provider_list_mode {
+            k.provider_list_mode = m.clone();
+        }
+        if let Some(m) = &body.account_list_mode {
+            k.account_list_mode = m.clone();
+        }
+        if let Some(m) = &body.routing_group_list_mode {
+            k.routing_group_list_mode = m.clone();
+        }
+        if let Some(m) = &body.model_list_mode {
+            k.model_list_mode = m.clone();
+        }
         apply_token_limits(&body, k);
+        if let Some(expiry) = expires_at_patch {
+            k.expires_at = expiry;
+        }
         if let Some(ip) = &body.ip_limit {
             k.ip_limit = Some(ip.clone());
         }
@@ -632,6 +790,43 @@ pub async fn handle_delete_token(
     }
 }
 
+/// 克隆 API Key（对齐 A2A v3.7.4 `POST /api/keys/{id}/clone`）。
+///
+/// 继承全部配置（分组、四维名单与名单模式、过期、额度、IP、最大并发、
+/// 用量限额），生成新 id 与新随机密钥；已用额度与用量台账不继承。
+/// 响应只回脱敏新 Key（明文不下发，避免复制动作扩大凭据可见面）。
+pub async fn handle_clone_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let user = verify_user(&state, &headers).await?;
+    let is_admin = user.is_admin();
+    let source = state
+        .api_key_store
+        .list()
+        .into_iter()
+        .find(|k| k.id == id && (is_admin || k.user_id.as_deref() == Some(user.id.as_str())))
+        .ok_or_else(|| error_response("Token not found", StatusCode::NOT_FOUND))?;
+    let created = state.api_key_store.clone_key(&source.id).map_err(|e| {
+        error_response(
+            &format!("Failed to clone token: {e}"),
+            StatusCode::BAD_REQUEST,
+        )
+    })?;
+    super::common::record_audit(
+        &state,
+        &user.email,
+        "token.clone",
+        &created.name,
+        None,
+        Some(json!({ "id": created.id, "source": source.id })),
+    );
+    Ok(Json(
+        json!({ "success": true, "data": mask_token(&created) }),
+    ))
+}
+
 /// 重置 API Key 使用量
 pub async fn handle_reset_token_used(
     State(state): State<AppState>,
@@ -703,7 +898,10 @@ pub async fn handle_reset_token_usage(
 
 #[cfg(test)]
 mod tests {
-    use super::{provider_candidates, Channel};
+    use super::{
+        parse_expires_at_ms, provider_candidates, resolve_expires_at_patch, Channel,
+        UpdateTokenRequest,
+    };
     use axum::http::StatusCode;
 
     fn channel(value: serde_json::Value) -> Channel {
@@ -849,5 +1047,70 @@ mod tests {
         // 管理员仅带 user 筛选时也必须进入全系统解析，否则筛选被静默忽略。
         assert!(token_list_view_all(true, None, Some("owner@example.test")));
         assert!(token_list_view_all(true, Some("1"), Some("owner-id")));
+    }
+
+    #[test]
+    fn update_request_accepts_camel_case_aliases() {
+        let camel: UpdateTokenRequest = serde_json::from_value(serde_json::json!({
+            "allowedModels": ["m1"],
+            "allowedProviders": ["openai_compatible"],
+            "allowedAccounts": ["a1"],
+            "allowedRoutingGroups": ["g1"],
+            "providerListMode": "deny",
+            "accountListMode": "deny",
+            "routingGroupListMode": "deny",
+            "modelListMode": "deny",
+            "maxConcurrent": 3,
+            "quotaLimit": 100,
+            "usageLimit": null,
+            "ipLimit": ["10.0.0.1"],
+            "expiresAt": 1_900_000_000_123_i64
+        }))
+        .unwrap();
+        assert_eq!(
+            camel.allowed_models.as_deref(),
+            Some(&["m1".to_string()][..])
+        );
+        assert_eq!(camel.max_concurrent, Some(Some(3)));
+        assert_eq!(camel.quota_limit, Some(Some(100)));
+        assert_eq!(camel.usage_limit, Some(None));
+        assert_eq!(
+            resolve_expires_at_patch(&camel).unwrap(),
+            Some(Some(1_900_000_000))
+        );
+    }
+
+    #[test]
+    fn expires_at_patch_precedence_and_validation() {
+        use serde_json::json;
+        let secs_only: UpdateTokenRequest =
+            serde_json::from_value(json!({ "expires_at": 1_700_000_000 })).unwrap();
+        assert_eq!(
+            resolve_expires_at_patch(&secs_only).unwrap(),
+            Some(Some(1_700_000_000))
+        );
+        let both: UpdateTokenRequest = serde_json::from_value(
+            json!({ "expires_at": 1_700_000_000, "expiresAt": 1_900_000_000_000_i64 }),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_expires_at_patch(&both).unwrap(),
+            Some(Some(1_700_000_000))
+        );
+        let cleared: UpdateTokenRequest =
+            serde_json::from_value(json!({ "expiresAt": null })).unwrap();
+        assert_eq!(resolve_expires_at_patch(&cleared).unwrap(), Some(None));
+        let omitted: UpdateTokenRequest = serde_json::from_value(json!({ "name": "x" })).unwrap();
+        assert_eq!(resolve_expires_at_patch(&omitted).unwrap(), None);
+        assert_eq!(
+            parse_expires_at_ms(&json!("1900000000123")),
+            Some(1_900_000_000)
+        );
+        for bad in [json!(0), json!(-5), json!("soon")] {
+            assert!(
+                parse_expires_at_ms(&bad).is_none(),
+                "{bad} should be rejected"
+            );
+        }
     }
 }

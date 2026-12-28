@@ -10,7 +10,7 @@
 //! - Bark：iOS 推送（`{server_url}/push`，POST JSON 含 device_key/title/body/group/sound）
 //!   参照 Agent2API `notifications/channels.rs::send_bark`。
 //!
-//! 事件类型：充值成功 / 额度不足 / 渠道故障 / 提现请求 / 告警触发。
+//! 事件类型：充值成功 / 额度不足 / 渠道故障 / 提现请求 / 告警触发 / 登录成功 / 登录失败 / 自动签到失败。
 //!
 //! ── 配置持久化：FileStore 优先，config.toml 仅作首次默认 ────────────
 //! `NotifyConfig` 存在**两处**存储：
@@ -45,6 +45,17 @@ pub struct NotifyConfig {
     /// 总开关
     #[serde(default)]
     pub enabled: bool,
+    // 事件开关（对照 Agent2API notifications.EventSwitches：登录成功/登录失败/自动签到失败）
+    /// 登录成功通知（真实接线：`api/admin/auth.rs` 登录成功路径触发）
+    #[serde(default)]
+    pub login_success: bool,
+    /// 登录失败/锁定告警通知（真实接线：`api/admin/auth.rs` 认证失败累计处触发）
+    #[serde(default)]
+    pub login_failure: bool,
+    /// 自动签到失败通知（真实接线：`plugin_package::checkin` 定时签到 worker 失败轮次触发；
+    /// 手动签到不触发，默认关闭）
+    #[serde(default)]
+    pub checkin_failure: bool,
     // Telegram
     #[serde(default)]
     pub telegram_bot_token: String,
@@ -134,6 +145,17 @@ pub enum NotifyEvent {
     QuotaLow { user_email: String, remaining: i64 },
     /// 渠道故障
     ChannelFailure { channel_name: String, error: String },
+    /// 登录成功（对照 Agent2API notify_login_success；email 为脱敏展示，不泄露密码）
+    LoginSuccess { email: String },
+    /// 登录失败 / 锁定告警（对照 Agent2API notify_login_failure；email/ip 脱敏展示）
+    LoginFailure { email: String, ip: String },
+    /// 自动签到失败（对照 Agent2API notify_checkin_failure：仅 schedule/makeup/startup
+    /// 等非手动轮次且 failures 非空时触发；failures 为「账号（原因）」短串，不含凭证）
+    CheckinFailure {
+        source: String,
+        reason: String,
+        failures: Vec<String>,
+    },
     /// 提现请求
     #[allow(dead_code)]
     WithdrawRequest { user_email: String, amount: f64 },
@@ -384,6 +406,12 @@ impl NotifyService {
             return;
         }
 
+        // 事件级开关（对照 Agent2API EventSwitches）：总开关开不代表每个事件都发，
+        // 逐事件过滤，未开启的事件静默跳过（不伪造触发）。
+        if !event_enabled(&cfg, event) {
+            return;
+        }
+
         let (tg_text, email_to, email_subject, email_body) = render_event(event);
 
         // Bark 用纯文本（Telegram 文本是 HTML，Bark 不解析标签）
@@ -442,6 +470,75 @@ impl NotifyService {
 
 // ── 事件渲染 ─────────────────────────────────────────────────────────
 
+/// 事件级分发过滤（纯函数，便于单测验证「默认关闭」「手动签到不触发」语义）。
+fn event_enabled(cfg: &NotifyConfig, event: &NotifyEvent) -> bool {
+    match event {
+        NotifyEvent::LoginSuccess { .. } => cfg.login_success,
+        NotifyEvent::LoginFailure { .. } => cfg.login_failure,
+        NotifyEvent::CheckinFailure {
+            source, failures, ..
+        } => {
+            cfg.checkin_failure
+                && matches!(source.as_str(), "schedule" | "makeup" | "startup")
+                && !failures.is_empty()
+        }
+        _ => true,
+    }
+}
+
+/// Telegram HTML 文本插值转义（内部错误码 / 账号标签进入 `<b>` 消息前去掉标记注入面）。
+fn escape_html(raw: &str) -> String {
+    raw.chars()
+        .map(|ch| match ch {
+            '<' => "＜".to_string(),
+            '>' => "＞".to_string(),
+            '&' => "＆".to_string(),
+            other => other.to_string(),
+        })
+        .collect()
+}
+
+fn checkin_failure_lines(reason: &str, failures: &[String]) -> (String, String) {
+    let preview: Vec<String> = failures
+        .iter()
+        .take(10)
+        .map(|item| {
+            format!(
+                "• {}",
+                escape_html(&item.trim().chars().take(120).collect::<String>())
+            )
+        })
+        .collect();
+    let mut lines = preview.join("\n");
+    if failures.len() > preview.len() {
+        lines.push_str(&format!("\n…等共 {} 个账号", failures.len()));
+    }
+    let reason_label = escape_html(&reason.trim().chars().take(80).collect::<String>());
+    (reason_label, lines)
+}
+
+/// 当前北京时间标签（UTC+8，纯展示，不依赖系统本地时区）。
+fn now_beijing_label() -> String {
+    let beijing = chrono::Utc::now() + chrono::Duration::hours(8);
+    format!("{} (UTC+8)", beijing.format("%Y-%m-%d %H:%M:%S"))
+}
+
+/// IP 末段脱敏：`1.2.3.4` → `1.2.3.x`，保留网段便于定位、隐藏主机位。
+/// 非 IPv4 形态（含 IPv6 / 空 / 异常）原样返回，不猜。
+fn mask_ip_tail(ip: &str) -> String {
+    let t = ip.trim();
+    let parts: Vec<&str> = t.split('.').collect();
+    if parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+    {
+        format!("{}.{}.{}.x", parts[0], parts[1], parts[2])
+    } else {
+        t.to_string()
+    }
+}
+
 /// 将事件渲染为 (Telegram 文本, 收件邮箱, 邮件主题, 邮件正文)
 fn render_event(event: &NotifyEvent) -> (Option<String>, Option<String>, String, String) {
     match event {
@@ -485,6 +582,43 @@ fn render_event(event: &NotifyEvent) -> (Option<String>, Option<String>, String,
                 channel_name, error
             );
             (Some(tg), None, String::new(), String::new())
+        }
+        NotifyEvent::LoginSuccess { email } => {
+            let tg = format!("<b>✅ 登录成功</b>\n\n账号: {}", email);
+            let subject = "AIGX 登录成功".to_string();
+            let body = format!(
+                "管理员账号 {} 已成功登录管理面板。\n\n如非本人操作，请及时检查账号安全。",
+                email
+            );
+            (Some(tg), Some(email.clone()), subject, body)
+        }
+        NotifyEvent::LoginFailure { email, ip } => {
+            // IP 末段脱敏：保留网段便于定位，隐藏主机位，避免完整凭据式信息外发。
+            let masked_ip = mask_ip_tail(ip);
+            let tg = format!("<b>⚠️ 登录失败</b>\n\n账号: {}\n来源: {}", email, masked_ip);
+            let subject = "AIGX 登录失败告警".to_string();
+            let body = format!(
+                "账号 {} 登录失败（来源：{}）。连续失败达阈值将触发锁定，请留意异常登录尝试。",
+                email, masked_ip
+            );
+            (Some(tg), Some(email.clone()), subject, body)
+        }
+        NotifyEvent::CheckinFailure {
+            reason, failures, ..
+        } => {
+            // 与 A2A notify_checkin_failure 文案结构一致：轮次原因、失败账号数、
+            // 前 10 条明细（超出写「…等共 N 个账号」）、北京时间；发送给已配置的通知渠道。
+            let count = failures.len();
+            let (reason_label, lines) = checkin_failure_lines(reason, failures);
+            let time_label = now_beijing_label();
+            let tg = format!(
+                "<b>⚠️ 自动签到失败提醒</b>\n\n触发轮次：{reason_label}\n失败数量：{count} 个账号\n失败明细：\n{lines}\n时间：{time_label}"
+            );
+            let subject = format!("AIGX 自动签到失败提醒（{count} 个账号）");
+            let body = format!(
+                "自动签到失败提醒\n\n触发轮次：{reason}\n失败数量：{count} 个账号\n失败明细：\n{lines}\n时间：{time_label}"
+            );
+            (Some(tg), None, subject, body)
         }
         NotifyEvent::WithdrawRequest { user_email, amount } => {
             let tg = format!(
@@ -1002,6 +1136,62 @@ mod tests {
         assert!(bark_check_ready(&c).is_err(), "缺 device_key 应报错");
         c.bark_device_key = "k".into();
         assert!(bark_check_ready(&c).is_ok());
+    }
+
+    #[test]
+    fn checkin_failure_event_switch_and_source_gating() {
+        let ev = NotifyEvent::CheckinFailure {
+            source: "schedule".to_string(),
+            reason: "定时轮次".to_string(),
+            failures: vec!["acc-1（upstream_rejected）".to_string()],
+        };
+        // 默认关闭：cfg.checkin_failure 默认 false，即使总开关开也不发
+        let mut cfg = NotifyConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        assert!(!event_enabled(&cfg, &ev), "checkin_failure 默认关闭不发");
+        cfg.checkin_failure = true;
+        assert!(event_enabled(&cfg, &ev), "开启后 schedule 失败轮次发");
+
+        // 手动签到绝不触发（即使误传 manual 也被 event_enabled 拦截）
+        let manual = NotifyEvent::CheckinFailure {
+            source: "manual".to_string(),
+            reason: "手动".to_string(),
+            failures: vec!["acc-1（upstream_rejected）".to_string()],
+        };
+        assert!(!event_enabled(&cfg, &manual), "manual 来源永不发");
+
+        // 空失败列表不发
+        let empty = NotifyEvent::CheckinFailure {
+            source: "schedule".to_string(),
+            reason: "定时轮次".to_string(),
+            failures: Vec::new(),
+        };
+        assert!(!event_enabled(&cfg, &empty));
+    }
+
+    #[test]
+    fn render_checkin_failure_formats_count_preview_and_escapes_html() {
+        let failures: Vec<String> = (1..=12)
+            .map(|i| format!("acc-{i}（<b>原因</b>）"))
+            .collect();
+        let (tg, email_to, subject, body) = render_event(&NotifyEvent::CheckinFailure {
+            source: "schedule".to_string(),
+            reason: "定时 <cron>".to_string(),
+            failures,
+        });
+        let tg = tg.expect("telegram body");
+        assert!(tg.contains("自动签到失败提醒"));
+        assert!(tg.contains("失败数量：12 个账号"));
+        assert!(tg.contains("acc-1（＜b＞原因＜/b＞）"));
+        assert!(tg.contains("acc-10"), "前 10 条都展示");
+        assert!(!tg.contains("acc-11"), "第 11 条进入折叠计数");
+        assert!(tg.contains("…等共 12 个账号"));
+        assert!(!tg.contains("定时 <cron>"), "reason 中的尖括号已转义");
+        assert!(email_to.is_none(), "管理告警类通知不绑定个人邮箱");
+        assert!(subject.contains("12"), "邮件主题含失败数量");
+        assert!(body.contains("acc-10") && body.contains("…等共 12 个账号"));
     }
 
     #[test]

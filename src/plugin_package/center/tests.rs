@@ -2977,6 +2977,9 @@ fn feed_discovery_target_refuses_custody_duplicates_stale_meta_and_disabled_rows
                 size: 10,
                 asset_url: asset_url.map(str::to_owned),
             }),
+            notes: None,
+            page: None,
+            published_at: None,
         }
     }
     fn snapshot(
@@ -3003,6 +3006,12 @@ fn feed_discovery_target_refuses_custody_duplicates_stale_meta_and_disabled_rows
                     require_signed: None,
                     status,
                     releases,
+                    description: None,
+                    repository: None,
+                    homepage: None,
+                    downloads: None,
+                    stars: None,
+                    providers: Vec::new(),
                 }],
             }),
             official_task_transport: false,
@@ -3450,4 +3459,87 @@ fn verify_checks_local_collector_roots_and_capabilities_against_runner_policy() 
         )
         .unwrap();
     assert_eq!(approved.state, PluginState::Approved);
+}
+
+#[test]
+fn local_upload_preview_approve_enable_and_compatibility_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path().to_owned()).unwrap();
+    let registry = Registry::with_artifacts(&store, dir.path()).unwrap();
+    let zip = perform_zip("local-fixture", "1.0.0", &["clock.v1"], &[]);
+
+    let entry = registry
+        .preview_local_package(&zip, "admin-a".to_owned())
+        .unwrap();
+    assert!(entry.preview.installable());
+    assert_eq!(entry.preview.source_id, LOCAL_UPLOAD_SOURCE_ID);
+    assert_eq!(entry.preview.signature_state, SignatureState::Unsigned);
+    assert!(entry.preview.permissions.is_some());
+    assert_eq!(entry.expected_install_revision, 0);
+
+    // Negative control 1: unsigned acknowledgement is mandatory.
+    assert!(registry
+        .approve_local_package(
+            "local-fixture".to_owned(),
+            "1.0.0".to_owned(),
+            entry.preview.preview_revision,
+            0,
+            false,
+            false,
+            "admin-a".to_owned(),
+        )
+        .is_err());
+
+    // Negative control 2: stale preview revision is refused.
+    assert!(registry
+        .approve_local_package(
+            "local-fixture".to_owned(),
+            "1.0.0".to_owned(),
+            entry.preview.preview_revision + 1,
+            0,
+            true,
+            false,
+            "admin-a".to_owned(),
+        )
+        .is_err());
+
+    // Positive control: exact preview + explicit ack approves, then enable works.
+    let approved = registry
+        .approve_local_package(
+            "local-fixture".to_owned(),
+            "1.0.0".to_owned(),
+            entry.preview.preview_revision,
+            entry.expected_install_revision,
+            true,
+            false,
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(approved.state, PluginState::Approved);
+    let enabled = registry
+        .enable(
+            "local-fixture".to_owned(),
+            VersionActionInput {
+                version: "1.0.0".to_owned(),
+                expected_revision: approved.revision,
+            },
+            "admin-a".to_owned(),
+        )
+        .unwrap();
+    assert_eq!(enabled.state, PluginState::Enabled);
+    assert_eq!(
+        enabled.versions.get("1.0.0").map(|v| v.source_id.as_str()),
+        Some(super::LOCAL_UPLOAD_SOURCE_ID)
+    );
+
+    let healthy = registry.compatibility_items(|_| (true, true)).unwrap();
+    assert_eq!(healthy.len(), 1);
+    assert!(healthy[0].package_compatible);
+    assert!(healthy[0].runtime_ready);
+
+    // Runtime flags independent from package policy compatibility.
+    let detached = registry.compatibility_items(|_| (false, false)).unwrap();
+    assert_eq!(detached.len(), 1);
+    assert!(detached[0].package_compatible);
+    assert!(!detached[0].runtime_ready);
 }

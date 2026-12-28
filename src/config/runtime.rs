@@ -490,7 +490,6 @@ pub const CLINE_FIXED_HEADER_NAMES: [&str; 2] = ["authorization", "content-type"
 /// - 大小写不敏感：覆盖表里的键先把已存在的同名头摘掉，再按覆盖表里的原样写法插入；
 /// - 值为**空串 = 主动不发这个头**（对齐 Agent2API 的 `merge_headers`）；
 /// - 固定头（Authorization / Content-Type）不做覆盖，防止配置文件被手改后顶掉凭证。
-#[allow(dead_code)] // 预留/线表符号：转发层接线前仅快照写入端（set_*）在用
 pub fn apply_cline_header_overrides(
     provider: &str,
     headers: Vec<(String, String)>,
@@ -499,6 +498,45 @@ pub fn apply_cline_header_overrides(
         return headers;
     }
     merge_cline_header_overrides(headers, &cline_header_overrides())
+}
+
+/// 判断渠道是否为 Cline 上游渠道（名称 `cline` / `cline-*` 或 base_url 主机属于
+/// `cline.bot` 等 Cline 域），供覆盖表合并与管理端 defaults/effective 计算共用。
+pub fn is_cline_channel(name: &str, base_url: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower == "cline" || lower.starts_with("cline-") || lower.starts_with("cline_") {
+        return true;
+    }
+    if let Ok(parsed) = url::Url::parse(base_url.trim()) {
+        if let Some(host) = parsed.host_str() {
+            let host = host.to_ascii_lowercase();
+            return host == "cline.bot"
+                || host.ends_with(".cline.bot")
+                || host.starts_with("cline.")
+                || host.contains(".cline.");
+        }
+    }
+    false
+}
+
+/// 在渠道静态 `quirks.headers` 上叠加 Cline 伪装头覆盖（仅 Cline 渠道；空串 =
+/// 移除该头；Authorization/Content-Type 仍由 merge 函数保护不被覆盖）。
+pub fn apply_cline_overrides_to_quirks(
+    name: &str,
+    base_url: &str,
+    mut quirks: crate::channel::ChannelQuirks,
+) -> crate::channel::ChannelQuirks {
+    if !is_cline_channel(name, base_url) {
+        return quirks;
+    }
+    let base: Vec<(String, String)> = quirks
+        .headers
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let merged = apply_cline_header_overrides("cline", base);
+    quirks.headers = merged.into_iter().collect();
+    quirks
 }
 
 /// 覆盖表合并的纯函数本体（不读快照，便于单测与复用）。

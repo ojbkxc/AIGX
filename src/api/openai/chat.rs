@@ -5,7 +5,7 @@ use super::*;
 use super::resolve::{
     attempt_provider, is_key_auth_failure, provider_of_channel_id, recover_rejected_key,
     resolve_failure_channel_id, resolve_log_provider, resolve_scoped_bridges_with_affinity,
-    select_chat_key_bridge, verify_api_key_catalog, verify_api_key_for_call,
+    select_chat_key_bridge, verify_api_key_catalog, verify_api_key_for_call, KeyScopeFilter,
 };
 use crate::api::common::extract_client_ip;
 use crate::bridge::{tool_repair, Bridge, BridgeContext, ChatFormat};
@@ -39,6 +39,7 @@ pub(crate) fn build_attempt_plan<'a>(
     model: &'a str,
     candidates: Vec<BridgeCandidate>,
     provider_filter: Option<&[String]>,
+    key_scope: Option<&KeyScopeFilter>,
     needs: crate::channel::routing_policy::RequestNeeds,
     cfg: &'a crate::purge::PurgeSettings,
 ) -> Vec<(&'a str, BridgeCandidate)> {
@@ -53,11 +54,12 @@ pub(crate) fn build_attempt_plan<'a>(
             if ensure_model_priced(state, fallback).is_err() {
                 continue;
             }
-            let extra = resolve_bridges_with_affinity_needs(
+            let extra = super::resolve_bridges_with_affinity_needs_scope(
                 state,
                 fallback,
                 None,
                 provider_filter,
+                key_scope,
                 None,
                 needs,
             );
@@ -517,6 +519,7 @@ pub(crate) async fn handle_chat_completions(
         }
     }
     let provider_filter = api_key.provider_filter();
+    let key_scope = KeyScopeFilter::for_api_key(&api_key);
     let candidates = resolve_scoped_bridges_with_affinity(
         &state,
         &model,
@@ -525,6 +528,7 @@ pub(crate) async fn handle_chat_completions(
         route_capture.as_mut(),
         body_needs,
         pinned_provider,
+        key_scope.as_ref(),
     );
     if candidates.is_empty() {
         // C2：no_bridge 早退也写请求日志（此前这条 503 完全无日志行）。
@@ -904,6 +908,7 @@ pub(crate) async fn handle_chat_completions(
             &model,
             candidates,
             provider_filter.as_deref(),
+            key_scope.as_ref(),
             body_needs,
             &purge_cfg,
         );
@@ -2707,6 +2712,7 @@ pub(crate) async fn handle_chat_completions(
             &model,
             candidates,
             provider_filter.as_deref(),
+            key_scope.as_ref(),
             body_needs,
             &purge_cfg,
         );
@@ -3879,6 +3885,78 @@ fn response_cache_key(key_id: &str, model: &str, body: &Value) -> String {
     std::hash::Hash::hash(model.as_bytes(), &mut hasher);
     std::hash::Hash::hash(&buf, &mut hasher);
     format!("{:016x}", hasher.finish())
+}
+
+/// 进程内调用 `/v1/chat/completions`（Claude Code 安全检查分类器复用同一处理链）。
+///
+/// - `headers` 只需携带 `Authorization: Bearer <启用网关 Key>`；不经过网络、不改路由逻辑；
+/// - 与真实 `/v1/chat/completions` 请求逐字同一处理：Key 鉴权 + 渠道路由 + 熔断 + 计费；
+/// - 返回分类器模型的正文文本；无法路由 / 未定价 / 鉴权拒绝 → [`ClassifierCallError::Unavailable`]，
+///   其它上游错误 → [`ClassifierCallError::Transient`]（调用方据此 fail-closed）。
+pub(crate) async fn classify_completion(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &Value,
+) -> Result<String, ClassifierCallError> {
+    // 前置区分「分类器不可用」与「偶发失败」：未定价/无路由直接 Unavailable，
+    // 避免把配错模型的鉴权 400 当成可用（假开启）。
+    let model = body
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !model.is_empty() {
+        if let Err(_e) = super::ensure_model_priced(state, model) {
+            return Err(ClassifierCallError::Unavailable);
+        }
+    }
+    let resp = handle_chat_completions(
+        State(state.clone()),
+        headers.clone(),
+        None,
+        None,
+        Json(body.clone()),
+    )
+    .await;
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024 * 1024)
+        .await
+        .map_err(|_| ClassifierCallError::Transient)?;
+    if !status.is_success() {
+        // 401/403/404/400：分类器模型无法路由或未授权 → 能力不可用（不假开启）。
+        // 429/5xx：上游偶发 → fail-closed transient。
+        return Err(if matches!(status.as_u16(), 400 | 401 | 403 | 404) {
+            ClassifierCallError::Unavailable
+        } else {
+            ClassifierCallError::Transient
+        });
+    }
+    let value: Value =
+        serde_json::from_slice(&bytes).map_err(|_| ClassifierCallError::Transient)?;
+    Ok(extract_chat_text(&value))
+}
+
+/// 分类器进程内调用错误分类。
+pub(crate) enum ClassifierCallError {
+    /// 分类器不可用：无渠道 / 未定价 / 鉴权拒绝（配错或模型未接入）。
+    Unavailable,
+    /// 偶发失败（上游 5xx / 限流 / 解析异常）。
+    Transient,
+}
+
+/// 从 OpenAI 形 chat 响应里取正文（兼容字符串 / 数组 content 两种形态）。
+pub(crate) fn extract_chat_text(body: &Value) -> String {
+    let content = body
+        .pointer("/choices/0/message/content")
+        .or_else(|| body.pointer("/content"));
+    match content {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    }
 }
 
 #[cfg(test)]

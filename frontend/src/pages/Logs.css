@@ -627,3 +627,161 @@
     animation: none;
   }
 }
+
+/* ── 运行日志（A2A logs-panel / logs-list 对应物）────────────────── */
+.event-log-list {
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.event-log-head {
+  display: grid;
+  grid-template-columns: 150px 70px minmax(120px, 1fr) minmax(120px, 2fr) 60px 60px;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--surface-bg);
+  font-size: 11px;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-color);
+}
+.event-log-row {
+  display: grid;
+  grid-template-columns: 150px 70px minmax(120px, 1fr) minmax(120px, 2fr) 60px 60px;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 12px;
+  align-items: center;
+}
+.event-log-row.is-clickable {
+  cursor: pointer;
+}
+.event-log-row:hover {
+  background: var(--surface-bg);
+}
+.event-log-time {
+  color: var(--text-muted);
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+}
+.event-log-level {
+  font-weight: 600;
+  font-size: 11px;
+}
+.event-log-level.error { color: var(--danger-text); }
+.event-log-level.warn { color: var(--warning-text); }
+.event-log-level.info { color: var(--info-text); }
+.event-log-source {
+  color: var(--text-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.event-log-message { overflow: hidden; }
+.event-log-summary {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.event-log-count {
+  text-align: right;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.event-log-count.repeated {
+  color: var(--warning-text);
+  font-weight: 600;
+}
+.event-log-stat-badge {
+  cursor: pointer;
+  user-select: none;
+}
+.event-log-stat-badge[data-active='true'] {
+  box-shadow: 0 0 0 2px var(--accent-color);
+}
+.event-log-stat-badge[data-zero='true'] {
+  opacity: 0.55;
+}
+
+/* ── 请求耗时阶段拆解瀑布（A2A request-timing-waterfall 对应物）── */
+.log-wf {
+  margin-top: 12px;
+}
+.log-wf-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 6px;
+}
+.log-wf-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+.log-wf-total {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.log-wf-track {
+  display: flex;
+  height: 10px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+}
+.log-wf-seg { height: 100%; }
+.log-wf-seg.is-ttft { background: rgba(47, 111, 237, 0.5); }
+.log-wf-seg.is-gen { background: var(--accent-color); }
+.log-wf-seg.is-sync { background: rgba(47, 111, 237, 0.35); }
+.log-wf-seg.is-fail { background: var(--danger-color); }
+.log-wf-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.log-wf-item { display: inline-flex; align-items: center; gap: 6px; }
+.log-wf-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.log-wf-dot.is-ttft { background: rgba(47, 111, 237, 0.5); }
+.log-wf-dot.is-gen { background: var(--accent-color); }
+.log-wf-dot.is-sync { background: rgba(47, 111, 237, 0.35); }
+.log-wf-dot.is-fail { background: var(--danger-color); }
+
+/* 详情弹窗内 runtime 详情使用的补充布局类 */
+.log-detail-meta {
+  margin-bottom: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.log-detail-block {
+  margin-top: 12px;
+}
+.log-detail-occurrences {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.log-detail-occurrences span {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--surface-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 1px 8px;
+}
+.log-detail-footer {
+  margin-top: 12px;
+  display: flex;
+  justify-content: flex-end;
+}

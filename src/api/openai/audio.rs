@@ -1,9 +1,9 @@
 use axum::{
     extract::State,
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::Response,
     Json,
 };
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 
 use super::*;
 use crate::api::common::extract_client_ip;
@@ -442,12 +442,18 @@ pub(crate) async fn handle_audio_translations(
 /// POST /v1/audio/speech - 文本转语音
 ///
 /// 注：Bridge 暂未定义音频方法，仍直接使用 CfApiClient
+/// OpenAI 兼容语音合成（`POST /v1/audio/speech`）：
+///
+/// 响应与 OpenAI 一致返回**二进制音频字节 + 上游 Content-Type**（`Cache-Control: no-store`），
+/// 失败返回标准 OpenAI JSON 错误。语音链路走网关现有 Hub 音频上游（管理台试听另走
+/// `/api/playground/tts` JSON 接口，二者互不影响）。自定义渠道 `tts`/`gemini_tts` 协议在
+/// AIGX 未接入按渠道分发，因此渠道保存处拒绝这些协议值，不制造假路由。
 pub(crate) async fn handle_audio_speech(
     State(state): State<AppState>,
     headers: HeaderMap,
     connect: Option<axum::extract::ConnectInfo<std::net::SocketAddr>>,
     Json(body): Json<Value>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
     let request_start = std::time::Instant::now();
     let request_id = format!("req-{}", uuid::Uuid::new_v4());
     let client_ip = extract_client_ip(&headers).or_else(|| connect.map(|c| c.0.ip().to_string()));
@@ -550,10 +556,14 @@ pub(crate) async fn handle_audio_speech(
             // Prometheus 指标
             crate::metrics::global().record_request(&model_owned, "unknown", "ok", latency_ms);
 
-            Ok(Json(serde_json::json!({
-                "audio_base64": BASE64.encode(&audio.bytes),
-                "content_type": audio.content_type
-            })))
+            let mut resp = Response::new(axum::body::Body::from(audio.bytes));
+            let content_type = HeaderValue::from_str(&audio.content_type)
+                .unwrap_or_else(|_| HeaderValue::from_static("audio/mpeg"));
+            resp.headers_mut()
+                .insert(header::CONTENT_TYPE, content_type);
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            Ok(resp)
         }
         Err(e) => {
             let latency_ms = request_start.elapsed().as_millis() as u64;

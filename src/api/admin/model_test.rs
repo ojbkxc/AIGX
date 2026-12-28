@@ -10,23 +10,31 @@
 //!   的确定结论，重试会把失败掩盖掉。
 //! - 响应永远 200，结论在 `data.ok` / `data.error`（与 Agent2API 同约定）。
 //! - 每次测试落请求日志（`key_id = "model_test"`），管理员不计费、不进配额扣减。
+//! - 协议：对话三选一（chat_completions / responses / anthropic）+ 图片生成/编辑
+//!   （`/v1/images/*`）+ 嵌入（`/v1/embeddings`）。没有出站实现的协议明确 400，不放假选项。
+//! - `test_id`：前端后台测试任务携带的取消句柄；可通过 `POST /api/stats/requests/terminate?id=<test_id>`
+//!   中止在途测试（服务端丢弃请求 future、断开上游连接，返回 `error_code="cancelled"`）。
 
 use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
     response::Json,
 };
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::super::openai::AppState;
 use super::common::{error_response, verify_admin};
 use crate::bridge::{
-    Bridge, BridgeContext, BridgeError, ChatFormat, ChatMessage, ResponsesPassthrough, Role,
-    UsageStats,
+    Bridge, BridgeContext, BridgeError, ChatFormat, ChatMessage, EmbeddingRequest,
+    EmbeddingResponse, ImageEditFormPart, ResponsesPassthrough, Role, UsageStats,
 };
 use crate::channel::{Channel, ChannelType};
 
@@ -93,6 +101,15 @@ pub struct ModelTestRequest {
     /// 插件账号路径绑定的公开别名（缺省用账号已审核别名，再回落模型 ID）。
     #[serde(default)]
     pub public_model: Option<String>,
+    /// 前端后台测试任务的取消句柄（非空、最长 128 字节）；用于在途取消。
+    #[serde(default)]
+    pub test_id: Option<String>,
+    /// 图片编辑测试的参考图（data URL 字符串或 `{image_url}`），最多 4 张；仅 `images_edits` 使用。
+    #[serde(default)]
+    pub images: Option<Value>,
+    /// 生图测试的输出尺寸：`auto` / 空 = 上游默认；否则 `WxH`。
+    #[serde(default, alias = "image_size")]
+    pub size: Option<String>,
 }
 
 /// `POST /api/models/test/batch` 的一项。
@@ -203,12 +220,15 @@ fn build_test_http_client(
         .map_err(|e| format!("HTTP client error: {e}"))
 }
 
-/// 测试对话协议（A2A `model-test-dialog` 的三选一）。
+/// 测试协议：AIGX 渠道桥有真实出站实现的可适配子集（对话三选一 + 图片生成/编辑 + 嵌入）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TestProtocol {
     ChatCompletions,
     Responses,
     Anthropic,
+    ImagesGenerations,
+    ImagesEdits,
+    Embeddings,
 }
 
 impl TestProtocol {
@@ -221,10 +241,20 @@ impl TestProtocol {
             None | Some("chat") | Some("chat_completions") => Ok(Self::ChatCompletions),
             Some("responses") => Ok(Self::Responses),
             Some("anthropic") | Some("messages") => Ok(Self::Anthropic),
+            Some("images")
+            | Some("image")
+            | Some("images_generations")
+            | Some("image_generations")
+            | Some("openai_images") => Ok(Self::ImagesGenerations),
+            Some("images_edits") | Some("image_edits") | Some("images_edit")
+            | Some("image_edit") | Some("edit") => Ok(Self::ImagesEdits),
+            Some("embeddings") | Some("embedding") | Some("openai_embeddings") => {
+                Ok(Self::Embeddings)
+            }
             Some(other) => Err(format!(
-                "不支持的测试协议「{other}」：仅支持 chat_completions / responses / anthropic；\
-                 gemini 及非对话协议（images/embeddings/rerank/decisions/systemone）暂不支持，\
-                 请在批量测试中跳过或改用单行对话测试"
+                "不支持的测试协议「{other}」：支持 chat_completions / responses / anthropic / \
+                 images_generations / images_edits / embeddings；gemini / rerank / decisions / \
+                 systemone / tts 暂无可用出站测试实现"
             )),
         }
     }
@@ -234,8 +264,250 @@ impl TestProtocol {
             Self::ChatCompletions => "chat_completions",
             Self::Responses => "responses",
             Self::Anthropic => "anthropic",
+            Self::ImagesGenerations => "images_generations",
+            Self::ImagesEdits => "images_edits",
+            Self::Embeddings => "embeddings",
         }
     }
+
+    fn is_chat_like(self) -> bool {
+        matches!(
+            self,
+            Self::ChatCompletions | Self::Responses | Self::Anthropic
+        )
+    }
+}
+
+const MAX_TEST_REFERENCE_IMAGES: usize = 4;
+const MAX_REFERENCE_IMAGE_CHARS: usize = 12 * 1024 * 1024;
+const DEFAULT_IMAGE_GENERATE_PROMPT: &str = "一只坐在窗台晒太阳的橘猫";
+const DEFAULT_IMAGE_EDIT_PROMPT: &str = "把画面改成温暖的日落色调";
+const MAX_TEST_ID_BYTES: usize = 128;
+
+struct ReferenceImage {
+    data_url: String,
+}
+
+impl ReferenceImage {
+    fn mime(&self) -> &str {
+        data_url_mime(&self.data_url).unwrap_or("image/png")
+    }
+
+    fn filename(&self, index: usize) -> String {
+        let ext = match self.mime() {
+            "image/jpeg" => "jpg",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            _ => "png",
+        };
+        format!("reference-{index}.{ext}")
+    }
+}
+
+fn data_url_mime(data_url: &str) -> Option<&str> {
+    let rest = data_url.strip_prefix("data:")?;
+    let mime = rest.split(';').next()?.trim();
+    (!mime.is_empty()).then_some(mime)
+}
+
+fn parse_reference_images(raw: Option<&Value>) -> Result<Vec<ReferenceImage>, String> {
+    let Some(value) = raw else {
+        return Ok(Vec::new());
+    };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let items = value
+        .as_array()
+        .ok_or_else(|| "images 必须是数组".to_string())?;
+    if items.len() > MAX_TEST_REFERENCE_IMAGES {
+        return Err(format!(
+            "图片编辑测试最多支持 {MAX_TEST_REFERENCE_IMAGES} 张参考图"
+        ));
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let link = match item {
+            Value::String(text) => text.trim(),
+            Value::Object(map) => ["image_url", "url", "data_url"]
+                .iter()
+                .filter_map(|key| map.get(*key).and_then(Value::as_str))
+                .map(str::trim)
+                .find(|text| !text.is_empty())
+                .unwrap_or(""),
+            _ => "",
+        };
+        if link.is_empty() {
+            return Err("参考图内容为空，请重新选择图片".to_string());
+        }
+        if link.len() > MAX_REFERENCE_IMAGE_CHARS {
+            return Err("参考图过大（单张上限约 8MB）".to_string());
+        }
+        if !link.starts_with("data:") {
+            return Err("参考图需为 data URL（data:image/...;base64,...）".to_string());
+        }
+        out.push(ReferenceImage {
+            data_url: link.to_string(),
+        });
+    }
+    Ok(out)
+}
+
+fn parse_image_size(raw: Option<&str>) -> Result<Option<String>, String> {
+    let trimmed = raw.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return Ok(None);
+    }
+    let Some((w, h)) = trimmed.split_once('x').or_else(|| trimmed.split_once('X')) else {
+        return Err("图片尺寸格式无效，请使用 auto 或 WIDTHxHEIGHT（例如 1024x1024）".to_string());
+    };
+    let (Ok(width), Ok(height)) = (w.trim().parse::<u32>(), h.trim().parse::<u32>()) else {
+        return Err("图片尺寸必须为正整数（例如 1024x1024）".to_string());
+    };
+    if !(1..=8192).contains(&width) || !(1..=8192).contains(&height) {
+        return Err("图片尺寸边长必须在 1 到 8192 之间".to_string());
+    }
+    Ok(Some(format!("{width}x{height}")))
+}
+
+// ─── 按 test_id 的在途测试取消表 ─────────────────────────────────────────
+struct ModelTestCancel {
+    cancelled: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+fn model_test_cancels() -> &'static Mutex<HashMap<String, Arc<ModelTestCancel>>> {
+    static TABLE: OnceLock<Mutex<HashMap<String, Arc<ModelTestCancel>>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// RAII 注册项：测试结束（含超时 / 报错提前 return）自动从取消表移除。
+struct ModelTestCancelGuard {
+    key: Option<String>,
+    inner: Arc<ModelTestCancel>,
+}
+
+impl Drop for ModelTestCancelGuard {
+    fn drop(&mut self) {
+        if let Some(key) = &self.key {
+            if let Ok(mut map) = model_test_cancels().lock() {
+                if map
+                    .get(key)
+                    .is_some_and(|cur| Arc::ptr_eq(cur, &self.inner))
+                {
+                    map.remove(key);
+                }
+            }
+        }
+    }
+}
+
+fn register_model_test_cancel(raw: Option<&str>) -> Result<ModelTestCancelGuard, String> {
+    let inner = Arc::new(ModelTestCancel {
+        cancelled: AtomicBool::new(false),
+        notify: tokio::sync::Notify::new(),
+    });
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty());
+    let Some(key) = trimmed else {
+        return Ok(ModelTestCancelGuard { key: None, inner });
+    };
+    if key.len() > MAX_TEST_ID_BYTES {
+        return Err(format!("test_id 过长（最多 {MAX_TEST_ID_BYTES} 字节）"));
+    }
+    let mut map = model_test_cancels()
+        .lock()
+        .map_err(|_| "取消表锁定失败".to_string())?;
+    map.insert(key.to_string(), Arc::clone(&inner));
+    Ok(ModelTestCancelGuard {
+        key: Some(key.to_string()),
+        inner,
+    })
+}
+
+/// 供 `POST /api/stats/requests/terminate` 回落调用：命中在途模型测试则触发取消。
+pub fn terminate_model_test(test_id: &str) -> bool {
+    let inner = model_test_cancels()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(test_id).cloned());
+    match inner {
+        Some(inner) => {
+            inner.cancelled.store(true, Ordering::SeqCst);
+            inner.notify.notify_one();
+            true
+        }
+        None => false,
+    }
+}
+
+enum TimedRun<T> {
+    Done(Result<T, BridgeError>),
+    TimedOut,
+    Cancelled,
+}
+
+impl<T> TimedRun<T> {
+    fn map<U, F>(self, f: F) -> TimedRun<U>
+    where
+        F: FnOnce(Result<T, BridgeError>) -> Result<U, BridgeError>,
+    {
+        match self {
+            TimedRun::Done(result) => TimedRun::Done(f(result)),
+            TimedRun::TimedOut => TimedRun::TimedOut,
+            TimedRun::Cancelled => TimedRun::Cancelled,
+        }
+    }
+}
+
+async fn run_with_budget_and_cancel<F, T>(
+    budget: Duration,
+    cancel: &Arc<ModelTestCancel>,
+    fut: F,
+) -> TimedRun<T>
+where
+    F: std::future::Future<Output = Result<T, BridgeError>>,
+{
+    if cancel.cancelled.load(Ordering::SeqCst) {
+        return TimedRun::Cancelled;
+    }
+    tokio::select! {
+        biased;
+        _ = cancel.notify.notified() => TimedRun::Cancelled,
+        result = tokio::time::timeout(budget, fut) => match result {
+            Ok(out) => TimedRun::Done(out),
+            Err(_) => TimedRun::TimedOut,
+        },
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn resolve_published_model_id_for_account(
+    state: &AppState,
+    account_id: &str,
+    name: &str,
+) -> Option<(String, String)> {
+    if !state.plugin_account_registry_local {
+        return None;
+    }
+    let registry = crate::plugin_package::account_registry::Registry::with_runtime(
+        &state.alert_store,
+        state.plugin_transport.ready(),
+    )
+    .ok()?;
+    let bindings = registry.published_bindings_for(name).ok()?;
+    bindings
+        .into_iter()
+        .find(|b| b.account_id == account_id)
+        .map(|b| (b.model_id, b.public_model))
+}
+
+#[cfg(not(feature = "sqlite-kv"))]
+fn resolve_published_model_id_for_account(
+    _state: &AppState,
+    _account_id: &str,
+    _name: &str,
+) -> Option<(String, String)> {
+    None
 }
 
 /// 把测试出口描述归一为 `proxy_pool::resolve_proxy` 能识别的 spec。
@@ -303,6 +575,11 @@ async fn run_model_test(
         Ok(timeout) => timeout,
         Err(message) => return Err(error_response(&message, StatusCode::BAD_REQUEST)),
     };
+    let cancel_guard = match register_model_test_cancel(body.test_id.as_deref()) {
+        Ok(guard) => guard,
+        Err(message) => return Err(error_response(&message, StatusCode::BAD_REQUEST)),
+    };
+    let cancel = &cancel_guard.inner;
 
     // 插件账号路径：钉住服务端账号走真实插件链路（与普通渠道测试分开）。
     if let Some(account_id) = body
@@ -317,26 +594,62 @@ async fn run_model_test(
                 StatusCode::BAD_REQUEST,
             ));
         }
-        let model_id = body
-            .model_id
+        if body
+            .proxy
             .as_deref()
+            .or(body.node.as_deref())
             .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                let trimmed = body.model.trim();
-                (!trimmed.is_empty()).then_some(trimmed)
-            });
-        let Some(model_id) = model_id else {
+            .is_some_and(|value| !value.is_empty())
+        {
+            // 插件账号经宿主插件传输链路出站，不吃 reqwest client_override；显式拒绝而非静默忽略。
             return Err(error_response(
-                "model 或 model_id 不能为空",
+                "插件账号测试不支持自定义测试出口（proxy/node），请留空跟随账号或改用渠道来源测试",
                 StatusCode::BAD_REQUEST,
             ));
+        }
+        let cancelled_data = |duration_ms: u64| {
+            json!({
+                "ok": false,
+                "status": 499,
+                "error": "测试已中止",
+                "error_code": "cancelled",
+                "duration_ms": duration_ms,
+                "stream": body.stream,
+                "protocol": protocol.as_str(),
+            })
         };
-        let public_model = body
+        if cancel.cancelled.load(Ordering::SeqCst) {
+            return Ok(Json(json!({ "success": true, "data": cancelled_data(0) })));
+        }
+        let plugin_started = Instant::now();
+        let public_model_owned = body
             .public_model
             .as_deref()
             .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let explicit_model_id = body
+            .model_id
+            .as_deref()
+            .map(str::trim)
             .filter(|value| !value.is_empty());
+        // 模型管理行按公开别名（public_model）调用时，若未显式给 model_id，
+        // 从该账号已发布绑定还原真实上游 model_id，避免把别名当上游 model_id 送审校验。
+        let model_id = explicit_model_id.unwrap_or_else(|| body.model.trim());
+        let binding_target = if explicit_model_id.is_none() {
+            resolve_published_model_id_for_account(
+                &state,
+                account_id,
+                public_model_owned.as_deref().unwrap_or(model_id),
+            )
+        } else {
+            None
+        };
+        let model_id_owned = binding_target
+            .as_ref()
+            .map(|(mid, _)| mid.clone())
+            .unwrap_or_else(|| model_id.to_string());
+        let public_model = public_model_owned.or_else(|| binding_target.map(|(_, public)| public));
         let prompt = body
             .prompt
             .as_deref()
@@ -353,19 +666,62 @@ async fn run_model_test(
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty());
-        let data = run_plugin_account_test(
-            &state,
-            account_id,
-            body.provider.trim(),
-            model_id,
-            public_model,
-            prompt,
-            system_text,
-            reasoning_effort,
-            body.stream,
-            timeout,
-        )
-        .await;
+        let data = tokio::select! {
+            biased;
+            _ = cancel.notify.notified() => cancelled_data(plugin_started.elapsed().as_millis() as u64),
+            data = run_plugin_account_test(
+                &state,
+                account_id,
+                body.provider.trim(),
+                &model_id_owned,
+                public_model.as_deref(),
+                prompt,
+                system_text,
+                reasoning_effort,
+                body.stream,
+                timeout,
+            ) => data,
+        };
+        return Ok(Json(json!({ "success": true, "data": data })));
+    }
+
+    if !protocol.is_chat_like() {
+        let provider = body.provider.trim().to_string();
+        let model = body.model.trim().to_string();
+        if provider.is_empty() || model.is_empty() {
+            return Err(error_response(
+                "provider 与 model 不能为空",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        let proxy_raw = body.proxy.as_deref().or(body.node.as_deref());
+        let client_override = match test_client_override(proxy_raw, timeout) {
+            Ok(c) => c,
+            Err(message) => {
+                return Ok(Json(json!({
+                    "success": true,
+                    "data": { "ok": false, "error": message, "model": model, "provider": provider, "protocol": protocol.as_str() }
+                })));
+            }
+        };
+        let picked = match if let Some(channel) = pinned_snapshot {
+            if body.channel_id.as_deref() != Some(channel.id.as_str()) {
+                Err("测试渠道已变化".to_string())
+            } else {
+                pick_channel(channel, &provider, &model, client_override, timeout)
+            }
+        } else {
+            pick_source(&state, &provider, &model, &body, client_override, timeout)
+        } {
+            Ok(p) => p,
+            Err(message) => {
+                return Ok(Json(json!({
+                    "success": true,
+                    "data": { "ok": false, "error": message, "model": model, "provider": provider, "protocol": protocol.as_str() }
+                })));
+            }
+        };
+        let data = handle_non_chat_test(&state, &body, protocol, timeout, cancel, &picked).await;
         return Ok(Json(json!({ "success": true, "data": data })));
     }
 
@@ -472,34 +828,40 @@ async fn run_model_test(
     let ctx = BridgeContext::new(uuid::Uuid::new_v4().to_string(), model.clone());
 
     let started = Instant::now();
-    let outcome = match protocol {
-        TestProtocol::ChatCompletions => {
-            tokio::time::timeout(
-                timeout,
-                execute(picked.bridge.clone(), req, ctx, body.stream),
-            )
-            .await
-        }
-        TestProtocol::Anthropic => {
-            // 同一来源、按 Anthropic 线格式重建桥（不改变默认 chat 行为）。
-            let bridge = crate::bridge::anthropic::make_bridge(
-                &picked.base_url,
-                &picked.secret,
-                picked.client.as_ref(),
-            );
-            tokio::time::timeout(timeout, execute(bridge, req, ctx, body.stream)).await
-        }
-        TestProtocol::Responses => {
-            // Responses 透传：构造 Responses 形状请求体，非流式解析回包。
-            let payload =
-                responses_request(&picked.upstream_model, &prompt, system_text.as_deref());
-            tokio::time::timeout(
-                timeout,
-                execute_responses(picked.bridge.clone(), payload, ctx),
-            )
-            .await
-        }
+    let anthropic_bridge = if protocol == TestProtocol::Anthropic {
+        Some(crate::bridge::anthropic::make_bridge(
+            &picked.base_url,
+            &picked.secret,
+            picked.client.as_ref(),
+        ))
+    } else {
+        None
     };
+    let responses_payload = if protocol == TestProtocol::Responses {
+        Some(responses_request(
+            &picked.upstream_model,
+            &prompt,
+            system_text.as_deref(),
+        ))
+    } else {
+        None
+    };
+    let bridge = anthropic_bridge.unwrap_or_else(|| picked.bridge.clone());
+    let stream_flag = body.stream;
+    let outcome = run_with_budget_and_cancel(timeout, cancel, async move {
+        match protocol {
+            TestProtocol::ChatCompletions | TestProtocol::Anthropic => {
+                execute(bridge, req, ctx, stream_flag).await
+            }
+            TestProtocol::Responses => {
+                execute_responses(bridge, responses_payload.unwrap_or_default(), ctx).await
+            }
+            TestProtocol::ImagesGenerations
+            | TestProtocol::ImagesEdits
+            | TestProtocol::Embeddings => unreachable!("non-chat handled above"),
+        }
+    })
+    .await;
     let duration_ms = started.elapsed().as_millis() as u64;
 
     let source_json = json!({
@@ -510,7 +872,7 @@ async fn run_model_test(
     });
 
     let data = match outcome {
-        Ok(Ok(out)) => {
+        TimedRun::Done(Ok(out)) => {
             write_test_log(
                 &state,
                 &picked,
@@ -544,7 +906,7 @@ async fn run_model_test(
                 "source": source_json,
             })
         }
-        Ok(Err(e)) => {
+        TimedRun::Done(Err(e)) => {
             let status = match &e {
                 BridgeError::UpstreamStatus { status, .. } => *status,
                 _ => 502,
@@ -574,7 +936,7 @@ async fn run_model_test(
             }
             result
         }
-        Err(_) => {
+        TimedRun::TimedOut => {
             let message = format!("测试超时（{}s 未返回）", timeout.as_secs());
             write_test_log(
                 &state,
@@ -596,9 +958,372 @@ async fn run_model_test(
                 "source": source_json,
             })
         }
+        TimedRun::Cancelled => {
+            write_test_log(
+                &state,
+                &picked,
+                &model,
+                false,
+                499,
+                Some("测试已中止"),
+                &UsageStats::default(),
+                duration_ms,
+            );
+            json!({
+                "ok": false,
+                "error": "测试已中止",
+                "status": 499,
+                "error_code": "cancelled",
+                "duration_ms": duration_ms,
+                "stream": body.stream,
+                "protocol": protocol.as_str(),
+                "source": source_json,
+            })
+        }
     };
 
     Ok(Json(json!({ "success": true, "data": data })))
+}
+
+/// 非对话协议（图片生成 / 图片编辑 / 嵌入）测试链路：钉渠道 `channel_id` 同样生效。
+async fn handle_non_chat_test(
+    state: &AppState,
+    body: &ModelTestRequest,
+    protocol: TestProtocol,
+    timeout: Duration,
+    cancel: &Arc<ModelTestCancel>,
+    picked: &Picked,
+) -> Value {
+    let model = body.model.trim().to_string();
+    let size = match parse_image_size(body.size.as_deref()) {
+        Ok(size) => size,
+        Err(message) => {
+            return json!({ "ok": false, "status": 400, "error": message, "protocol": protocol.as_str() })
+        }
+    };
+    let references = match parse_reference_images(body.images.as_ref()) {
+        Ok(references) => references,
+        Err(message) => {
+            return json!({ "ok": false, "status": 400, "error": message, "protocol": protocol.as_str() })
+        }
+    };
+    if protocol == TestProtocol::ImagesEdits && references.is_empty() {
+        return json!({
+            "ok": false,
+            "status": 400,
+            "error": "图片编辑测试需要至少上传 1 张参考图（data URL）",
+            "protocol": protocol.as_str(),
+        });
+    }
+    if protocol != TestProtocol::ImagesEdits && !references.is_empty() {
+        return json!({
+            "ok": false,
+            "status": 400,
+            "error": "images 仅用于 images_edits 协议",
+            "protocol": protocol.as_str(),
+        });
+    }
+
+    let prompt = body
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(match protocol {
+            TestProtocol::ImagesGenerations => DEFAULT_IMAGE_GENERATE_PROMPT,
+            TestProtocol::ImagesEdits => DEFAULT_IMAGE_EDIT_PROMPT,
+            _ => DEFAULT_PROMPT,
+        })
+        .to_string();
+    let ctx = || BridgeContext::new(uuid::Uuid::new_v4().to_string(), model.clone());
+    let started = Instant::now();
+    enum NonChatOut {
+        Images(Value),
+        Embedding(EmbeddingResponse),
+    }
+    let outcome = match protocol {
+        TestProtocol::ImagesGenerations => {
+            let payload = image_generation_body(&picked.upstream_model, &prompt, size.as_deref());
+            let out = run_with_budget_and_cancel(
+                timeout,
+                cancel,
+                picked.bridge.generate_image(&payload, &ctx()),
+            )
+            .await;
+            out.map(|r| r.map(NonChatOut::Images))
+        }
+        TestProtocol::ImagesEdits => {
+            let parts = image_edit_parts(
+                &picked.upstream_model,
+                &prompt,
+                size.as_deref(),
+                &references,
+            );
+            let out = run_with_budget_and_cancel(
+                timeout,
+                cancel,
+                picked.bridge.edit_image(&parts, &ctx()),
+            )
+            .await;
+            out.map(|r| r.map(NonChatOut::Images))
+        }
+        TestProtocol::Embeddings => {
+            let req = EmbeddingRequest {
+                model: picked.upstream_model.clone(),
+                input: vec![prompt],
+            };
+            let out =
+                run_with_budget_and_cancel(timeout, cancel, picked.bridge.embed(&req, &ctx()))
+                    .await;
+            out.map(|r| r.map(NonChatOut::Embedding))
+        }
+        _ => unreachable!("chat-like handled by caller"),
+    };
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let source_json = json!({
+        "kind": picked.kind,
+        "channel_id": picked.channel_id,
+        "name": picked.name,
+        "account_id": Value::Null,
+    });
+    let timeout_json = || {
+        let message = format!("测试超时（{}s 未返回）", timeout.as_secs());
+        write_test_log(
+            state,
+            picked,
+            &model,
+            false,
+            504,
+            Some(&message),
+            &UsageStats::default(),
+            duration_ms,
+        );
+        json!({
+            "ok": false, "error": message, "status": 504, "duration_ms": duration_ms,
+            "protocol": protocol.as_str(), "source": source_json,
+        })
+    };
+    let cancel_json = || {
+        write_test_log(
+            state,
+            picked,
+            &model,
+            false,
+            499,
+            Some("测试已中止"),
+            &UsageStats::default(),
+            duration_ms,
+        );
+        json!({
+            "ok": false, "error": "测试已中止", "error_code": "cancelled", "status": 499,
+            "duration_ms": duration_ms, "protocol": protocol.as_str(), "source": source_json,
+        })
+    };
+    match outcome {
+        TimedRun::Cancelled => cancel_json(),
+        TimedRun::TimedOut => timeout_json(),
+        TimedRun::Done(Err(error)) => {
+            let status = error.http_status();
+            let message = error.to_string();
+            write_test_log(
+                state,
+                picked,
+                &model,
+                false,
+                status,
+                Some(&message),
+                &UsageStats::default(),
+                duration_ms,
+            );
+            let mut result = json!({
+                "ok": false, "error": message, "status": status, "duration_ms": duration_ms,
+                "protocol": protocol.as_str(), "source": source_json,
+            });
+            if matches!(error, BridgeError::Unsupported(_)) {
+                result["error_code"] = json!("unsupported");
+            }
+            result
+        }
+        TimedRun::Done(Ok(out)) => {
+            let (summary, usage) = match out {
+                NonChatOut::Images(value) => (
+                    summarize_generated_images(&value, &picked.upstream_model),
+                    UsageStats::default(),
+                ),
+                NonChatOut::Embedding(resp) => (
+                    summarize_embeddings(&resp, &picked.upstream_model),
+                    embed_usage(&resp),
+                ),
+            };
+            write_test_log(state, picked, &model, true, 200, None, &usage, duration_ms);
+            state.usage_tracker.accumulate(
+                usage.prompt_tokens,
+                usage.completion_tokens,
+                0,
+                0,
+                0,
+                0.0,
+            );
+            let mut value = summary;
+            value["ok"] = json!(true);
+            value["duration_ms"] = json!(duration_ms);
+            value["ttfb_ms"] = json!(duration_ms);
+            value["prompt_tokens"] = json!(usage.prompt_tokens);
+            value["completion_tokens"] = json!(usage.completion_tokens);
+            value["total_tokens"] = json!(usage.total_tokens);
+            value["protocol"] = json!(protocol.as_str());
+            value["source"] = source_json;
+            value
+        }
+    }
+}
+
+fn summarize_embeddings(response: &EmbeddingResponse, upstream_model: &str) -> Value {
+    let first = response.data.first();
+    let dimension = first.map(|item| item.embedding.len()).unwrap_or(0);
+    let preview: Vec<f64> = first
+        .map(|item| {
+            let mut preview = item.embedding.iter().copied().take(8).collect::<Vec<_>>();
+            for value in &mut preview {
+                *value = (*value * 1e6).round() / 1e6;
+            }
+            preview
+        })
+        .unwrap_or_default();
+    json!({
+        "count": response.data.len(),
+        "dimension": dimension,
+        "embedding_preview": preview,
+        "upstream_model": if upstream_model.is_empty() { Value::Null } else { json!(upstream_model) },
+        "reply": format!("返回 {} 条向量，维度 {dimension}", response.data.len()),
+    })
+}
+
+fn summarize_generated_images(value: &Value, upstream_model: &str) -> Value {
+    let items = value
+        .get("data")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let first = items.first();
+    let b64 = first
+        .and_then(|item| item.get("b64_json"))
+        .and_then(Value::as_str);
+    let url = first
+        .and_then(|item| item.get("url"))
+        .and_then(Value::as_str);
+    let (mime, width, height) = b64
+        .and_then(inspect_base64_image)
+        .map(|(mime, width, height)| (mime.to_string(), Some(width), Some(height)))
+        .unwrap_or_else(|| ("image/png".to_string(), None, None));
+    let image_preview = match (b64, url) {
+        (Some(encoded), _) if encoded.len() <= 8 * 1024 * 1024 => {
+            Some(format!("data:{mime};base64,{encoded}"))
+        }
+        (_, Some(link)) if link.starts_with("https://") || link.starts_with("http://") => {
+            Some(link.to_string())
+        }
+        _ => None,
+    };
+    let revised_prompt = first
+        .and_then(|item| item.get("revised_prompt"))
+        .and_then(Value::as_str);
+    json!({
+        "count": items.len(),
+        "mime": mime,
+        "width": width,
+        "height": height,
+        "revised_prompt": revised_prompt,
+        "image": image_preview,
+        "upstream_model": if upstream_model.is_empty() { Value::Null } else { json!(upstream_model) },
+        "reply": format!("已生成 {} 张图片（{mime}）", items.len()),
+    })
+}
+
+fn image_generation_body(model: &str, prompt: &str, size: Option<&str>) -> Value {
+    let mut request = json!({
+        "model": model,
+        "prompt": prompt,
+        "n": 1,
+    });
+    if let Some(size) = size {
+        request["size"] = Value::String(size.to_string());
+    }
+    request
+}
+
+fn image_edit_parts(
+    model: &str,
+    prompt: &str,
+    size: Option<&str>,
+    references: &[ReferenceImage],
+) -> Vec<ImageEditFormPart> {
+    let mut parts = vec![
+        ImageEditFormPart::Text {
+            name: "model".to_string(),
+            value: model.to_string(),
+        },
+        ImageEditFormPart::Text {
+            name: "prompt".to_string(),
+            value: prompt.to_string(),
+        },
+        ImageEditFormPart::Text {
+            name: "n".to_string(),
+            value: "1".to_string(),
+        },
+    ];
+    if let Some(size) = size {
+        parts.push(ImageEditFormPart::Text {
+            name: "size".to_string(),
+            value: size.to_string(),
+        });
+    }
+    for (index, reference) in references.iter().enumerate() {
+        let Some((_, payload)) = reference.data_url.split_once(',') else {
+            continue;
+        };
+        let Ok(bytes) = STANDARD.decode(payload.trim()) else {
+            continue;
+        };
+        parts.push(ImageEditFormPart::File {
+            name: "image".to_string(),
+            filename: reference.filename(index),
+            content_type: reference.mime().to_string(),
+            data: bytes::Bytes::from(bytes),
+        });
+    }
+    parts
+}
+
+fn embed_usage(response: &EmbeddingResponse) -> UsageStats {
+    UsageStats {
+        prompt_tokens: response.usage.prompt_tokens,
+        completion_tokens: 0,
+        total_tokens: response
+            .usage
+            .total_tokens
+            .max(response.usage.prompt_tokens),
+        ..UsageStats::default()
+    }
+}
+
+fn inspect_base64_image(payload: &str) -> Option<(&'static str, u32, u32)> {
+    let bytes = STANDARD.decode(payload.trim()).ok()?;
+    if bytes.len() >= 24 && bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return Some(("image/png", width, height));
+    }
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        return Some(("image/jpeg", 0, 0));
+    }
+    if bytes.starts_with(b"GIF8") {
+        return Some(("image/gif", 0, 0));
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some(("image/webp", 0, 0));
+    }
+    None
 }
 
 /// Structured failure of one pinned plugin-account test item. Always reported
@@ -1839,9 +2564,8 @@ mod tests {
     }
 
     #[test]
-    fn request_ignores_a2a_only_probe_fields() {
-        // 指纹探针以 A2A 同形 payload 调用时，多出的 test_id / account_id 必须被
-        // 忽略而不是 422，确保单模型指纹前端可以沿用 A2A 的探测调用形状。
+    fn request_accepts_a2a_test_id_field() {
+        // 前端后台任务以 test_id 标记每次探测，后端解析后用于在途取消，不再忽略。
         let parsed: ModelTestRequest = serde_json::from_value(serde_json::json!({
             "provider": "openai_compatible",
             "model": "gpt-test",
@@ -1852,30 +2576,150 @@ mod tests {
             "test_id": "a2a-style-test-id",
             "account_id": "acc-1",
         }))
-        .expect("unknown A2A fields should be ignored");
+        .expect("A2A test_id field should deserialize");
         assert_eq!(parsed.provider, "openai_compatible");
         assert_eq!(parsed.prompt.as_deref(), Some("1 355 2 354"));
         assert!(!parsed.stream);
+        assert_eq!(parsed.test_id.as_deref(), Some("a2a-style-test-id"));
         assert_eq!(parsed.protocol.as_deref(), Some("chat_completions"));
     }
 
     #[test]
+    fn request_accepts_test_id_images_and_size() {
+        let parsed: ModelTestRequest = serde_json::from_value(serde_json::json!({
+            "provider": "openai_compatible",
+            "model": "gpt-image-1",
+            "protocol": "images_generations",
+            "size": "1024x1024",
+            "test_id": "mt-task-1-slot-0",
+        }))
+        .unwrap();
+        assert_eq!(parsed.test_id.as_deref(), Some("mt-task-1-slot-0"));
+        assert_eq!(parsed.size.as_deref(), Some("1024x1024"));
+        assert!(parsed.images.is_none());
+    }
+
+    #[test]
     fn unsupported_protocols_are_identifiable_errors() {
-        for raw in [
-            "gemini",
-            "images",
-            "images_generations",
-            "images_edits",
-            "embeddings",
-            "rerank",
-            "decisions",
-            "systemone",
-        ] {
+        for raw in ["gemini", "rerank", "decisions", "systemone", "tts"] {
             let err = TestProtocol::parse(Some(raw)).unwrap_err();
             assert!(
-                err.contains(raw) && err.contains("暂不支持"),
+                err.contains(raw) && err.contains("不支持的测试协议"),
                 "unsupported protocol error should be explicit: {err}"
             );
         }
+    }
+
+    #[test]
+    fn non_chat_protocols_parse_with_aliases() {
+        for alias in ["images", "openai_images", "Images_Generations"] {
+            assert_eq!(
+                TestProtocol::parse(Some(alias)).unwrap(),
+                TestProtocol::ImagesGenerations
+            );
+        }
+        for alias in ["images_edits", "edit", "image_edit"] {
+            assert_eq!(
+                TestProtocol::parse(Some(alias)).unwrap(),
+                TestProtocol::ImagesEdits
+            );
+        }
+        assert_eq!(
+            TestProtocol::parse(Some("embeddings")).unwrap(),
+            TestProtocol::Embeddings
+        );
+        assert!(!TestProtocol::ImagesGenerations.is_chat_like());
+        assert!(!TestProtocol::Embeddings.is_chat_like());
+        assert!(TestProtocol::Responses.is_chat_like());
+    }
+
+    #[test]
+    fn image_size_and_reference_validation() {
+        assert_eq!(parse_image_size(None).unwrap(), None);
+        assert_eq!(parse_image_size(Some("auto")).unwrap(), None);
+        assert_eq!(
+            parse_image_size(Some("1024x768")).unwrap(),
+            Some("1024x768".to_string())
+        );
+        assert!(parse_image_size(Some("1024")).is_err());
+        assert!(parse_image_size(Some("0x100")).is_err());
+        assert!(parse_image_size(Some("9999x100")).is_err());
+        let data = "data:image/png;base64,iVBORw0KGgo=";
+        let refs = parse_reference_images(Some(&json!([data, { "image_url": data }]))).unwrap();
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0].filename(0), "reference-0.png");
+        assert!(parse_reference_images(Some(&json!(["https://x/y.png"]))).is_err());
+        assert!(parse_reference_images(Some(&json!([data, data, data, data, data]))).is_err());
+    }
+
+    #[test]
+    fn non_chat_summaries_report_real_fields() {
+        let png_1x1: [u8; 24] =
+            *b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01";
+        let encoded = STANDARD.encode(png_1x1);
+        let summary = summarize_generated_images(
+            &json!({ "data": [{ "b64_json": encoded, "revised_prompt": "rp" }] }),
+            "img-upstream",
+        );
+        assert_eq!(summary["count"], 1);
+        assert_eq!(summary["mime"], "image/png");
+        assert_eq!(summary["width"], 1);
+        assert_eq!(summary["height"], 1);
+        assert_eq!(summary["revised_prompt"], "rp");
+        assert_eq!(summary["upstream_model"], "img-upstream");
+        assert!(summary["image"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+
+        let emb = summarize_embeddings(
+            &EmbeddingResponse {
+                data: vec![crate::bridge::EmbeddingObject {
+                    index: 0,
+                    embedding: (1..=12).map(|v| v as f64 / 3.0).collect(),
+                }],
+                usage: crate::bridge::EmbeddingUsage {
+                    prompt_tokens: 5,
+                    total_tokens: 5,
+                },
+            },
+            "embed-upstream",
+        );
+        assert_eq!(emb["dimension"], 12);
+        assert_eq!(emb["count"], 1);
+        assert_eq!(emb["embedding_preview"].as_array().unwrap().len(), 8);
+        assert_eq!(emb["upstream_model"], "embed-upstream");
+    }
+
+    #[tokio::test]
+    async fn cancel_registry_notifies_in_flight_and_cleans_up_on_drop() {
+        let guard = register_model_test_cancel(Some("cancel-positive-1")).unwrap();
+        assert!(terminate_model_test("cancel-positive-1"));
+        assert!(!terminate_model_test("cancel-nonexistent-id"));
+        let run = run_with_budget_and_cancel(Duration::from_secs(60), &guard.inner, async {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok::<(), BridgeError>(())
+        });
+        assert!(matches!(run.await, TimedRun::Cancelled));
+        drop(guard);
+        assert!(
+            !terminate_model_test("cancel-positive-1"),
+            "dropped guard must unregister test_id"
+        );
+    }
+
+    #[tokio::test]
+    async fn uncancelled_run_completes_normally_and_unknown_terminate_is_false() {
+        let guard = register_model_test_cancel(Some("cancel-negative-1")).unwrap();
+        assert!(!terminate_model_test("cancel-negative-other"));
+        let run = run_with_budget_and_cancel(Duration::from_secs(5), &guard.inner, async {
+            Ok::<u32, BridgeError>(42)
+        });
+        match run.await {
+            TimedRun::Done(Ok(v)) => assert_eq!(v, 42),
+            _ => panic!("expected normal completion"),
+        }
+        drop(guard);
+        assert!(!terminate_model_test("cancel-negative-1"));
     }
 }

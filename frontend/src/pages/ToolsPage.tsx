@@ -22,6 +22,10 @@ import PageHeader from '../components/PageHeader';
 import { adminApiMessage, adminHttpStatus } from '../lib/admin-api-message';
 import ToolDetail from '../components/tools/ToolDetail';
 import ToolInstallDialog from '../components/tools/ToolInstallDialog';
+import CustomMcpDialog from '../components/tools/CustomMcpDialog';
+import CustomSkillDialog from '../components/tools/CustomSkillDialog';
+import CustomToolDetail from '../components/tools/CustomToolDetail';
+import ToolDeleteDialog from '../components/tools/ToolDeleteDialog';
 import {
   PROTOCOL_LABEL,
   canSelectToolTarget,
@@ -62,6 +66,9 @@ export default function ToolsPage(): JSX.Element {
   /** 安装/卸载弹窗：{service, mode} */
   const [installTarget, setInstallTarget] = useState<{ service: ToolServiceItem; mode: 'skill' | 'mcp' } | null>(null);
   const [uninstallTarget, setUninstallTarget] = useState<{ service: ToolServiceItem; mode: 'skill' | 'mcp' } | null>(null);
+  const [mcpDialog, setMcpDialog] = useState<{ editingId: string | null } | null>(null);
+  const [skillDialog, setSkillDialog] = useState<{ editingId: string | null } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ToolServiceItem | null>(null);
 
   const inspectHost = async (service: ToolServiceItem): Promise<void> => {
     if (loading || toggling === service.key || hostProbesInFlight.current.has(service.key)) return;
@@ -147,6 +154,27 @@ export default function ToolsPage(): JSX.Element {
 
   const detail = detailKey ? services.find((service) => service.key === detailKey) ?? null : null;
   if (detail) {
+    if (detail.custom) {
+      return (
+        <CustomToolDetail
+          service={detail}
+          onBack={() => {
+            setDetailKey(null);
+            void load();
+          }}
+          onChanged={() => {
+            void load();
+          }}
+          onEdit={() => {
+            if (detail.protocol === 'mcp') setMcpDialog({ editingId: detail.id });
+            else setSkillDialog({ editingId: detail.id });
+          }}
+          onDelete={() => setDeleteTarget(detail)}
+          onInstall={() => setInstallTarget({ service: detail, mode: detail.protocol === 'skill' ? 'skill' : 'mcp' })}
+          onUninstall={() => setUninstallTarget({ service: detail, mode: detail.protocol === 'skill' ? 'skill' : 'mcp' })}
+        />
+      );
+    }
     return (
       <ToolDetail
         service={detail}
@@ -157,6 +185,7 @@ export default function ToolsPage(): JSX.Element {
         onChanged={() => {
           void load();
         }}
+        onInstall={() => setInstallTarget({ service: detail, mode: detail.protocol === 'skill' ? 'skill' : 'mcp' })}
       />
     );
   }
@@ -181,7 +210,19 @@ export default function ToolsPage(): JSX.Element {
         />
       ) : (
         <>
-          <Card title={t('工具服务')}>
+          <Card
+            title={t('工具服务')}
+            actions={
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <Button variant="outline" size="sm" onClick={() => setMcpDialog({ editingId: null })}>
+                  {t('添加 MCP')}
+                </Button>
+                <Button variant="outline" size="sm" onClick={() => setSkillDialog({ editingId: null })}>
+                  {t('上传 Skill')}
+                </Button>
+              </div>
+            }
+          >
             <FilterDisclosure
               onResetAdvanced={() => setTab('all')}
               panelClassName="tp-toolbar"
@@ -240,8 +281,22 @@ export default function ToolsPage(): JSX.Element {
                         <tr key={service.key}>
                           <td data-col={t('服务名称')}>
                             <div className="tp-name">
-                              <strong>{serviceName(t, service.id)}</strong>
-                              <span className="tp-name-desc">{serviceDesc(t, service.id)}</span>
+                              <strong>{service.custom ? (service.name || service.id) : serviceName(t, service.id)}</strong>
+                              <span className="tp-name-desc">
+                                {service.custom
+                                  ? (service.description || (service.transport ? t('自定义 MCP · {{transport}}', { transport: service.transport }) : service.package_name))
+                                  : serviceDesc(t, service.id)}
+                              </span>
+                              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+                                {service.custom && <Badge tone="info">{t('自定义')}</Badge>}
+                                {service.custom && service.protocol === 'mcp' && service.transport && (
+                                  <Badge tone="neutral">{service.transport}</Badge>
+                                )}
+                                {service.custom && service.protocol === 'skill' && typeof service.file_count === 'number' && (
+                                  <span className="form-hint">{t('{{count}} 个文件', { count: service.file_count })}</span>
+                                )}
+                                {service.package_missing && <Badge tone="danger">{t('包文件缺失')}</Badge>}
+                              </div>
                             </div>
                           </td>
                           <td data-col={t('接入协议')}>
@@ -267,17 +322,24 @@ export default function ToolsPage(): JSX.Element {
                               />
                             </div>
                           </td>
-                          <td data-col={t('能力数量')}>{service.capability_count}</td>
+                          <td data-col={t('能力数量')}>{service.custom ? '—' : service.capability_count}</td>
                           <td data-col={t('版本')}>
-                            <Badge tone="neutral">v{service.version}</Badge>
+                            {service.version ? <Badge tone="neutral">v{service.version}</Badge> : '—'}
                           </td>
                           <td data-col={t('服务入口')}>
-                            <code className="tp-endpoint">{service.endpoint}</code>
+                            {service.endpoint ? <code className="tp-endpoint">{service.endpoint}</code> : '—'}
                           </td>
                           <td data-col={t('操作')}>
-                            <Button variant="outline" size="sm" onClick={() => setDetailKey(service.key)}>
-                              {t('详情')}
-                            </Button>
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              <Button variant="outline" size="sm" onClick={() => setDetailKey(service.key)}>
+                                {t('详情')}
+                              </Button>
+                              {service.custom && (
+                                <Button variant="outline" size="sm" onClick={() => setDeleteTarget(service)}>
+                                  {t('删除')}
+                                </Button>
+                              )}
+                            </div>
                           </td>
                           <td data-col={t('网关主机安装')}>
                             <div className="tp-install-actions">
@@ -354,6 +416,36 @@ export default function ToolsPage(): JSX.Element {
           uninstall
           onClose={() => setUninstallTarget(null)}
           onDone={() => {
+            void load();
+          }}
+        />
+      )}
+
+      {mcpDialog && (
+        <CustomMcpDialog
+          editingId={mcpDialog.editingId}
+          onClose={() => setMcpDialog(null)}
+          onSaved={() => {
+            void load();
+          }}
+        />
+      )}
+
+      {skillDialog && (
+        <CustomSkillDialog
+          editingId={skillDialog.editingId}
+          onClose={() => setSkillDialog(null)}
+          onSaved={() => {
+            void load();
+          }}
+        />
+      )}
+
+      {deleteTarget && (
+        <ToolDeleteDialog
+          service={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onDeleted={() => {
             void load();
           }}
         />

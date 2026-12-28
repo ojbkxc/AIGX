@@ -1174,37 +1174,41 @@ DELETE：带任一筛选参数 = 只删命中；不带筛选必须带 `all=1`（
 
 ### provider 设置（CAS）
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/api/plugins/provider-settings` | 全部 provider 的设置快照：`{settings:[{provider,label,package,schema,values,effective,invalid,revision}]}` |
-| PATCH | `/api/plugins/provider-settings` | 保存某家设置。请求 `{provider, revision, values}`（键白名单，≤128 KiB）；`revision` 不符 → 409 |
-| GET/PATCH | `/api/provider-settings` | 同上两条的旧名别名（同一 handler） |
+> AIGX **未实现** `/api/plugins/provider-settings`、`/api/provider-settings`（A2A 的 provider 设置快照接口）。未挂载的 `/api/*` 路径返回 `404 {"success":false,"error":"Not found"}`。本节不设伪造路由表。
 
 ### 插件后台任务与原生辅助
 
+AIGX **未挂载** `/api/plugins/tasks`（GET/PATCH）、`/api/plugins/tasks/run`、`/api/plugins/helpers`（GET/PATCH）（均返回 404 JSON）。本节已核实的真实路由仅：
+
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/plugins/tasks` | 任务快照：`{tasks:[{provider, task:{id,label,enabled,times,interval_ms,...}, runs:[{account,running,lastRunAt,nextRunAt,error,result}]}]}`（只含已加载的 wasm provider） |
-| PATCH | `/api/plugins/tasks` | 保存单个任务设置。请求 `{provider, task, settings}`；保存后回全量快照 |
-| POST | `/api/plugins/tasks/run` | 立即跑一轮（`manual=true` 跳过启用与排期判定，仍受在途占位约束）。请求 `{provider, task}` |
-| GET | `/api/plugins/helpers` | 原生辅助程序：`{grants, requested, candidates}`（`?pack=` 可过滤） |
-| PATCH | `/api/plugins/helpers` | 授权 / 撤销。请求 `{provider, helper, target, pack?, confirmed?}`；`target=null` 为撤销，授权须 `confirmed=true`（≤256 KiB） |
+| POST | `/api/plugins/tasks/calendar/preview` | 插件任务日历预览（已挂载于 `src/app/router.rs` 并登记于 OpenAPI） |
 
 ### 插件登录交互
 
+AIGX 插件账号登录走「插件账号会话」接口（均需管理鉴权，且需后端 `sqlite-kv` feature 开启，否则返回 `unavailable`；响应信封 `{success:true,data:...}`）：
+
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/session/login/interaction` | 读当前交互步骤（`?state=<网关登录 state>`）。`{interaction:null}` = 无待填步骤；任务不存在/过期 → 404 |
-| POST | `/api/session/login/interaction` | 提交一步。请求 `{state, interaction, inputs?, captcha?}`（≤256 KiB）；完成时落账号并回 `accountId` |
-| GET | `/api/session/login/wasm-callback` | 浏览器 OAuth 回调（**免鉴权**：调用方是用户浏览器，安全性由一次性 `state` 承担）。返回人读纯文本页 |
+| GET | `/api/plugins/provider-accounts/login-methods` | 按提供商列登录方式（必填 query `provider=<id>`，可选 `locale`） |
+| GET | `/api/plugins/provider-accounts/:id/login-methods` | 列出指定插件账号的登录方式 |
+| POST | `/api/plugins/provider-accounts/:id/login` | 启动登录会话。请求 `{expected_revision, method_index?, inputs?, mode?, locale?}`（≤64 KiB）；返回 `data` 为 `{outcome:"challenge", session}` 或 `{outcome:"authorized", account}` |
+| POST | `/api/plugins/provider-accounts/:id/sessions/:session_id/step` | 提交一步/轮询/回调。请求 `{expected_revision, action, form_values?, callback_url?, captcha?}`（≤32 KiB），`action` 取 `submit`/`poll`/`callback`/`sms_send`/`sms_verify`/`sms_change_phone`；OAuth 回调 URL 或授权码字符串放 `callback_url`。返回 `data` 同上 |
+| POST | `/api/plugins/provider-accounts/:id/sessions/:session_id/cancel` | 取消会话。请求 JSON `{expected_revision}`（`deny_unknown_fields`，必填 body） |
+
+**以下 A2A 路径在 AIGX 网关 HTTP 层不存在（不要当网关接口调用）**：
+- `GET/POST /api/session/login/interaction`：未注册，返回 404 JSON。
+- `GET /api/session/login/wasm-callback` 与 `/api/session/login/wasm-callback/{flow}`：未注册，返回 404 JSON。`provider_accounts.rs` 解析手动粘贴的回调字符串时接受 `/api/session/login/wasm-callback/{flow}` 相对路径形态，仅为字符串校验，不代表存在 HTTP 端点。
+- AIGX 也不向 `login.start` 注入 `callback_url` / `callback_origin`（snake_case）/ `callback_url_with_flow`。唯一的回环监听器在 `src/plugin_package/login_loopback.rs`：**仅**当 `provider == "raccoon"` 且 `mode == "external"` 时注入 `payload.callbackOrigin = http://127.0.0.1:<随机端口>`，回调地址为独立监听器上的 `GET http://127.0.0.1:<随机端口>/api/session/login/remote-callback`（绑定 `127.0.0.1:0`、非网关端口，`state` 匹配、一次性消费）。详见 `docs/PLUGIN-COMPAT-RUNTIME.md` §4。
 
 ### 静态资源（不进 OpenAPI 自描述）
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/plugins/runtime/{*rest}` | 插件页运行期资源：`theme.css`/`tokens.css`（宿主设计令牌）、`providers/<id>.png\|svg`（品牌图标，读 `static/providers/`）；`islands/*` 在 AIGX 明确 404（无 islands 构建）。免鉴权、`no-store` |
-| GET | `/plugins/{pack}/ui/{*rest}` | 插件包 `ui/` 目录托管（只服务**已启用**包；`..`/绝对路径/盘符/反斜杠全拒，canonicalize 双保险）。免鉴权、`no-store` |
-| GET | `/plugins/script-icons/{file}` | 脚本插件图标（内容摘要文件名）：`ETag` + `If-None-Match`→304，`Cache-Control: public, max-age=31536000, immutable`，附 `nosniff`/`no-referrer`/沙箱 CSP |
+AIGX **未实现**插件运行时资源/包 UI/脚本图标托管路由：
+- `GET /plugins/runtime/{*rest}`（`theme.css`/`tokens.css`/`providers/<id>.png` 动态图标出口，含 A2A `plugin_theme.rs`）：**不存在**，因此不支持该方式读取动态提供商图标；图标由 Web 前端 `PluginIcon` + 插件目录/元数据 `icon` 字段渲染。
+- `GET /plugins/{pack}/ui/{*rest}`：Wasm 插件禁止携带可执行 `ui/`（policy 强制 `provider packages must not carry ui`），该托管路由**不存在**。
+- `GET /plugins/script-icons/{file}`：该路由**不存在**。
+
+注意：以上 `/plugins/...` 非 `/api/` 路径未匹配到路由时会落入 SPA `index.html` 兜底（返回 **200 text/html** 而非资源内容），集成方不要把 HTTP 200 误判为资源存在。网关静态文件实际由 `static/` 目录的 `ServeDir` 提供（如 `/providers/<已存在文件名>`、`/assets/...`）。
 
 ## 签到活动福利与前端字段对表
 

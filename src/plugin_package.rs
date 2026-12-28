@@ -131,7 +131,7 @@ enum ExpectedDigest {
     Mismatch,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Layout {
     NotChecked,

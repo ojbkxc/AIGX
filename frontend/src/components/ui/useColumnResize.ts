@@ -43,12 +43,19 @@ export function useColumnResize(options: {
   defaultWidths: Record<string, number | undefined>;
   /** 锁定列 key 集合（不参与拖拽/双击还原） */
   lockedKeys?: ReadonlySet<string>;
+  /** 单列最小宽（默认 MIN_COL_PX=60；账号表传操作列 104 等独立下限） */
+  minWidthOf?: (key: string) => number;
+  /**
+   * 拖动中 / 双击还原后把最新覆盖集合同步到表格 DOM 布局（table minWidth/width 与富余列）。
+   * 只在提供了布局同步回调时调用，其他表行为不变。
+   */
+  onLiveLayout?: (table: HTMLTableElement | null, overrides: Record<string, number>, lastDraggedKey: string) => void;
   /** 表格容器 ref（容器宽夹最小宽用；缺省退纯 MIN_COL_PX 夹取） */
   containerRef?: React.RefObject<HTMLElement | null>;
   /** 落盘（pointerup 时调用一次；缺省不落盘只 setState） */
   onCommit?: (widths: Record<string, number>) => void;
 }): ColumnWidthsHook {
-  const { widths, setWidths, defaultWidths, lockedKeys, containerRef, onCommit } = options;
+  const { widths, setWidths, defaultWidths, lockedKeys, minWidthOf, onLiveLayout, containerRef, onCommit } = options;
   const draggingKey = useRef<string | null>(null);
   // 拖拽把手高亮需要一次重渲染；拖拽中 move 路径零 setState（性能红线）
   const [, setRenderStamp] = useState(0);
@@ -93,8 +100,12 @@ export function useColumnResize(options: {
           // 上一次会话若还挂着（异常路径），先收掉再开新的
           dragCleanup.current?.();
           const startX = e.clientX;
-          const base = startWidth();
+          // 弹性列或未缓存默认宽的列，量表头实测宽（WebKit <col> 宽度可能为 0）
+          const thEl = e.currentTarget.closest('th');
+          const thWidth = thEl?.getBoundingClientRect().width ?? 0;
+          const base = thWidth > 0 ? thWidth : startWidth();
           const grip = e.currentTarget;
+          const tableEl = grip.closest('table') as HTMLTableElement | null;
           const containerW = containerRef?.current?.clientWidth;
           const colElOf = (): ColElement | null =>
             grip.closest('table')?.querySelector<ColElement>(
@@ -102,6 +113,7 @@ export function useColumnResize(options: {
             ) ?? null;
           // 取消时要还原到拖拽前的 DOM 宽度：状态没变，DOM 不能自己停在中间值
           const originalInlineWidth = colElOf()?.style.width ?? '';
+          const floor = minWidthOf ? Math.max(1, minWidthOf(key)) : MIN_COL_PX;
           draggingKey.current = key;
           forceRender();
           const totalBase = Object.keys(defaultWidths).reduce((sum, k) => {
@@ -111,16 +123,17 @@ export function useColumnResize(options: {
           const onMove = (ev: PointerEvent): void => {
             const dx = ev.clientX - startX;
             let next = base + dx;
-            if (next < MIN_COL_PX) next = MIN_COL_PX;
+            if (next < floor) next = floor;
             // 容器宽夹取：总宽超出容器时按容器宽收（只在容器可测时启用）
             if (containerW && totalBase > containerW) {
               const others = totalBase - base;
               const maxThis = containerW - others;
-              if (maxThis >= MIN_COL_PX && next > maxThis) next = maxThis;
+              if (maxThis >= floor && next > maxThis) next = maxThis;
             }
             // 直写 DOM：拖拽路径零 React 重渲染（性能红线）
             const colEl = colElOf();
             if (colEl) colEl.style.width = `${next}px`;
+            onLiveLayout?.(tableEl, { ...widths, [key]: Math.round(next) }, key);
           };
           /** 摘监听 + 复位拖拽态（松手与取消共用；不碰 state） */
           const teardown = (): void => {
@@ -145,6 +158,7 @@ export function useColumnResize(options: {
             // 取消（系统手势接管 / 窗口失焦）：不落盘、不改进 state，
             // 把被直写过的 DOM 宽度还原回拖拽前的样子，视觉与状态保持一致
             teardown();
+            if (onLiveLayout) onLiveLayout(tableEl, widths, '');
             const colEl = colElOf();
             if (colEl) colEl.style.width = originalInlineWidth;
             forceRender();
@@ -163,10 +177,12 @@ export function useColumnResize(options: {
           delete next[key];
           setWidths(next);
           onCommit?.(next);
+          const tableEl = e.currentTarget.closest('table') as HTMLTableElement | null;
+          onLiveLayout?.(tableEl, next, '');
         },
       };
     },
-    [widths, defaultWidths, lockedKeys, containerRef, setWidths, onCommit, forceRender],
+    [widths, defaultWidths, lockedKeys, minWidthOf, onLiveLayout, containerRef, setWidths, onCommit, forceRender],
   );
 
   return { widths, setWidths, effectiveWidth, gripProps, draggingKey: draggingKey.current };

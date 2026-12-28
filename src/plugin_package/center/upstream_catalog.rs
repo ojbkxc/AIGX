@@ -22,6 +22,13 @@ pub(crate) struct UpstreamDiscovery {
     pub(crate) packages: Vec<DiscoveredPackage>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DiscoveredProvider {
+    pub(crate) id: String,
+    pub(crate) label: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DiscoveredPackage {
@@ -33,6 +40,20 @@ pub(crate) struct DiscoveredPackage {
     pub(crate) require_signed: Option<bool>,
     pub(crate) status: DiscoveryStatus,
     pub(crate) releases: Vec<DiscoveredRelease>,
+    /// Display-only metadata from the feed. Optional so snapshots persisted
+    /// before this projection still deserialize and re-serialize cleanly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) homepage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) downloads: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stars: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) providers: Vec<DiscoveredProvider>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -54,6 +75,13 @@ pub(crate) struct DiscoveredRelease {
     // Only the separate, explicitly trusted task bridge can consume a pin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) artifact: Option<DiscoveryArtifact>,
+    /// Display-only release notes / release page / publication time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) page: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) published_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -266,6 +294,16 @@ impl FeedKind {
                     releases.push(discovered);
                 }
             }
+            let detail = row.get("detail");
+            let homepage = bounded_https_url(row.get("homepage"))
+                .or_else(|| detail.and_then(|value| bounded_https_url(value.get("homepage"))));
+            let repository = bounded_long_text(row.get("repository"), 512).or_else(|| {
+                bounded_long_text(row.get("repository_url"), 512).or_else(|| {
+                    detail
+                        .and_then(|value| value.get("release"))
+                        .and_then(|value| bounded_long_text(value.get("repo"), 512))
+                })
+            });
             packages.push(DiscoveredPackage {
                 id: id.to_owned(),
                 name: bounded_text(row.get("name")).unwrap_or(id).to_owned(),
@@ -274,6 +312,12 @@ impl FeedKind {
                 require_signed: row.get("requireSigned").and_then(Value::as_bool),
                 status,
                 releases,
+                description: bounded_long_text(row.get("description"), 1024),
+                repository,
+                homepage,
+                downloads: row.get("downloads").and_then(Value::as_u64),
+                stars: row.get("stars").and_then(Value::as_u64),
+                providers: display_providers(row.get("providers")),
             });
         }
         Ok(UpstreamDiscovery {
@@ -321,11 +365,20 @@ impl FeedKind {
             && artifact
                 .as_ref()
                 .is_some_and(|pin| exact_storage_delivery(id, release_ref, &pin.version, value));
+        let notes = bounded_long_text(value.get("notes"), 16_384)
+            .or_else(|| bounded_long_text(value.get("body"), 16_384));
+        let page = bounded_https_url(value.get("page"))
+            .or_else(|| bounded_https_url(value.get("html_url")));
+        let published_at = bounded_long_text(value.get("published_at"), 64)
+            .or_else(|| bounded_long_text(value.get("publishedAt"), 64));
         Some(DiscoveredRelease {
             release_ref: release_ref.to_owned(),
             prerelease: value.get("prerelease").and_then(Value::as_bool) == Some(true),
             official_task_delivery,
             artifact,
+            notes,
+            page,
+            published_at,
         })
     }
 }
@@ -353,6 +406,50 @@ fn bounded_text(value: Option<&Value>) -> Option<&str> {
     value
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control))
+}
+
+/// Display strings may contain newlines (e.g. release notes) but never NUL or
+/// unbounded blobs; truncate by chars so UTF-8 boundaries stay intact.
+fn bounded_long_text(value: Option<&Value>, max_chars: usize) -> Option<String> {
+    let raw = value?.as_str()?.trim();
+    if raw.is_empty() || raw.contains('\0') {
+        return None;
+    }
+    Some(raw.chars().take(max_chars).collect())
+}
+
+fn bounded_https_url(value: Option<&Value>) -> Option<String> {
+    let raw = bounded_long_text(value, 512)?;
+    let parsed = url::Url::parse(&raw).ok()?;
+    (parsed.scheme() == "https" && parsed.host_str().is_some()).then_some(raw)
+}
+
+fn display_providers(value: Option<&Value>) -> Vec<DiscoveredProvider> {
+    let Some(list) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in list.iter().take(64) {
+        let (id, label) = if let Some(id) = item.as_str() {
+            let trimmed = id.trim();
+            if trimmed.is_empty() || trimmed.len() > 128 {
+                continue;
+            }
+            (trimmed.to_owned(), trimmed.to_owned())
+        } else {
+            let Some(id) = bounded_text(item.get("id")) else {
+                continue;
+            };
+            let label = bounded_long_text(item.get("label").or_else(|| item.get("name")), 128)
+                .unwrap_or_else(|| id.to_owned());
+            (id.to_owned(), label)
+        };
+        if out.iter().any(|seen: &DiscoveredProvider| seen.id == id) {
+            continue;
+        }
+        out.push(DiscoveredProvider { id, label });
+    }
+    out
 }
 
 fn official_artifact(
@@ -715,6 +812,9 @@ mod tests {
                 size: 345,
                 asset_url: None,
             }),
+            notes: None,
+            page: None,
+            published_at: None,
         };
         assert_eq!(
             release.asset_url(FeedKind::CommunityNativeV1, "future-community"),
@@ -726,5 +826,67 @@ mod tests {
                 "https://agent2api.dev/downloads/plugins/future-community/v1.2.3/future-community-1.2.3-wasm32-unknown-unknown.zip"
             )
         );
+    }
+
+    #[test]
+    fn feed_display_metadata_is_captured_and_old_snapshots_deserialize() {
+        let row = json!({
+            "lastSyncedAt": 7,
+            "plugins": [{
+                "id": "meta-provider",
+                "name": "Meta Provider",
+                "category": "agent",
+                "protocol": 1,
+                "abi": 1,
+                "enabled": true,
+                "description": "Provides models",
+                "homepage": "https://example.com/meta",
+                "repository": "owner/meta",
+                "downloads": 1234,
+                "stars": 42,
+                "providers": ["meta", {"id": "meta-alt", "label": "Meta Alt"}],
+                "releases": [{
+                    "tag": "v0.2.0",
+                    "body": "## Changes\n- faster",
+                    "html_url": "https://example.com/meta/releases/v0.2.0",
+                    "published_at": "2026-12-20T10:00:00Z",
+                    "prerelease": false
+                }]
+            }]
+        });
+        let discovery = FeedKind::CommunityNativeV2
+            .parse(row.as_object().unwrap(), 2)
+            .unwrap();
+        let pkg = &discovery.packages[0];
+        assert_eq!(pkg.description.as_deref(), Some("Provides models"));
+        assert_eq!(pkg.downloads, Some(1234));
+        assert_eq!(pkg.stars, Some(42));
+        assert_eq!(pkg.providers.len(), 2);
+        assert_eq!(pkg.providers[1].label, "Meta Alt");
+        let rel = &pkg.releases[0];
+        assert_eq!(rel.published_at.as_deref(), Some("2026-12-20T10:00:00Z"));
+        assert_eq!(rel.notes.as_deref(), Some("## Changes\n- faster"));
+        assert_eq!(
+            rel.page.as_deref(),
+            Some("https://example.com/meta/releases/v0.2.0")
+        );
+
+        // Snapshot serialized before display fields existed still loads.
+        let mut value = serde_json::to_value(pkg).unwrap();
+        let obj = value.as_object_mut().unwrap();
+        for key in [
+            "description",
+            "repository",
+            "homepage",
+            "downloads",
+            "stars",
+            "providers",
+        ] {
+            obj.remove(key);
+        }
+        let reloaded: DiscoveredPackage = serde_json::from_value(value).unwrap();
+        assert_eq!(reloaded.id, pkg.id);
+        assert!(reloaded.description.is_none());
+        assert!(reloaded.providers.is_empty());
     }
 }

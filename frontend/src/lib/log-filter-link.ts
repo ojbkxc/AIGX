@@ -43,7 +43,7 @@ export function writeLogLink(filters: { range: string; status: string; start: st
   page: number;
 }) {
   const next = new URLSearchParams();
-  if (view.tab === 'audits') next.set('tab', 'audits');
+  if (view.tab === 'audits' || view.tab === 'runtime') next.set('tab', view.tab);
   else {
     if (view.view === 'timeline') next.set('view', 'timeline');
     if (filters.status === 'ok' || filters.status === 'error') next.set('status', filters.status);

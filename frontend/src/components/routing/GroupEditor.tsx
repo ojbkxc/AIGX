@@ -303,7 +303,15 @@ export default function GroupEditor({
                     label: t('删除路由组'),
                     destructive: true,
                     disabled: locked,
-                    onClick: () => onChange(groups.filter((_, idx) => idx !== groupIndex)),
+                    onClick: () => {
+                      setConfirmState({
+                        title: t('删除路由组'),
+                        message: t('将从草稿移除该组；点击「保存路由」后正式生效。引用它的档案「默认路由组」会一并清空。删除后此入口配置不再保留。'),
+                        confirmText: t('删除'),
+                        danger: true,
+                        onConfirm: () => onChange(groups.filter((_, idx) => idx !== groupIndex)),
+                      });
+                    },
                   },
                 ]}
               />
@@ -326,6 +334,7 @@ export default function GroupEditor({
                 <Copy size={13} aria-hidden="true" />
               </button>
             </div>
+            {group.description ? <p className="rt-muted form-hint" style={{ margin: '0 16px 8px' }}>{group.description}</p> : null}
             <div className="rt-config-rules">
               <div className="rt-rule-field">
                 <label>{t('路由策略')}</label>
@@ -509,7 +518,7 @@ export default function GroupEditor({
 
       {dialog?.kind === 'group' && dialogGroup ? (
         <RoutingGroupDialog
-          fields={{ id: dialogGroup.id, name: dialogGroup.name, model: dialogGroup.model, description: (dialogGroup as unknown as Record<string, unknown>).description as string ?? '' }}
+          fields={{ id: dialogGroup.id, name: dialogGroup.name, model: dialogGroup.model, description: dialogGroup.description ?? '' }}
           otherIds={groups.filter((group) => group.id !== dialogGroup.id).map((group) => group.id)}
           onSave={(fields) => patchGroup(findGroupIndex(dialogGroup.id), fields)}
           onClose={() => setDialog(null)}
@@ -542,7 +551,7 @@ export default function GroupEditor({
             </div>
             <div className="modal-body">
               <p className="rt-config-note">
-                {t('保存路由后，在客户端填写此模型 ID。密钥使用你自己的网关 Key。')}
+                {t('说明：AIGX 当前不按「对外模型 ID」直接建组入口。组需被档案「默认路由组」引用（且组模型范围匹配或留空）后，请求相应模型才走本组策略；成员名单与顺序也不直接替代模型映射选路。')}
               </p>
               <pre className="rt-group-code">{snippetOf(dialogGroup)}</pre>
             </div>

@@ -66,9 +66,12 @@ export function PluginDiagnosticsDialog({
             <div>
               <dt>{t('运行器状态')}</dt>
               <dd>
-                <Badge tone={diag.host.ready ? 'success' : 'warning'}>
+                <Badge tone={diag.host.ready && (diag.host.failedRunners ?? 0) === 0 ? 'success' : 'warning'}>
                   {diag.host.activeRunners} / {diag.host.runnerCount}
                 </Badge>
+                {(diag.host.failedRunners ?? 0) > 0 && (
+                  <span className="form-hint"> · {t('失败 {{count}}', { count: diag.host.failedRunners })}</span>
+                )}
               </dd>
             </div>
           </dl>
@@ -94,7 +97,7 @@ export function PluginDiagnosticsDialog({
                 }))}
             </p>
           </div>
-          {onConfigureBun && (
+          {onConfigureBun && scriptRuntime.kind === 'ready' && scriptRuntime.status.supported && (
             <Button variant="outline" size="sm" onClick={() => { onClose(); onConfigureBun(); }}>
               {t('配置 Bun')}
             </Button>

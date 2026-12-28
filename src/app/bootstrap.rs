@@ -396,6 +396,11 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     if let Err(e) = ip_filter.load() {
         tracing::error!("Failed to load IP filter: {e}");
     }
+    // IP 黑名单与防爆破（封禁条目 + 递增记录持久化，重启恢复）
+    let ip_ban_store = Arc::new(crate::ip::ban::IpBanStore::new(store.clone()));
+    if let Err(e) = ip_ban_store.load() {
+        tracing::error!("Failed to load IP ban store: {e}");
+    }
 
     // 初始化价格同步服务（多源定价同步，批次3；tokio Mutex 跨 await 持锁）
     let price_sync = Arc::new(tokio::sync::Mutex::new(PriceSyncService::new(
@@ -730,6 +735,7 @@ pub(crate) async fn run() -> anyhow::Result<()> {
             transport
         },
         ip_filter,
+        ip_ban_store,
         price_sync,
         exchange_rate,
         register_limiter,

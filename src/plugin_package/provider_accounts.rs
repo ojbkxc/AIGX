@@ -9,7 +9,10 @@
 //! or disabled account. Without an installed runner adapter the admin API
 //! reports an explicit `runner_unavailable` blocker instead of pretending to log in.
 
+pub(crate) mod error_semantics;
 pub(crate) mod rpm;
+pub(crate) mod runtime_stats;
+pub(crate) mod settings;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,9 +38,6 @@ const DEFAULT_TENANT: &str = "default";
 const MAX_ACCOUNTS: usize = 128;
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_GROUPS: usize = 64;
-const MAX_ACCOUNT_CONCURRENT: u64 = 999;
-const MAX_USER_AGENT_CHARS: usize = 512;
-const MAX_ACCOUNT_LIMITERS: usize = 64;
 const MAX_SESSIONS: usize = 512;
 const MAX_FIELDS: usize = 16;
 const MAX_INSTRUCTIONS_CHARS: usize = 1024;
@@ -98,149 +98,6 @@ struct StoredCredential {
     envelope: String,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(crate) enum AccountProxyMode {
-    #[serde(rename = "direct")]
-    Direct,
-    #[serde(rename = "pool")]
-    Pool,
-    #[serde(rename = "round-robin")]
-    RoundRobin,
-    #[serde(rename = "custom")]
-    Custom,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AccountProxyConfig {
-    pub(crate) mode: AccountProxyMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) pool_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) subscription_url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) use_system: Option<bool>,
-}
-
-impl AccountProxyConfig {
-    fn valid(&self) -> bool {
-        let clean_text = |value: &Option<String>, max_chars: usize| {
-            value.as_deref().is_none_or(|text| {
-                text.chars().count() <= max_chars && !text.chars().any(char::is_control)
-            })
-        };
-        clean_text(&self.url, 4096)
-            && clean_text(&self.pool_id, 128)
-            && clean_text(&self.subscription_url, 4096)
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AccountUsageQueryConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) interval_seconds: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) timeout_seconds: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) retry_count: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) credential_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) credential_value: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) low_balance_threshold: Option<f64>,
-}
-
-impl AccountUsageQueryConfig {
-    fn valid(&self) -> bool {
-        self.interval_seconds
-            .is_none_or(|seconds| seconds == 0 || (30..=86_400).contains(&seconds))
-            && self.credential_mode.as_deref().is_none_or(|mode| {
-                mode.chars().count() <= 128 && !mode.chars().any(char::is_control)
-            })
-            && self
-                .credential_value
-                .as_deref()
-                .is_none_or(|value| value.len() <= 16 * 1024 && !value.contains('\0'))
-            && self
-                .low_balance_threshold
-                .is_none_or(|value| value.is_finite() && value >= 0.0)
-    }
-}
-
-/// Browser projection of `AccountUsageQueryConfig`: `credential_value` is
-/// persisted server-side only and replaced by `credential_configured`.
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct AccountUsageQueryView {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    interval_seconds: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    timeout_seconds: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    retry_count: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    credential_mode: Option<String>,
-    credential_configured: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    low_balance_threshold: Option<f64>,
-}
-
-impl From<&AccountUsageQueryConfig> for AccountUsageQueryView {
-    fn from(config: &AccountUsageQueryConfig) -> Self {
-        Self {
-            interval_seconds: config.interval_seconds,
-            timeout_seconds: config.timeout_seconds,
-            retry_count: config.retry_count,
-            credential_mode: config.credential_mode.clone(),
-            credential_configured: config.credential_value.is_some(),
-            low_balance_threshold: config.low_balance_threshold,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum AccountLimiterKind {
-    Token,
-    Request,
-    LowBalance,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AccountLimiterRule {
-    pub(crate) id: String,
-    pub(crate) enabled: bool,
-    pub(crate) kind: AccountLimiterKind,
-    pub(crate) threshold: f64,
-    pub(crate) window_seconds: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) condition: Option<String>,
-}
-
-impl AccountLimiterRule {
-    fn valid(&self) -> bool {
-        (1..=128).contains(&self.id.chars().count())
-            && !self.id.chars().any(char::is_control)
-            && self.threshold.is_finite()
-            && self.threshold >= 0.0
-            && self.condition.as_deref().is_none_or(|condition| {
-                condition.chars().count() <= 1024 && !condition.chars().any(char::is_control)
-            })
-    }
-}
-
-fn valid_user_agent(value: &str) -> bool {
-    value.chars().count() <= MAX_USER_AGENT_CHARS && !value.chars().any(char::is_control)
-}
-
-fn valid_limiters(rules: &[AccountLimiterRule]) -> bool {
-    rules.len() <= MAX_ACCOUNT_LIMITERS && rules.iter().all(AccountLimiterRule::valid)
-}
-
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Account {
@@ -256,69 +113,26 @@ struct Account {
     /// Admin-assigned custom group; never part of routing or credential material.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    proxy: Option<AccountProxyConfig>,
-    #[serde(
-        default,
-        rename = "maxConcurrent",
-        alias = "max_concurrent",
-        skip_serializing_if = "Option::is_none"
-    )]
-    max_concurrent: Option<u64>,
-    #[serde(
-        default,
-        rename = "maxRpm",
-        alias = "max_rpm",
-        skip_serializing_if = "Option::is_none"
-    )]
-    max_rpm: Option<u64>,
-    #[serde(
-        default,
-        rename = "rpmWaitSeconds",
-        alias = "rpm_wait_seconds",
-        skip_serializing_if = "Option::is_none"
-    )]
-    rpm_wait_seconds: Option<u64>,
-    #[serde(
-        default,
-        rename = "userAgent",
-        alias = "user_agent",
-        skip_serializing_if = "Option::is_none"
-    )]
-    user_agent: Option<String>,
-    #[serde(
-        default,
-        rename = "usageQuery",
-        alias = "usage_query",
-        skip_serializing_if = "Option::is_none"
-    )]
-    usage_query: Option<AccountUsageQueryConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    priority: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    limiters: Option<Vec<AccountLimiterRule>>,
+    /// Persisted forwarding/proxy/UA/query/limiter settings. `#[serde(default)]`
+    /// keeps books written before these settings existed readable.
+    #[serde(default)]
+    settings: settings::AccountSettings,
     source_lock: Lock,
     revision: u64,
     generation: u64,
     status: Status,
     credential: Option<CredentialRef>,
+    /// Explicit persisted relogin-required marker (`#[serde(default)]` for legacy KV).
+    #[serde(default)]
+    needs_relogin: bool,
+    /// Safe fixed-text reason for `needs_relogin`; never upstream free text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    needs_relogin_reason: Option<String>,
+    /// Consecutive transient WB 12153 refresh failures; reset on credential update.
+    #[serde(default)]
+    refresh_token_invalid_streak: u32,
     created_at_ms: u64,
     updated_at_ms: u64,
-}
-
-impl Account {
-    fn config_valid(&self) -> bool {
-        self.proxy.as_ref().is_none_or(AccountProxyConfig::valid)
-            && self
-                .max_concurrent
-                .is_none_or(|value| value <= MAX_ACCOUNT_CONCURRENT)
-            && self.user_agent.as_deref().is_none_or(valid_user_agent)
-            && self
-                .usage_query
-                .as_ref()
-                .is_none_or(AccountUsageQueryConfig::valid)
-            && self.limiters.as_deref().is_none_or(valid_limiters)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -752,9 +566,13 @@ pub(crate) struct AccountGroup {
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) order: u64,
+    /// 组自身的 CAS 版本：创建/改名/改序各 +1。让「空组改名」也能用组自身的
+    /// 版本做栅栏（旧数据缺这一键时按 0 兜底，改名仍可回退到成员版本栅栏）。
+    #[serde(default)]
+    pub(crate) revision: u64,
 }
 
-/// 分组列表的对外投影（附成员数）。
+/// 分组列表的对外投影（附成员数 + 组版本，供前端改名 CAS）。
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct AccountGroupView {
     name: String,
@@ -923,11 +741,18 @@ fn group_audit(
     vec![(key, event)]
 }
 
+fn clear_relogin_state(account: &mut Account) {
+    account.needs_relogin = false;
+    account.needs_relogin_reason = None;
+    account.refresh_token_invalid_streak = 0;
+}
+
 fn account_eligibility(account: &Account, now_ms: u64) -> DispatchEligibility {
     let (eligible, reason) = match account.status {
         Status::PendingLogin => (false, "login_pending"),
         Status::Disabled => (false, "account_disabled"),
         Status::Revoked => (false, "account_revoked"),
+        Status::Active if account.needs_relogin => (false, "needs_relogin"),
         Status::Active => match &account.credential {
             None => (false, "credential_missing"),
             Some(credential)
@@ -1040,7 +865,15 @@ impl Book {
                     && account.generation >= 1
                     && account.label.as_deref().is_none_or(valid_account_label)
                     && account.group.as_deref().is_none_or(valid_account_label)
-                    && account.config_valid(),
+                    && account
+                        .needs_relogin_reason
+                        .as_deref()
+                        .is_none_or(|reason| {
+                            reason.chars().count() <= error_semantics::MAX_RELOGIN_REASON_CHARS
+                                && !reason.contains('\0')
+                        })
+                    && (account.needs_relogin || account.needs_relogin_reason.is_none())
+                    && account.settings.is_valid(),
                 Refusal::Corrupt
             );
             match (&account.status, &account.credential) {
@@ -1159,6 +992,7 @@ impl Book {
             self.groups.push(AccountGroup {
                 name,
                 order: next_order,
+                revision: 0,
             });
             next_order = next_order.saturating_add(1);
         }
@@ -1436,13 +1270,13 @@ fn display_profile_from_record(
     })
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
+
 pub(crate) struct AccountView {
     id: String,
     tenant_id: String,
     /// Legacy channel binding; empty (and omitted from JSON) when the account
     /// binds directly to an installed provider plugin.
-    #[serde(skip_serializing_if = "String::is_empty")]
     channel_id: String,
     provider: String,
     pre_enroll_account_id: Option<String>,
@@ -1453,28 +1287,103 @@ pub(crate) struct AccountView {
     generation: u64,
     status: Status,
     credential: CredentialStatus,
+    needs_relogin: bool,
+    needs_relogin_reason: Option<String>,
     dispatch: DispatchEligibility,
     login_session: Option<SessionView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     latest_auth_session_failure: Option<SessionKind>,
+    settings: settings::AccountSettings,
+    limiter_states: Vec<Value>,
+    limiter_blocked: bool,
     created_at_ms: u64,
     updated_at_ms: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    proxy: Option<AccountProxyConfig>,
-    #[serde(rename = "maxConcurrent", skip_serializing_if = "Option::is_none")]
-    max_concurrent: Option<u64>,
-    #[serde(rename = "maxRpm", skip_serializing_if = "Option::is_none")]
-    max_rpm: Option<u64>,
-    #[serde(rename = "rpmWaitSeconds", skip_serializing_if = "Option::is_none")]
-    rpm_wait_seconds: Option<u64>,
-    #[serde(rename = "userAgent", skip_serializing_if = "Option::is_none")]
-    user_agent: Option<String>,
-    #[serde(rename = "usageQuery", skip_serializing_if = "Option::is_none")]
-    usage_query: Option<AccountUsageQueryView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    priority: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    limiters: Option<Vec<AccountLimiterRule>>,
+}
+
+impl serde::Serialize for AccountView {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let enabled = self.status == Status::Active;
+        let s = &self.settings;
+        let proxy_view = settings::proxy_display(s);
+        let usage_view = s.usage_query_value();
+        let balance_view = s.balance_query.public_value();
+        let empty_limits = serde_json::Map::<String, Value>::new();
+        let expires = self.credential.expires_at_ms;
+        let needs_relogin = self.needs_relogin;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("id", &self.id)?;
+        map.serialize_entry("tenant_id", &self.tenant_id)?;
+        if !self.channel_id.is_empty() {
+            map.serialize_entry("channel_id", &self.channel_id)?;
+        }
+        map.serialize_entry("provider", &self.provider)?;
+        map.serialize_entry("pre_enroll_account_id", &self.pre_enroll_account_id)?;
+        map.serialize_entry("label", &self.label)?;
+        map.serialize_entry("group", &self.group)?;
+        map.serialize_entry("source_lock", &self.source_lock)?;
+        map.serialize_entry("revision", &self.revision)?;
+        map.serialize_entry("generation", &self.generation)?;
+        map.serialize_entry("status", &self.status)?;
+        map.serialize_entry("credential", &self.credential)?;
+        map.serialize_entry("dispatch", &self.dispatch)?;
+        map.serialize_entry("login_session", &self.login_session)?;
+        if let Some(kind) = &self.latest_auth_session_failure {
+            map.serialize_entry("latest_auth_session_failure", kind)?;
+        }
+        map.serialize_entry("created_at_ms", &self.created_at_ms)?;
+        map.serialize_entry("updated_at_ms", &self.updated_at_ms)?;
+        map.serialize_entry("enabled", &enabled)?;
+        map.serialize_entry("proxy", &proxy_view)?;
+        map.serialize_entry("maxConcurrent", &s.max_concurrent)?;
+        map.serialize_entry("max_concurrent", &s.max_concurrent)?;
+        map.serialize_entry("maxRpm", &s.max_rpm)?;
+        map.serialize_entry("max_rpm", &s.max_rpm)?;
+        map.serialize_entry("rpmWaitSeconds", &s.rpm_wait_seconds)?;
+        map.serialize_entry("rpm_wait_seconds", &s.rpm_wait_seconds)?;
+        map.serialize_entry("userAgent", &s.user_agent)?;
+        map.serialize_entry("user_agent", &s.user_agent)?;
+        map.serialize_entry("userAgentOverridable", &true)?;
+        map.serialize_entry("allowRouteSkip", &s.allow_route_skip)?;
+        map.serialize_entry("allow_route_skip", &s.allow_route_skip)?;
+        map.serialize_entry("priority", &s.priority)?;
+        map.serialize_entry("usageQuery", &usage_view)?;
+        map.serialize_entry("usage_query", &usage_view)?;
+        map.serialize_entry("balanceQuery", &balance_view)?;
+        map.serialize_entry("balance_query", &balance_view)?;
+        map.serialize_entry("limiterGroups", &s.limiter_groups)?;
+        map.serialize_entry("limiter_groups", &s.limiter_groups)?;
+        let legacy_limiters = settings::legacy_limiters_view(&s.limiter_groups);
+        map.serialize_entry("limiters", &legacy_limiters)?;
+        map.serialize_entry("limiterStates", &self.limiter_states)?;
+        map.serialize_entry("limiter_states", &self.limiter_states)?;
+        map.serialize_entry("lowBalance", &s.low_balance)?;
+        map.serialize_entry("expiresAt", &expires)?;
+        map.serialize_entry("accessTokenExpiresAt", &expires)?;
+        map.serialize_entry("access_token_expires_at_ms", &expires)?;
+        map.serialize_entry("refreshTokenExpiresAt", &Value::Null)?;
+        map.serialize_entry("needsRelogin", &needs_relogin)?;
+        map.serialize_entry("needs_relogin", &needs_relogin)?;
+        map.serialize_entry("needsReloginReason", &self.needs_relogin_reason)?;
+        map.serialize_entry("needs_relogin_reason", &self.needs_relogin_reason)?;
+        map.serialize_entry("rateLimits", &empty_limits)?;
+        map.serialize_entry("rate_limits", &empty_limits)?;
+        map.serialize_entry("cooldownUntil", &Value::Null)?;
+        map.serialize_entry("cooldown_until", &Value::Null)?;
+        map.serialize_entry("upstreamCooldownUntil", &Value::Null)?;
+        map.serialize_entry("listLimited", &self.limiter_blocked)?;
+        map.serialize_entry("limited", &self.limiter_blocked)?;
+        map.serialize_entry("dailyBurn", &Value::Null)?;
+        map.serialize_entry("daily_burn", &Value::Null)?;
+        map.serialize_entry("dailyBurnSupported", &false)?;
+        map.serialize_entry("daily_burn_supported", &false)?;
+        map.serialize_entry("dailyBurnReason", "no_balance_samples_today")?;
+        map.serialize_entry("daily_burn_reason", "no_balance_samples_today")?;
+        map.serialize_entry("activeConnections", &0)?;
+        map.serialize_entry("active_connections", &0)?;
+        map.serialize_entry("usageSnapshot", &Value::Null)?;
+        map.serialize_entry("usage_snapshot", &Value::Null)?;
+        map.end()
+    }
 }
 
 impl AccountView {
@@ -1490,16 +1399,16 @@ impl AccountView {
         &self.tenant_id
     }
 
+    pub(crate) fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
     pub(crate) fn provider(&self) -> &str {
         &self.provider
     }
 
     pub(crate) fn pre_enroll_account_id(&self) -> Option<&str> {
         self.pre_enroll_account_id.as_deref()
-    }
-
-    pub(crate) fn label(&self) -> Option<&str> {
-        self.label.as_deref()
     }
 
     pub(crate) fn source_lock(&self) -> &Lock {
@@ -1543,6 +1452,22 @@ impl AccountView {
         self.dispatch.eligible
     }
 
+    pub(crate) fn needs_relogin(&self) -> bool {
+        self.needs_relogin
+    }
+
+    pub(crate) fn usage_query_settings(&self) -> &settings::UsageQuerySettings {
+        &self.settings.usage_query
+    }
+
+    pub(crate) fn balance_query_settings(&self) -> &settings::BalanceQuerySettings {
+        &self.settings.balance_query
+    }
+
+    pub(crate) fn created_at_ms(&self) -> u64 {
+        self.created_at_ms
+    }
+
     /// Whether a login/renewal session is currently pending for this account.
     pub(crate) fn login_session(&self) -> Option<&SessionView> {
         self.login_session.as_ref()
@@ -1571,6 +1496,27 @@ impl AccountView {
             pre_enroll_account_id: account.pre_enroll_account_id.clone(),
             label: account.label.clone(),
             group: account.group.clone(),
+            needs_relogin: account.needs_relogin
+                || account.status == Status::Revoked
+                || (account.status == Status::Active && account.credential.is_none()),
+            needs_relogin_reason: if account.needs_relogin {
+                account.needs_relogin_reason.clone()
+            } else {
+                None
+            },
+            settings: account.settings.clone(),
+            limiter_states: settings::evaluate_limiter_groups(
+                &account.settings.limiter_groups,
+                None,
+                now_ms,
+            )
+            .0,
+            limiter_blocked: settings::evaluate_limiter_groups(
+                &account.settings.limiter_groups,
+                None,
+                now_ms,
+            )
+            .1,
             source_lock: account.source_lock.clone(),
             revision: account.revision,
             generation: account.generation,
@@ -1582,17 +1528,6 @@ impl AccountView {
                 .map(|session| SessionView::from_session(session, now_ms)),
             created_at_ms: account.created_at_ms,
             updated_at_ms: account.updated_at_ms,
-            proxy: account.proxy.clone(),
-            max_concurrent: account.max_concurrent,
-            max_rpm: account.max_rpm,
-            rpm_wait_seconds: account.rpm_wait_seconds,
-            user_agent: account.user_agent.clone(),
-            usage_query: account
-                .usage_query
-                .as_ref()
-                .map(AccountUsageQueryView::from),
-            priority: account.priority,
-            limiters: account.limiters.clone(),
         }
     }
 }
@@ -1609,10 +1544,6 @@ pub(crate) struct CreateRequest {
     /// Installed provider plugin id; required when `channel_id` is absent.
     #[serde(default)]
     pub(crate) provider: Option<String>,
-    #[serde(default)]
-    pub(crate) label: Option<String>,
-    #[serde(default)]
-    pub(crate) group: Option<String>,
     pub(crate) source_lock: Lock,
     #[serde(default)]
     pub(crate) pre_enroll_account_id: Option<String>,
@@ -1650,7 +1581,10 @@ pub(crate) struct ActionInput {
     pub(crate) actor: String,
 }
 
-#[cfg(test)]
+///
+/// 生产写入路径已改走 `apply_account_patch`（标签/分组与设置同事务）；
+/// 此方法仅由单元测试直接驱动分组登记逻辑，故标记 dead_code。
+#[allow(dead_code)]
 pub(crate) struct LabelInput {
     pub(crate) expected_revision: u64,
     pub(crate) actor: String,
@@ -1661,23 +1595,6 @@ pub(crate) struct LabelInput {
 
 /// Atomic account settings patch. Outer `None` leaves a field unchanged;
 /// `Some(None)` clears an optional config field; `Some(Some(value))` sets it.
-#[derive(Default)]
-pub(crate) struct ConfigInput {
-    pub(crate) expected_revision: u64,
-    pub(crate) actor: String,
-    /// `None` preserves the label; `Some("")` / whitespace clears it.
-    pub(crate) label: Option<String>,
-    /// `None` preserves the group; `Some("")` / whitespace clears it.
-    pub(crate) group: Option<String>,
-    pub(crate) proxy: Option<Option<AccountProxyConfig>>,
-    pub(crate) max_concurrent: Option<Option<u64>>,
-    pub(crate) max_rpm: Option<Option<u64>>,
-    pub(crate) rpm_wait_seconds: Option<Option<u64>>,
-    pub(crate) user_agent: Option<Option<String>>,
-    pub(crate) usage_query: Option<Option<AccountUsageQueryConfig>>,
-    pub(crate) priority: Option<Option<i64>>,
-    pub(crate) limiters: Option<Option<Vec<AccountLimiterRule>>>,
-}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1873,7 +1790,11 @@ impl<'a> ProviderAccounts<'a> {
                     .max()
                     .map_or(0, |last| last + 1);
                 let event = group_audit(&actor, "group_created", &name, None, now_ms);
-                book.groups.push(AccountGroup { name, order });
+                book.groups.push(AccountGroup {
+                    name,
+                    order,
+                    revision: 0,
+                });
                 book.validate()?;
                 Ok((book, event))
             })?;
@@ -1961,6 +1882,10 @@ impl<'a> ProviderAccounts<'a> {
                         writes.push((audit_key, event));
                     }
                     book.groups[index].name = target.clone();
+                    book.groups[index].revision = book.groups[index]
+                        .revision
+                        .checked_add(1)
+                        .ok_or(Refusal::Capacity)?;
                     writes.extend(group_audit(
                         &actor,
                         "group_renamed",
@@ -1971,6 +1896,10 @@ impl<'a> ProviderAccounts<'a> {
                 }
                 if let Some(order) = order {
                     book.groups[index].order = order;
+                    book.groups[index].revision = book.groups[index]
+                        .revision
+                        .checked_add(1)
+                        .ok_or(Refusal::Capacity)?;
                     let current = book.groups[index].name.clone();
                     writes.extend(group_audit(
                         &actor,
@@ -2099,6 +2028,213 @@ impl<'a> ProviderAccounts<'a> {
         Ok(AccountView::from_book(&book, account, now_ms))
     }
 
+    /// 记录插件在 `provider.info`（或 `init` 列表项）中申报的 `error_semantics` 到本地 KV。
+    /// 供宿主观测 provider.info 的集成入口与单测调用（AIGX 运行时不自动跑 init 握手）。
+    #[allow(dead_code)]
+    pub(crate) fn record_provider_info_error_semantics(
+        &self,
+        descriptor: &Value,
+    ) -> anyhow::Result<usize> {
+        error_semantics::save_declaration(self.store, descriptor)
+    }
+
+    /// 读取已知 provider / 插件在本地 KV 申报的 `error_semantics`。
+    pub(crate) fn declared_error_semantics(
+        &self,
+        provider: &str,
+        plugin_id: &str,
+    ) -> Vec<error_semantics::DeclaredErrorSemantics> {
+        error_semantics::load_declared_for(self.store, &[provider, plugin_id])
+    }
+
+    /// 内部回写接口：设置或清除持久化 `needs_relogin` 标记（`reason = None` 表示清除）。
+    ///
+    /// - 围栏在账号当前 `generation` 与 `Active` 状态：若期间用户已重新登录写入新凭证
+    ///   （generation 递增），本次回写返回 `Conflict` 不落库，绝不把旧失败盖到新凭证上。
+    /// - 状态未变化时不递增 `revision`、不写审计行（幂等）；变化时递增 `revision` 但不改
+    ///   `generation`/`credential.version`，不破坏凭证代际 CAS。
+    pub(crate) fn set_needs_relogin(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        expected_generation: u64,
+        reason: Option<&str>,
+        now_ms: u64,
+    ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id) && canonical_uuid(account_id) && expected_generation >= 1,
+            Refusal::Input
+        );
+        let reason = reason.map(error_semantics::sanitize_reason);
+        let tenant_in = tenant_id.to_owned();
+        let id_in = account_id.to_owned();
+        let book = self
+            .store
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let account = book
+                    .accounts
+                    .iter_mut()
+                    .find(|account| account.id == id_in && account.tenant_id == tenant_in)
+                    .ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    account.generation == expected_generation && account.status == Status::Active,
+                    Refusal::Conflict
+                );
+                let target_flag = reason.is_some();
+                let target_reason = reason.clone();
+                let changed = account.needs_relogin != target_flag
+                    || account.needs_relogin_reason != target_reason
+                    || (!target_flag && account.refresh_token_invalid_streak != 0);
+                if !changed {
+                    return Ok((book, Vec::new()));
+                }
+                account.needs_relogin = target_flag;
+                account.needs_relogin_reason = target_reason;
+                if !target_flag {
+                    account.refresh_token_invalid_streak = 0;
+                }
+                account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                account.updated_at_ms = now_ms;
+                let (audit_key, event) = audit_event(
+                    account,
+                    "system:credential",
+                    if target_flag {
+                        "needs_relogin_set"
+                    } else {
+                        "needs_relogin_cleared"
+                    },
+                    json!({"needs_relogin": target_flag}),
+                );
+                book.validate()?;
+                Ok((book, vec![(audit_key, event)]))
+            })?;
+        let account = book.find_tenant_account(tenant_id, account_id)?;
+        Ok(AccountView::from_book(&book, account, now_ms))
+    }
+
+    /// WB 12153 非吊销型连续失败累计：达阈值才标 `needs_relogin`，避免一次抖动误杀。
+    fn bump_refresh_token_invalid_streak(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        expected_generation: u64,
+        now_ms: u64,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            valid_tenant(tenant_id) && canonical_uuid(account_id) && expected_generation >= 1,
+            Refusal::Input
+        );
+        let tenant_in = tenant_id.to_owned();
+        let id_in = account_id.to_owned();
+        self.store
+            .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
+                let mut book = prior.ok_or(Refusal::NotFound)?;
+                book.validate()?;
+                let account = book
+                    .accounts
+                    .iter_mut()
+                    .find(|account| account.id == id_in && account.tenant_id == tenant_in)
+                    .ok_or(Refusal::NotFound)?;
+                anyhow::ensure!(
+                    account.generation == expected_generation && account.status == Status::Active,
+                    Refusal::Conflict
+                );
+                if account.needs_relogin {
+                    return Ok((book, Vec::new()));
+                }
+                let streak = account.refresh_token_invalid_streak.saturating_add(1);
+                account.refresh_token_invalid_streak = streak;
+                account.updated_at_ms = now_ms;
+                account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
+                let mut writes = Vec::new();
+                if streak >= error_semantics::WB_12153_RELOGIN_THRESHOLD {
+                    account.needs_relogin = true;
+                    account.needs_relogin_reason = Some(error_semantics::sanitize_reason(
+                        "上游刷新令牌连续校验失败（12153），请重新登录账号",
+                    ));
+                    let (audit_key, event) = audit_event(
+                        account,
+                        "system:credential",
+                        "needs_relogin_set",
+                        json!({"needs_relogin": true, "wb_12153": true}),
+                    );
+                    writes.push((audit_key, event));
+                }
+                book.validate()?;
+                Ok((book, writes))
+            })?;
+        Ok(())
+    }
+
+    /// 续期失败后的内部语义判定与 `needs_relogin` 持久回写（best-effort，不回退主错误）。
+    #[allow(clippy::too_many_arguments)]
+    fn note_renewal_failure(
+        &self,
+        tenant_id: &str,
+        account_id: &str,
+        expected_generation: u64,
+        provider: &str,
+        plugin_id: &str,
+        driver_code: &str,
+        safe_code: &str,
+        diagnostic: Option<&Value>,
+        now_ms: u64,
+    ) {
+        let mut effective_code = driver_code.to_string();
+        let (mut status, mut upstream_code, message) =
+            error_semantics::diagnostic_fields(diagnostic);
+        if let Some(meta) = crate::plugin_runtime::parse_provider_http_metadata(driver_code) {
+            status.get_or_insert(meta.status);
+            upstream_code = upstream_code.or(meta.upstream_code);
+            if let Some(code) = meta.code {
+                effective_code = code;
+            }
+        } else if let Some(diag_code) = diagnostic
+            .and_then(|value| value.get("code"))
+            .and_then(Value::as_str)
+            .filter(|code| !code.trim().is_empty())
+        {
+            effective_code = diag_code.to_string();
+        }
+        let declared = error_semantics::load_declared_for(self.store, &[provider, plugin_id]);
+        let assessment =
+            error_semantics::assess_refresh_failure(&error_semantics::RefreshFailureInput {
+                provider_code: effective_code.as_str(),
+                safe_driver_code: Some(safe_code),
+                status,
+                upstream_code,
+                message: message.as_deref(),
+                explicit_semantic: error_semantics::explicit_semantic_from(diagnostic),
+                declared: if declared.is_empty() {
+                    None
+                } else {
+                    Some(&declared)
+                },
+            });
+        if assessment.wb_12153_transient {
+            if let Err(error) = self.bump_refresh_token_invalid_streak(
+                tenant_id,
+                account_id,
+                expected_generation,
+                now_ms,
+            ) {
+                tracing::debug!("[ProviderAccounts] skip transient 12153 streak write: {error}");
+            }
+        } else if assessment.relogin_required {
+            if let Err(error) = self.set_needs_relogin(
+                tenant_id,
+                account_id,
+                expected_generation,
+                Some(&assessment.reason),
+                now_ms,
+            ) {
+                tracing::debug!("[ProviderAccounts] skip needs_relogin write: {error}");
+            }
+        }
+    }
+
     pub(crate) fn tenant_of(&self, account_id: &str) -> anyhow::Result<String> {
         anyhow::ensure!(canonical_uuid(account_id), Refusal::Input);
         let book = self.read_book()?;
@@ -2138,7 +2274,6 @@ impl<'a> ProviderAccounts<'a> {
     /// evidence (derived from the install record, or a recorded local KV
     /// source lock). The local KV list is only populated by offline imports,
     /// so it is not required for this path.
-    #[cfg(test)]
     pub(crate) fn create_plugin_bound(
         &self,
         input: CreateInput,
@@ -2215,19 +2350,15 @@ impl<'a> ProviderAccounts<'a> {
             pre_enroll_account_id: input.pre_enroll_account_id,
             label: initial_display_text(display.label)?,
             group: initial_display_text(display.group)?,
-            proxy: None,
-            max_concurrent: None,
-            max_rpm: None,
-            rpm_wait_seconds: None,
-            user_agent: None,
-            usage_query: None,
-            priority: None,
-            limiters: None,
+            settings: settings::AccountSettings::default(),
             source_lock: input.source_lock,
             revision: 1,
             generation: 1,
             status: Status::PendingLogin,
             credential: None,
+            needs_relogin: false,
+            needs_relogin_reason: None,
+            refresh_token_invalid_streak: 0,
             created_at_ms: now_ms,
             updated_at_ms: now_ms,
         };
@@ -2773,7 +2904,12 @@ impl<'a> ProviderAccounts<'a> {
                 let new_generation = account.generation.checked_add(1).ok_or(Refusal::Capacity)?;
                 let new_revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
                 if session.kind == SessionKind::Login && account.status == Status::PendingLogin {
-                    account.status = Status::Active;
+                    account.status = if account.settings.desired_enabled == Some(false) {
+                        Status::Disabled
+                    } else {
+                        Status::Active
+                    };
+                    account.settings.desired_enabled = None;
                 }
                 account.generation = new_generation;
                 account.revision = new_revision;
@@ -2783,6 +2919,7 @@ impl<'a> ProviderAccounts<'a> {
                     updated_at_ms: now_ms,
                     expires_at_ms,
                 });
+                clear_relogin_state(account);
                 account.updated_at_ms = now_ms;
                 let new_key = credential_key(&account.tenant_id, &account.id, new_generation);
                 let stored = serde_json::to_value(StoredCredential {
@@ -3035,7 +3172,10 @@ impl<'a> ProviderAccounts<'a> {
 
     /// Set or clear the admin display label. Uses the same CAS revision fence
     /// as every other account mutation and never touches credential material.
-    #[cfg(test)]
+    ///
+    /// 生产写入路径已改走 `apply_account_patch`（标签/分组与设置同事务）；
+    /// 此方法仅由单元测试直接驱动分组登记逻辑，故标记 dead_code。
+    #[allow(dead_code)]
     pub(crate) fn set_label(
         &self,
         tenant_id: &str,
@@ -3043,41 +3183,34 @@ impl<'a> ProviderAccounts<'a> {
         input: LabelInput,
         now_ms: u64,
     ) -> anyhow::Result<AccountView> {
-        self.set_config_inner(
-            tenant_id,
-            account_id,
-            ConfigInput {
-                expected_revision: input.expected_revision,
-                actor: input.actor,
-                label: input.label,
-                group: input.group,
-                ..ConfigInput::default()
-            },
-            now_ms,
-            "labeled",
-        )
-    }
-
-    /// Persist routing-shaping / usage-query / limiter settings (and optionally
-    /// label/group) atomically with a single revision bump and CAS fence.
-    pub(crate) fn set_config(
-        &self,
-        tenant: &str,
-        id: &str,
-        input: ConfigInput,
-        now_ms: u64,
-    ) -> anyhow::Result<AccountView> {
-        self.set_config_inner(tenant, id, input, now_ms, "configured")
-    }
-
-    fn set_config_inner(
-        &self,
-        tenant_id: &str,
-        account_id: &str,
-        input: ConfigInput,
-        now_ms: u64,
-        audit_action: &'static str,
-    ) -> anyhow::Result<AccountView> {
+        anyhow::ensure!(
+            input.label.is_some() || input.group.is_some(),
+            Refusal::Input
+        );
+        let normalized = match input.label {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    Some(None)
+                } else {
+                    anyhow::ensure!(valid_account_label(trimmed), Refusal::Input);
+                    Some(Some(trimmed.to_owned()))
+                }
+            }
+            None => None,
+        };
+        let normalized_group = match input.group {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    Some(None)
+                } else {
+                    anyhow::ensure!(valid_account_label(trimmed), Refusal::Input);
+                    Some(Some(trimmed.to_owned()))
+                }
+            }
+            None => None,
+        };
         anyhow::ensure!(
             valid_tenant(tenant_id)
                 && canonical_uuid(account_id)
@@ -3085,73 +3218,8 @@ impl<'a> ProviderAccounts<'a> {
                 && actor_valid(&input.actor),
             Refusal::Input
         );
-        anyhow::ensure!(
-            input
-                .label
-                .as_deref()
-                .is_none_or(|raw| { raw.trim().is_empty() || valid_account_label(raw.trim()) })
-                && input
-                    .group
-                    .as_deref()
-                    .is_none_or(|raw| { raw.trim().is_empty() || valid_account_label(raw.trim()) }),
-            Refusal::Input
-        );
-        if let Some(Some(proxy)) = input.proxy.as_ref() {
-            anyhow::ensure!(proxy.valid(), Refusal::Input);
-        }
-        if let Some(Some(max_concurrent)) = input.max_concurrent {
-            anyhow::ensure!(max_concurrent <= MAX_ACCOUNT_CONCURRENT, Refusal::Input);
-        }
-        if let Some(Some(user_agent)) = input.user_agent.as_ref() {
-            anyhow::ensure!(valid_user_agent(user_agent), Refusal::Input);
-        }
-        if let Some(Some(usage_query)) = input.usage_query.as_ref() {
-            anyhow::ensure!(usage_query.valid(), Refusal::Input);
-        }
-        if let Some(Some(limiters)) = input.limiters.as_ref() {
-            anyhow::ensure!(valid_limiters(limiters), Refusal::Input);
-        }
-        let normalized_label: Option<Option<String>> = input.label.as_deref().map(|raw| {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_owned())
-            }
-        });
-        let normalized_group: Option<Option<String>> = input.group.as_deref().map(|raw| {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_owned())
-            }
-        });
-        anyhow::ensure!(
-            normalized_label.is_some()
-                || normalized_group.is_some()
-                || input.proxy.is_some()
-                || input.max_concurrent.is_some()
-                || input.max_rpm.is_some()
-                || input.rpm_wait_seconds.is_some()
-                || input.user_agent.is_some()
-                || input.usage_query.is_some()
-                || input.priority.is_some()
-                || input.limiters.is_some(),
-            Refusal::Input
-        );
         let tenant = tenant_id.to_owned();
         let account_id_owned = account_id.to_owned();
-        let expected_revision = input.expected_revision;
-        let actor = input.actor;
-        let proxy = input.proxy;
-        let max_concurrent = input.max_concurrent;
-        let max_rpm = input.max_rpm;
-        let rpm_wait_seconds = input.rpm_wait_seconds;
-        let user_agent = input.user_agent;
-        let usage_query = input.usage_query;
-        let priority = input.priority;
-        let limiters = input.limiters;
         let book = self
             .store
             .mutate_with_replace_writes::<Book, _>(KEY, move |prior| {
@@ -3166,88 +3234,30 @@ impl<'a> ProviderAccounts<'a> {
                     .iter()
                     .position(|account| account.id == account_id_owned)
                     .ok_or(Refusal::NotFound)?;
+                // 先补登记账号自定义分组（需要 &mut Book），再取账号的可变借用，避免双重可变借用。
+                book.ensure_groups()?;
                 // 账号字段写入与校验收进作用域：结束后借用消失，才能再次借 &mut Book
                 // 补登记这次新落下的分组名（必须在写 account.group 之后补）。
-                let mut changed_fields: Vec<&'static str> = Vec::new();
                 {
                     let account = &mut book.accounts[account_index];
                     anyhow::ensure!(account.tenant_id == tenant, Refusal::NotFound);
                     anyhow::ensure!(
-                        account.revision == expected_revision && account.status != Status::Revoked,
+                        account.revision == input.expected_revision
+                            && account.status != Status::Revoked,
                         Refusal::Conflict
                     );
-                    if let Some(label) = normalized_label {
+                    if let Some(label) = normalized {
                         account.label = label;
-                        changed_fields.push("label");
                     }
                     if let Some(group) = normalized_group {
                         account.group = group;
-                        changed_fields.push("group");
-                    }
-                    if let Some(value) = proxy {
-                        account.proxy = value;
-                        changed_fields.push("proxy");
-                    }
-                    if let Some(value) = max_concurrent {
-                        account.max_concurrent = value;
-                        changed_fields.push("maxConcurrent");
-                    }
-                    if let Some(value) = max_rpm {
-                        account.max_rpm = value;
-                        changed_fields.push("maxRpm");
-                    }
-                    if let Some(value) = rpm_wait_seconds {
-                        account.rpm_wait_seconds = value;
-                        changed_fields.push("rpmWaitSeconds");
-                    }
-                    if let Some(value) = user_agent {
-                        account.user_agent = value;
-                        changed_fields.push("userAgent");
-                    }
-                    if let Some(value) = usage_query {
-                        match value {
-                            None => {
-                                account.usage_query = None;
-                            }
-                            Some(mut next) => {
-                                // Frontend sends credential_value only when the
-                                // operator types a new one; "" explicitly clears
-                                // it; an omitted field keeps the stored secret.
-                                let replacement = match next.credential_value.take() {
-                                    Some(value) if !value.is_empty() => Some(value),
-                                    Some(_) => None,
-                                    None => account
-                                        .usage_query
-                                        .as_ref()
-                                        .and_then(|old| old.credential_value.clone()),
-                                };
-                                next.credential_value = replacement;
-                                account.usage_query = Some(next);
-                            }
-                        }
-                        changed_fields.push("usageQuery");
-                    }
-                    if let Some(value) = priority {
-                        account.priority = value;
-                        changed_fields.push("priority");
-                    }
-                    if let Some(value) = limiters {
-                        account.limiters = value;
-                        changed_fields.push("limiters");
                     }
                     account.revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
                     account.updated_at_ms = now_ms;
                 }
                 book.ensure_groups()?;
-                let account = &book.accounts[account_index];
-                // Audit only the field names that changed — never userAgent or
-                // usageQuery credential values.
-                let (audit_key, event) = audit_event(
-                    account,
-                    &actor,
-                    audit_action,
-                    json!({"fields": changed_fields}),
-                );
+                let account = &mut book.accounts[account_index];
+                let (audit_key, event) = audit_event(account, &input.actor, "labeled", json!({}));
                 Ok((book, vec![(audit_key, event)]))
             })?;
         let account = book.find_tenant_account(tenant_id, account_id)?;
@@ -3675,6 +3685,7 @@ impl<'a> ProviderAccounts<'a> {
                     updated_at_ms: now_ms,
                     expires_at_ms,
                 });
+                clear_relogin_state(account);
                 account.updated_at_ms = now_ms;
                 let new_key = credential_key(&account.tenant_id, &account.id, new_generation);
                 let stored = serde_json::to_value(StoredCredential {
@@ -4038,6 +4049,7 @@ pub(crate) enum ImportSource {
         method_index: Option<u64>,
         content_b64: String,
         file_name: Option<String>,
+        bundle_password: Option<String>,
         inputs: Value,
     },
     Guest {
@@ -4391,7 +4403,11 @@ enum DriverCall {
     Done(DriverStep),
     Cancelled,
     TimedOut,
-    Failed(&'static str),
+    Failed {
+        code: &'static str,
+        raw_code: String,
+        diagnostic: Option<Value>,
+    },
 }
 
 async fn call_driver<F>(future: F, cancel: &CancelSignal, timeout: Duration) -> DriverCall
@@ -4403,7 +4419,14 @@ where
         _ = cancel.cancelled() => DriverCall::Cancelled,
         result = tokio::time::timeout(timeout, future) => match result {
             Ok(Ok(step)) => DriverCall::Done(step),
-            Ok(Err(error)) => DriverCall::Failed(safe_driver_code(&error.code)),
+            Ok(Err(error)) => {
+                let code = safe_driver_code(&error.code);
+                DriverCall::Failed {
+                    code,
+                    raw_code: error.code,
+                    diagnostic: error.diagnostic,
+                }
+            }
             Err(_) => DriverCall::TimedOut,
         },
     }
@@ -5091,7 +5114,7 @@ impl ProviderAccounts<'_> {
             DriverCall::Done(DriverStep::Failed { code }) => Err(FlowError::DriverFailed {
                 code: safe_driver_code(&code),
             }),
-            DriverCall::Failed(code) => Err(FlowError::DriverFailed { code }),
+            DriverCall::Failed { code, .. } => Err(FlowError::DriverFailed { code }),
             DriverCall::TimedOut => Err(FlowError::TimedOut),
         }
     }
@@ -5320,10 +5343,16 @@ impl ProviderAccounts<'_> {
             ImportSource::FileBase64 {
                 method_index,
                 content_b64,
+                bundle_password,
                 inputs,
                 ..
             } => {
-                if content_b64.is_empty() || content_b64.len() > 22 * 1024 * 1024 {
+                if content_b64.is_empty()
+                    || content_b64.len() > 22 * 1024 * 1024
+                    || bundle_password
+                        .as_deref()
+                        .is_some_and(|p| p.len() > 512 || p.contains('\0'))
+                {
                     return Err(FlowError::Refusal(Refusal::Input));
                 }
                 let start = LoginStartOptions {
@@ -5402,7 +5431,7 @@ impl ProviderAccounts<'_> {
             DriverCall::Done(DriverStep::Failed { code }) => Err(FlowError::DriverFailed {
                 code: safe_driver_code(&code),
             }),
-            DriverCall::Failed(code) => Err(FlowError::DriverFailed { code }),
+            DriverCall::Failed { code, .. } => Err(FlowError::DriverFailed { code }),
             DriverCall::TimedOut => Err(FlowError::TimedOut),
         }
     }
@@ -5558,7 +5587,7 @@ impl ProviderAccounts<'_> {
                 let _ = self.fail_session(tenant_id, account_id, session_id, code, options.now_ms);
                 Err(FlowError::DriverFailed { code })
             }
-            DriverCall::Failed(code) => {
+            DriverCall::Failed { code, .. } => {
                 let _ = self.fail_session(tenant_id, account_id, session_id, code, options.now_ms);
                 Err(FlowError::DriverFailed { code })
             }
@@ -5605,6 +5634,8 @@ impl ProviderAccounts<'_> {
         let credential = self
             .reveal_credential(tenant_id, account_id, pin.generation)
             .map_err(flow_error)?;
+        let provider_id = flow_account.provider.clone();
+        let plugin_id = flow_account.source_lock.id().to_string();
         let call = call_driver(
             driver.renew(RenewalDriverRequest {
                 account: flow_account,
@@ -5657,13 +5688,42 @@ impl ProviderAccounts<'_> {
             DriverCall::Done(DriverStep::Cancelled) | DriverCall::Cancelled => {
                 Err(FlowError::Cancelled)
             }
-            DriverCall::Done(DriverStep::Failed { code }) => Err(FlowError::DriverFailed {
-                code: safe_driver_code(&code),
-            }),
+            DriverCall::Done(DriverStep::Failed { code }) => {
+                let safe = safe_driver_code(&code);
+                self.note_renewal_failure(
+                    tenant_id,
+                    account_id,
+                    pin.generation,
+                    &provider_id,
+                    &plugin_id,
+                    &code,
+                    safe,
+                    None,
+                    options.now_ms,
+                );
+                Err(FlowError::DriverFailed { code: safe })
+            }
             DriverCall::Done(DriverStep::Challenge { .. }) => Err(FlowError::DriverFailed {
                 code: "login_failed",
             }),
-            DriverCall::Failed(code) => Err(FlowError::DriverFailed { code }),
+            DriverCall::Failed {
+                code: safe,
+                raw_code,
+                diagnostic,
+            } => {
+                self.note_renewal_failure(
+                    tenant_id,
+                    account_id,
+                    pin.generation,
+                    &provider_id,
+                    &plugin_id,
+                    &raw_code,
+                    safe,
+                    diagnostic.as_ref(),
+                    options.now_ms,
+                );
+                Err(FlowError::DriverFailed { code: safe })
+            }
             DriverCall::TimedOut => Err(FlowError::TimedOut),
         }
     }
@@ -5719,7 +5779,12 @@ impl ProviderAccounts<'_> {
                 let new_generation = account.generation.checked_add(1).ok_or(Refusal::Capacity)?;
                 let new_revision = account.revision.checked_add(1).ok_or(Refusal::Capacity)?;
                 if account.status == Status::PendingLogin {
-                    account.status = Status::Active;
+                    account.status = if account.settings.desired_enabled == Some(false) {
+                        Status::Disabled
+                    } else {
+                        Status::Active
+                    };
+                    account.settings.desired_enabled = None;
                 }
                 account.generation = new_generation;
                 account.revision = new_revision;
@@ -5729,6 +5794,7 @@ impl ProviderAccounts<'_> {
                     updated_at_ms: now_ms,
                     expires_at_ms,
                 });
+                clear_relogin_state(account);
                 account.updated_at_ms = now_ms;
                 let new_key = credential_key(&account.tenant_id, &account.id, new_generation);
                 let stored = serde_json::to_value(StoredCredential {
@@ -5809,6 +5875,7 @@ impl ProviderAccounts<'_> {
                     updated_at_ms: now_ms,
                     expires_at_ms,
                 });
+                clear_relogin_state(account);
                 account.updated_at_ms = now_ms;
                 let new_key = credential_key(&account.tenant_id, &account.id, new_generation);
                 let stored = serde_json::to_value(StoredCredential {
@@ -6097,6 +6164,17 @@ impl ProviderAccountBook {
     }
 }
 
+pub(crate) fn read_account_runtime_settings(
+    store: &FileStore,
+    account_id: &str,
+) -> Option<settings::AccountSettings> {
+    let book = store.get::<Book>(KEY).ok().flatten()?;
+    book.accounts
+        .into_iter()
+        .find(|a| a.id == account_id)
+        .map(|a| a.settings)
+}
+
 impl crate::plugin_runtime::SealedProviderAccountBook for ProviderAccountBook {
     fn eligible_provider(
         &self,
@@ -6126,6 +6204,40 @@ impl crate::plugin_runtime::SealedProviderAccountBook for ProviderAccountBook {
             expected_generation,
             runtime_now_ms(),
         )
+    }
+
+    fn account_network_policy(&self, tenant_id: &str, account_id: &str) -> Option<Value> {
+        let acct_settings = read_account_runtime_settings(&self.store, account_id)?;
+        let policy = match settings::resolve_egress_target(&acct_settings) {
+            Ok(settings::EgressTarget::System) => {
+                json!({ "proxy_url": Value::Null, "direct": false })
+            }
+            Ok(settings::EgressTarget::Direct) => {
+                json!({ "proxy_url": Value::Null, "direct": true })
+            }
+            Ok(settings::EgressTarget::Proxy(url)) => {
+                json!({ "proxy_url": url, "direct": false })
+            }
+            Err(err) => json!({ "proxy_url": Value::Null, "direct": false, "proxy_error": err }),
+        };
+        let _ = tenant_id;
+        Some(json!({
+            "proxy_url": policy["proxy_url"],
+            "direct": policy["direct"],
+            "proxy_error": policy.get("proxy_error").cloned().unwrap_or(Value::Null),
+            "user_agent": acct_settings.user_agent,
+        }))
+    }
+
+    fn note_rate_limit(&self, _tenant_id: &str, account_id: &str, retry_after_secs: u64) {
+        let _ = runtime_stats::record_rate_limit(
+            &self.store,
+            account_id,
+            "__account__",
+            429,
+            retry_after_secs,
+            "upstream returned HTTP 429",
+        );
     }
 
     fn update_credential_material(

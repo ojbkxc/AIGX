@@ -247,7 +247,7 @@ pub(super) fn tools() -> Vec<ToolDef> {
                 Box::pin(async move {
                     match require_arg(a, "view")?.as_str() {
                         "models" => {
-                            out(admin::handle_refresh_models(State(s.clone()), h.clone()).await)
+                            out(admin::handle_refresh_models(State(s.clone()), h.clone(), None).await)
                         }
                         "metadata" => {
                             out(admin::handle_refresh_model_metadata(

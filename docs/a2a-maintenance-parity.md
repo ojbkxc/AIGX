@@ -1,7 +1,9 @@
-# 自动维护 1:1 + parity — 差距矩阵（对照 A2A v3.7.4）
+# 自动维护 parity — 差距矩阵（对照 A2A v3.7.6）
 
-参考（只读）：`ui-shared/maintenance-panel.tsx`、`server/api/maintenance*.rs`。
-注意：本轮执行环境未找到 A2A 源码目录（`D:\\tmp\\a2a-beta4`），矩阵依据 AIGX 现状与既有注释中的 A2A 对照；未能逐行复核处标「待源码复核」。
+参考（只读源码已核实）：`D:/tmp/a2a-latest`（tag v3.7.6 = `da471ecf86ad15583514fb209b19762161e138e3`）下的
+`ui-shared/maintenance-panel.tsx`、`maintenance-settings.tsx`、`server/core/maintenance/mod.rs`、
+`server/api/maintenance.rs`、`server/core/account_warmup/`、`server/core/usage_query.rs` 与 `server/core/usage_query/schedule.rs`。
+（历史版本第 4 行曾写「未找到 A2A 源码目录」，导致矩阵与契约测试漏检 `accountWarmup`；本轮已按真实源码重写该口径。）
 
 ## 前端
 
@@ -10,23 +12,55 @@
 | 页头说明 + 刷新记录 / 维护设置 | MaintenancePage 同形 | 已做 |
 | 左右分栏：维护项目清单（点选联动筛选）+ 执行记录 | MaintenanceSummary / MaintenanceRecords | 已做 |
 | 记录筛选：维护项 / 触发方式 / 结果 / 关键词（300ms 防抖）/ 重置 | 已做，翻页越界回退 | 已做 |
-| 明细弹窗（逐项结果、原因、重试失败项 / 单项重试） | MaintenanceDetailDialog | 已做 |
-| 维护设置弹窗（间隔校验、跟随软件计划、冷却） | MaintenanceSettingsDialog | 已做 |
+| 明细弹窗（逐项结果、原因、重试失败项 / 单项重试） | MaintenanceDetailDialog | 已做（`format.tsx` 对 `accountWarmup` 仅保留历史展示文案分支，后端不会下发该任务） |
+| 维护设置弹窗（间隔校验、跟随软件计划、冷却；`autoUpdate` 只读未启用） | MaintenanceSettingsDialog（不给 `autoUpdate` 开关，只显示「未启用（当前版本仅检查并报告可更新）」） | 已做（autoUpdate 为诚实降级） |
 | 20s 静默轮询 + 可见性刷新；执行中 2s 快轮询 | 已做（document.hidden 跳过） | 已做 |
 | 刷新失败保留旧数据并标历史时间 | 已做，不冒充最新 | 已做 |
 | 保留期/最大条数说明；不展示密钥令牌 | 来自后端 retentionDays/maxRecords | 已做 |
+| 账号预热（`accountWarmup`）维护行、开关、warmup 配置弹窗、`GET/PUT /api/maintenance/warmup/config`、`POST /api/maintenance/warmup/manual` | **未实现（明确非目标 / 架构差异）**：无 warmup 配置入口与 API；后端 `is_maintenance_task("accountWarmup") == false` | **未实现（非目标）** |
+| 维护页「额度查询调度」全局策略弹窗（A2A 位于设置网关面板 `settings-gateway-pane.tsx` 与账号弹窗） | **已停用保存入口**：MaintenancePage 移除按钮与弹窗挂载，改为常驻说明「当前未执行 / 未接入定时查询循环」 | 诚实停用（无假保存） |
 | AIGX 自有：插件目录快照 + 离线文件检查 | `<details className="maintenance-advanced" open>`，默认展开（e2e-browser 依赖） | 保留 |
-| 逐项分类/文案细节与 A2A 逐字一致 | 待源码复核 | 待复核 |
 
-## 后端
+## 维护任务集合对照（`ALL_TASKS`）
 
-| 能力 | 状态 |
-|---|---|
-| /maintenance overview / record / run / retry / settings 接口 | 已有，前端已接 |
-| 无需新增后端；无法由前端补齐的指标一律不展示（不造假数据） | 无缺口（待源码复核后再确认） |
+- **A2A v3.7.6 `core/maintenance/mod.rs:25`**（6 项）：
+  `[credentialMaintenance, accountWarmup, modelRefresh, updateCheck, pluginCatalogCheck, magpiePluginCheck]`
+- **AIGX `src/maintenance/mod.rs` `ALL_TASKS`**（6 项）：
+  `[credentialMaintenance, modelRefresh, updateCheck, pluginCatalogCheck, magpiePluginCheck, installedScriptCheck]`
+
+| A2A 任务 | AIGX 对应 | 诚实结论 |
+|---|---|---|
+| `credentialMaintenance` | `credentialMaintenance`（`CREDENTIAL`） | 已做（5 个刷新未确认错误码防重放标 invalid） |
+| `accountWarmup` | **无** | **未实现（明确非目标 / 架构差异）**：A2A `core/account_warmup/`（config 447 行 + runner 946 行 + targets 542 行）依赖 5h/每周滑动窗口满额判定、钉住账号的上游极简对话转发与预热后额度回查、独立 `WarmupScheduleMode`（weekly/daily/hourly/on_reset）与 warmup 专用路由。AIGX 无此底座与路由，本轮不伪造实现。 |
+| `modelRefresh` | `modelRefresh`（`MODEL`） | 已做 |
+| `updateCheck` | `updateCheck`（`UPDATE_CHECK`） | 已做 |
+| `pluginCatalogCheck` | `pluginCatalogCheck`（`PLUGIN_CATALOG_CHECK`） | 已做（仅检查与报告可更新，不自动升级） |
+| `magpiePluginCheck` | `magpiePluginCheck`（`MAGPIE_PLUGIN_CHECK`） | 已做（仅同步清单快照，不安装脚本） |
+| （A2A 无此维护任务） | `installedScriptCheck`（`INSTALLED_SCRIPT_CHECK`） | **AIGX 自有真实任务**（检查已安装脚本插件更新，读插件中心真实安装清单）。它是 AIGX 的结构性多出项，**不是 `accountWarmup` 的替身**；`ALL_TASKS` 长度同为 6 纯属巧合，不代表任务集 1:1。 |
+
+## 后端与诚实性闸门
+
+1. **`accountWarmup` 不用 A 顶替 B**：`src/maintenance/mod.rs` 注释与单测 `account_warmup_is_not_implemented_or_substituted` 锁死
+   `!ALL_TASKS.contains(&"accountWarmup")` 与 `!is_maintenance_task("accountWarmup")`（后者同时是 `maintenance::execute` / `launch_async` 的入口闸门，`claim_and_record` 对非维护任务直接报错）。
+2. **全局额度查询调度（`GET/PUT /api/usage-schedule`）无假保存**：
+   - A2A 真实语义：`core/usage_query.rs` 心跳 sweep 过滤候选账号后调用 `schedule::select_due`（`core/usage_query/schedule.rs:199-200` 读 `usage_schedule_settings()`），按全局 `activeRecheckEnabled`（调用后补查）、`idleThrottleEnabled`（空闲降频）、`disabledMode`（已禁用账号策略）、`sharedEgressStaggerEnabled`（同出口错峰）决定到期账号并启动查询（账号 `scheduleMode=fixed` 可跳过全局策略）。
+   - AIGX 现状：无 `usage_query` 全局 sweep，`src/config/usage_schedule.rs` 进程内快照 `cell()` 只写不读。AIGX 的真实按账号定时读额度在 `provider_accounts/usage_jobs.rs`（`spawn_schedule` 已启动），按各账号独立 `interval_minutes`（15–720）与预算账本执行，**不消费**本全局配置（把全局策略强行接到 `usage_jobs` 会篡改其预算/排期语义，且超出本任务文件边界）。
+   - 收口口径：`GET /api/usage-schedule` 保留只读回显；`PUT /api/usage-schedule` 对任何非空补丁一律返回 **400**（`ensure_patch_executable` 拒绝，不写盘、不记审计变更），空 `{}` / 空 body 幂等回显。前端 `MaintenancePage` 不再挂载保存弹窗。
+3. **`autoUpdate: true` → 400 诚实降级**：
+   - `src/scheduled_tasks/mod.rs` `configure`：`patch.auto_update == Some(true)` 直接 `Err("…不支持自动升级：当前版本仅检查并报告可更新…")`。
+   - `src/api/admin/scheduled_tasks.rs` `configure_handler`：`configure` 的 `Err` 映射 `error_response(&message, StatusCode::BAD_REQUEST)`；非布尔 `autoUpdate` 也返回 400。
+   - UI：`MaintenanceSettingsDialog.tsx` 不渲染 `autoUpdate` Switch，只读显示「未启用（当前版本仅检查并报告可更新）」。
+   - 既有实测：`tests/e2e/plugin-lifecycle.mjs:1466-1467` 断言 `PATCH /api/scheduled-tasks/pluginCatalogCheck {autoUpdate:true}` 返回 400 且错误含「不支持自动升级」。
 
 ## 守卫测试
 
-- `frontend/src/pages/maintenance/a2a-parity-contract.test.tsx`：区块文案、轮询/防抖/历史数据语义、无伪造数据、`maintenance-advanced` 默认 `open`。
-- `frontend/src/pages/scheduled/a2a-parity-contract.test.tsx`：对照 `a2a-scheduled-parity.md`，两 tab、工具栏、弹窗、降级项「禁用+原因」、运行中轮询。
-- i18n：本轮未新增 UI 文案，无需新增 key。
+- `frontend/src/pages/maintenance/a2a-parity-contract.test.tsx`：A2A 可见区块与数据流语义、无伪造数据、`maintenance-advanced` 默认 `open`；本轮新增 3 项诚实性契约断言：
+  1) `MaintenancePage` 不含 `UsageScheduleDialog` 可保存入口且含诚实说明，后端 `usage_schedule.rs` 拒绝非空补丁（400）；
+  2) `accountWarmup` 未实现且无 `installedScriptCheck` 顶替（`ALL_TASKS` 常量块不含 `accountWarmup`、含入口闸门单测断言、本文档含「未实现（明确非目标 / 架构差异）」且不再含「未找到 A2A 源码」自述）；
+  3) `autoUpdate:true` 的 Rust 拒绝分支 + handler `BAD_REQUEST` 映射 + UI 无开启开关 + E2E 400 断言锁死。
+- `frontend/src/pages/maintenance/maintenanceWave4.test.tsx`：原「UsageScheduleDialog 可保存」用例已改为断言 MaintenancePage **没有**可保存的全局额度调度按钮/弹窗、展示未执行说明，且不调用 `getUsageSchedule` / `updateUsageSchedule`。
+  注：`UsageScheduleDialog.tsx` 文件本体未在任务允许修改清单内，现已无任何页面引用（orphan），可由 lead 在统一提交时决定删除。
+- `src/maintenance/mod.rs` 单测：`task_constants_match_scheduled_tasks`（精确核对 AIGX 6 项数组）+ `account_warmup_is_not_implemented_or_substituted`。
+- `src/api/admin/usage_schedule.rs` 单测：`non_empty_patch_is_rejected_without_consumer`（合法非空补丁全拒绝，空补丁幂等放行）。
+- 其他既有守卫：`frontend/src/pages/scheduled/a2a-parity-contract.test.tsx`。
+- i18n：新增 1 条页面常驻说明文案，已同步写入 `zh.json` / `en.json` / `zh-Hant.json`。

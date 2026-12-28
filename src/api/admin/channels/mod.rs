@@ -32,8 +32,8 @@ mod list_page;
 pub use chat_test::handle_channel_chat_test;
 pub use handlers::{
     fetch_upstream_models, handle_channel_health, handle_fetch_channel_models,
-    handle_get_channel_balance, handle_patch_channel, handle_reset_channel_circuit,
-    handle_reveal_channel_key, handle_test_channel,
+    handle_fetch_custom_models, handle_get_channel_balance, handle_patch_channel,
+    handle_reset_channel_circuit, handle_reveal_channel_key, handle_test_channel,
 };
 
 /// GET /api/channels/:id/health-archive — 渠道健康档案（C1）。
@@ -425,6 +425,7 @@ fn validate_channel_endpoints(
     body: &mut ChannelRequest,
     allow_internal_upstream: bool,
 ) -> Result<(), String> {
+    validate_protocol_quirks(body.quirks.as_ref())?;
     if !body.base_url.trim().is_empty() {
         crate::net_guard::validate_outbound_url(&body.base_url, allow_internal_upstream)
             .map_err(|rej| rej.message())?;
@@ -465,6 +466,32 @@ fn validate_channel_endpoints(
 /// - `api_key` 必须是可解析的服务账号 JSON（含 client_email/private_key）；
 /// - 项目 ID：`quirks.vertex_project` 优先，空则取服务账号 JSON 的 project_id；
 /// - Location 为空 = global；非空只允许小写字母/数字/连字符。
+///
+/// 拒绝「只落展示字段、不改底层转发」的协议/格式假配置：
+/// - `quirks.protocol` 为 `tts` / `gemini_tts`：`/v1/audio/speech` 在 AIGX 走 Hub 音频链路，
+///   不按该协议的 `quirks.protocol` 改渠道分发；写入 `tts` 后用户以为自建了语音渠道，实际一调全废。
+/// - `quirks.protocol` 为 `images_edits` 或设置 `images_edit_style`：改图请求体格式在 AIGX 转发链
+///   不消费 `images_edit_style`（全仓仅定义处命中），保存 `json` 格式上游仍收 multipart。
+///
+/// 校验只作用于**请求显式提交的 `quirks`**，存量渠道只改名称/状态（不携带 `quirks`）不受影响。
+fn validate_protocol_quirks(quirks: Option<&crate::channel::ChannelQuirks>) -> Result<(), String> {
+    let Some(q) = quirks else {
+        return Ok(());
+    };
+    let protocol = q.protocol.trim();
+    if matches!(protocol, "tts" | "gemini_tts" | "images_edits") {
+        return Err(format!(
+            "协议 {protocol} 在 AIGX 网关仅作展示标识、未接入真实协议分发（保存不会生效），已拒绝保存以防误配置；请改用实际生效的渠道类型协议（如 chat_completions / responses / anthropic / gemini）"
+        ));
+    }
+    if !q.images_edit_style.trim().is_empty() {
+        return Err(
+            "images_edit_style（改图 multipart/json 格式）在当前版本未接入改图分发，设置后不生效，已拒绝保存；请留空该字段".to_string(),
+        );
+    }
+    Ok(())
+}
+
 fn validate_image_generation_sizes(ch: &Channel) -> Result<(), &'static str> {
     if ch
         .quirks
@@ -1907,5 +1934,35 @@ mod tests {
         ch.channel_type = ChannelType::Gemini;
         ch.api_key = "plain-key".into();
         assert!(validate_vertex_channel(&ch).is_ok());
+    }
+
+    #[test]
+    fn protocol_quirks_rejects_display_only_protocols() {
+        let mut q = crate::channel::ChannelQuirks::default();
+        assert!(validate_protocol_quirks(None).is_ok());
+        assert!(validate_protocol_quirks(Some(&q)).is_ok());
+        for proto in [
+            "chat_completions",
+            "responses",
+            "anthropic",
+            "gemini",
+            "images",
+        ] {
+            q.protocol = proto.to_string();
+            assert!(validate_protocol_quirks(Some(&q)).is_ok(), "{proto} 应放行");
+        }
+        for proto in ["tts", "gemini_tts", "images_edits"] {
+            q.protocol = proto.to_string();
+            assert!(
+                validate_protocol_quirks(Some(&q)).is_err(),
+                "{proto} 假开放必须拒绝"
+            );
+        }
+        q.protocol = "chat_completions".to_string();
+        q.images_edit_style = "json".to_string();
+        assert!(
+            validate_protocol_quirks(Some(&q)).is_err(),
+            "死字段 images_edit_style 必须拒绝"
+        );
     }
 }

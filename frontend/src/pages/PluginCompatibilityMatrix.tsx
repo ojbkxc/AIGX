@@ -2,6 +2,7 @@ import PluginIcon from '../components/plugins/PluginIcon';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { MagpieCapabilityInventory } from '../components/MagpieCapabilityInventory';
+import { LivePluginCompatibility } from '../components/plugins/LivePluginCompatibility';
 import { Badge, Card } from '../components/ui';
 import matrixJson from '../lib/plugin-compatibility.json';
 import {
@@ -252,6 +253,8 @@ export default function PluginCompatibilityMatrix(): JSX.Element {
         </nav>
       </header>
 
+      <LivePluginCompatibility />
+
       <nav className="compat-nav" aria-label={t('插件生态筛选')}>
         <Link className="btn btn-outline btn-sm" aria-current={scope === 'all' ? 'page' : undefined} to={linkFor('all')}>{t('全部生态')}</Link>
         <Link className="btn btn-outline btn-sm" aria-current={scope === 'a2a' ? 'page' : undefined} to={linkFor('a2a')}>{t('A2A 原生插件')}</Link>
@@ -259,7 +262,7 @@ export default function PluginCompatibilityMatrix(): JSX.Element {
       </nav>
       <Card className="compat-summary-card">
         <h2>{t('结果汇总')}</h2>
-        <p className="compat-subtitle">{t('汇总只统计本页收录的原包证据，不代表整个生态的兼容率。')}</p>
+        <p className="compat-subtitle">{t('汇总只统计本页收录的原包证据（plugin-compatibility.json 静态快照，非实时运行数据），不代表整个生态的兼容率。')}</p>
         <dl className="compat-summary">
           <div data-testid="compat-summary-total"><dt>{t('原包行数')}</dt><dd>{summary.total}</dd></div>
           <div data-testid="compat-summary-通过"><dt>{t('通过')}</dt><dd>{summary.passed}</dd></div>
