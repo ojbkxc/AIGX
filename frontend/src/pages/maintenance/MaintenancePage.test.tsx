@@ -88,6 +88,19 @@ describe('MaintenancePage（A2A 自动维护 1:1 面板）', () => {
     expect(await screen.findByText('重试生成新记录，不覆盖本次结果')).toBeTruthy();
   });
 
+  it('明细仍在运行且与列表不同步时，等待下一次概览刷新再查询', async () => {
+    const running = { ...overview().records.items[0], status: 'running', results: [] };
+    mocks.getMaintenanceRecord.mockResolvedValueOnce({ data: { ...running } })
+      .mockResolvedValueOnce({ data: { ...running } });
+    render(<MaintenancePage t={t} />);
+    fireEvent.click(await screen.findByRole('button', { name: '查看明细' }));
+    await screen.findByText('重试生成新记录，不覆盖本次结果');
+    expect(mocks.getMaintenanceRecord).toHaveBeenCalledTimes(2);
+    mocks.getMaintenanceOverview.mockResolvedValueOnce({ data: overview() });
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() => expect(mocks.getMaintenanceRecord).toHaveBeenCalledTimes(3));
+  });
+
   it('维护设置弹窗可打开并展示五类任务', async () => {
     render(<MaintenancePage t={t} />);
     await screen.findAllByText('模型目录更新');

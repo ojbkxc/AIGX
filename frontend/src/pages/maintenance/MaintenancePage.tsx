@@ -191,11 +191,13 @@ export default function MaintenancePage({
     }
   }, [t]);
 
+  // 同一份概览下，明细仍在运行时等待下一轮轮询，避免响应触发自身。
+  const detailRunning = details[openId]?.status === 'running';
   useEffect(() => {
-    if (!openId || details[openId]?.status !== 'running') return;
+    if (!openId || !detailRunning) return;
     const run = overview?.records?.items?.find((item) => item.id === openId);
     if (!run || run.status !== 'running') void fetchDetail(openId);
-  }, [overview, openId, details, fetchDetail]);
+  }, [overview, openId, detailRunning, fetchDetail]);
 
   const toggleDetail = (id: string): void => {
     if (id === openId) {

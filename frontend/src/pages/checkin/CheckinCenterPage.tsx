@@ -104,8 +104,13 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
     return next;
   }, { replace: true });
 
-  const selectTab = (next: CheckinTabKey) => update({ tab: next === 'center' ? null : next, account: null, account_plugin: null, registry_account: null, tenant: null, provider: null, generation: null });
-  const selectPlugin = (id: string) => update({ plugin: id || null, account: null, account_plugin: null, registry_account: null, tenant: null, provider: null, generation: null });
+  // 账号和批次是同一次下钻的上下文，单留 batch 会重新进入批次详情。
+  const clearDetail = {
+    account: null, account_plugin: null, batch: null, registry_account: null,
+    tenant: null, provider: null, generation: null,
+  };
+  const selectTab = (next: CheckinTabKey) => update({ ...clearDetail, tab: next === 'center' ? null : next });
+  const selectPlugin = (id: string) => update({ ...clearDetail, plugin: id || null });
   /** 返回列表时保留当前供应商筛选（`?plugin=`），不丢筛选条件。 */
   const listHref = (tabKey: CheckinTabKey): string => {
     const query = new URLSearchParams();

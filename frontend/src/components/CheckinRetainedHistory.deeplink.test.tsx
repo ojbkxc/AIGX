@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { cleanup, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -63,6 +64,19 @@ describe('checkin retained history — deep-link filters', () => {
     expect(screen.queryByText(/upstream_timeout/)).toBeNull();
     // 后端返回的匹配总数如实展示
     expect(screen.getByText(/最近一次查询匹配 3 条保留记录/)).toBeTruthy();
+  });
+
+  it('recovers the initial filtered request after StrictMode aborts the first mount', async () => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      okEnvelope({ next_cursor: null, retained_per_account: 200, events: [] }));
+    try {
+      render(<StrictMode><MemoryRouter>
+        <CheckinRetainedHistory plugins={['alpha']} initialFilters={{ outcome: 'rejected' }} />
+      </MemoryRouter></StrictMode>);
+      expect(await screen.findByText('筛选范围内没有已保留的签到记录。')).toBeTruthy();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('does not auto-query when opened without deep-link filters', () => {

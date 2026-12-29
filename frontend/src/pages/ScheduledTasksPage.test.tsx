@@ -373,6 +373,36 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     ), { timeout: 5000 });
   });
 
+  it('retains the plugin link when the catalog fails and opens it after retry', async () => {
+    mocks.getTaskPluginsPayload.mockRejectedValueOnce(new Error('catalog offline'));
+    renderPage('/scheduled-tasks?plugin=signin&ref=plugins');
+    await screen.findByText('catalog offline');
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/scheduled-tasks?plugin=signin&ref=plugins'));
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    expect(await screen.findByText('新建定时任务')).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/scheduled-tasks?ref=plugins'));
+  });
+
+  it('opens a linked draft on the plugins tab in one URL change after retry', async () => {
+    mocks.getTaskPluginsPayload.mockRejectedValueOnce(new Error('catalog offline'))
+      .mockResolvedValueOnce(payload([], [draft({ id: 'draft-a' })]));
+    renderPage('/scheduled-tasks?draft=draft-a&ref=plugins');
+    await screen.findByText('catalog offline');
+    expect(screen.getByTestId('location').textContent).toContain('draft=draft-a');
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    expect(await screen.findByDisplayValue('old-script')).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/scheduled-tasks?ref=plugins&tab=plugins'));
+    expect(mocks.getTaskPluginDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not open two dialogs when a draft link also has a plugin parameter', async () => {
+    mocks.getTaskPluginsPayload.mockResolvedValue(payload([plugin({ id: 'signin' })], [draft({ id: 'draft-a' })]));
+    renderPage('/scheduled-tasks?draft=draft-a&plugin=signin');
+    await screen.findByDisplayValue('old-script');
+    expect(screen.queryByText('新建定时任务')).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/scheduled-tasks?tab=plugins'));
+  });
+
   it('opens directly on ?tab=plugins and pre-opens a new draft from ?plugin=', async () => {
     renderPage('/scheduled-tasks?tab=plugins');
     expect(await screen.findByTestId('scheduled-plugins-tab')).toBeTruthy();

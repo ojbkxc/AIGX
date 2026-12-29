@@ -286,26 +286,6 @@ export function ScheduledTasksPage(): JSX.Element {
     };
   }, [hasRunning, refreshJobsOnly]);
 
-  // A2A `openCreateForPlugin`：`/scheduled-tasks?plugin=<id>` 预填新建草稿（插件页 rail 跳转用）。
-  const pluginParam = params.get('plugin');
-  const handledPluginRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!loaded || !pluginParam || handledPluginRef.current === pluginParam) return;
-    handledPluginRef.current = pluginParam;
-    const target = pluginList.find((item) => item.id === pluginParam && item.enabled !== false);
-    if (target) {
-      setActionOutcome(null);
-      setDraft(createDraftFromPlugin(target));
-    } else {
-      toast(tRef.current('未找到插件记录'), 'warning');
-    }
-    setParams((prev) => {
-      const next = new URLSearchParams(prev);
-      next.delete('plugin');
-      return next;
-    }, { replace: true });
-  }, [loaded, pluginParam, pluginList, setParams, toast]);
-
   // A2A 同款 260ms 防抖的 cron 预览（POST /api/task-jobs/cron-preview）。
   const configOpen = draft !== null;
   const draftPluginId = draft?.pluginId;
@@ -438,25 +418,36 @@ export function ScheduledTasksPage(): JSX.Element {
     })();
   }, [formatError, toast]);
 
-  // 插件页草稿「查看详情」深链：`/scheduled-tasks?tab=plugins&draft=<id>` 直接打开草稿编辑器。
+  // 目录请求失败时保留深链供刷新重试。一次导航只打开一个弹窗，明确的草稿优先。
   const draftParam = params.get('draft');
-  const handledDraftRef = useRef<string | null>(null);
+  const pluginParam = params.get('plugin');
+  const handledLink = useRef<URLSearchParams | null>(null);
   useEffect(() => {
-    if (!loaded || !draftParam || handledDraftRef.current === draftParam) return;
-    handledDraftRef.current = draftParam;
-    const target = draftList.find((item) => item.id === draftParam);
-    if (target) {
-      setActiveTab('plugins');
-      openEditDraft(target);
+    if (!payload || (!draftParam && !pluginParam) || handledLink.current === params) return;
+    // 路由替换可能晚于弹窗渲染，避免同一次导航重复触发。
+    handledLink.current = params;
+    const next = new URLSearchParams(params);
+    next.delete('draft');
+    next.delete('plugin');
+    if (draftParam) {
+      const target = payload.drafts.find((item) => item.id === draftParam);
+      if (target) {
+        next.set('tab', 'plugins');
+        openEditDraft(target);
+      } else {
+        toast(tRef.current('未找到草稿记录'), 'warning');
+      }
     } else {
-      toast(tRef.current('未找到草稿记录'), 'warning');
+      const target = payload.plugins.find((item) => item.id === pluginParam && item.enabled !== false);
+      if (target) {
+        setActionOutcome(null);
+        setDraft(createDraftFromPlugin(target));
+      } else {
+        toast(tRef.current('未找到插件记录'), 'warning');
+      }
     }
-    setParams((prev) => {
-      const next = new URLSearchParams(prev);
-      next.delete('draft');
-      return next;
-    }, { replace: true });
-  }, [loaded, draftParam, draftList, openEditDraft, setActiveTab, setParams, toast]);
+    setParams(next, { replace: true });
+  }, [payload, draftParam, pluginParam, params, openEditDraft, setParams, toast]);
 
   const handlePickScriptFile = (file: File) => {
     void readFileText(file).then((text) => {

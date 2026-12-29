@@ -198,6 +198,20 @@ describe('checkin center page (A2A 1:1, AIGX real data)', () => {
     expect(fetch.mock.calls.some(([url]) => url.includes('/accounts/'))).toBe(false);
   });
 
+  it.each(['tab', 'provider'])('leaves a batch handoff when switching %s', async kind => {
+    stub(indexData([account(idA, 'fixture'), account(idB, 'beta')]));
+    mount('/channels/checkins?account=' + idA + '&batch=batch-1');
+    await screen.findByRole('link', { name: '返回签到中心' });
+    if (kind === 'tab') {
+      fireEvent.click(screen.getByRole('tab', { name: '签到记录' }));
+      expect(screen.getByRole('button', { name: '查询签到记录' })).toBeTruthy();
+    } else {
+      fireEvent.click(within(screen.getByRole('complementary')).getByRole('button', { name: /beta/ }));
+      expect(screen.getByRole('link', { name: new RegExp(idB) })).toBeTruthy();
+    }
+    expect(screen.getByRole('tablist')).toBeTruthy();
+  });
+
   it('renders a pinned async batch view instead of the center when ?batch= is set', async () => {
     stub(indexData([account(idA, 'alpha')]));
     mount('/channels/checkins?batch=batch-1');
