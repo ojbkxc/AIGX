@@ -95,7 +95,7 @@ export type MagpieCatalogState = {
   resource: MagpieCatalogResource;
   refreshing: boolean;
   refreshError: number | undefined;
-  refresh: () => void;
+  refresh: () => Promise<boolean>;
   reload: () => void;
 };
 
@@ -137,6 +137,8 @@ export function useMagpieCatalog(enabled = true): MagpieCatalogState {
   }, []);
 
   useEffect(() => {
+    setRefreshing(false);
+    setRefreshError(undefined);
     if (!enabled) return;
     const token = ++tokenRef.current;
     clearPending();
@@ -153,15 +155,15 @@ export function useMagpieCatalog(enabled = true): MagpieCatalogState {
   }, [enabled, clearPending, poll, generation]);
 
   const refresh = useCallback(() => {
-    if (refreshing) return;
+    if (refreshing || !enabled) return Promise.resolve(false);
     setRefreshing(true);
     setRefreshError(undefined);
     const token = ++tokenRef.current;
     clearPending();
     const controller = new AbortController();
     abortRef.current = controller;
-    refreshMagpieCatalog(controller.signal).then(catalog => {
-      if (token !== tokenRef.current) return;
+    return refreshMagpieCatalog(controller.signal).then(catalog => {
+      if (token !== tokenRef.current) return false;
       setResource({ kind: 'ready', catalog });
       setRefreshing(false);
       if (catalog.refreshing) {
@@ -171,13 +173,15 @@ export function useMagpieCatalog(enabled = true): MagpieCatalogState {
           if (token === tokenRef.current) poll(pollController, token, 0);
         }, MAGPIE_CATALOG_POLL_MS);
       }
+      return true;
     }, error => {
-      if (token !== tokenRef.current || controller.signal.aborted) return;
+      if (token !== tokenRef.current || controller.signal.aborted) return false;
       // 刷新失败保留旧快照，只显示刷新失败状态。
       setRefreshError(statusOf(error) ?? 0);
       setRefreshing(false);
+      return false;
     });
-  }, [refreshing, clearPending, poll]);
+  }, [enabled, refreshing, clearPending, poll]);
 
   const reload = useCallback(() => setGeneration(value => value + 1), []);
 

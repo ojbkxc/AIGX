@@ -76,6 +76,21 @@ describe('useMagpieCatalog', () => {
     }
   });
 
+  it('clears a superseded manual refresh when the catalog is reloaded', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(envelope(magpieCatalogFixture))
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(envelope(magpieCatalogFixture));
+    vi.stubGlobal('fetch', fetch);
+    const { result } = renderHook(() => useMagpieCatalog());
+    await waitFor(() => expect(result.current.resource.kind).toBe('ready'));
+    act(() => { result.current.refresh(); });
+    expect(result.current.refreshing).toBe(true);
+    act(() => { result.current.reload(); });
+    await waitFor(() => expect(result.current.resource.kind).toBe('ready'));
+    expect(result.current.refreshing).toBe(false);
+  });
+
   it('reports 503 as unavailable instead of an empty catalog', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ success: false }, { status: 503 })));
     const { result } = renderHook(() => useMagpieCatalog(true));

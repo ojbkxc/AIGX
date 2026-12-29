@@ -193,6 +193,7 @@ export function PluginsPage(): JSX.Element {
   const [missingPlugins, setMissingPlugins] = useState<MissingPluginsPayload>(EMPTY_MISSING);
   const [reload, setReload] = useState(0);
   const [childReload, setChildReload] = useState(0);
+  const [refreshingSources, setRefreshingSources] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
@@ -449,14 +450,20 @@ export function PluginsPage(): JSX.Element {
     try { localStorage.setItem(PLUGIN_VIEW_MODE_STORAGE_KEY, next); } catch { /* keep session preference */ }
   };
 
-  const handleRefresh = () => {
+  const reloadSnapshots = () => {
     setReload((n) => n + 1);
     setChildReload((n) => n + 1);
     magpie.reload();
-    // 同步触发一次远端源刷新（停用源由后端跳过）；本地重读已完成，失败时如实提示不冒充成功。
-    const controller = new AbortController();
+  };
+
+  const handleRefresh = () => {
+    if (refreshingSources || checkingUpdates) return;
+    setRefreshingSources(true);
+    setNotice(null);
+    const controller = startActionController();
     refreshAllPluginSources(controller.signal).then(
       (summary) => {
+        if (controller.signal.aborted) return;
         if (summary.failed > 0) {
           setNotice({
             tone: 'alert',
@@ -476,9 +483,15 @@ export function PluginsPage(): JSX.Element {
         }
       },
       () => {
-        setNotice({ tone: 'alert', text: t('远端源刷新未能执行（已重读本地快照）。') });
+        if (!controller.signal.aborted) setNotice({ tone: 'alert', text: t('远端源刷新未能执行（已重读本地快照）。') });
       },
-    );
+    ).finally(() => {
+      actionControllersRef.current.delete(controller);
+      if (controller.signal.aborted) return;
+      // 必须在远端返回后读目录，否则成功刷新后仍展示旧版本。
+      reloadSnapshots();
+      setRefreshingSources(false);
+    });
   };
 
   /**
@@ -490,29 +503,35 @@ export function PluginsPage(): JSX.Element {
    * 只评估、不批准、不安装。失败逐源如实统计，不显示成「全部已刷新」。
    */
   const handleCheckUpdates = () => {
-    if (checkingUpdates) return;
+    if (checkingUpdates || refreshingSources) return;
     setCheckingUpdates(true);
     setNotice(null);
     const controller = startActionController();
-    const refreshSummary = refreshAllPluginSources(controller.signal).catch((error: unknown) => {
-      if (controller.signal.aborted) throw error;
-      return { refreshed: 0, failed: 0, results: [], error } as const;
-    });
-    const scriptSummary = checkInstalledScriptUpdates(controller.signal).catch(() => null);
-    Promise.all([refreshSummary, scriptSummary, Promise.resolve(magpie.refresh())])
-      .then(([refresh, scripts]) => {
+    // 脚本检查依赖刚刷新的目录。喜鹊是独立目录，可并行读取。
+    const sources = refreshAllPluginSources(controller.signal).catch(() => null);
+    const scripts = sources.then(() => controller.signal.aborted
+      ? null : checkInstalledScriptUpdates(controller.signal).catch(() => null));
+    Promise.all([sources, scripts, magpie.refresh()])
+      .then(([refresh, results, magpieOk]) => {
         if (!mountedRef.current || controller.signal.aborted) return;
-        const failed = 'error' in refresh ? null : refresh.failed;
-        const refreshed = 'error' in refresh ? null : refresh.refreshed;
-        const scriptUpdates = scripts ? scripts.filter((o) => o.available).length : null;
-        const text = failed === null
-          ? t('原生插件源刷新失败：无法读取/刷新目录；Magpie 目录已重新读取。未安装任何新版本。')
-          : t('检查更新完成：已刷新 {{refreshed}} 个插件源，{{failed}} 个失败；{{scriptUpdates}} 个已安装脚本可更新。不会自动安装新版本。', {
-            refreshed: refreshed ?? 0,
-            failed,
-            scriptUpdates: scriptUpdates ?? 0,
-          });
-        setNotice({ tone: failed === null || failed > 0 ? 'alert' : 'status', text });
+        const errors: string[] = [];
+        if (!refresh) errors.push(t('插件源'));
+        if (!results || results.some(item => item.error)) errors.push(t('任务脚本'));
+        if (!magpieOk) errors.push(t('喜鹊清单'));
+        if (!refresh || !results || errors.length) {
+          const summary = refresh ? t('源目录刷新完成：{{ok}} 个成功，{{failed}} 个失败（详见逐源结果）。', {
+            ok: refresh.refreshed, failed: refresh.failed,
+          }) : '';
+          setNotice({ tone: 'alert', text: [summary, errors.join(' / '), t('检查更新失败，请稍后重试。')].filter(Boolean).join(' ') });
+          return;
+        }
+        setNotice({
+          tone: refresh.failed > 0 ? 'alert' : 'status',
+          text: t('检查更新完成：已刷新 {{refreshed}} 个插件源，{{failed}} 个失败；{{scriptUpdates}} 个已安装脚本可更新。不会自动安装新版本。', {
+            refreshed: refresh.refreshed, failed: refresh.failed,
+            scriptUpdates: results.filter(item => item.available).length,
+          }),
+        });
       })
       .finally(() => {
         actionControllersRef.current.delete(controller);
@@ -549,7 +568,7 @@ export function PluginsPage(): JSX.Element {
       () => {
         if (!mountedRef.current || controller.signal.aborted) return;
         setNotice({ tone: 'status', text: t('已启用插件：{{name}}', { name: row.name }) });
-        handleRefresh();
+        reloadSnapshots();
       },
       (error: unknown) => {
         if (!mountedRef.current || controller.signal.aborted) return;
@@ -586,7 +605,7 @@ export function PluginsPage(): JSX.Element {
           await pluginInstallAction(row.entryId, 'disable', { expected_revision: revision }, controller.signal);
           if (!mountedRef.current || controller.signal.aborted) return;
           setNotice({ tone: 'status', text: t('已停用插件：{{name}}', { name: row.name }) });
-          handleRefresh();
+          reloadSnapshots();
         } catch (error) {
           if (!mountedRef.current || controller.signal.aborted) return;
           const message = statusOfError(error) === 409
@@ -716,7 +735,7 @@ export function PluginsPage(): JSX.Element {
         failed: failedCount,
       }),
     });
-    handleRefresh();
+    reloadSnapshots();
   };
 
   const runBatchAction = (action: BatchActionKind) => {
@@ -842,7 +861,7 @@ export function PluginsPage(): JSX.Element {
             onSort={setSort}
             view={view}
             onView={changeView}
-            loading={loading}
+            loading={loading || refreshingSources}
             checkingUpdates={checkingUpdates}
             magpieRefreshing={magpie.refreshing}
             showSortAndView={showSortAndView}
@@ -934,7 +953,7 @@ export function PluginsPage(): JSX.Element {
               query={query}
               sort={sort}
               reloadToken={childReload}
-              onRefresh={handleRefresh}
+              onRefresh={reloadSnapshots}
               onScheduledCountChange={setScheduledCount}
               onScheduledUpdatableChange={handleScheduledUpdatableChange}
               onOpenSources={() => setDialog({ kind: 'sources' })}
@@ -997,7 +1016,7 @@ export function PluginsPage(): JSX.Element {
         onOpenRemoteInstall={() => setDialog({ kind: 'upload', initialTab: 'remote' })}
         actionBusyId={actionBusyId}
         onToggleEnable={handleToggleEnable}
-        onReload={() => { setReload((n) => n + 1); setChildReload((n) => n + 1); magpie.reload(); }}
+        onReload={reloadSnapshots}
         batchState={batchOpen ? {
           open: batchOpen,
           action: batchAction,

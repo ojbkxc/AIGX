@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MagpieCatalogEntry } from '../../api/magpieCatalog';
@@ -28,7 +28,7 @@ vi.mock('../../components/plugins/useMagpieCatalog', () => ({
     resource: magpieResource,
     refreshing: false,
     refreshError: undefined,
-    refresh: () => undefined,
+    refresh: pluginMocks.magpieRefresh,
     reload: () => undefined,
   }),
   // 脚本宿主状态：测试里显式返回「不支持」，与生产 AIGX（无 Bun 宿主）一致。
@@ -39,6 +39,10 @@ vi.mock('../../components/plugins/useMagpieCatalog', () => ({
 }));
 
 const pluginMocks = vi.hoisted(() => ({
+  magpieRefresh: vi.fn(async () => true),
+  refreshSources: vi.fn(async () => ({ refreshed: 1, failed: 0, results: [] })),
+  readSources: vi.fn(),
+  scriptChecks: vi.fn(),
   pluginInstallAction: vi.fn(() => Promise.resolve({})),
   listPluginAudit: vi.fn(() => Promise.resolve([
     { seq: 1, at_utc_ms: 1700000000000, actor_id: 'admin', action: 'approve_install', plugin_id: 'agent2api-wasm-deepseek-web', version: '1.0.0', revision: 2, detail: {} },
@@ -97,7 +101,7 @@ vi.mock('../../api/taskPlugins', async (importOriginal) => {
     listTaskPlugins: () => Promise.reject(Object.assign(new Error('off'), { status: 503 })),
     listTaskJobs: () => Promise.reject(Object.assign(new Error('off'), { status: 503 })),
     getTaskPluginsPayload: () => Promise.reject(Object.assign(new Error('off'), { status: 503 })),
-    checkInstalledScriptUpdates: () => Promise.resolve([]),
+    checkInstalledScriptUpdates: pluginMocks.scriptChecks,
   };
 });
 
@@ -148,7 +152,7 @@ vi.mock('../../api/pluginCenter', async (importOriginal) => {
     verifyPluginRelease: pluginMocks.verifyPluginRelease,
     approvePluginInstall: pluginMocks.approvePluginInstall,
     pluginInstallImpact: pluginMocks.pluginInstallImpact,
-    listPluginSources: () => Promise.resolve([
+    listPluginSources: () => { pluginMocks.readSources(); return Promise.resolve([
       {
         id: 'official', url: 'https://x/official.json', revision: 1, trusted_keys: [],
         // 生产形状：entries 为空，数据在 upstream_discovery.packages。
@@ -166,9 +170,9 @@ vi.mock('../../api/pluginCenter', async (importOriginal) => {
           },
         },
       },
-    ]),
+    ]); },
     refreshPluginSource: () => Promise.resolve({}),
-    refreshAllPluginSources: () => Promise.resolve({ refreshed: 1, failed: 0, results: [] }),
+    refreshAllPluginSources: pluginMocks.refreshSources,
     listPluginInstalls: () => Promise.resolve([
       { plugin_id: installedProviderId, revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true, version: '1.0.0', source_id: 'official', archive_sha256: 'a'.repeat(64), archive_bytes: 1024, permissions_digest: 'c'.repeat(64) } }, updatable: false },
       { plugin_id: 'col-a', revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true, version: '1.0.0', source_id: 'official', archive_sha256: 'b'.repeat(64), archive_bytes: 1024 } }, updatable: false },
@@ -259,6 +263,37 @@ describe('PluginsPage（插件主页面）', () => {
     renderAt();
     expect(screen.getByRole('button', { name: /批量检查更新/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /全部更新/ })).toBeNull();
+  });
+
+  it('rereads the catalog after the remote refresh resolves', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    let finish!: () => void;
+    pluginMocks.refreshSources.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ refreshed: 1, failed: 0, results: [] });
+    }));
+    renderAt();
+    await screen.findByText('Alpha');
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    const before = pluginMocks.readSources.mock.calls.length;
+    await act(async () => { finish(); });
+    await waitFor(() => expect(pluginMocks.readSources.mock.calls.length).toBeGreaterThan(before));
+  });
+
+  it.each(['offline', 'partial', 'magpie'])('does not report zero updates on failed checks: %s', async failure => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    if (failure === 'offline') pluginMocks.scriptChecks.mockRejectedValueOnce(new Error('offline'));
+    else if (failure === 'partial') pluginMocks.scriptChecks.mockResolvedValueOnce([{ available: false, error: 'timeout' }]);
+    else {
+      pluginMocks.scriptChecks.mockResolvedValueOnce([]);
+      pluginMocks.magpieRefresh.mockResolvedValueOnce(false);
+    }
+    renderAt();
+    await screen.findByText('Alpha');
+    fireEvent.click(screen.getByRole('button', { name: '批量检查更新' }));
+    const notice = await screen.findByRole('alert');
+    expect(notice.textContent).toContain(failure === 'magpie' ? '喜鹊' : '脚本');
+    expect(notice.textContent).not.toContain('0 个已安装脚本可更新');
+    expect(pluginMocks.approvePluginInstall).not.toHaveBeenCalled();
   });
 
   it('scheduled rail shows no fabricated count and no fake list', async () => {

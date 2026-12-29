@@ -7,7 +7,7 @@ import { authHeaders, getToken, handleUnauthorized } from '../../api/auth-sessio
 import {
    AccountGroupFacet, inAccountGroup } from './AccountGroupFacet';
 import { restoreHiddenQueueSlots, useAccountPluginAvailability } from './AccountPluginAvailability';
-import { HiddenAccountsNotice, requeryPluginInstalls } from './HiddenAccountsDrawer';
+import { HiddenAccountsNotice } from './HiddenAccountsDrawer';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { legacyReviewReturn, matchesRegistryTarget, registryAccountFromQuery, type RegistryCheckinTarget } from '../../lib/registryCheckinNavigation';
@@ -390,7 +390,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     return account && (provider === undefined || account.provider === provider) ? displayName(account) : id;
   };
 
-  const { shown, hidden } = useAccountPluginAvailability(accounts);
+  const { shown, hidden, refreshStatus } = useAccountPluginAvailability(accounts);
   const usageRows = useMemo(() => usage.kind === 'supported' ? matchedUsage(accounts.filter(a => usage.identities.get(a.id) === usageIdentity(a)), usage.results) : [], [accounts, usage]);
   // 「最近一轮用量快照」的读数：口径与手动查询一致（同一 matchedUsage + usageSummary），
   // 只是数据来自 snapshot 的 fields；与手动查询并列，不替换它。
@@ -1426,7 +1426,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       </header>
 
       {hidden.length > 0 && (
-        <HiddenAccountsNotice hidden={hidden} masked={maskAccountNames} onRefreshStatus={requeryPluginInstalls} />
+        <HiddenAccountsNotice hidden={hidden} masked={maskAccountNames} onRefreshStatus={refreshStatus} />
       )}
 
       {mobile ? <AccountMobileFilters search={accountSearch} active={Number(providers.length > 0) + Number(!!status) + Number(!!groupFilter) + Number(!!presentationGroup) + Number(rpmFacet !== 'all') + Number(failedUsageOnly) + mobileFacetCount}

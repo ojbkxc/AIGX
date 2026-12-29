@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { listPluginInstalls, type PluginInstall } from '../../api/pluginCenter';
 import Button from '../../components/ui/Button';
@@ -39,34 +39,46 @@ export function restoreHiddenQueueSlots(all: readonly { id: string }[], moved: r
 export function useAccountPluginAvailability(accounts: readonly Account[]) {
   const hasAccounts = accounts.length > 0;
   const [snapshot, setSnapshot] = useState<ReadonlyMap<string, PluginInstall> | null>(null);
+  const active = useRef<AbortController | null>(null);
+  const readInstalls = useCallback(async (manual: boolean) => {
+    if (!manual && (active.current || document.hidden)) return;
+    active.current?.abort();
+    const request = new AbortController();
+    active.current = request;
+    try {
+      const installs = await listPluginInstalls(request.signal);
+      if (request.signal.aborted) return;
+      const byId = new Map(installs.map(row => [row.plugin_id, row]));
+      if (byId.size !== installs.length) throw new Error('Duplicate plugin install');
+      setSnapshot(byId);
+    } catch (error) {
+      if (request.signal.aborted) return;
+      // 手动重试失败由抽屉标明上次结果，后台读取失败时仍按未知状态显示账号。
+      if (manual) throw error;
+      setSnapshot(null);
+    } finally {
+      if (active.current === request) active.current = null;
+    }
+  }, []);
+  const refreshStatus = useCallback(() => readInstalls(true), [readInstalls]);
   useEffect(() => {
-    if (!hasAccounts) return;
-    let active: AbortController | undefined;
-    const refresh = () => {
-      if (active || document.hidden) return;
-      active = new AbortController();
-      const request = active;
-      void listPluginInstalls(request.signal).then(installs => {
-        if (request.signal.aborted) return;
-        const byId = new Map(installs.map(row => [row.plugin_id, row]));
-        setSnapshot(byId.size === installs.length ? byId : null);
-      }).catch(() => {
-        // Unknown status must never hide an account.
-        if (!request.signal.aborted) setSnapshot(null);
-      })
-        .finally(() => { if (active === request) active = undefined; });
-    };
+    if (!hasAccounts) {
+      setSnapshot(null);
+      return;
+    }
+    const refresh = () => { void readInstalls(false); };
     refresh();
     const timer = window.setInterval(refresh, 30_000);
     document.addEventListener('visibilitychange', refresh);
     window.addEventListener('focus', refresh);
     return () => {
-      active?.abort();
+      active.current?.abort();
+      active.current = null;
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
       window.removeEventListener('focus', refresh);
     };
-  }, [hasAccounts]);
+  }, [hasAccounts, readInstalls]);
   return useMemo(() => {
     const shown: Account[] = [], hidden: Hidden[] = [];
     for (const account of accounts) {
@@ -74,8 +86,8 @@ export function useAccountPluginAvailability(accounts: readonly Account[]) {
       if (reason) hidden.push({ account, reason });
       else shown.push(account);
     }
-    return { shown, hidden };
-  }, [accounts, snapshot]);
+    return { shown, hidden, refreshStatus };
+  }, [accounts, snapshot, refreshStatus]);
 }
 
 export default function AccountPluginAvailability({ hidden }: { hidden: readonly Hidden[] }) {

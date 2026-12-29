@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
@@ -72,6 +73,15 @@ it('refreshes plugin status in place and never claims success when it fails', as
   fireEvent.click(screen.getByRole('button', { name: '刷新状态' }));
   expect(onRefreshStatus).toHaveBeenCalledTimes(2);
   expect(screen.queryByText(/刷新插件状态失败/)).toBeNull();
+});
+
+it('unlocks refresh and shows failure after a StrictMode remount', async () => {
+  const refresh = vi.fn().mockRejectedValueOnce(new Error('offline'));
+  render(<StrictMode><HiddenAccountsNotice hidden={rows} onRefreshStatus={refresh} /></StrictMode>);
+  fireEvent.click(screen.getByRole('button', { name: /未显示账号/ }));
+  fireEvent.click(screen.getByRole('button', { name: '刷新状态' }));
+  expect(await screen.findByRole('alert')).toBeTruthy();
+  expect((screen.getByRole('button', { name: '刷新状态' }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 it('uses real account profiles and preserves a masked account ordinal under a reason filter', () => {

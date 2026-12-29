@@ -207,6 +207,13 @@ describe('Routing 页冒烟', () => {
     return found;
   };
 
+  it('能从旧版回放链接切回路由配置', async () => {
+    const { container } = renderRouting('/routing?tab=replay');
+    expect(modeButton(container, '请求回放').getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(modeButton(container, '路由配置'));
+    await waitFor(() => expect(modeButton(container, '路由配置').getAttribute('aria-selected')).toBe('true'));
+  });
+
   it('从仪表盘链接直达指定请求，不自动切到更新的请求', async () => {
     apiMock.getRoutingFlow.mockResolvedValue(flowReply({
       entries: [{ id: 'newer-request', model: 'gpt-4o', status: 200, ts: 1_700_000_000_000 }],

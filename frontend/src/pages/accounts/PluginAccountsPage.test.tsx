@@ -47,6 +47,7 @@ vi.mock('../../components/plugins/PluginDetailLink', () => ({ default: () => nul
 
 import { PLUGIN_ACCOUNTS } from '../../lib/storage-keys';
 import * as api from './api';
+import * as plugins from '../../api/pluginCenter';
 import PluginAccountsPage from './PluginAccountsPage';
 import { ToastProvider } from '../../components/Toast';
 import type { Account, AccountStatus } from './types';
@@ -74,6 +75,27 @@ const renderAt = (search: string, withToast = false) => {
 afterEach(() => { localStorage.removeItem('aigx-accounts-auto-refresh'); localStorage.removeItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe('PluginAccountsPage', () => {
+  it('applies the manual install refresh immediately when a hidden account becomes available', async () => {
+    const row = account(id(1), 'WB', 'active');
+    const direct = { ...row, channel_id: undefined, dispatch: { ...row.dispatch, channel_id: undefined } };
+    const installs = vi.spyOn(plugins, 'listPluginInstalls')
+      .mockResolvedValue([{ plugin_id: direct.source_lock.id, state: 'disabled' } as plugins.PluginInstall]);
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [direct] });
+    try {
+      renderPage();
+      await waitFor(() => expect(installs).toHaveBeenCalled(), { timeout: 3000 });
+      fireEvent.click(await screen.findByRole('button', { name: /未显示账号/ }));
+      installs.mockResolvedValue([]);
+      const before = installs.mock.calls.length;
+      fireEvent.click(screen.getByRole('button', { name: '刷新状态' }));
+      await waitFor(() => expect(screen.queryByRole('button', { name: /未显示账号/ })).toBeNull());
+      expect(document.querySelector('tr[data-account-id]')?.getAttribute('data-account-id')).toBe(direct.id);
+      expect(installs).toHaveBeenCalledTimes(before + 1);
+    } finally {
+      installs.mockRestore();
+    }
+  });
+
   it('does not inherit selections or open batch targets after deletion or credential generation change', async () => {
     const [a, b, c] = [1, 2, 3].map(n => account(id(n), 'WB', 'active'));
     localStorage.setItem('aigx-accounts-auto-refresh', '0');

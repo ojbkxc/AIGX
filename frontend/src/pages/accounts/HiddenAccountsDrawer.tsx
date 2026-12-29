@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import Modal from '../../components/ui/Modal';
-import { listPluginInstalls } from '../../api/pluginCenter';
 import { accountStatusLabel } from '../../lib/pluginStatus';
 import { batchAccountName, readBatchAccountMask } from './batchAccountIdentity';
 import type { Account } from './types';
@@ -99,7 +98,10 @@ function HiddenAccountsDrawerBody({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const counts = useMemo(() => hiddenCounts(hidden), [hidden]);
   const shown = useMemo(() => hidden.filter(row => hiddenInFilter(row, filter)), [hidden, filter]);
   // 选中的分段被清空后（账号回来了）不把抽屉卡在空列表上
@@ -188,14 +190,4 @@ export function HiddenAccountsNotice({ hidden, masked, onRefreshStatus }: {
         onRefreshStatus={onRefreshStatus} />
     </>
   );
-}
-
-/** 抽屉里的「刷新状态」默认实现：重读一次插件安装索引，不写任何东西。 */
-export async function requeryPluginInstalls(): Promise<void> {
-  const controller = new AbortController();
-  try {
-    await listPluginInstalls(controller.signal);
-  } finally {
-    controller.abort();
-  }
 }

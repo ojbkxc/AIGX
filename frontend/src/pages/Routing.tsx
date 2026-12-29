@@ -203,7 +203,7 @@ export default function Routing(): JSX.Element {
     const query = new URLSearchParams(location.search);
     query.delete('request');
     query.delete(REPLAY_VIEW_PARAM);
-    if (['plugins', 'proxy'].includes(query.get('tab') ?? '')) query.delete('tab');
+    if (['plugins', 'proxy', 'replay'].includes(query.get('tab') ?? '')) query.delete('tab');
     if (new URLSearchParams(location.search).get('tab') === 'plugins') query.delete('model');
     if (next === 'proxy' || next === 'plugins') query.set('tab', next);
     if (next === 'request' && id) query.set('request', id);
