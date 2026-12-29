@@ -60,7 +60,9 @@ export function useCheckinIndex() {
     const controller = new AbortController();
     setFailed(false);
     fetchCheckinIndex(controller.signal).then(value => {
-      if (!controller.signal.aborted) setIndex(value);
+      if (controller.signal.aborted) return;
+      setIndex(current => current && current.settings.updated_utc_ms > value.settings.updated_utc_ms
+        ? { ...value, settings: current.settings } : value);
     }).catch(() => { if (!controller.signal.aborted) { setIndex(null); setFailed(true); } });
     return () => controller.abort();
   }, [generation, refreshSeq]);
@@ -75,7 +77,13 @@ export function useCheckinIndex() {
     index,
     failed,
     reload: () => setGeneration(n => n + 1),
-    reloadIndexOnly: () => setRefreshSeq(n => n + 1),
+    reloadIndexOnly: (saved?: CheckinSettings) => {
+      if (saved) {
+        setIndex(current => current && saved.updated_utc_ms >= current.settings.updated_utc_ms
+          ? { ...current, settings: saved } : current);
+      }
+      setRefreshSeq(n => n + 1);
+    },
     generation,
   };
 }

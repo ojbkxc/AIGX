@@ -389,6 +389,21 @@ describe('A2A v3.7.4 parity: master switch, participation, clear records', () =>
     expect(screen.getByText(/自动执行总开关已关闭/)).toBeTruthy();
   });
 
+  it('keeps the page and toggle paused when a refresh returns pre-save settings', async () => {
+    const calls = routed((path, init) => {
+      if (path === '/api/plugins/checkins/settings' && init?.method === 'PUT') {
+        return reply({ mode: 'admin_upstream_checkin_settings', settings: { auto_enabled: false, updated_utc_ms: 2 } });
+      }
+      if (path === '/api/plugins/checkins') return reply(settingsIndex([account(idA, 'alpha')], true));
+      return undefined;
+    });
+    mount('/channels/checkins?tab=schedule');
+    fireEvent.click(await screen.findByRole('switch', { name: '自动执行总开关' }));
+    await vi.waitFor(() => expect(calls.filter(([path]) => path === '/api/plugins/checkins').length).toBeGreaterThan(1));
+    expect(screen.getByRole('switch', { name: '自动执行总开关' }).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByText(/自动执行总开关已关闭/)).toBeTruthy();
+  });
+
   it('toggles per-account participation via PUT participation with the account revision fence', async () => {
     const calls = routed((path, init) => {
       if (path === '/api/plugins/checkins/accounts/' + idA + '/participation' && init?.method === 'PUT') {

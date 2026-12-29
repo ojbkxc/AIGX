@@ -30,6 +30,7 @@ export async function updateOnePluginInstall(
   install: PluginInstall,
   sources: PluginSource[],
   signal: AbortSignal,
+  expected: Pick<PluginInstall, 'revision' | 'update'> = install,
 ): Promise<PluginInstall> {
   if (!install.updatable || !install.update) {
     throw new Error('当前状态不可自动更新（请先检查更新刷新目录快照）');
@@ -37,14 +38,24 @@ export async function updateOnePluginInstall(
   const candidate = install.update;
   const { candidate_version: version, source_id: sourceId } = candidate;
 
-  if (candidate.already_approved) {
-    return pluginInstallAction(
-      install.plugin_id,
-      'upgrade',
-      { expected_revision: install.revision, version },
-      signal,
-    );
+  // 用户确认的是当时的安装记录和包，重新读取仅用于核对，不能替换升级目标。
+  const selected = expected.update;
+  if (install.state !== 'enabled' || install.active_version !== candidate.current_version
+      || install.revision !== expected.revision || !selected
+      || selected.current_version !== candidate.current_version || selected.candidate_version !== version
+      || selected.source_id !== sourceId || selected.already_approved !== candidate.already_approved
+      || selected.archive_sha256 !== candidate.archive_sha256 || selected.archive_bytes !== candidate.archive_bytes) {
+    throw new Error('安装状态或候选包已变化，请刷新后重新确认更新');
   }
+
+  const upgrade = async (revision: number) => {
+    const result = await pluginInstallAction(install.plugin_id, 'upgrade', { expected_revision: revision, version }, signal);
+    if (result.state !== 'enabled' || result.active_version !== version || result.revision <= revision) {
+      throw new Error('升级结果未确认，请刷新后核对已启用版本');
+    }
+    return result;
+  };
+  if (candidate.already_approved) return upgrade(install.revision);
 
   const source = sources.find((item) => item.id === sourceId && item.snapshot != null);
   if (!source || !source.snapshot) {
@@ -66,6 +77,10 @@ export async function updateOnePluginInstall(
     throw new Error('候选包校验未通过，不能自动批准升级');
   }
 
+  if (preview.archive_sha256 !== candidate.archive_sha256 || preview.archive_bytes !== candidate.archive_bytes) {
+    throw new Error('校验包与已确认的候选包不一致，请刷新后重新确认更新');
+  }
+
   if (permissionChangeRequired(install, preview.permissions_digest)) {
     throw new PluginUpdatePermissionChangeError();
   }
@@ -83,13 +98,9 @@ export async function updateOnePluginInstall(
     signal,
   );
 
-  if (approved.active_version === version && approved.state === 'enabled') {
-    return approved;
+  if (approved.revision <= install.revision) {
+    throw new Error('批准结果未确认，请刷新后核对安装记录');
   }
-  return pluginInstallAction(
-    install.plugin_id,
-    'upgrade',
-    { expected_revision: approved.revision, version },
-    signal,
-  );
+  if (approved.active_version === version && approved.state === 'enabled') return approved;
+  return upgrade(approved.revision);
 }

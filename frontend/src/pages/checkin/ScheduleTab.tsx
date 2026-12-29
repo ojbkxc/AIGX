@@ -78,7 +78,7 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
   scoped: CheckinAccount[];
   activePlugin?: string;
   onSelectPlugin?: (id: string) => void;
-  onChanged?: () => void;
+  onChanged?: (settings?: CheckinIndex['settings']) => void;
 }) {
   const { t, i18n } = useTranslation();
   const [platform, setPlatform] = useState<PlatformState>({ kind: 'loading' });

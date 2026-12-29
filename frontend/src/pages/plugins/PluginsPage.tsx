@@ -694,7 +694,9 @@ export function PluginsPage(): JSX.Element {
         if (action === 'update') {
           const freshInstall = freshInstallsById?.get(row.entryId);
           if (!freshInstall) throw new Error(t('安装记录不存在或已卸载'));
-          await updateOnePluginInstall(freshInstall, freshSources, controller.signal);
+          await updateOnePluginInstall(freshInstall, freshSources, controller.signal, {
+            revision: row.installRevision, update: row.updateCandidate,
+          });
         } else {
           await pluginInstallAction(
             row.entryId,

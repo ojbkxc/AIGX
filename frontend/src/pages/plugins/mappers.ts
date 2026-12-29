@@ -73,6 +73,7 @@ export type PluginRow = {
   runnerAttached?: boolean;
   activeVersion?: string | null;
   installRevision?: number;
+  updateCandidate?: PluginInstall['update'];
   updatable: boolean;
   errored: boolean;
   name: string;
@@ -396,6 +397,7 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
       runnerAttached: activeMatch?.runner_attached,
       activeVersion: activeMatch?.active_version ?? null,
       installRevision: activeMatch?.revision,
+      updateCandidate: update,
       updatable: activeMatch?.state === 'enabled' && activeMatch.updatable === true && !!update
         && update.source_id === source.id && update.current_version === activeMatch.active_version
         && update.candidate_version !== activeMatch.active_version

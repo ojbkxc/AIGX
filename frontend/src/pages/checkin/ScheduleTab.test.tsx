@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ScheduleTab from './ScheduleTab';
+import CheckinMasterSwitch from './MasterSwitch';
 import type { CheckinAccount, CheckinIndex } from './types';
 
 vi.mock('react-i18next', () => ({
@@ -34,6 +35,22 @@ const schedule = (over: Record<string, unknown> = {}) => ({
 const reply = (data: unknown) => ({ ok: true, status: 200, json: async () => ({ success: true, data }) });
 
 describe('ScheduleTab platform-level plans', () => {
+  it('keeps confirmed master settings while the refreshed index is delayed or stale', async () => {
+    const settings = { auto_enabled: false, updated_utc_ms: 20 };
+    const previous = { ...index([]), settings: { auto_enabled: true, updated_utc_ms: 10 } };
+    const changed = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async () => reply({ settings })));
+    const { rerender } = render(<CheckinMasterSwitch index={previous} onChanged={changed} />);
+    const toggle = screen.getByRole('switch', { name: '自动执行总开关' });
+    await act(async () => { fireEvent.click(toggle); });
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    rerender(<CheckinMasterSwitch index={{ ...previous, settings: { ...previous.settings } }} />);
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    rerender(<CheckinMasterSwitch index={{ ...previous, settings: { auto_enabled: true, updated_utc_ms: 30 } }} />);
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+  });
+
   it('lists platform plans and shows the account-level section', async () => {
     const rows = [schedule({ enabled: true, summary: summary({ accounts_total: 2, accounts_enabled: 2, done_today: 1 }) })];
     const fetch = vi.fn(async (path: string) => {

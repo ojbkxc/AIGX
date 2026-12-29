@@ -113,6 +113,35 @@ describe('updateOnePluginInstall (A2A v3.7.5 community/custom batch update seman
     expect(actionMock).toHaveBeenCalledWith('demo-plugin', 'upgrade', { expected_revision: 3, version: '1.1.0' }, signal);
   });
 
+  it.each([
+    { archive_sha256: 'replacement' }, { archive_bytes: 13 },
+  ])('does not approve a verified preview that differs from the candidate %j', async change => {
+    verifyMock.mockResolvedValueOnce(makePreview(change));
+    await expect(updateOnePluginInstall(makeInstall(), [makeSource()], signal)).rejects.toThrow();
+    expect(approveMock).not.toHaveBeenCalled();
+    expect(actionMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['revision', 'archive', 'approval'] as const)('requires new confirmation after a change to %s', async field => {
+    const selected = makeInstall();
+    const fresh = makeInstall();
+    if (field === 'revision') fresh.revision++;
+    if (field === 'archive') fresh.update!.archive_sha256 = 'replacement';
+    if (field === 'approval') fresh.update!.already_approved = true;
+    verifyMock.mockResolvedValueOnce(makePreview());
+    await expect(updateOnePluginInstall(fresh, [makeSource()], signal, selected)).rejects.toThrow();
+    expect(verifyMock).not.toHaveBeenCalled();
+    expect(approveMock).not.toHaveBeenCalled();
+    expect(actionMock).not.toHaveBeenCalled();
+  });
+
+  it('does not count a stale upgrade receipt as completed', async () => {
+    const install = makeInstall();
+    install.update!.already_approved = true;
+    actionMock.mockResolvedValueOnce(install);
+    await expect(updateOnePluginInstall(install, [makeSource()], signal)).rejects.toThrow();
+  });
+
   it('refuses to auto-approve when permissions expanded (permissionsExpanded rule), never calls approve/upgrade', async () => {
     verifyMock.mockResolvedValueOnce(makePreview({ permissions_digest: 'perm-expanded' }));
     await expect(updateOnePluginInstall(makeInstall(), [makeSource()], signal)).rejects.toBeInstanceOf(

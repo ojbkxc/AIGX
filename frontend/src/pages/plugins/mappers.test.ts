@@ -342,7 +342,9 @@ describe('Wave 2: 版本、生命周期状态、孤立安装与多源去重', ()
     );
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ sourceName: 's1', installed: true });
+    expect(rows[0].updateCandidate).toEqual(install('dup', { updatable: true }).update);
     expect(rows[1]).toMatchObject({ sourceName: 's2', installed: null });
+    expect(rows[1].updateCandidate).toBeUndefined();
     expect(rows[1].installRevision).toBeUndefined();
     const counts = countRows(rows);
     expect(counts.installed).toBe(1);

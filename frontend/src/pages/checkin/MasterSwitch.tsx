@@ -17,15 +17,18 @@ import type { CheckinIndex } from './types';
  */
 export default function CheckinMasterSwitch({ index, onChanged }: {
   index: CheckinIndex;
-  onChanged?: () => void;
+  onChanged?: (settings: CheckinSettings) => void;
 }) {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<CheckinSettings>(index.settings ?? { auto_enabled: true, updated_utc_ms: 0 });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const inflight = useRef<AbortController | null>(null);
-  // 索引刷新（reload）后同步后端最新设置；切换中不覆盖进行中的请求结果。
-  useEffect(() => { if (!busy && index.settings) setSettings(index.settings); }, [index.settings, busy]);
+  // 轮询和保存可交错返回，旧索引不能覆盖已确认的设置。
+  useEffect(() => {
+    const next = index.settings;
+    if (next) setSettings(current => next.updated_utc_ms >= current.updated_utc_ms ? next : current);
+  }, [index.settings]);
   useEffect(() => () => inflight.current?.abort(), []);
 
   const toggle = async (next: boolean) => {
@@ -37,8 +40,8 @@ export default function CheckinMasterSwitch({ index, onChanged }: {
     try {
       const saved = await updateCheckinSettings(controller.signal, next);
       if (controller.signal.aborted) return;
-      setSettings(saved);
-      onChanged?.();
+      setSettings(current => saved.updated_utc_ms >= current.updated_utc_ms ? saved : current);
+      onChanged?.(saved);
     } catch (error) {
       if (controller.signal.aborted) return;
       const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
