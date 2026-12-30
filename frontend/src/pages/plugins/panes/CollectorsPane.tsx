@@ -80,6 +80,33 @@ type RowActionResult = {
   detail?: string;
 };
 
+// Lifecycle calls address a global package ID. A catalogue match alone cannot
+// authorize actions against an existing provider, mixed record or duplicate ID.
+function indexCollectorInstalls(installs: readonly PluginInstall[]) {
+  const installRecordById = new Map<string, PluginInstall>();
+  const conflicts = new Set<string>();
+  for (const item of installs) {
+    if (item.state === 'uninstalled') continue;
+    const id = item.plugin_id;
+    const candidates = Object.values(item.versions).filter((v) => v.installed || item.state === 'approved');
+    const valid = candidates.length > 0 && candidates.every((v) => v.category === 'local_collector')
+      && (item.active_version === null ? item.state !== 'enabled' : candidates.some((v) => v.version === item.active_version));
+    if (!valid || installRecordById.has(id) || conflicts.has(id)) {
+      installRecordById.delete(id);
+      conflicts.add(id);
+    } else {
+      installRecordById.set(id, item);
+    }
+  }
+  return { installRecordById, conflicts };
+}
+
+function collectorVersion(record: PluginInstall) {
+  if (record.active_version) return record.versions[record.active_version];
+  const candidates = Object.values(record.versions).filter((v) => v.installed || record.state === 'approved');
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
 /**
  * 插件页「用量采集」rail（对齐 A2A 采集视图与详情弹窗）：
  * 展示本地采集器目录、安装状态以及 `/api/plugins/collectors` 返回的真实运行器状态。
@@ -116,13 +143,9 @@ export default function CollectorsPane({
     () => (useShared ? (sharedInstalls.kind === 'ready' ? installedCollectorVersions(sharedInstalls.value) : []) : fetched.installRows),
     [useShared, sharedInstalls, fetched.installRows],
   );
-  const installRecordById = useMemo(() => {
-    const map = new Map<string, PluginInstall>();
-    if (installs.kind === 'ready') {
-      for (const item of installs.value) map.set(item.plugin_id, item);
-    }
-    return map;
-  }, [installs]);
+  const { installRecordById, conflicts } = useMemo(
+    () => indexCollectorInstalls(installs.kind === 'ready' ? installs.value : []), [installs],
+  );
 
   const [source, setSource] = useState<ManageSourceBucket>('all');
   const [install, setInstall] = useState<CollectorInstallFilter>('all');
@@ -176,8 +199,9 @@ export default function CollectorsPane({
 
   const allRows = useMemo(() => {
     const hasInstalls = installs.kind === 'ready';
-    return buildCollectorRows(entries, installRows, hasInstalls);
-  }, [entries, installRows, installs.kind]);
+    return buildCollectorRows(entries, installRows, hasInstalls).map((row): CollectorRow =>
+      conflicts.has(row.id) ? { ...row, installed: null, active: false, approved: false, installSources: [] } : row);
+  }, [entries, installRows, installs.kind, conflicts]);
 
   const sourceCounts = useMemo(() => countCollectorSourceBuckets(allRows), [allRows]);
   const rows = useMemo(() => {
@@ -199,9 +223,12 @@ export default function CollectorsPane({
     onPaneResults?.({
       rail: 'collectors',
       count: rows.length,
-      installedIds: new Set(rows.filter((row) => row.installed === true).map((row) => row.id)),
+      installedIds: new Set(rows.filter((row) => {
+        const record = installRecordById.get(row.id);
+        return record && collectorVersion(record);
+      }).map((row) => row.id)),
     });
-  }, [onPaneResults, rows]);
+  }, [onPaneResults, rows, installRecordById]);
 
   // Independent reads may straddle an install/disable/upgrade. Never attach an
   // old runner's status, permissions or counters to the new install revision.
@@ -222,7 +249,8 @@ export default function CollectorsPane({
     return map;
   }, [runtime, installRecordById]);
   const installedRows = allRows.filter((row) => row.installed === true);
-  const installedCount = installs.kind === 'ready' ? installedRows.length : null;
+  const installedCount = installs.kind === 'ready' && !allRows.some((row) => row.installed === null)
+    ? installedRows.length : null;
   const readyRunnerCount = installedCount !== null && runtime.kind === 'ready'
     && installedRows.every((row) => matchedRuntime.has(row.id))
     ? installedRows.filter((row) => matchedRuntime.get(row.id)?.runtime_authorized).length
@@ -242,10 +270,7 @@ export default function CollectorsPane({
   const handleToggleInstall = (row: CollectorRow, record: PluginInstall) => {
     if (busyKey) return;
     const enabling = record.state !== 'enabled';
-    const installedVersions = Object.values(record.versions).filter((candidate) =>
-      candidate.category === 'local_collector' && candidate.installed);
-    const version = installedVersions.find((candidate) => candidate.version === record.active_version)?.version
-      ?? (record.active_version === null && installedVersions.length === 1 ? installedVersions[0].version : undefined);
+    const version = collectorVersion(record)?.version;
     if (enabling && !version) {
       setRowFeedback((prev) => ({
         ...prev,
@@ -411,7 +436,7 @@ export default function CollectorsPane({
     });
   };
 
-  const detailRow = detailRowId ? allRows.find((r) => r.id === detailRowId) ?? null : null;
+  const detailRow = detailRowId ? rows.find((r) => r.id === detailRowId) ?? null : null;
 
   return (
     <div className="manage-pane" data-testid="collectors-pane" data-view={view}>
@@ -599,7 +624,7 @@ export default function CollectorsPane({
 
       {detailRow && (
         <CollectorDetailDialog
-          key={detailRow.id}
+          key={JSON.stringify([detailRow.id, installRecordById.get(detailRow.id)?.revision])}
           row={detailRow}
           receipt={rowFeedback[detailRow.id]}
           installRecord={installRecordById.get(detailRow.id)}
@@ -615,6 +640,11 @@ export default function CollectorsPane({
       )}
     </div>
   );
+}
+
+function collectorManagementHref(row: CollectorRow): string {
+  const targets = row.boundSourceIds.length ? row.boundSourceIds : row.installSources;
+  return collectorHref(row.id, targets.length === 1 ? targets[0] : undefined);
 }
 
 function collectorHref(id: string, source?: string): string {
@@ -656,6 +686,7 @@ function CollectorRowItem({
 }): JSX.Element {
   const { t } = useTranslation();
   const canRun = runtimeAvailable && runtimeState?.runtime_authorized === true;
+  const targetVersion = installRecord && collectorVersion(installRecord);
   const scanning = busyKey === `scan:${row.id}`;
   const previewing = busyKey === `preview:${row.id}`;
   const toggling = busyKey === `toggle:${row.id}`;
@@ -666,7 +697,7 @@ function CollectorRowItem({
   return (
     <li className="manage-row">
       <div className="manage-row-head">
-        {selecting && onToggleSelect && row.installed === true && (
+        {selecting && onToggleSelect && targetVersion && (
           <input
             type="checkbox"
             aria-label={t('选择 {{name}}', { name: row.name })}
@@ -677,7 +708,9 @@ function CollectorRowItem({
         <PluginIcon pluginId={row.id} label={row.name} family="local_collector" size={22} />
         <strong>{row.name}</strong>
         <code>{row.id}</code>
-        <InstallBadge installed={row.installed} />
+        {installRecord?.state === 'approved'
+          ? <Badge tone="info">{t('已批准 · 未启用')}</Badge>
+          : <InstallBadge installed={row.installed} />}
         {row.active && <Badge tone="info">{t('已启用（配置）')}</Badge>}
         {installRecord?.updatable && <Badge tone="warning">{t('有更新')}</Badge>}
         {runtimeAvailable && row.installed === true && (
@@ -728,12 +761,13 @@ function CollectorRowItem({
         {row.installed === true && installRecord && (
           <PluginUpdateControl collectorId={row.id} revision={installRecord.revision} />
         )}
-        {row.installed === false && row.installSources.map((source) => (
+        {row.installed === false && !installRecord && row.installSources.map((source) => (
           <Link key={source} className="btn btn-primary btn-sm" to={collectorHref(row.id, source)}>
             {t('校验并安装')}{row.installSources.length > 1 ? ' · ' + source : ''}
           </Link>
         ))}
-        {onToggleInstall && installRecord && (installRecord.state === 'enabled' || installRecord.state === 'disabled' || installRecord.state === 'approved') && (
+        {onToggleInstall && installRecord && targetVersion
+          && (installRecord.state === 'enabled' || installRecord.state === 'disabled' || installRecord.state === 'approved') && (
           <Button
             variant="outline"
             size="sm"
@@ -743,6 +777,11 @@ function CollectorRowItem({
           >
             {installRecord.state === 'enabled' ? t('停用') : t('启用')}
           </Button>
+        )}
+        {installRecord && !targetVersion && (
+          <Link className="btn btn-outline btn-sm" to={collectorManagementHref(row)}>
+            {t('打开安装管理')}
+          </Link>
         )}
         <Button variant="ghost" size="sm" onClick={onOpenDetail}>
           {t('详情')}
@@ -913,16 +952,14 @@ function CollectorDetailDialog({
         <Button variant="outline" size="sm" disabled={!canRun || busyKey !== null} onClick={onPreview}>
           {t('预览')}
         </Button>
-        {installRecord && (
+        {installRecord && collectorVersion(installRecord)?.installed && (
           <Button variant="outline" size="sm" loading={exporting} onClick={handleExportZip}>
             {t('导出 ZIP')}
           </Button>
         )}
         <Link
           className="btn btn-outline btn-sm"
-          to={collectorHref(row.id, installRecord?.active_version
-            ? installRecord.versions[installRecord.active_version]?.source_id
-            : row.installSources.length === 1 ? row.installSources[0] : undefined)}
+          to={collectorManagementHref(row)}
         >
           {t('打开安装管理')}
         </Link>

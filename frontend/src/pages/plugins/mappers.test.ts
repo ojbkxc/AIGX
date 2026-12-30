@@ -351,6 +351,16 @@ describe('Wave 2: 版本、生命周期状态、孤立安装与多源去重', ()
     expect(counts.updatable).toBe(1);
   });
 
+  it('keeps a provider receipt out of a collector entry with identical archive metadata', () => {
+    const record = install('shared', { updatable: true });
+    record.versions['1.0.0'].category = 'agent';
+    const catalog = source('s1', 'official', [entry('shared', 'local_collector')]);
+    const rows = buildPluginRows([catalog], [record], []);
+    expect(rows.map(r => [r.family, r.installed, r.installRevision, r.updatable])).toEqual([
+      ['local_collector', null, undefined, false], ['agent', true, 1, false],
+    ]);
+  });
+
   it('does not offer an update from a replaced candidate with the same version', () => {
     const pkg = entry('same', 'agent');
     const replaced = { ...pkg, releases: pkg.releases.map(r => r.version === '1.0.1' ? { ...r, size: 300 } : r) };

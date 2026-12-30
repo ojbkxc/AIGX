@@ -45,6 +45,7 @@ const pluginMocks = vi.hoisted(() => ({
   readSources: vi.fn(),
   scriptChecks: vi.fn(),
   tasks: vi.fn<[], Promise<unknown>>(() => Promise.reject(Object.assign(new Error('off'), { status: 503 }))),
+  extraSources: vi.fn<[], unknown[]>(() => []),
   taskPackages: vi.fn<[], unknown[]>(() => []),
   pluginInstallAction: vi.fn(() => Promise.resolve({})),
   listPluginAudit: vi.fn(() => Promise.resolve([
@@ -157,6 +158,7 @@ vi.mock('../../api/pluginCenter', async (importOriginal) => {
     approvePluginInstall: pluginMocks.approvePluginInstall,
     pluginInstallImpact: pluginMocks.pluginInstallImpact,
     listPluginSources: () => { pluginMocks.readSources(); return Promise.resolve([
+      ...pluginMocks.extraSources(),
       {
         id: 'official', url: 'https://x/official.json', revision: 1, trusted_keys: [],
         // 生产形状：entries 为空，数据在 upstream_discovery.packages。
@@ -613,6 +615,23 @@ describe('PluginsPage（插件主页面）', () => {
       fireEvent.keyDown(document, { key: 'Escape' });
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     }
+  });
+
+  it('keeps the installed collector selectable when an unrelated mirror is listed first', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    pluginMocks.extraSources.mockReturnValueOnce([{
+      id: 'mirror', snapshot: { entries: [{
+        id: 'col-a', name: 'Mirror', category: 'local_collector', enabled: true,
+        releases: [{ version: '1.0.0', sha256: 'b'.repeat(64), size: 1024 }],
+      }] },
+    }]);
+    renderAt('/plugins?rail=collectors');
+    expect(await screen.findByText('CollectorA')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: '批量管理' }));
+    fireEvent.click(screen.getByRole('button', { name: '全选' }));
+    expect(screen.getByText('已选 1 项')).toBeTruthy();
+    expect((screen.getByRole('button', { name: '批量停用' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(pluginMocks.pluginInstallAction).not.toHaveBeenCalled();
   });
 
   it('limits collector bulk actions to displayed installs and excludes hidden selections', async () => {

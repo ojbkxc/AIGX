@@ -206,6 +206,7 @@ export type CollectorInstallEntry = {
   version: string;
   sourceId: string;
   installed: boolean;
+  approved?: boolean;
   active: boolean;
 };
 
@@ -214,6 +215,8 @@ export type CollectorRow = {
   id: string;
   name: string;
   sourceIds: readonly string[];
+  boundSourceIds: readonly string[];
+  approved: boolean;
   installSources: readonly string[];
   versions: readonly string[];
   /** 安装状态：true=已安装某版本，false=仅目录，null=未知（不出现假阴性）。 */
@@ -293,7 +296,8 @@ export function buildCollectorRows(
         : null;
     const installedMatches = matches.filter((item) => item.installed);
     const activeMatches = installedMatches.filter((item) => item.active);
-    const preferred = activeMatches.length > 0 ? activeMatches : installedMatches;
+    const approvedMatches = matches.filter((item) => item.approved);
+    const preferred = activeMatches.length ? activeMatches : installedMatches.length ? installedMatches : approvedMatches;
     const candidates = preferred.length > 0
       ? row.entries.filter((entry) => preferred.some((item) =>
           item.sourceId === entry.sourceId && entry.versions.includes(item.version)))
@@ -307,6 +311,8 @@ export function buildCollectorRows(
       id: row.id,
       name,
       sourceIds,
+      boundSourceIds: [...new Set(preferred.map((item) => item.sourceId))],
+      approved: approvedMatches.length > 0,
       installSources: [...new Set(row.entries.filter((entry) => entry.enabled && entry.versions.length > 0)
         .map((entry) => entry.sourceId))].sort(),
       versions,
@@ -337,12 +343,14 @@ export function filterCollectorRows(
   return rows.filter((row) => {
     if (scope !== 'all' && row.scope !== scope) return false;
     if (source !== 'all') {
-      const buckets = new Set(row.sourceIds.map(bucketOfSourceId));
-      if (!buckets.has(source as Exclude<ManageSourceBucket, 'all'>)) return false;
+      const origins = row.boundSourceIds.length ? row.boundSourceIds : row.sourceIds;
+      if (!origins.some((id) => bucketOfSourceId(id) === source)) return false;
     }
-    if (install === 'installed' && row.installed !== true) return false;
-    if (install === 'uninstalled' && row.installed !== false) return false;
+    if (install === 'installed' && row.installed !== true && !row.approved) return false;
+    if (install === 'uninstalled' && (row.installed !== false || row.approved)) return false;
     return matchesQuery(row.searchText, filter.query);
+  }).map((row) => source === 'all' ? row : {
+    ...row, installSources: row.installSources.filter((id) => bucketOfSourceId(id) === source),
   });
 }
 
@@ -354,7 +362,7 @@ export function countCollectorSourceBuckets(rows: readonly CollectorRow[]): Reco
   const counts: Record<ManageSourceBucket, number> = { all: rows.length, official: 0, community: 0, custom: 0, local: 0 };
   for (const row of rows) {
     const seen = new Set<ManageSourceBucket>();
-    for (const sourceId of row.sourceIds) {
+    for (const sourceId of row.boundSourceIds.length ? row.boundSourceIds : row.sourceIds) {
       const bucket = bucketOfSourceId(sourceId);
       if (seen.has(bucket)) continue;
       seen.add(bucket);

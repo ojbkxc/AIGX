@@ -203,6 +203,29 @@ describe('CollectorsPane', () => {
       '/plugin-installations?kind=local_collector&entry=shared&source=mirror',
       '/plugin-installations?kind=local_collector&entry=shared&source=official',
     ]);
+    fireEvent.click(screen.getByRole('button', { name: /^官方/ }));
+    expect(screen.getByRole('link', { name: /校验并安装/ }).getAttribute('href')).toBe(links[1].getAttribute('href'));
+    fireEvent.click(screen.getByRole('button', { name: '详情' }));
+    expect(screen.getByRole('link', { name: '打开安装管理' }).getAttribute('href')).toBe(links[1].getAttribute('href'));
+    expect(mocks.pluginInstallAction).not.toHaveBeenCalled();
+  });
+
+  it.each(['provider', 'mixed', 'duplicate', 'missing version'])('isolates %s records sharing a collector ID', async (kind) => {
+    const pkg = { id: 'shared', name: 'Shared', category: 'local_collector', versions: ['1'] };
+    const record = install('shared', '1', true);
+    if (kind === 'provider') record.versions['1'].category = 'agent';
+    if (kind === 'mixed') record.versions['2'] = { ...record.versions['1'], version: '2', category: 'agent' };
+    if (kind === 'missing version') record.active_version = '2';
+    mocks.listPluginSources.mockResolvedValue([source('official', [pkg])]);
+    mocks.listPluginInstalls.mockResolvedValue(kind === 'duplicate' ? [record, { ...record, revision: 2 }] : [record]);
+    mocks.listLocalCollectors.mockResolvedValue({ storage_available: true, collectors: [] });
+    renderPane();
+    const row = (await screen.findByText('Shared')).closest('li')!;
+    expect(within(row).getByText('安装状态未确认')).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: /^(停用|启用)$/ })).toBeNull();
+    expect(within(row).queryByRole('link', { name: /校验并安装/ })).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: '详情' }));
+    expect(screen.queryByRole('button', { name: /^(卸载|导出 ZIP)$/ })).toBeNull();
     expect(mocks.pluginInstallAction).not.toHaveBeenCalled();
   });
 
@@ -274,6 +297,34 @@ describe('CollectorsPane', () => {
     expect((within(row).getByRole('button', { name: '运行采集' }) as HTMLButtonElement).disabled).toBe(true);
     expect((within(row).getByRole('button', { name: '预览' }) as HTMLButtonElement).disabled).toBe(true);
     expect(mocks.scanLocalCollector).not.toHaveBeenCalled();
+  });
+
+  it.each([1, 2])('handles %i approved versions before first install without guessing an enable target', async (count) => {
+    const pkg = { id: 'shared', name: 'Shared', category: 'local_collector', versions: ['1', '2'] };
+    const record = { ...install('shared', '1', false), state: 'approved' };
+    record.versions['1'].installed = false;
+    if (count === 2) record.versions['2'] = { ...record.versions['1'], version: '2' };
+    mocks.listPluginSources.mockResolvedValue([source('official', [pkg]), source('mirror', [pkg])]);
+    mocks.listPluginInstalls.mockResolvedValue([record]);
+    mocks.listLocalCollectors.mockResolvedValue({ storage_available: true, collectors: [] });
+    mocks.pluginInstallAction.mockResolvedValue({});
+    renderPane();
+    expect(await screen.findByText('已批准 · 未启用')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /校验并安装/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '详情' }));
+    expect(screen.queryByRole('button', { name: '导出 ZIP' })).toBeNull();
+    const dialog = screen.getByRole('dialog');
+    const target = within(dialog).getByRole('link', { name: '打开安装管理' }).getAttribute('href');
+    expect(target).toContain('source=official');
+    fireEvent.click(within(dialog).getByText('关闭'));
+    if (count === 1) {
+      fireEvent.click(screen.getByRole('button', { name: '启用' }));
+      expect(mocks.pluginInstallAction).toHaveBeenCalledWith('shared', 'enable',
+        { expected_revision: 1, version: '1' }, expect.anything());
+    } else {
+      expect(screen.queryByRole('button', { name: '启用' })).toBeNull();
+      expect(mocks.pluginInstallAction).not.toHaveBeenCalled();
+    }
   });
 
   it('enables the unique approved installed version, not a newer catalog-only version', async () => {

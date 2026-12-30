@@ -355,7 +355,9 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
     // The install registry is keyed by package ID globally, whereas catalogue rows are scoped
     // to a source and archive. Never attach one origin's actions/permissions to a namesake.
     const saved = matched && isInstallActive(matched) ? displayVersionRecord(matched) : undefined;
-    const activeMatch = saved && saved.source_id === source.id && entry.releases.some(release =>
+    const sameFamily = !saved?.category || saved.category === entry.family
+      || (entry.family === 'provider' && (saved.category === 'agent' || saved.category === 'web'));
+    const activeMatch = saved && sameFamily && saved.source_id === source.id && entry.releases.some(release =>
       release.version === saved.version && !!release.sha256 && release.sha256 === saved.archive_sha256
       && release.size !== undefined && release.size > 0 && release.size === saved.archive_bytes) ? matched : undefined;
     const installed: InstalledFlag = !installsKnown || (matched && isInstallActive(matched) && !activeMatch)

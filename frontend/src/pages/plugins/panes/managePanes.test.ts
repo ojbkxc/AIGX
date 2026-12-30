@@ -149,6 +149,9 @@ describe('collector rows', () => {
     ];
     const rows = buildCollectorRows(entries, [install({ pluginId: 'shared', active: true })], true);
     expect(rows[0].name).toBe('Publisher');
+    expect(filterCollectorRows(rows, { source: 'custom' })).toHaveLength(0);
+    expect(filterCollectorRows(rows, { source: 'official' })).toHaveLength(1);
+    expect(countCollectorSourceBuckets(rows)).toMatchObject({ custom: 0, official: 1 });
     expect(buildCollectorRows(entries, [], true)[0].name).toBe('shared');
     const orphan = buildCollectorRows(entries, [install({ pluginId: 'shared', sourceId: 'retired', version: '0.9.0' })], true)[0];
     expect(orphan.name).toBe('shared');

@@ -687,7 +687,8 @@ export function PluginsPage(): JSX.Element {
   const delegated = rail === 'scheduled' || rail === 'collectors';
   const pane = paneResults?.rail === rail ? paneResults : null;
   const selectableRows = useMemo(() => {
-    const candidates = delegated ? rowsForRail(rows, rail) : visible;
+    // Filter before the collector rail collapses namesakes. A mirror may precede the installed origin.
+    const candidates = delegated ? rowsForRail(rows.filter((row) => row.installed === true), rail) : visible;
     return candidates.filter((row) => row.kind !== 'magpie-catalog' && row.installed === true
       && row.installRevision != null && (!delegated || pane?.installedIds.has(row.entryId)));
   }, [delegated, rows, rail, visible, pane]);

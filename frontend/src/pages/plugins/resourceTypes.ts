@@ -78,7 +78,7 @@ function readDiscoveryPackages(value: unknown): DiscoveryPackage[] {
   return rows;
 }
 
-/** 目录与上游发现中的 local_collector 条目（仅展示；AIGX 无采集运行接口）。 */
+/** 目录与上游发现中的 local_collector 条目，运行器状态另行加载。 */
 export function collectorEntries(sources: readonly PluginSource[]): CollectorEntry[] {
   const rows: CollectorEntry[] = [];
   for (const source of sources) {
@@ -114,11 +114,11 @@ export function collectorEntries(sources: readonly PluginSource[]): CollectorEnt
   return rows;
 }
 
-/** 安装记录里已安装的 local_collector 版本（category 字段来自真实版本记录）。 */
-export function installedCollectorVersions(
-  installs: readonly PluginInstall[],
-): Array<{ pluginId: string; version: string; sourceId: string; installed: boolean; active: boolean }> {
-  const rows: Array<{ pluginId: string; version: string; sourceId: string; installed: boolean; active: boolean }> = [];
+/** 审批和首次启用分两步完成，获批版本尚不一定有可导出的已安装包。 */
+export function installedCollectorVersions(installs: readonly PluginInstall[]) {
+  const rows: Array<{
+    pluginId: string; version: string; sourceId: string; installed: boolean; active: boolean; approved: boolean;
+  }> = [];
   for (const install of installs) {
     if (install.state === 'uninstalled') continue;
     for (const record of Object.values(install.versions)) {
@@ -128,6 +128,7 @@ export function installedCollectorVersions(
         version: record.version,
         sourceId: record.source_id,
         installed: record.installed,
+        approved: install.state === 'approved',
         active: install.state === 'enabled' && install.active_version === record.version,
       });
     }
