@@ -37,6 +37,12 @@ export function includesQuery(query: string | undefined, ...parts: (string | nul
 // 定时任务
 // ---------------------------------------------------------------------------
 
+export type PaneResults = {
+  rail: 'scheduled' | 'collectors';
+  count: number;
+  installedIds: ReadonlySet<string>;
+};
+
 /** 任务插件行：插件声明 + 真实运行器状态（`runtimeReady`），不推断可用性。 */
 export type ScheduledPluginRow = {
   key: string;
@@ -45,6 +51,7 @@ export type ScheduledPluginRow = {
   version: string;
   description: string;
   runtimeReady: boolean;
+  enabled: boolean;
   jobCount: number;
   domainsText: string;
   searchText: string;
@@ -72,7 +79,8 @@ export function buildScheduledPluginRows(
       name: plugin.name || plugin.id,
       version: plugin.version,
       description: plugin.description,
-      runtimeReady: plugin.runtimeReady,
+      enabled: plugin.enabled !== false,
+      runtimeReady: plugin.enabled !== false && plugin.runtimeReady,
       jobCount: counts.get(plugin.id) ?? 0,
       domainsText,
       searchText: lower([plugin.id, plugin.name, plugin.description, plugin.version, domainsText].join(' ')),
@@ -142,7 +150,7 @@ export function countScheduled(
 ): ScheduledCounts {
   return {
     plugins: plugins.length,
-    readyPlugins: plugins.filter((plugin) => plugin.runtimeReady).length,
+    readyPlugins: plugins.filter((plugin) => plugin.enabled !== false && plugin.runtimeReady).length,
     jobs: jobs.length,
     enabledJobs: jobs.filter((job) => job.enabled).length,
   };
@@ -206,6 +214,7 @@ export type CollectorRow = {
   id: string;
   name: string;
   sourceIds: readonly string[];
+  installSources: readonly string[];
   versions: readonly string[];
   /** 安装状态：true=已安装某版本，false=仅目录，null=未知（不出现假阴性）。 */
   installed: InstallState;
@@ -298,6 +307,8 @@ export function buildCollectorRows(
       id: row.id,
       name,
       sourceIds,
+      installSources: [...new Set(row.entries.filter((entry) => entry.enabled && entry.versions.length > 0)
+        .map((entry) => entry.sourceId))].sort(),
       versions,
       installed,
       active: matches.some((item) => item.active),

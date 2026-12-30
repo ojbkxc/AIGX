@@ -8,17 +8,32 @@ import {
   type Resource,
 } from '../resourceTypes';
 
+export function useScheduledCatalog(reload: number, enabled = true): Resource<TaskPluginsPayload> {
+  const [catalog, setCatalog] = useState<Resource<TaskPluginsPayload>>({ kind: 'loading' });
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    getTaskPluginsPayload(controller.signal).then(
+      (value) => { if (!controller.signal.aborted) setCatalog({ kind: 'ready', value }); },
+      (error) => { if (!controller.signal.aborted) setCatalog(failedResource(error) as Resource<TaskPluginsPayload>); },
+    );
+    return () => controller.abort();
+  }, [reload, enabled]);
+  return catalog;
+}
+
 /**
  * 定时任务 rail 的数据：任务插件 + 任务实例（真实 `/api/task-plugins`、`/api/task-jobs`）。
  * 两个接口分别结算；一个挂了不把另一个也判失败（也不把失败伪造成空列表）。
  */
-export function useScheduledData(reload: number): {
+export function useScheduledData(reload: number, sharedCatalog?: Resource<TaskPluginsPayload>): {
   plugins: Resource<TaskPlugin[]>;
   jobs: Resource<TaskJob[]>;
   catalog: Resource<TaskPluginsPayload>;
   loading: boolean;
 } {
-  const [catalog, setCatalog] = useState<Resource<TaskPluginsPayload>>({ kind: 'loading' });
+  const local = useScheduledCatalog(reload, !sharedCatalog);
+  const catalog = sharedCatalog ?? local;
   const plugins = useMemo<Resource<TaskPlugin[]>>(() => catalog.kind === 'ready'
     ? { kind: 'ready', value: catalog.value.plugins } : catalog, [catalog]);
   const [jobs, setJobs] = useState<Resource<TaskJob[]>>({ kind: 'loading' });
@@ -26,12 +41,7 @@ export function useScheduledData(reload: number): {
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
-    setCatalog({ kind: 'loading' });
     setJobs({ kind: 'loading' });
-    getTaskPluginsPayload(controller.signal).then(
-      (value) => { if (active) setCatalog({ kind: 'ready', value }); },
-      (error) => { if (active) setCatalog(failedResource(error) as Resource<TaskPluginsPayload>); },
-    );
     listTaskJobs(controller.signal).then(
       (value) => { if (active) setJobs({ kind: 'ready', value }); },
       (error) => { if (active) setJobs(failedResource(error) as Resource<TaskJob[]>); },

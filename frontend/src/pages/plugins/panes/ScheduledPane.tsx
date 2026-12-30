@@ -12,6 +12,7 @@ import {
   filterScheduledPlugins,
   jobStatusTone,
   runtimeTone,
+  type PaneResults,
 } from './managePanes';
 import { ResourceStatus, Segmented } from './ManageShared';
 import {
@@ -24,13 +25,28 @@ import {
   type TaskJob,
   type TaskJobRun,
   type TaskPlugin,
+  type TaskPluginsPayload,
 } from '../../../api/taskPlugins';
 import { downloadBase64Zip, downloadTextFile } from '../../../api/pluginExtras';
 import type { PluginSortKey, PluginViewMode } from '../docs';
 import { useScheduledData } from './useManageData';
+import type { Resource } from '../resourceTypes';
+import type { PluginRow } from '../mappers';
 import './managePanes.css';
 
-export type ScheduledPaneProps = {
+export type ScheduledStoreProps = {
+  sharedTasks?: Resource<TaskPluginsPayload>;
+  scheduledRows?: readonly PluginRow[];
+  visibleTasks?: readonly PluginRow[];
+  onPaneResults?: (results: PaneResults) => void;
+  renderStore?: (rows: readonly PluginRow[]) => JSX.Element;
+  onOpenDetail?: (row: PluginRow) => void;
+};
+
+type InstallFilter = 'all' | 'installed' | 'missing' | 'updatable';
+const NO_ROWS: readonly PluginRow[] = [];
+
+export type ScheduledPaneProps = ScheduledStoreProps & {
   query?: string;
   view?: PluginViewMode;
   sort?: PluginSortKey;
@@ -40,9 +56,6 @@ export type ScheduledPaneProps = {
   reloadToken?: number;
   onRefresh?: () => void;
   onClearQuery?: () => void;
-  onCountChange?: (count: number | null) => void;
-  /** 有可更新版本的已安装任务插件数（rail 上 warning 点用）；接口未就绪时为 null。 */
-  onUpdatableCountChange?: (count: number | null) => void;
   onOpenSources?: () => void;
   onCreatePlugin?: () => void;
 };
@@ -65,17 +78,32 @@ export default function ScheduledPane({
   reloadToken = 0,
   onRefresh,
   onClearQuery,
-  onCountChange,
-  onUpdatableCountChange,
+  sharedTasks,
+  scheduledRows = NO_ROWS,
+  visibleTasks = NO_ROWS,
+  renderStore,
+  onPaneResults,
+  onOpenDetail,
   onOpenSources,
   onCreatePlugin,
 }: ScheduledPaneProps): JSX.Element {
   const { t, i18n } = useTranslation();
   const [reload, setReload] = useState(0);
-  const { plugins, jobs, catalog, loading } = useScheduledData(reload + reloadToken);
+  const { plugins, jobs, catalog, loading } = useScheduledData(reload + reloadToken, sharedTasks);
   const drafts = useMemo(() => catalog.kind === 'ready' ? catalog.value.drafts : [], [catalog]);
-  const updatableIds = useMemo(() => new Set(catalog.kind === 'ready'
-    ? catalog.value.updates.flatMap((update) => typeof update.id === 'string' && update.id ? [update.id] : []) : []), [catalog]);
+  const [status, setStatus] = useState<InstallFilter>('all');
+  const [source, setSource] = useState('');
+  const sources = useMemo(() => Array.from(new Set(scheduledRows.flatMap((row) => row.sourceName ? [row.sourceName] : []))), [scheduledRows]);
+  const activeSource = sources.includes(source) ? source : '';
+  const installedById = useMemo(() => new Map(scheduledRows.filter((row) => row.installed === true)
+    .map((row) => [row.entryId, row])), [scheduledRows]);
+  const updatableIds = useMemo(() => {
+    const ids = new Set(scheduledRows.filter((row) => row.updatable).map((row) => row.entryId));
+    if (catalog.kind === 'ready') {
+      for (const item of catalog.value.updates) if (item.id) ids.add(item.id);
+    }
+    return ids;
+  }, [catalog, scheduledRows]);
   const [runtime, setRuntime] = useState<'all' | 'ready' | 'not-ready' | 'draft'>('all');
   const [enabled, setEnabled] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [jobBusy, setJobBusy] = useState<string | null>(null);
@@ -236,23 +264,30 @@ export default function ScheduledPane({
     setRunsFailed(false);
   };
 
-  useEffect(() => {
-    if (!onCountChange) return;
-    onCountChange(plugins.kind === 'ready' ? plugins.value.length : null);
-  }, [onCountChange, plugins]);
-
-  useEffect(() => {
-    if (!onUpdatableCountChange) return;
-    onUpdatableCountChange(catalog.kind === 'ready' ? updatableIds.size : null);
-  }, [onUpdatableCountChange, updatableIds, catalog.kind]);
-
   const pluginList = plugins.kind === 'ready' ? plugins.value : EMPTY_PLUGINS;
   const jobList = jobs.kind === 'ready' ? jobs.value : EMPTY_JOBS;
   const counts = useMemo(() => countScheduled(pluginList, jobList), [pluginList, jobList]);
 
+  // A native install and a task runtime describe the same installed plugin, but a
+  // catalog entry from another source must retain its own identity and actions.
+  const runtimeIds = useMemo(() => new Set(pluginList.map((plugin) => plugin.id)), [pluginList]);
+  const storeRows = useMemo(() => visibleTasks.filter((row) => {
+    if (runtime !== 'all' || (activeSource && activeSource !== row.sourceName)) return false;
+    if (row.installed === true && runtimeIds.has(row.entryId)) return false;
+    if (status === 'installed') return row.installed === true;
+    if (status === 'missing') return row.installed === false;
+    if (status === 'updatable') return row.updatable;
+    return true;
+  }), [visibleTasks, runtime, activeSource, runtimeIds, status]);
   const pluginRows = useMemo(() => {
-    if (runtime === 'draft') return [];
-    const base = filterScheduledPlugins(buildScheduledPluginRows(pluginList, jobList), { query, runtime });
+    if (runtime === 'draft' || status === 'missing') return [];
+    const keyword = query?.trim().toLocaleLowerCase();
+    const base = filterScheduledPlugins(buildScheduledPluginRows(pluginList, jobList), { runtime }).filter((row) => {
+      const record = installedById.get(row.id);
+      if (activeSource && record?.sourceName !== activeSource) return false;
+      if (status === 'updatable' && !updatableIds.has(row.id)) return false;
+      return !keyword || row.searchText.includes(keyword) || record?.searchText.includes(keyword);
+    });
     if (sort === 'name') {
       return [...base].sort((a, b) => a.name.localeCompare(b.name));
     }
@@ -260,13 +295,24 @@ export default function ScheduledPane({
       return [...base].sort((a, b) => Number(b.runtimeReady) - Number(a.runtimeReady) || a.name.localeCompare(b.name));
     }
     return base;
-  }, [pluginList, jobList, query, runtime, sort]);
+  }, [pluginList, jobList, query, runtime, sort, status, activeSource, installedById, updatableIds]);
 
   const draftRows = useMemo(() => {
-    if (runtime === 'ready' || runtime === 'not-ready') return [];
+    if (status !== 'all' || activeSource || runtime === 'ready' || runtime === 'not-ready') return [];
     const kw = query?.trim().toLocaleLowerCase() ?? '';
     return drafts.filter((d) => !kw || [d.id, d.name, d.description, d.version].join(' ').toLocaleLowerCase().includes(kw));
-  }, [drafts, query, runtime]);
+  }, [drafts, query, runtime, status, activeSource]);
+
+  useEffect(() => {
+    onPaneResults?.({
+      rail: 'scheduled',
+      count: pluginRows.length + storeRows.length,
+      installedIds: new Set([
+        ...pluginRows.flatMap((row) => installedById.has(row.id) ? [row.id] : []),
+        ...storeRows.filter((row) => row.installed === true).map((row) => row.entryId),
+      ]),
+    });
+  }, [onPaneResults, pluginRows, installedById, storeRows]);
 
   const jobRows = useMemo(
     () => filterScheduledJobs(buildScheduledJobRows(jobList, pluginList), { query, enabled }),
@@ -274,7 +320,7 @@ export default function ScheduledPane({
   );
 
   const hasQuery = Boolean(query?.trim());
-  const pluginFiltered = runtime !== 'all' || hasQuery;
+  const pluginFiltered = runtime !== 'all' || status !== 'all' || !!activeSource || hasQuery;
   const jobFiltered = enabled !== 'all' || hasQuery;
 
   const fmt = (ms: number | null) => (ms == null ? '—' : new Date(ms).toLocaleString(i18n?.language));
@@ -282,10 +328,36 @@ export default function ScheduledPane({
   return (
     <div className="manage-pane" data-testid="scheduled-pane" data-view={view}>
       <div className="manage-filters">
-        <Segmented
+        {renderStore && (
+          <>
+            <Segmented<InstallFilter>
+              label={t('安装状态')}
+              value={status}
+              onChange={(value) => { setStatus(value); setRuntime('all'); }}
+              options={[
+                { value: 'all', label: t('全部') },
+                { value: 'installed', label: t('已安装') },
+                { value: 'missing', label: t('未安装') },
+                { value: 'updatable', label: t('可更新') },
+              ]}
+            />
+            {sources.length > 0 && (
+              <select className="manage-source-select" aria-label={t('来源')} value={activeSource}
+                onChange={(event) => { setSource(event.target.value); setRuntime('all'); }}>
+                <option value="">{t('全部来源')}</option>
+                {sources.map((id) => <option key={id} value={id}>{id === 'local' ? t('本地') : id}</option>)}
+              </select>
+            )}
+          </>
+        )}
+        <Segmented<typeof runtime>
           label={t('运行器状态')}
           value={runtime}
-          onChange={setRuntime}
+          onChange={(value) => {
+            setRuntime(value);
+            if (value === 'draft') { setStatus('all'); setSource(''); }
+            else if (value !== 'all' && status === 'missing') setStatus('installed');
+          }}
           options={[
             { value: 'all', label: t('全部') },
             { value: 'ready', label: t('运行器已就绪') },
@@ -339,13 +411,14 @@ export default function ScheduledPane({
       <section className="manage-section" aria-label={t('任务插件')}>
         <h3>{t('任务插件')}</h3>
         <ResourceStatus label={t('任务插件')} resource={plugins} />
-        {plugins.kind === 'ready' && (pluginRows.length === 0 && draftRows.length === 0 ? (
+        {renderStore && storeRows.length > 0 && sort !== 'installed-first' && renderStore(storeRows)}
+        {plugins.kind === 'ready' && (pluginRows.length === 0 && draftRows.length === 0 && storeRows.length === 0 ? (
           <div className="manage-empty" role="status">
             <p style={{ margin: '0 0 8px' }}>
               {pluginFiltered ? t('没有匹配当前筛选条件的定时任务插件。') : t('没有已启用的定时任务插件。')}
             </p>
             {pluginFiltered && (
-              <Button variant="outline" size="sm" onClick={() => { setRuntime('all'); onClearQuery?.(); }}>
+              <Button variant="outline" size="sm" onClick={() => { setRuntime('all'); setStatus('all'); setSource(''); onClearQuery?.(); }}>
                 {t('重置筛选')}
               </Button>
             )}
@@ -355,7 +428,7 @@ export default function ScheduledPane({
             {pluginRows.map((row) => (
               <li key={row.key} className="manage-row">
                 <div className="manage-row-head">
-                  {selecting && onToggleSelect && (
+                  {selecting && onToggleSelect && installedById.get(row.id)?.installRevision != null && (
                     <input
                       type="checkbox"
                       aria-label={t('选择 {{name}}', { name: row.name })}
@@ -367,22 +440,28 @@ export default function ScheduledPane({
                   <strong>{row.name}</strong>
                   <code>{row.id}</code>
                   <Badge tone="neutral">v{row.version}</Badge>
-                  <Badge tone={runtimeTone(row.runtimeReady)}>
-                    {row.runtimeReady ? t('运行器已就绪') : t('运行器未就绪')}
-                  </Badge>
+                  {row.enabled ? (
+                    <Badge tone={runtimeTone(row.runtimeReady)}>
+                      {row.runtimeReady ? t('运行器已就绪') : t('运行器未就绪')}
+                    </Badge>
+                  ) : <Badge tone="neutral">{t('已停用')}</Badge>}
                   {updatableIds.has(row.id) && <Badge tone="warning">{t('有更新')}</Badge>}
                   <Badge tone="neutral">{jobs.kind === 'ready' ? t('实例 {{count}}', { count: row.jobCount }) : t('任务实例') + ' —'}</Badge>
                 </div>
                 {row.description && <p className="manage-row-meta">{row.description}</p>}
                 {row.domainsText && <p className="manage-row-meta">{t('适用域')}：{row.domainsText}</p>}
                 <div className="manage-row-actions">
-                  {/* A2A openCreateForPlugin 同口径：带插件 id 跳到定时任务页并预填新建草稿 */}
-                  <Link
-                    className="btn btn-outline btn-xs"
-                    to={`/scheduled-tasks?plugin=${encodeURIComponent(row.id)}`}
-                  >
-                    {t('新建任务')}
-                  </Link>
+                  {row.enabled && (
+                    <Link className="btn btn-outline btn-xs" to={`/scheduled-tasks?plugin=${encodeURIComponent(row.id)}`}>
+                      {t('新建任务')}
+                    </Link>
+                  )}
+                  {onOpenDetail && installedById.get(row.id)?.installRevision != null && (
+                    <Button size="xs" variant="outline" onClick={() => {
+                      const target = installedById.get(row.id);
+                      if (target) onOpenDetail(target);
+                    }}>{t('管理')}</Button>
+                  )}
                   <Button
                     size="xs"
                     variant="ghost"
@@ -444,6 +523,7 @@ export default function ScheduledPane({
             ))}
           </ul>
         ))}
+        {renderStore && storeRows.length > 0 && sort === 'installed-first' && renderStore(storeRows)}
       </section>
 
       <section className="manage-section" aria-label={t('任务实例')}>

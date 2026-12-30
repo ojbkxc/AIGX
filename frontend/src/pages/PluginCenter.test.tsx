@@ -254,6 +254,29 @@ describe('plugin center lifecycle UI', () => {
     expect(fetch.mock.calls.filter(([,opts])=>opts?.method==='POST').map(([url])=>url)).toEqual(['/api/plugins/sources/official/refresh']);
   });
 
+  it('opens the exact scheduled package for an installation link without approving it', async () => {
+    const taskSource = { ...source, snapshot: { ...source.snapshot, entries: [
+      { id: 'watch', name: 'Scheduled Watch', category: 'scheduled_task', enabled: true, omitted_releases: 0,
+        releases: [release('2.4.7')] },
+    ] } };
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.method).toBe('GET');
+      switch (String(input)) {
+        case '/api/plugins/sources': return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [taskSource] });
+        case '/api/plugins/installs': return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [] });
+        case '/api/plugins/installs/audit': return envelope({ mode: 'plugin_center_audit', events: [] });
+        case '/api/plugins/magpie/catalog': return envelope(emptyMagpieCatalog());
+        default: throw Error('Unexpected request');
+      }
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<MemoryRouter><PluginCenter autoOpen section="scheduled" initialGroup="scheduled_task" detailSource="custom" detailEntry="watch" /></MemoryRouter>);
+    const modal = await screen.findByRole('dialog');
+    expect(modal.textContent).toContain('Scheduled Watch');
+    expect(modal.textContent).toContain('2.4.7');
+    expect(fetch.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
+  });
+
   it('finds exact catalog versions by type and keeps installed records separate without writing', async () => {
     const mixed = { ...source, snapshot: { ...source.snapshot, entries: [
       ...source.snapshot.entries,

@@ -26,7 +26,7 @@ import { PluginPageTools } from './PluginPageTools';
 
 export interface PluginsToolbarProps {
   rail: PluginRailKey;
-  count: number;
+  count: number | null;
   updatableCount?: number;
   query: string;
   onQuery: (value: string) => void;
@@ -38,6 +38,7 @@ export interface PluginsToolbarProps {
   checkingUpdates?: boolean;
   magpieRefreshing: boolean;
   showSortAndView?: boolean;
+  showSort?: boolean;
   hasDownloads?: boolean;
   hasStars?: boolean;
   hasDistinctUpdated?: boolean;
@@ -71,6 +72,7 @@ export function PluginsToolbar({
   checkingUpdates = false,
   magpieRefreshing,
   showSortAndView = true,
+  showSort = true,
   hasDownloads = false,
   hasStars = false,
   hasDistinctUpdated = false,
@@ -103,7 +105,7 @@ export function PluginsToolbar({
         <div className="plugins-toolbar-title">
           <h2>
             {t(PLUGIN_RAIL_LABEL[rail])}
-            <span className="plugins-count">{t('{{count}} 个', { count })}</span>
+            {count !== null && <span className="plugins-count">{t('{{count}} 个', { count })}</span>}
           </h2>
           <p className="plugins-main-hint">{t(PLUGIN_RAIL_HINT[rail])}</p>
         </div>
@@ -168,28 +170,30 @@ export function PluginsToolbar({
 
         {showSortAndView && (
           <>
-            <label className="plugins-sort">
-              <SlidersHorizontal size={14} aria-hidden="true" />
-              <select
-                aria-label={t('插件排序')}
-                value={sort}
-                onChange={(event) => onSort(event.target.value as PluginSortKey)}
-              >
-                {PLUGIN_SORT_KEYS.map((key) => (
-                  <option
-                    key={key}
-                    value={key}
-                    disabled={
-                      (key === 'downloads' && !hasDownloads)
-                      || (key === 'stars' && !hasStars)
-                      || (key === 'updated' && !hasDistinctUpdated)
-                    }
-                  >
-                    {t(PLUGIN_SORT_LABEL[key])}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {showSort && (
+              <label className="plugins-sort">
+                <SlidersHorizontal size={14} aria-hidden="true" />
+                <select
+                  aria-label={t('插件排序')}
+                  value={sort}
+                  onChange={(event) => onSort(event.target.value as PluginSortKey)}
+                >
+                  {PLUGIN_SORT_KEYS.map((key) => (
+                    <option
+                      key={key}
+                      value={key}
+                      disabled={
+                        (key === 'downloads' && !hasDownloads)
+                        || (key === 'stars' && !hasStars)
+                        || (key === 'updated' && !hasDistinctUpdated)
+                      }
+                    >
+                      {t(PLUGIN_SORT_LABEL[key])}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
 
             <div role="group" aria-label={t('显示方式')} className="plugins-view-toggle">
               <button

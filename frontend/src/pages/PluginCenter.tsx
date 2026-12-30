@@ -758,7 +758,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
       setAckUnsigned(false);
       setConfirmPermission(false);
     }
-    if (!detailSource || !detailEntry || state !== 'ready' || initialGroup === 'scheduled_task') return;
+    if (!detailSource || !detailEntry || state !== 'ready') return;
     if (attemptedDetail.current === urlDetailKey) return;
     // A link may omit the ecosystem parameter; then the source/entry pair must
     // still identify exactly one row in the combined gallery.

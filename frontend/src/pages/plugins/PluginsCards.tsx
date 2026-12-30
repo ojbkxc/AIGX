@@ -124,9 +124,8 @@ function InstallBadge({ row }: { row: PluginRow }): JSX.Element {
 function detailHref(row: PluginRow): string {
   if (row.detailPath && row.key.startsWith('task-')) return row.detailPath;
   if (row.family === 'local_collector' || row.family === 'scheduled_task') {
-    return row.family === 'local_collector'
-      ? '/plugin-installations?kind=local_collector'
-      : '/plugin-installations?kind=scheduled_task';
+    const source = row.sourceName ? '&source=' + encodeURIComponent(row.sourceName) : '';
+    return `/plugin-installations?kind=${row.family}${source}&entry=${encodeURIComponent(row.entryId)}`;
   }
   const eco = ecosystemOf(row);
   return `/plugin-installations?ecosystem=${encodeURIComponent(eco)}&source=${encodeURIComponent(row.sourceName ?? '')}&entry=${encodeURIComponent(row.entryId)}`;

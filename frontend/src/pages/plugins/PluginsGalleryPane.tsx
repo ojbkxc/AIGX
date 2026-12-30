@@ -6,6 +6,9 @@
  * - scheduled / collectors：透传 view / sort / selecting / onCreatePlugin / onOpenSources
  */
 import { useTranslation } from 'react-i18next';
+import type { TaskPluginsPayload } from '../../api/taskPlugins';
+import type { PaneResults } from './panes/managePanes';
+import type { ScheduledStoreProps } from './panes/ScheduledPane';
 import type { ComponentType } from 'react';
 import { EmptyState, Button } from '../../components/ui';
 import type { PluginRailKey, PluginSortKey, PluginViewMode } from './docs';
@@ -17,7 +20,7 @@ import { PluginCards, PluginRows } from './PluginsCards';
 import type { OverviewType, ProvidersFilter } from './PluginsPage';
 import type { PluginNotesValue } from './PluginNotesDialog';
 
-type PaneProps = {
+type PaneProps = ScheduledStoreProps & {
   query?: string;
   view?: PluginViewMode;
   sort?: PluginSortKey;
@@ -27,8 +30,6 @@ type PaneProps = {
   reloadToken?: number;
   onRefresh?: () => void;
   onClearQuery?: () => void;
-  onCountChange?: (count: number | null) => void;
-  onUpdatableCountChange?: (count: number | null) => void;
   onOpenSources?: () => void;
   onCreatePlugin?: () => void;
   directoryOpen?: boolean;
@@ -45,10 +46,11 @@ export interface PluginsGalleryPaneProps {
   sort?: PluginSortKey;
   reloadToken?: number;
   onRefresh?: () => void;
-  onScheduledCountChange?: (count: number | null) => void;
-  onScheduledUpdatableChange?: (count: number | null) => void;
+  sharedTasks?: Resource<TaskPluginsPayload>;
+  scheduledRows?: readonly PluginRow[];
   onOpenSources?: () => void;
   onCreatePlugin?: () => void;
+  onPaneResults?: (results: PaneResults) => void;
   onBrowseProviders?: () => void;
   onCheckUpdates?: () => void;
   directoryOpen?: boolean;
@@ -87,7 +89,7 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
   const { t } = useTranslation();
   const {
     rail, visible, query, sort, reloadToken, onRefresh,
-    onScheduledCountChange, onScheduledUpdatableChange, onOpenSources, onCreatePlugin,
+    onOpenSources, onCreatePlugin,
     onBrowseProviders, onCheckUpdates,
     sharedSources, sharedInstalls,
     overviewType, onOverviewType, overviewCounts, filter, onFilter,
@@ -99,58 +101,6 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
     onClearQuery,
     resetKey,
   } = props;
-
-  if (rail === 'scheduled') {
-    return ScheduledPane
-      ? (
-        <ScheduledPane
-          query={query}
-          view={view}
-          sort={sort}
-          selecting={selecting}
-          selectedIds={selectedIds}
-          onToggleSelect={onToggleSelect}
-          reloadToken={reloadToken}
-          onRefresh={onRefresh}
-          onClearQuery={onClearQuery}
-          onCountChange={onScheduledCountChange}
-          onUpdatableCountChange={onScheduledUpdatableChange}
-          onOpenSources={onOpenSources}
-          onCreatePlugin={onCreatePlugin}
-        />
-      )
-      : <UnavailablePane label={t('定时任务')} hint={t('该分类的真实视图随插件集成任务接入；本页不展示占位假数据。')} />;
-  }
-  if (rail === 'collectors') {
-    return CollectorsPane
-      ? (
-        <>
-          <CollectorsScopeNotice />
-          <CollectorsPane
-            query={query}
-            view={view}
-            sort={sort}
-            selecting={selecting}
-            selectedIds={selectedIds}
-            onToggleSelect={onToggleSelect}
-            reloadToken={reloadToken}
-            onRefresh={onRefresh}
-            onClearQuery={onClearQuery}
-            onOpenSources={onOpenSources}
-            directoryOpen={props.directoryOpen}
-            onDirectoryChange={props.onDirectoryChange}
-            sharedSources={sharedSources}
-            sharedInstalls={sharedInstalls}
-          />
-        </>
-      )
-      : (
-        <>
-          <CollectorsScopeNotice />
-          <UnavailablePane label={t('用量采集')} hint={t('采集器目录与安装记录随插件集成任务接入；AIGX 无采集运行接口。')} />
-        </>
-      );
-  }
 
   const renderList = (rows: readonly PluginRow[], sectionKey?: string) => (
     view === 'cards' ? (
@@ -181,6 +131,63 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
       />
     )
   );
+
+  if (rail === 'scheduled') {
+    return ScheduledPane
+      ? (
+        <ScheduledPane
+          query={query}
+          view={view}
+          sort={sort}
+          selecting={selecting}
+          selectedIds={selectedIds}
+          onToggleSelect={onToggleSelect}
+          reloadToken={reloadToken}
+          onRefresh={onRefresh}
+          onClearQuery={onClearQuery}
+          onPaneResults={props.onPaneResults}
+          sharedTasks={props.sharedTasks}
+          scheduledRows={props.scheduledRows}
+          visibleTasks={visible}
+          renderStore={(items) => renderList(items, 'scheduled')}
+          onOpenDetail={onOpenDetail}
+          onOpenSources={onOpenSources}
+          onCreatePlugin={onCreatePlugin}
+        />
+      )
+      : <UnavailablePane label={t('定时任务')} hint={t('该分类的真实视图随插件集成任务接入；本页不展示占位假数据。')} />;
+  }
+  if (rail === 'collectors') {
+    return CollectorsPane
+      ? (
+        <>
+          <CollectorsScopeNotice />
+          <CollectorsPane
+            query={query}
+            view={view}
+            sort={sort}
+            selecting={selecting}
+            selectedIds={selectedIds}
+            onToggleSelect={onToggleSelect}
+            reloadToken={reloadToken}
+            onRefresh={onRefresh}
+            onClearQuery={onClearQuery}
+            onOpenSources={onOpenSources}
+            onPaneResults={props.onPaneResults}
+            directoryOpen={props.directoryOpen}
+            onDirectoryChange={props.onDirectoryChange}
+            sharedSources={sharedSources}
+            sharedInstalls={sharedInstalls}
+          />
+        </>
+      )
+      : (
+        <>
+          <CollectorsScopeNotice />
+          <UnavailablePane label={t('用量采集')} hint={t('采集器目录与安装记录随插件集成任务接入；AIGX 无采集运行接口。')} />
+        </>
+      );
+  }
 
   const groupedOverview = (rail === 'installed' || rail === 'updatable') && overviewType === 'all' && visible.length > 0;
   const providerRows = groupedOverview ? visible.filter((r) => r.family === 'agent' || r.family === 'web' || r.family === 'provider') : [];

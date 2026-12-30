@@ -137,3 +137,15 @@
   overflow-wrap: anywhere;
   white-space: normal;
 }
+
+.manage-source-select {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-input, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 5px 8px;
+}

@@ -44,6 +44,8 @@ const pluginMocks = vi.hoisted(() => ({
   refreshSources: vi.fn(async () => ({ refreshed: 1, failed: 0, results: [] })),
   readSources: vi.fn(),
   scriptChecks: vi.fn(),
+  tasks: vi.fn<[], Promise<unknown>>(() => Promise.reject(Object.assign(new Error('off'), { status: 503 }))),
+  taskPackages: vi.fn<[], unknown[]>(() => []),
   pluginInstallAction: vi.fn(() => Promise.resolve({})),
   listPluginAudit: vi.fn(() => Promise.resolve([
     { seq: 1, at_utc_ms: 1700000000000, actor_id: 'admin', action: 'approve_install', plugin_id: 'agent2api-wasm-deepseek-web', version: '1.0.0', revision: 2, detail: {} },
@@ -101,7 +103,7 @@ vi.mock('../../api/taskPlugins', async (importOriginal) => {
     ...actual,
     listTaskPlugins: () => Promise.reject(Object.assign(new Error('off'), { status: 503 })),
     listTaskJobs: () => Promise.reject(Object.assign(new Error('off'), { status: 503 })),
-    getTaskPluginsPayload: () => Promise.reject(Object.assign(new Error('off'), { status: 503 })),
+    getTaskPluginsPayload: pluginMocks.tasks,
     checkInstalledScriptUpdates: pluginMocks.scriptChecks,
   };
 });
@@ -163,6 +165,7 @@ vi.mock('../../api/pluginCenter', async (importOriginal) => {
           upstream_discovery: {
             feed_kind: 'official',
             packages: [
+              ...pluginMocks.taskPackages(),
               { id: installedProviderId, name: 'Alpha', family: 'agent', enabled: true, status: 'listed_only',
                 releases: [{ release_ref: `${installedProviderId}@1.0.0`, prerelease: false, artifact: { version: '1.0.0', target: 'wasm32-unknown-unknown', sha256: 'a'.repeat(64), size: 1024 } }] },
               { id: 'col-a', name: 'CollectorA', family: 'local_collector', enabled: true, status: 'listed_only',
@@ -176,7 +179,7 @@ vi.mock('../../api/pluginCenter', async (importOriginal) => {
     refreshAllPluginSources: pluginMocks.refreshSources,
     listPluginInstalls: () => Promise.resolve([
       { plugin_id: installedProviderId, revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true, version: '1.0.0', source_id: 'official', archive_sha256: 'a'.repeat(64), archive_bytes: 1024, permissions_digest: 'c'.repeat(64) } }, updatable: false },
-      { plugin_id: 'col-a', revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true, version: '1.0.0', source_id: 'official', archive_sha256: 'b'.repeat(64), archive_bytes: 1024 } }, updatable: false },
+      { plugin_id: 'col-a', revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true, version: '1.0.0', source_id: 'official', category: 'local_collector', archive_sha256: 'b'.repeat(64), archive_bytes: 1024 } }, updatable: false },
     ]),
   };
 });
@@ -295,6 +298,38 @@ describe('PluginsPage（插件主页面）', () => {
     expect(notice.textContent).toContain(failure === 'magpie' ? '喜鹊' : '脚本');
     expect(notice.textContent).not.toContain('0 个已安装脚本可更新');
     expect(pluginMocks.approvePluginInstall).not.toHaveBeenCalled();
+  });
+
+  it('shows the task store before opening the rail, reuses the catalog and keeps disabled plugins out of startup errors', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    pluginMocks.taskPackages.mockReturnValueOnce([
+      { id: 'clock', name: 'Store Clock', family: 'scheduled_task', enabled: true, status: 'listed_only',
+        releases: [{ release_ref: 'clock@1', artifact: { version: '1', sha256: 'e'.repeat(64), size: 1024 } }] },
+    ]);
+    pluginMocks.tasks.mockImplementationOnce(async () => ({
+      plugins: [{ id: 'disabled', name: 'Disabled Timer', version: '1', enabled: false, domains: [], runtimeReady: false }],
+      drafts: [], updates: [], store: [], installs: [],
+    }));
+    renderAt();
+    const disabled = (await screen.findByText('Disabled Timer')).closest('li')!;
+    expect(within(disabled).getByText('已停用')).toBeTruthy();
+    expect(within(desktopRail()).queryByText('启动异常')).toBeNull();
+    const tasks = within(desktopRail()).getByText('定时任务').closest('button')!;
+    expect(tasks.textContent).toContain('2');
+    fireEvent.click(tasks);
+    const store = await screen.findByText('Store Clock');
+    expect(within(store.closest('li')!).getByRole('link', { name: '校验并安装' }).getAttribute('href'))
+      .toBe('/plugin-installations?kind=scheduled_task&source=official&entry=clock');
+    expect(screen.queryByRole('link', { name: '新建任务' })).toBeNull();
+    const filter = within(screen.getByRole('group', { name: '安装状态' }));
+    fireEvent.click(filter.getByRole('button', { name: '未安装' }));
+    expect(screen.queryByText('Disabled Timer')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '列表视图' }));
+    expect(screen.getByRole('row', { name: /Store Clock/ })).toBeTruthy();
+    fireEvent.click(filter.getByRole('button', { name: '已安装' }));
+    expect(screen.queryByText('Store Clock')).toBeNull();
+    expect(screen.getByText('Disabled Timer')).toBeTruthy();
+    expect(pluginMocks.tasks).toHaveBeenCalledTimes(1);
   });
 
   it('scheduled rail shows no fabricated count and no fake list', async () => {
@@ -461,6 +496,18 @@ describe('PluginsPage（插件主页面）', () => {
       fireEvent.keyDown(document, { key: 'Escape' });
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     }
+  });
+
+  it('limits collector bulk actions to displayed installs and excludes hidden selections', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt('/plugins?rail=collectors');
+    fireEvent.click(await screen.findByRole('button', { name: '批量管理' }));
+    fireEvent.click(screen.getByRole('button', { name: '全选' }));
+    expect(screen.getByText('已选 1 项')).toBeTruthy();
+    fireEvent.click(within(screen.getByRole('group', { name: '安装状态' })).getByRole('button', { name: '未安装' }));
+    await screen.findByText('已选 0 项');
+    expect((screen.getByRole('button', { name: '批量停用' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(pluginMocks.pluginInstallAction).not.toHaveBeenCalled();
   });
 
   it('collectors rail renders only one unavailable notice and reuses parent data', async () => {

@@ -27,6 +27,7 @@ import {
   filterCollectorRows,
   type CollectorRow,
   type ManageSourceBucket,
+  type PaneResults,
 } from './managePanes';
 import { InstallBadge, ResourceStatus, Segmented } from './ManageShared';
 import { useCollectorsData } from './useManageData';
@@ -43,6 +44,7 @@ export type CollectorsPaneProps = {
   onRefresh?: () => void;
   onClearQuery?: () => void;
   onOpenSources?: () => void;
+  onPaneResults?: (results: PaneResults) => void;
   directoryOpen?: boolean;
   onDirectoryChange?: (open: boolean) => void;
   sharedSources?: Resource<PluginSource[]>;
@@ -93,6 +95,7 @@ export default function CollectorsPane({
   onRefresh,
   onClearQuery,
   onOpenSources,
+  onPaneResults,
   directoryOpen,
   onDirectoryChange,
   sharedSources,
@@ -190,6 +193,14 @@ export default function CollectorsPane({
     }
     return base;
   }, [allRows, query, source, install, installRecordById, sort]);
+
+  useEffect(() => {
+    onPaneResults?.({
+      rail: 'collectors',
+      count: rows.length,
+      installedIds: new Set(rows.filter((row) => row.installed === true).map((row) => row.id)),
+    });
+  }, [onPaneResults, rows]);
 
   // Independent reads may straddle an install/disable/upgrade. Never attach an
   // old runner's status, permissions or counters to the new install revision.
@@ -605,6 +616,12 @@ export default function CollectorsPane({
   );
 }
 
+function collectorHref(id: string, source?: string): string {
+  const params = new URLSearchParams({ kind: 'local_collector', entry: id });
+  if (source) params.set('source', source);
+  return '/plugin-installations?' + params.toString();
+}
+
 function CollectorRowItem({
   row,
   installRecord,
@@ -707,6 +724,11 @@ function CollectorRowItem({
         >
           {t('预览')}
         </Button>
+        {row.installed === false && row.installSources.map((source) => (
+          <Link key={source} className="btn btn-primary btn-sm" to={collectorHref(row.id, source)}>
+            {t('校验并安装')}{row.installSources.length > 1 ? ' · ' + source : ''}
+          </Link>
+        ))}
         {onToggleInstall && installRecord && (installRecord.state === 'enabled' || installRecord.state === 'disabled' || installRecord.state === 'approved') && (
           <Button
             variant="outline"
@@ -894,7 +916,9 @@ function CollectorDetailDialog({
         )}
         <Link
           className="btn btn-outline btn-sm"
-          to={`/plugin-installations?kind=local_collector&entry=${encodeURIComponent(row.id)}`}
+          to={collectorHref(row.id, installRecord?.active_version
+            ? installRecord.versions[installRecord.active_version]?.source_id
+            : row.installSources.length === 1 ? row.installSources[0] : undefined)}
         >
           {t('打开安装管理')}
         </Link>

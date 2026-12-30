@@ -18,7 +18,7 @@
  * 降级（蓝图 §4.3 / §10）：Magpie 行安装/启用禁用 +「AIGX 当前无 Magpie 脚本宿主」；
  * 采集不显示远端 scope；「全部更新」改为「批量检查更新」（不绕过审批）。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button, SkeletonList } from '../../components/ui';
@@ -33,8 +33,6 @@ import {
 } from '../../api/pluginCenter';
 import {
   checkInstalledScriptUpdates,
-  listTaskPlugins,
-  type TaskPlugin,
 } from '../../api/taskPlugins';
 import {
   getMissingPlugins,
@@ -77,6 +75,8 @@ import type { PluginSettingsPaneId } from './PluginSettingsDialog';
 import type { UnifiedInstallTab } from './UnifiedInstallDialog';
 import type { BatchActionKind, BatchQueueItem } from './PluginBatchDialog';
 import { updateOnePluginInstall } from './batchUpdate';
+import type { PaneResults } from './panes/managePanes';
+import { useScheduledCatalog } from './panes/useManageData';
 import { ScheduledPane, CollectorsPane } from './panes';
 import './PluginsPage.css';
 
@@ -134,8 +134,8 @@ function rowsForRail(rows: readonly PluginRow[], rail: PluginRailKey): readonly 
     case 'error': return dedupeByEntryId(rows.filter((r) => r.installed === true && r.errored));
     case 'providers': return rows.filter(isProviderRow); // 只收 agent/web/provider（+ Magpie 659）
     case 'collectors': return dedupeByEntryId(rows.filter((r) => r.family === 'local_collector'));
-    case 'scheduled':
-    default: return []; // 定时任务 pane 自带列表；本页不渲染行
+    case 'scheduled': return rows.filter((r) => r.family === 'scheduled_task');
+    default: return [];
   }
 }
 
@@ -186,7 +186,6 @@ export function PluginsPage(): JSX.Element {
   const rail: PluginRailKey = railParam ? normalizePluginRailKey(railParam) : 'installed';
 
   const [data, setData] = useState<NativeData>(INITIAL);
-  const [taskPlugins, setTaskPlugins] = useState<TaskPlugin[]>([]);
   const [sourceMeta, setSourceMeta] = useState<Record<string, SourceMeta>>({});
   const [startupItems, setStartupItems] = useState<PluginStartupItem[]>([]);
   const [providerToggles, setProviderToggles] = useState<Record<string, Record<string, boolean>>>({});
@@ -202,7 +201,8 @@ export function PluginsPage(): JSX.Element {
   const [batchItems, setBatchItems] = useState<BatchQueueItem[]>([]);
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [scheduledCount, setScheduledCount] = useState<number | null>(null);
+  const taskCatalog = useScheduledCatalog(reload);
+  const [paneResults, setPaneResults] = useState<PaneResults | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [notice, setNotice] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
   const magpie = useMagpieCatalog(true);
@@ -247,10 +247,6 @@ export function PluginsPage(): JSX.Element {
       if (active) setData({ sources, installs });
     });
     // Fail-safe A2A extras: degrade silently when backend returns 404/503 or in narrow unit tests.
-    listTaskPlugins(controller.signal).then(
-      (list) => { if (active) setTaskPlugins(list); },
-      () => { if (active) setTaskPlugins([]); },
-    );
     getPluginSourcesMeta(controller.signal).then(
       (meta) => { if (active) setSourceMeta(meta); },
       () => { /* keep previous */ },
@@ -283,11 +279,12 @@ export function PluginsPage(): JSX.Element {
     const installs = data.installs.kind === 'ready' ? data.installs.value : null; // null = 未知，不冒充“全未安装”
     const magpieEntries = magpieCatalog ? magpieCatalog.entries : [];
     const base = buildPluginRows(sources, installs, magpieEntries);
-    if (taskPlugins.length === 0) return base;
-    const seen = new Set(base.filter((r) => r.installed === true).map((r) => r.entryId));
+    if (taskCatalog.kind !== 'ready' || taskCatalog.value.plugins.length === 0) return base;
+    const taskPlugins = taskCatalog.value.plugins;
+    const seen = new Set(base.filter((r) => r.family === 'scheduled_task' && r.installed === true).map((r) => r.entryId));
     const extras = buildTaskPluginRows(taskPlugins, []).filter((r) => !seen.has(r.entryId));
     return extras.length > 0 ? [...base, ...extras] : base;
-  }, [data, magpieCatalog, taskPlugins]);
+  }, [data, magpieCatalog, taskCatalog]);
 
   const counts = useMemo(() => countRows(rows), [rows]);
   const providerCount = useMemo(() => rows.filter(isProviderRow).length, [rows]);
@@ -299,10 +296,15 @@ export function PluginsPage(): JSX.Element {
     () => dedupeByEntryId(rows.filter((r) => r.family === 'local_collector' && r.installed === true && r.updatable)).length,
     [rows],
   );
-  const [scheduledUpdatableCount, setScheduledUpdatableCount] = useState<number | null>(null);
-  const handleScheduledUpdatableChange = useCallback((count: number | null) => {
-    setScheduledUpdatableCount(count);
-  }, []);
+  // Read the same catalog for the rail, overview and task pane. Jobs and drafts are not installations.
+  const scheduledRows = useMemo(() => rowsForRail(rows, 'scheduled'), [rows]);
+  const scheduledCount = taskCatalog.kind === 'ready' && data.sources.kind === 'ready'
+    ? scheduledRows.length : null;
+  const scheduledUpdatableCount = useMemo(() => {
+    if (taskCatalog.kind !== 'ready') return null;
+    const hints = new Set(taskCatalog.value.updates.map((item) => item.id));
+    return scheduledRows.filter((row) => row.installed === true && (row.updatable || hints.has(row.entryId))).length;
+  }, [scheduledRows, taskCatalog]);
 
   // Auto-exit error rail when there are no errored plugins left after load.
   useEffect(() => {
@@ -434,6 +436,7 @@ export function PluginsPage(): JSX.Element {
     else if (nextParams.get('panel') === 'sync') nextParams.delete('panel');
     setParams(nextParams, { replace: true });
     setDialog(null);
+    if (next !== rail) setPaneResults(null);
     setSelecting(false);
     setSelectedIds(new Set());
     const nextRows = rowsForRail(rows, next);
@@ -624,10 +627,13 @@ export function PluginsPage(): JSX.Element {
     });
   };
 
-  const selectableRows = useMemo(
-    () => visible.filter((r) => r.kind !== 'magpie-catalog' && r.installed === true && r.installRevision != null),
-    [visible],
-  );
+  const delegated = rail === 'scheduled' || rail === 'collectors';
+  const pane = paneResults?.rail === rail ? paneResults : null;
+  const selectableRows = useMemo(() => {
+    const candidates = delegated ? rowsForRail(rows, rail) : visible;
+    return candidates.filter((row) => row.kind !== 'magpie-catalog' && row.installed === true
+      && row.installRevision != null && (!delegated || pane?.installedIds.has(row.entryId)));
+  }, [delegated, rows, rail, visible, pane]);
   const selectedRows = useMemo(
     () => selectableRows.filter((r) => selectedIds.has(r.entryId)),
     [selectableRows, selectedIds],
@@ -815,9 +821,11 @@ export function PluginsPage(): JSX.Element {
     () => new Set(railSortRows.map((r) => r.publishedAtMs).filter((v) => v > 0)).size >= 2,
     [railSortRows],
   );
-  // Keep sort & view hidden on scheduled/collectors rails to honor existing rail contract tests.
-  const showSortAndView = rail !== 'scheduled' && rail !== 'collectors';
-  const canBatch = showSortAndView && selectableRows.length > 0;
+  const showSortAndView = !delegated || railSortRows.length > 0;
+  const canBatch = selecting || selectableRows.length > 0;
+  const displayedCount = !delegated ? visible.length
+    : (rail === 'scheduled' && scheduledCount === null) || (rail === 'collectors' && data.sources.kind !== 'ready')
+      ? null : pane?.count ?? null;
   const isFiltered = rail === 'providers'
     ? query.trim() !== '' || filter.ecosystem !== 'all' || filter.tier !== 'all' || filter.installed !== 'all' || filter.officialOnly
     : query.trim() !== '' || overviewType !== 'all';
@@ -855,7 +863,7 @@ export function PluginsPage(): JSX.Element {
         <section className="plugins-main">
           <PluginsToolbar
             rail={rail}
-            count={visible.length}
+            count={displayedCount}
             updatableCount={counts.updatable}
             query={query}
             onQuery={setQuery}
@@ -867,9 +875,10 @@ export function PluginsPage(): JSX.Element {
             checkingUpdates={checkingUpdates}
             magpieRefreshing={magpie.refreshing}
             showSortAndView={showSortAndView}
-            hasDownloads={hasDownloads}
-            hasStars={hasStars}
-            hasDistinctUpdated={hasDistinctUpdated}
+            showSort={!delegated || railSortRows.length > 1}
+            hasDownloads={!delegated && hasDownloads}
+            hasStars={!delegated && hasStars}
+            hasDistinctUpdated={!delegated && hasDistinctUpdated}
             canBatch={canBatch}
             selecting={selecting}
             onToggleSelecting={() => {
@@ -941,7 +950,7 @@ export function PluginsPage(): JSX.Element {
 
           {loading ? (
             <SkeletonList rows={4} />
-          ) : failed && rows.length === 0 ? (
+          ) : failed && rows.length === 0 && rail !== 'scheduled' ? (
             <div className="plugins-empty" role="status">
               <p>{t('插件数据暂时不可用，请稍后重试。')}</p>
               <Button variant="outline" size="sm" onClick={handleRefresh}>
@@ -956,8 +965,9 @@ export function PluginsPage(): JSX.Element {
               sort={sort}
               reloadToken={childReload}
               onRefresh={reloadSnapshots}
-              onScheduledCountChange={setScheduledCount}
-              onScheduledUpdatableChange={handleScheduledUpdatableChange}
+              onPaneResults={setPaneResults}
+              sharedTasks={taskCatalog}
+              scheduledRows={scheduledRows}
               onOpenSources={() => setDialog({ kind: 'sources' })}
               onCreatePlugin={createTaskPlugin}
               onBrowseProviders={() => changeRail('providers')}

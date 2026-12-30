@@ -192,6 +192,20 @@ describe('CollectorsPane', () => {
     expect(await panel.findByText(/扫描完成：本次采集 4/)).toBeTruthy();
   });
 
+  it('offers distinct installation targets for namesakes without choosing a source implicitly', async () => {
+    const pkg = { id: 'shared', name: 'Shared', category: 'local_collector', versions: ['1'] };
+    mocks.listPluginSources.mockResolvedValue([source('official', [pkg]), source('mirror', [pkg])]);
+    mocks.listPluginInstalls.mockResolvedValue([]);
+    mocks.listLocalCollectors.mockResolvedValue({ storage_available: true, collectors: [] });
+    renderPane();
+    const links = await screen.findAllByRole('link', { name: /校验并安装/ });
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '/plugin-installations?kind=local_collector&entry=shared&source=mirror',
+      '/plugin-installations?kind=local_collector&entry=shared&source=official',
+    ]);
+    expect(mocks.pluginInstallAction).not.toHaveBeenCalled();
+  });
+
   it('uses the collector identity for its mark without implying that it can run', async () => {
     mocks.listPluginSources.mockResolvedValue([source('official', [
       { id: 'agent2api-collector-gemini-cli', name: 'CLI usage', category: 'local_collector', versions: [] },

@@ -550,6 +550,7 @@ export type TaskPluginRowInput = {
   version: string;
   domains?: readonly string[];
   runtimeReady?: boolean;
+  enabled?: boolean;
 };
 
 /** Converts `/api/task-plugins` records into overview `PluginRow` entries so rails aggregate all 3 families. */
@@ -570,12 +571,12 @@ export function buildTaskPluginRows(
       description: p.description || null,
       domains: p.domains,
       installed: true,
-      installState: 'enabled',
-      runtimeAuthorized: p.runtimeReady !== false,
-      runnerAttached: p.runtimeReady !== false,
-      activeVersion: p.version,
+      installState: p.enabled === false ? 'disabled' : 'enabled',
+      runtimeAuthorized: p.enabled !== false && p.runtimeReady === true,
+      runnerAttached: p.runtimeReady,
+      activeVersion: p.enabled === false ? null : p.version,
       updatable: false,
-      errored: p.runtimeReady === false,
+      errored: p.enabled !== false && p.runtimeReady === false,
       name: p.name || p.id,
       version: p.version,
       versions: p.version ? [p.version] : [],
@@ -587,7 +588,7 @@ export function buildTaskPluginRows(
       sourceName: 'local',
       trust: 'unverified',
       aigxInstallSupported: true,
-      detailPath: '/scheduled-tasks',
+      detailPath: '/scheduled-tasks?tab=plugins',
     });
   }
   for (const d of drafts) {
