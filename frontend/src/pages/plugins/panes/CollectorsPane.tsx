@@ -43,6 +43,8 @@ export type CollectorsPaneProps = {
   onRefresh?: () => void;
   onClearQuery?: () => void;
   onOpenSources?: () => void;
+  directoryOpen?: boolean;
+  onDirectoryChange?: (open: boolean) => void;
   sharedSources?: Resource<PluginSource[]>;
   sharedInstalls?: Resource<PluginInstall[]>;
 };
@@ -91,6 +93,8 @@ export default function CollectorsPane({
   onRefresh,
   onClearQuery,
   onOpenSources,
+  directoryOpen,
+  onDirectoryChange,
   sharedSources,
   sharedInstalls,
 }: CollectorsPaneProps): JSX.Element {
@@ -120,6 +124,7 @@ export default function CollectorsPane({
   const [install, setInstall] = useState<CollectorInstallFilter>('all');
   const [runtime, setRuntime] = useState<RuntimeLoad>({ kind: 'loading' });
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [rescan, setRescan] = useState<LocalCollectorRuntime | null>(null);
   const [detailRowId, setDetailRowId] = useState<string | null>(null);
   const [rowFeedback, setRowFeedback] = useState<Record<string, RowActionResult>>({});
   const actionControllersRef = useRef<Set<AbortController>>(new Set());
@@ -190,13 +195,13 @@ export default function CollectorsPane({
   // old runner's status, permissions or counters to the new install revision.
   const matchedRuntime = useMemo(() => {
     const map = new Map<string, LocalCollectorRuntime>();
-    if (runtime.kind === 'ready') {
+    if (runtime.kind === 'ready' && runtime.storageAvailable) {
       for (const [id, state] of runtime.byId) {
         const record = installRecordById.get(id);
         if (record && record.revision === state.revision && record.active_version === state.active_version
           && record.state === state.state) {
           const active = record.state === 'enabled' && record.active_version !== null
-            && state.runner_version === record.active_version
+            && state.runner_attached && state.runner_version === record.active_version
             && record.versions[record.active_version]?.category === 'local_collector';
           map.set(id, { ...state, runtime_authorized: active && state.runtime_authorized });
         }
@@ -270,8 +275,10 @@ export default function CollectorsPane({
     });
   };
 
-  const handleScan = (pluginId: string) => {
-    if (busyKey) return;
+  const handleScan = (pluginId: string, reset = false) => {
+    const target = matchedRuntime.get(pluginId);
+    if (busyKey || !target?.runtime_authorized || (reset && rescan !== target)) return;
+    setRescan(null);
     setBusyKey(`scan:${pluginId}`);
     setRowFeedback((prev) => {
       const next = { ...prev };
@@ -279,9 +286,17 @@ export default function CollectorsPane({
       return next;
     });
     const controller = startActionController();
-    scanLocalCollector(pluginId, {}, controller.signal).then(
+    scanLocalCollector(pluginId, reset ? { reset_cursor: true } : {}, controller.signal).then(
       (res) => {
         if (!mountedRef.current || controller.signal.aborted) return;
+        if (res.plugin_id !== pluginId || res.version !== target.active_version || res.summary.last_error) {
+          setRowFeedback((prev) => ({
+            ...prev,
+            [pluginId]: { tone: 'alert', text: t('采集扫描失败，请检查插件状态与日志。') },
+          }));
+          refreshAll();
+          return;
+        }
         setRowFeedback((prev) => ({
           ...prev,
           [pluginId]: {
@@ -296,7 +311,7 @@ export default function CollectorsPane({
           if (prev.kind !== 'ready') return prev;
           const nextMap = new Map(prev.byId);
           const existing = nextMap.get(pluginId);
-          if (existing) {
+          if (existing?.revision === target.revision && existing.active_version === res.version) {
             nextMap.set(pluginId, {
               ...existing,
               last_scan_at_ms: res.summary.last_scan_at_ms,
@@ -334,7 +349,8 @@ export default function CollectorsPane({
   };
 
   const handlePreview = (pluginId: string) => {
-    if (busyKey) return;
+    const target = matchedRuntime.get(pluginId);
+    if (busyKey || !target?.runtime_authorized) return;
     setBusyKey(`preview:${pluginId}`);
     setRowFeedback((prev) => {
       const next = { ...prev };
@@ -345,7 +361,7 @@ export default function CollectorsPane({
     previewLocalCollector(pluginId, 20, controller.signal).then(
       (res) => {
         if (!mountedRef.current || controller.signal.aborted) return;
-        const text = res.plugin_id === pluginId ? JSON.stringify(res.preview, null, 2) : undefined;
+        const text = res.plugin_id === pluginId && res.version === target.active_version ? JSON.stringify(res.preview, null, 2) : undefined;
         if (text === undefined) {
           setRowFeedback((prev) => ({
             ...prev,
@@ -416,6 +432,11 @@ export default function CollectorsPane({
             label: t(INSTALL_LABEL[key]),
           }))}
         />
+        {onDirectoryChange && (
+          <Button variant="outline" size="sm" onClick={() => onDirectoryChange(true)}>
+            {t('目录与同步')}
+          </Button>
+        )}
         {onOpenSources && (
           <Button variant="outline" size="sm" onClick={onOpenSources}>
             {t('管理自定义源')}
@@ -487,6 +508,82 @@ export default function CollectorsPane({
           <Link to="/plugin-installations">{t('前往安装管理')}</Link>
         </p>
       </section>
+
+      {directoryOpen && onDirectoryChange && (
+        <Modal open size="md" title={t('目录与同步')} onClose={() => { setRescan(null); onDirectoryChange(false); }}>
+          <div className="manage-pane">
+            <div className="manage-row-head">
+              <strong>{t('授权目录')}</strong>
+              <Button size="sm" variant="outline" disabled={busyKey !== null || runtime.kind === 'loading'}
+                onClick={() => { setRescan(null); refreshAll(); }}>
+                {t('刷新')}
+              </Button>
+            </div>
+            <p className="manage-hint">{t('目录由插件包 wasm.json 白名单声明并在安装审批时固定，Web 端不支持自定义扫描路径。')}</p>
+            <ResourceStatus label={t('安装记录')} resource={installs} />
+            {runtime.kind === 'loading' && <p role="status">{t('加载中…')}</p>}
+            {(runtime.kind === 'unavailable' || (runtime.kind === 'ready' && !runtime.storageAvailable)) && (
+              <p role="alert" className="manage-row-alert">{t('采集运行不可用')}</p>
+            )}
+            {installedCount === 0 && <p role="status">{t('尚未安装采集器，请先从用量采集目录安装。')}</p>}
+            <ul className="manage-list">
+              {installedRows.map((row) => {
+                const state = matchedRuntime.get(row.id);
+                const enabled = state?.runtime_authorized === true;
+                const confirming = state && rescan === state;
+                const locked = !enabled || busyKey !== null;
+                return (
+                  <li key={row.id} className="manage-row">
+                    <div className="manage-row-head">
+                      <PluginIcon pluginId={row.id} label={row.name} family="local_collector" size={22} />
+                      <strong>{row.name}</strong>
+                      <code>{row.id}</code>
+                      <Badge tone={enabled ? 'success' : 'warning'}>
+                        {enabled ? t('运行器已就绪') : state ? t('运行器未就绪') : t('未确认')}
+                      </Badge>
+                    </div>
+                    <div className="manage-row-meta">
+                      {t('授权目录')} · {state?.allowed_roots?.length
+                        ? state.allowed_roots.map((root) => <code className="manage-root" key={root}>{root}</code>) : '—'}
+                    </div>
+                    {state && (
+                      <p className="manage-row-meta">
+                        {t('最近采集：{{time}} · 本次 {{last}} 条 · 累计 {{total}} 条（{{scans}} 次）', {
+                          time: fmtTime(state.last_scan_at_ms), last: state.last_item_count,
+                          total: state.total_items, scans: state.total_scans,
+                        })}
+                        {state.last_has_more && t('（仍有后续数据）')}
+                      </p>
+                    )}
+                    {state?.last_error && <p role="alert" className="manage-row-alert">{t('上次错误：')}{state.last_error}</p>}
+                    {confirming && <p role="alert" className="manage-row-alert">{t('重新扫描将重置此采集器的进度，可能重复统计已采集的记录。')}</p>}
+                    <div className="manage-row-actions">
+                      {confirming ? (
+                        <>
+                          <Button size="sm" variant="danger" disabled={locked} onClick={() => handleScan(row.id, true)}>{t('确认重新扫描')}</Button>
+                          <Button size="sm" variant="outline" onClick={() => setRescan(null)}>{t('取消')}</Button>
+                        </>
+                      ) : (
+                        <>
+                          <Button size="sm" variant="outline" disabled={locked} onClick={() => handlePreview(row.id)}>{t('预览')}</Button>
+                          <Button size="sm" variant="primary" disabled={locked} onClick={() => handleScan(row.id)}>{t('执行一次增量扫描')}</Button>
+                          <Button size="sm" variant="outline" disabled={locked} onClick={() => setRescan(state ?? null)}>{t('重新扫描')}</Button>
+                          <Button size="sm" variant="ghost" onClick={() => {
+                            setRescan(null);
+                            onDirectoryChange(false);
+                            setDetailRowId(row.id);
+                          }}>{t('详情')}</Button>
+                        </>
+                      )}
+                    </div>
+                    {rowFeedback[row.id] && <CollectorReceipt receipt={rowFeedback[row.id]} />}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        </Modal>
+      )}
 
       {detailRow && (
         <CollectorDetailDialog

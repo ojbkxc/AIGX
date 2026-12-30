@@ -31,6 +31,8 @@ type PaneProps = {
   onUpdatableCountChange?: (count: number | null) => void;
   onOpenSources?: () => void;
   onCreatePlugin?: () => void;
+  directoryOpen?: boolean;
+  onDirectoryChange?: (open: boolean) => void;
   sharedSources?: Resource<PluginSource[]>;
   sharedInstalls?: Resource<PluginInstall[]>;
 };
@@ -49,6 +51,8 @@ export interface PluginsGalleryPaneProps {
   onCreatePlugin?: () => void;
   onBrowseProviders?: () => void;
   onCheckUpdates?: () => void;
+  directoryOpen?: boolean;
+  onDirectoryChange?: (open: boolean) => void;
   sharedSources?: Resource<PluginSource[]>;
   sharedInstalls?: Resource<PluginInstall[]>;
   overviewType: OverviewType;
@@ -133,6 +137,8 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
             onRefresh={onRefresh}
             onClearQuery={onClearQuery}
             onOpenSources={onOpenSources}
+            directoryOpen={props.directoryOpen}
+            onDirectoryChange={props.onDirectoryChange}
             sharedSources={sharedSources}
             sharedInstalls={sharedInstalls}
           />

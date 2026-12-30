@@ -426,9 +426,12 @@ export function PluginsPage(): JSX.Element {
     return sortPluginRows(list, sort);
   }, [rows, rail, filter, overviewType, query, sort]);
 
-  const changeRail = (next: PluginRailKey) => {
+  const createTaskPlugin = () => navigate('/scheduled-tasks?tab=plugins&create=script');
+  const changeRail = (next: PluginRailKey, directory = false) => {
     const nextParams = new URLSearchParams(params);
     nextParams.set('rail', next);
+    if (directory) nextParams.set('panel', 'sync');
+    else if (nextParams.get('panel') === 'sync') nextParams.delete('panel');
     setParams(nextParams, { replace: true });
     setDialog(null);
     setSelecting(false);
@@ -880,8 +883,8 @@ export function PluginsPage(): JSX.Element {
             onOpenSettings={() => setDialog({ kind: 'settings', initialPane: 'capacity' })}
             onOpenDiagnostics={() => setDialog({ kind: 'diagnostics' })}
             onOpenMissing={missingPlugins.items.length > 0 ? () => setDialog({ kind: 'missing' }) : undefined}
-            onTaskCreate={() => navigate('/scheduled-tasks')}
-            onOpenCollectorSync={() => changeRail('collectors')}
+            onTaskCreate={createTaskPlugin}
+            onOpenCollectorSync={() => changeRail('collectors', true)}
             onMore={() => setDialog({ kind: 'more' })}
           />
 
@@ -956,13 +959,15 @@ export function PluginsPage(): JSX.Element {
               onScheduledCountChange={setScheduledCount}
               onScheduledUpdatableChange={handleScheduledUpdatableChange}
               onOpenSources={() => setDialog({ kind: 'sources' })}
-              onCreatePlugin={() => navigate('/scheduled-tasks')}
+              onCreatePlugin={createTaskPlugin}
               onBrowseProviders={() => changeRail('providers')}
               onCheckUpdates={handleCheckUpdates}
               sharedSources={data.sources}
               sharedInstalls={data.installs}
               scheduledPane={ScheduledPane}
               collectorsPane={CollectorsPane}
+              directoryOpen={params.get('panel') === 'sync'}
+              onDirectoryChange={(open) => changeRail('collectors', open)}
               overviewType={overviewType}
               onOverviewType={setOverviewType}
               overviewCounts={overviewCounts}

@@ -1,4 +1,7 @@
 {
+  "尚未安装采集器，请先从用量采集目录安装。": "No collectors installed. Install one from the usage collector catalog.",
+  "重新扫描将重置此采集器的进度，可能重复统计已采集的记录。": "Rescanning resets this collector’s progress and may count existing records again.",
+  "确认重新扫描": "Confirm rescan",
   "快照覆盖 {{counted}}/{{total}} 个账号": "Snapshot covers {{counted}}/{{total}} accounts",
   "仅合计当前筛选账号的最近快照读数，不代表实时可用资金。": "Sum of saved readings for matching accounts, not a live spendable balance.",
   "快照读数合计": "Snapshot sum",

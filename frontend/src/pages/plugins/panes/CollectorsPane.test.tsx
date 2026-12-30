@@ -165,6 +165,33 @@ describe('CollectorsPane', () => {
     expect(mocks.previewLocalCollector).toHaveBeenCalledWith('collector-one', 20, expect.anything());
   });
 
+  it('lists only matching authorized directories and requires explicit reset before a rescan', async () => {
+    mocks.listPluginSources.mockResolvedValue([source('official', [
+      { id: 'one', name: 'One', category: 'local_collector', versions: ['1'] },
+      { id: 'two', name: 'Two', category: 'local_collector', versions: ['1'] },
+    ])]);
+    mocks.listPluginInstalls.mockResolvedValue([install('one', '1', true), install('two', '1', true)]);
+    const common = { state: 'enabled', active_version: '1', runner_attached: true, runner_version: '1', runtime_authorized: true };
+    mocks.listLocalCollectors.mockResolvedValue({ storage_available: true, collectors: [
+      { ...common, revision: 1, plugin_id: 'one', allowed_roots: ['/authorized'] },
+      { ...common, revision: 2, plugin_id: 'two', allowed_roots: ['/stale'] },
+    ] });
+    mocks.scanLocalCollector.mockResolvedValue({ plugin_id: 'one', version: '1', scanned_items: 4, summary: {} });
+    render(<MemoryRouter><CollectorsPane directoryOpen onDirectoryChange={vi.fn()} /></MemoryRouter>);
+    const panel = within(await screen.findByRole('dialog'));
+    expect(await panel.findByText('/authorized')).toBeTruthy();
+    expect(panel.queryByText('/stale')).toBeNull();
+    const buttons = panel.getAllByRole('button', { name: '重新扫描' }) as HTMLButtonElement[];
+    expect(buttons[1].disabled).toBe(true);
+    fireEvent.click(buttons[0]);
+    fireEvent.click(panel.getByText('取消'));
+    expect(mocks.scanLocalCollector).not.toHaveBeenCalled();
+    fireEvent.click(panel.getAllByText('重新扫描')[0]);
+    fireEvent.click(panel.getByText('确认重新扫描'));
+    expect(mocks.scanLocalCollector).toHaveBeenCalledWith('one', { reset_cursor: true }, expect.anything());
+    expect(await panel.findByText(/扫描完成：本次采集 4/)).toBeTruthy();
+  });
+
   it('uses the collector identity for its mark without implying that it can run', async () => {
     mocks.listPluginSources.mockResolvedValue([source('official', [
       { id: 'agent2api-collector-gemini-cli', name: 'CLI usage', category: 'local_collector', versions: [] },

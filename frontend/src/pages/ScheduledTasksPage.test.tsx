@@ -403,6 +403,15 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     expect(screen.getByText('官方商店暂无可用任务插件')).toBeTruthy();
   });
 
+  it('opens a template once from plugin management without creating or running anything', async () => {
+    renderPage('/scheduled-tasks?tab=plugins&create=script&ref=plugins');
+    const editor = await screen.findByLabelText('任务脚本') as HTMLTextAreaElement;
+    expect(editor.value).toContain('@agent2api-task-plugin');
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/scheduled-tasks?tab=plugins&ref=plugins'));
+    expect(mocks.importTaskPluginDraft).not.toHaveBeenCalled();
+    expect(mocks.createTaskJob).not.toHaveBeenCalled();
+  });
+
   it('opens the script editor with a seed template via 编写脚本任务 and saves it as a disabled draft', async () => {
     renderPage('/scheduled-tasks?tab=plugins');
     await screen.findByTestId('scheduled-plugins-tab');

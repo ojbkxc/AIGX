@@ -390,7 +390,7 @@ export function ScheduledTasksPage(): JSX.Element {
   };
 
   // 对齐 A2A `openNewEditor`：用登录签到模板预填编辑器，仍只保存为停用草稿。
-  const openNewScriptEditor = () => {
+  const openNewScriptEditor = useCallback(() => {
     setScriptParsed(null);
     setScriptParseError(null);
     setScriptParsing(false);
@@ -400,7 +400,7 @@ export function ScheduledTasksPage(): JSX.Element {
       revision: null,
       script: serializeTaskPluginFile(templateLoginCheckin()),
     });
-  };
+  }, []);
 
   const openEditDraft = useCallback((target: TaskPluginDraft): void => {
     setBusyDraftId(target.id);
@@ -427,14 +427,16 @@ export function ScheduledTasksPage(): JSX.Element {
   // 目录请求失败时保留深链供刷新重试。一次导航只打开一个弹窗，明确的草稿优先。
   const draftParam = params.get('draft');
   const pluginParam = params.get('plugin');
+  const createScript = params.get('create') === 'script';
   const handledLink = useRef<URLSearchParams | null>(null);
   useEffect(() => {
-    if (!payload || (!draftParam && !pluginParam) || handledLink.current === params) return;
+    if (!payload || (!draftParam && !pluginParam && !createScript) || handledLink.current === params) return;
     // 路由替换可能晚于弹窗渲染，避免同一次导航重复触发。
     handledLink.current = params;
     const next = new URLSearchParams(params);
     next.delete('draft');
     next.delete('plugin');
+    if (createScript) next.delete('create');
     if (draftParam) {
       const target = payload.drafts.find((item) => item.id === draftParam);
       if (target) {
@@ -443,6 +445,9 @@ export function ScheduledTasksPage(): JSX.Element {
       } else {
         toast(tRef.current('未找到草稿记录'), 'warning');
       }
+    } else if (!pluginParam && createScript) {
+      next.set('tab', 'plugins');
+      openNewScriptEditor();
     } else {
       const target = payload.plugins.find((item) => item.id === pluginParam && item.enabled !== false);
       if (target) {
@@ -453,7 +458,7 @@ export function ScheduledTasksPage(): JSX.Element {
       }
     }
     setParams(next, { replace: true });
-  }, [payload, draftParam, pluginParam, params, openEditDraft, setParams, toast]);
+  }, [payload, draftParam, pluginParam, createScript, params, openNewScriptEditor, openEditDraft, setParams, toast]);
 
   const handlePickScriptFile = (file: File) => {
     void readFileText(file).then((text) => {

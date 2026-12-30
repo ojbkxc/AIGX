@@ -449,6 +449,20 @@ describe('PluginsPage（插件主页面）', () => {
     }
   });
 
+  it('opens directory and sync from the menu, including when already on collectors', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [sampleMagpie], counts: { total: 1 }, refreshing: false } };
+    renderAt('/plugins?rail=collectors');
+    await screen.findByTestId('collectors-pane');
+    for (let i = 0; i < 2; i++) {
+      fireEvent.click(screen.getByRole('button', { name: '更多操作' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: '目录与同步' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByText('目录与同步')).toBeTruthy();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    }
+  });
+
   it('collectors rail renders only one unavailable notice and reuses parent data', async () => {
     magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
     renderAt('/plugins?rail=collectors');
