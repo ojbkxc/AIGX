@@ -134,12 +134,13 @@ export function PluginsToolbar({
             variant="outline"
             size="sm"
             loading={checkingUpdates}
+            disabled={loading}
             onClick={onCheckUpdates}
             title={t('AIGX 更新需逐版本审批：此处只做检查，不批量安装新版本。')}
           >
             <RefreshCw size={14} aria-hidden="true" /> {t('批量检查更新')}
           </Button>
-          <Button variant="outline" size="sm" onClick={onRefresh} loading={loading || magpieRefreshing}>
+          <Button className="plugins-refresh-action" variant="outline" size="sm" onClick={onRefresh} loading={loading || magpieRefreshing}>
             {t('刷新')}
           </Button>
           <PluginPageTools

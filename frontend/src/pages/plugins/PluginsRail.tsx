@@ -5,7 +5,7 @@
  * - 计数口径照 A2A：`已安装` 与 `可更新` 计数恒显示（0 也显示）；`error` 仅 >0 出现；
  *   `可更新` 0 时显示灰色 0，>0 用 warning 徽章；`scheduled` / `collectors` 有可更新项时点 warning 灯。
  * - `null` 计数表示「未提供」（例如定时任务 pane 尚未加载），渲染为「—」，不冒充 0。
- * - 桌面走左侧竖列（PluginRail）；移动端走横向可滚动条（PluginRailMobile）。
+ * - 桌面走左侧竖列（PluginRail）；移动端保留同样的两个分组（PluginRailMobile）。
  */
 import { useTranslation } from 'react-i18next';
 import {
@@ -164,22 +164,27 @@ export function PluginRailMobile({
   const shown = visibleEntries(entries, countOf);
   return (
     <nav className="plugins-rail-mobile" aria-label={t('插件分类')}>
-      {shown.map((key) => (
-        <button
-          key={key}
-          type="button"
-          className="plugins-rail-mobile-item"
-          data-group={MANAGED_RAIL.includes(key) ? 'managed' : 'typed'}
-          aria-current={key === rail ? 'page' : undefined}
-          onClick={() => onChange(key)}
-        >
-          <RailItemContent
-            entry={key}
-            active={key === rail}
-            count={countOf(key)}
-            updatable={updatableOf ? updatableOf(key) : null}
-          />
-        </button>
+      {[MANAGED_RAIL, TYPED_RAIL].map((group) => (
+        <div className="plugins-rail-mobile-group" role="group"
+          key={group[0]} aria-label={group === MANAGED_RAIL ? t('管理') : t('插件类型')}>
+          {shown.filter((key) => group.includes(key)).map((key) => (
+            <button
+              key={key}
+              type="button"
+              className="plugins-rail-mobile-item"
+              data-group={group === MANAGED_RAIL ? 'managed' : 'typed'}
+              aria-current={key === rail ? 'page' : undefined}
+              onClick={() => onChange(key)}
+            >
+              <RailItemContent
+                entry={key}
+                active={key === rail}
+                count={countOf(key)}
+                updatable={updatableOf ? updatableOf(key) : null}
+              />
+            </button>
+          ))}
+        </div>
       ))}
     </nav>
   );

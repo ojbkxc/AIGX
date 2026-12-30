@@ -1,7 +1,7 @@
 /**
  * 工具栏「更多操作」下拉菜单（对齐 A2A PluginPageTools Popover）。
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MoreHorizontal } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -35,22 +35,34 @@ export function PluginPageTools({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const menuId = useId();
   const wrapRef = useRef<HTMLDivElement>(null);
+  const focusLast = useRef(false);
+  const trigger = () => wrapRef.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
+  const menuItems = () => Array.from(wrapRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
 
   useEffect(() => {
     if (!open) return;
-    const onDocClick = (event: MouseEvent) => {
+    const items = menuItems();
+    items[focusLast.current ? items.length - 1 : 0]?.focus({ preventScroll: true });
+    focusLast.current = false;
+    const onDocClick = (event: Event) => {
       if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
         setOpen(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') {
+        setOpen(false);
+        trigger()?.focus();
+      }
     };
     document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('focusin', onDocClick);
     document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('focusin', onDocClick);
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [open]);
@@ -71,28 +83,46 @@ export function PluginPageTools({
   ];
 
   return (
-    <div className="plugins-popover-wrap" ref={wrapRef}>
+    <div className="plugins-popover-wrap" ref={wrapRef} onKeyDown={(event) => {
+      if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+      if (!open && event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      event.preventDefault();
+      if (!open) {
+        focusLast.current = event.key === 'ArrowUp';
+        setOpen(true);
+        return;
+      }
+      const items = menuItems();
+      if (!items.length) return;
+      const index = items.findIndex((item) => item === document.activeElement);
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+        : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+      items[next].focus();
+    }}>
       <Button
         variant="ghost"
         size="sm"
         aria-label={t('更多操作')}
         aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
         aria-haspopup="menu"
         onClick={() => setOpen((prev) => !prev)}
       >
         <MoreHorizontal size={16} aria-hidden="true" />
       </Button>
       {open && (
-        <div className="plugins-popover-menu" role="menu" aria-label={t('更多操作')}>
+        <div id={menuId} className="plugins-popover-menu" role="menu" aria-label={t('更多操作')}>
           {actions.map((item) => (
             <button
               key={item.label}
               type="button"
               role="menuitem"
+              tabIndex={-1}
               className="plugins-popover-item"
               disabled={item.disabled}
               onClick={() => {
                 setOpen(false);
+                trigger()?.focus();
                 item.action();
               }}
             >

@@ -60,9 +60,23 @@
   .plugin-workspace-tabs {
     top: var(--mobile-bar-height, 52px);
     z-index: 20;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px;
   }
-  .plugin-workspace-tab { min-height: 40px; }
+  .plugin-workspace-tab {
+    min-height: 40px;
+    padding: 5px 2px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+    line-height: 1.25;
+    font-size: 0.8125rem;
+  }
+}
+
+@media (min-width: 360px) and (max-width: 767px) {
+  .plugin-workspace-tabs:lang(zh) {
+    grid-template-columns: 2fr 2fr 3fr 2fr 3fr 3fr;
+  }
 }

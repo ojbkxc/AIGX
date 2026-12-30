@@ -48,7 +48,7 @@ test('plugin rail groups 管理/插件类型, shows zero counts and keeps unknow
   await expect(rail.getByRole('button', { name: /已安装插件/ })).toBeVisible({ timeout: 15000 });
 
   if (!mobile) {
-    // 桌面竖栏分「管理 / 插件类型」两组标题；移动端是紧凑横条，不渲染组标题。
+    // 桌面竖栏显示两组标题，移动端分两行并保留无障碍分组名。
     await expect(rail.getByText('管理', { exact: true })).toBeVisible();
     await expect(rail.getByText('插件类型', { exact: true })).toBeVisible();
   }
@@ -63,11 +63,34 @@ test('plugin rail groups 管理/插件类型, shows zero counts and keeps unknow
   // 启动异常 0 计数时不出现。
   await expect(rail.getByRole('button', { name: /启动异常/ })).toHaveCount(0);
 
-  // 定时任务 rail 恒出现；计数只在 pane 加载后显示，未知时不渲染假 0。
+  // 任务目录计数在共享数据加载后显示，未知时不渲染假 0。
   await expect(rail.getByRole('button', { name: /定时任务/ })).toContainText('定时任务');
 
   // 提供商计数来自真实目录行数。
   await expect(rail.getByRole('button', { name: /提供商插件/ })).toContainText('2');
+  if (mobile) {
+    await expect(rail.getByRole('group', { name: '插件类型' })).toBeVisible();
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      const tabs = page.getByTestId('plugin-workspace-tabs');
+      await expect(tabs.getByRole('link', { name: '自动维护' })).toBeInViewport({ ratio: 0.99 });
+      await expect(rail.getByRole('button', { name: /用量采集/ })).toBeInViewport({ ratio: 0.99 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    }
+  }
+  const tools = page.getByRole('button', { name: '更多操作', exact: true });
+  await tools.press('ArrowDown');
+  const menu = page.getByRole('menu', { name: '更多操作' });
+  await expect(menu).toBeInViewport({ ratio: 0.99 });
+  const actions = menu.getByRole('menuitem');
+  await expect(actions.first()).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(actions.last()).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(actions.first()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(tools).toBeFocused();
   expect(pageErrors).toEqual([]);
 });
 
