@@ -183,6 +183,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const [pickedScopes, setPickedScopes] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const controller = useRef<AbortController | null>(null);
+  const listReads = useRef<{ controller: AbortController; pending: Set<string> } | null>(null);
   const working = useRef(false);
   const discoveryRequest = useRef<AbortController | null>(null);
   const reloadToken = useRef(0);
@@ -227,48 +228,59 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     return () => ac.abort();
   }, [addOpen]);
 
-  const load = useCallback(async (signal: AbortSignal) => {
-    if (checkAccess()) return;
+  const load = useCallback(async (scope: AbortSignal, automatic = false) => {
+    if (scope.aborted || checkAccess()) return;
+    // 手动刷新、写入后重读只取消列表相关请求，不中断登录或用户主动发起的余额查询。
+    if (!automatic || !listReads.current || listReads.current.controller.signal.aborted) {
+      listReads.current?.controller.abort();
+      listReads.current = { controller: new AbortController(), pending: new Set() };
+    }
+    const { controller: { signal }, pending: inFlight } = listReads.current;
+    if (inFlight.has('accounts')) return;
+    inFlight.add('accounts');
     const token = ++reloadToken.current;
     setState(current => (current.kind === 'ready' ? current : { kind: 'loading' }));
-    // 连接数与最近一轮用量快照：与账号列表同一次 load 里并发拉取（同一 signal），
-    // 挂载 / 「刷新」/ mutate 的 finally 都走这里，所以三处都会刷新。
-    // 它们各自成败互不连累，也不阻塞账号列表。
-    void listAccountConnections(signal).then(
+    // 各辅助读数独立去重。某一路跨过轮询周期时仍接收它的结果，不拖住下一轮账号列表。
+    const readOnce = (key: string, read: () => Promise<void>) => {
+      if (inFlight.has(key)) return;
+      inFlight.add(key);
+      void read().finally(() => { inFlight.delete(key); });
+    };
+    readOnce('connections', () => listAccountConnections(signal).then(
       rows => {
-        if (signal.aborted || token !== reloadToken.current) return;
+        if (signal.aborted || checkAccess()) return;
         setConnections({ map: new Map(rows.map(row => [row.account_id, row.active])) });
       },
       error => {
-        if (signal.aborted || token !== reloadToken.current) return;
+        if (signal.aborted || checkAccess()) return;
         // 失败不伪造 0：清空读数，由 title 说明失败原因（带 HTTP 状态）。
         setConnections({ map: null, error: failureStatus(error) });
       },
-    );
-    void getUsageSnapshot(signal).then(
+    ));
+    readOnce('usage', () => getUsageSnapshot(signal).then(
       value => {
-        if (signal.aborted || token !== reloadToken.current) return;
+        if (signal.aborted || checkAccess()) return;
         setSnapshot({ kind: 'ready', snapshot: value });
       },
       error => {
-        if (signal.aborted || token !== reloadToken.current) return;
+        if (signal.aborted || checkAccess()) return;
         setSnapshot({ kind: 'error', status: failureStatus(error) });
       },
-    );
-    void listAccountGroups(signal).then(
-      rows => { if (!signal.aborted && token === reloadToken.current) setAccountGroups(rows); },
+    ));
+    readOnce('groups', () => listAccountGroups(signal).then(
+      rows => { if (!signal.aborted && !checkAccess()) setAccountGroups(rows); },
       () => { /* 分组名建议读不到就不建议；分组管理弹窗会自己拉并如实报错 */ },
-    );
-    void getProviderGroups(signal).then(value => {
-      if (signal.aborted || token !== reloadToken.current || checkAccess()) return;
+    ));
+    readOnce('providers', () => getProviderGroups(signal).then(value => {
+      if (signal.aborted || checkAccess()) return;
       if (!validProviderGroups(value)) throw new Error('Invalid presentation groups');
       setProviderGroups(value);
       setPresentationGroup(id => value.groups.some(group => group.id === id) ? id : '');
     }).catch(() => {
-      if (signal.aborted || token !== reloadToken.current || checkAccess()) return;
+      if (signal.aborted || checkAccess()) return;
       setProviderGroups(null);
       setPresentationGroup('');
-    });
+    }));
     try {
       const { accounts } = await listProviderAccounts(signal);
       const parsed = readAccountList(accounts);
@@ -291,10 +303,14 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
         setGroupSettingsOpen(false); setBatchScope(null); setDeclaredLogin(null); setAddLoginId(null);
         setLogin({ kind: 'idle' });
         if (!retain) {
+          listReads.current?.controller.abort();
+          setConnections({ map: null }); setSnapshot({ kind: 'loading' });
           setUsage({ kind: 'idle' }); setLastBatch(null); setNotice(''); setPickedScopes(new Set());
           setAccountGroups([]); setProviderGroups(null); setPresentationGroup(''); setExistingProviders([]); setSmsReceipts({});
         }
       }
+    } finally {
+      inFlight.delete('accounts');
     }
   }, [checkAccess]);
 
@@ -305,7 +321,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     // 余额列：load() 里读到的最近一轮快照已经回填到 usage 列（snapshotRows），
     // 不在这里再发一次同样的请求。
     return () => {
-      active.abort(); discoveryRequest.current?.abort(); controller.current = null;
+      active.abort(); listReads.current?.controller.abort(); discoveryRequest.current?.abort(); controller.current = null;
     };
   }, [load]);
 
@@ -315,7 +331,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible' || working.current) return;
       const signal = controller.current?.signal;
-      if (signal && !signal.aborted) void load(signal);
+      if (signal && !signal.aborted) void load(signal, true);
     }, AUTO_REFRESH_MS);
     return () => window.clearInterval(timer);
   }, [autoRefresh, load]);
@@ -1645,6 +1661,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           // The create receipt is authoritative. If the wizard already opened a challenge session,
           // jump straight into ChallengeBox without resetting back to MethodPicker.
           const enriched: Account = initialSession ? { ...account, login_session: initialSession } : account;
+          listReads.current?.controller.abort();
           reloadToken.current += 1;
           setState(current => ({
             kind: 'ready',

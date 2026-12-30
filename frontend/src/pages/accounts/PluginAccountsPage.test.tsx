@@ -75,6 +75,82 @@ const renderAt = (search: string, withToast = false) => {
 afterEach(() => { localStorage.removeItem('aigx-accounts-auto-refresh'); localStorage.removeItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe('PluginAccountsPage', () => {
+  it('lets a slow account list settle before starting the next automatic refresh', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const installs = vi.spyOn(plugins, 'listPluginInstalls').mockResolvedValue([]);
+    try {
+      const rows = { accounts: [account(id(1), 'WB', 'active')] };
+      let finish!: (value: typeof rows) => void;
+      const list = vi.mocked(api.listProviderAccounts)
+        .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValue(rows);
+      const { unmount } = renderPage();
+      await act(async () => { await vi.advanceTimersByTimeAsync(21_000); });
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(api.listAccountConnections).toHaveBeenCalledTimes(1);
+      await act(async () => { finish(rows); });
+      expect(document.querySelector('tr[data-account-id]')?.getAttribute('data-account-id')).toBe(id(1));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(list).toHaveBeenCalledTimes(2);
+      unmount();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      installs.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps polling accounts and connections while a slow usage snapshot is in flight', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const installs = vi.spyOn(plugins, 'listPluginInstalls').mockResolvedValue([]);
+    try {
+      const list = vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
+      let finish!: (value: api.UsageSnapshot) => void;
+      const usage = vi.mocked(api.getUsageSnapshot).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      await act(async () => { renderPage(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(21_000); });
+      expect(list).toHaveBeenCalledTimes(3);
+      expect(api.listAccountConnections).toHaveBeenCalledTimes(3);
+      expect(usage).toHaveBeenCalledTimes(1);
+      await act(async () => { finish({ at: 1_700_000_000_000, results: [
+        { account_id: id(1), provider: 'WB', supported: true, fields: { generation: 1, balance: 12, unit: 'USD' } },
+      ] }); });
+      expect(within(screen.getByRole('region', { name: '最近一轮用量快照' })).getByText(/余额: 12 · USD/)).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(usage).toHaveBeenCalledTimes(2);
+      expect(api.queryProviderUsage).not.toHaveBeenCalled();
+    } finally {
+      installs.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels superseded list reads without letting a late connection count replace the refreshed value', async () => {
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
+    let finish!: (rows: api.AccountConnections[]) => void;
+    const reads = vi.mocked(api.listAccountConnections)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce([{ account_id: id(1), active: 4 }]);
+    let balance!: (result: api.ProviderUsageQuery) => void;
+    const query = vi.mocked(api.queryProviderUsage).mockImplementationOnce(() => new Promise(resolve => { balance = resolve; }));
+    await act(async () => { renderPage(); });
+    const first = reads.mock.calls[0][0];
+    fireEvent.click(screen.getByRole('button', { name: '查询余额' }));
+    await act(async () => {
+      fireEvent.click(screen.getByTitle('重新读取账号列表和已保存的状态，不刷新令牌或向提供商查询余额。'));
+    });
+    expect(first.aborted).toBe(true);
+    expect(reads.mock.calls[1][0].aborted).toBe(false);
+    await act(async () => { finish([{ account_id: id(1), active: 9 }]); });
+    expect(document.querySelector('td.cell-connections')?.textContent).toBe('4');
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls[0][0].aborted).toBe(false);
+    await act(async () => { balance({ kind: 'supported', results: [
+      { account_id: id(1), provider: 'WB', supported: true, usage: { balance: 42, unit: 'USD' } },
+    ] }); });
+    expect(screen.getAllByText(/余额: 42 · USD/).length).toBeGreaterThanOrEqual(2);
+  });
+
   it('applies the manual install refresh immediately when a hidden account becomes available', async () => {
     const row = account(id(1), 'WB', 'active');
     const direct = { ...row, channel_id: undefined, dispatch: { ...row.dispatch, channel_id: undefined } };
