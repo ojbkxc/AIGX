@@ -17,7 +17,7 @@
 //! 执行（registry::exec_tool，复用 find_tool/审计）→ role:tool 结果回灌
 //! → 继续生成，最多 [`MAX_ROUNDS`] 轮（对齐 A2A 12 轮口径）。终止：
 //! 无 tool_calls / 达轮数上限 / 上游错误。每轮 usage 累计，计费走
-//! playground 同链（订阅池优先+钱包兜底，管理员豁免），**一条请求日志
+//! playground 同链（订阅优先，钱包受订阅策略约束，管理员豁免），**一条请求日志
 //! 归集全程**（usage 求和、attempts=轮数）。
 //!
 //! ── 有界（硬约束）───────────────────────────────────────────
@@ -197,7 +197,7 @@ pub struct AssistantMessageIn {
 struct AssistantBilling {
     state: AppState,
     user_id: String,
-    is_admin: bool,
+    payer: super::playground::PlaygroundPayer,
     model: String,
     upstream_model: String,
     channel_id: String,
@@ -244,7 +244,7 @@ impl AssistantBilling {
         super::playground::record_assistant_usage(
             &self.state,
             &self.user_id,
-            self.is_admin,
+            self.payer,
             &self.model,
             &self.channel_id,
             &self.channel_name,
@@ -310,15 +310,7 @@ pub async fn handle_assistant_chat(
         ));
     }
     // 余额预检 + 分组模型白名单（与 playground 同一 guard）
-    if let Some(resp) = super::playground::playground_guard(&state, &user, &body.model) {
-        let status = resp.status();
-        return Err((
-            status,
-            Json(
-                json!({ "success": false, "error": "guard rejected（余额不足或模型不在分组白名单）" }),
-            ),
-        ));
-    }
+    let payer = super::playground::playground_guard(&state, &user, &body.model)?;
     // #34 v2：普通用户也走工具回路（tools_enabled 总闸 + 双身份执行体分派）
     let tools_on = tools_enabled();
     // 管理员禁用集（#35 批1 后半）：下发 schema 与执行前 deny 共用同一个读取结果，
@@ -337,7 +329,7 @@ pub async fn handle_assistant_chat(
     let mut billing = AssistantBilling {
         state: state.clone(),
         user_id: user.id.clone(),
-        is_admin: user.is_admin(),
+        payer,
         model: body.model.clone(),
         upstream_model: upstream_model.clone(),
         channel_id: ch.id.clone(),

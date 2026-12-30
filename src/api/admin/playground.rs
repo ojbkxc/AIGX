@@ -27,7 +27,6 @@ use crate::plan::{usage_pack, DirectChargeOutcome};
 struct AudioSaleQuote {
     quota: i64,
     snapshot: Option<PriceSnapshot>,
-    wallet_overflow_allowed: bool,
 }
 
 type AudioRoute = (Channel, String, String);
@@ -76,7 +75,6 @@ fn quote_playground_audio(
         return Ok(AudioSaleQuote {
             quota: 0,
             snapshot: None,
-            wallet_overflow_allowed: false,
         });
     }
     // Recheck the final public name, including an inferred model on a blank input.
@@ -96,9 +94,6 @@ fn quote_playground_audio(
     Ok(AudioSaleQuote {
         quota,
         snapshot: Some(snapshot),
-        wallet_overflow_allowed: state
-            .subscription_store
-            .wallet_overflow_allowed(&user.id, chrono::Utc::now().timestamp()),
     })
 }
 
@@ -117,6 +112,49 @@ fn charge_covering_pack<'a>(
         }
     }
     None
+}
+
+/// 钱包策略属于本次请求，不取决于是否有音频报价。助手中断时也沿用同一准入结果。
+#[derive(Clone, Copy)]
+pub(super) enum PlaygroundPayer {
+    Admin,
+    User { wallet_allowed: bool },
+}
+
+impl PlaygroundPayer {
+    fn admit_user(
+        subscriptions: &SubscriptionStore,
+        user_id: &str,
+        balance: i64,
+        now: i64,
+    ) -> Option<Self> {
+        let wallet_allowed = subscriptions.wallet_overflow_allowed(user_id, now);
+        if (balance <= 0 || !wallet_allowed)
+            && !subscriptions.has_active_available_pool(user_id, now)
+        {
+            return None;
+        }
+        Some(Self::User { wallet_allowed })
+    }
+
+    fn collect_remainder(
+        self,
+        subscriptions: &SubscriptionStore,
+        user_id: &str,
+        now: i64,
+        remaining: i64,
+        charge: impl FnOnce(i64) -> DirectChargeOutcome,
+    ) -> (i64, DirectChargeOutcome) {
+        let admitted = matches!(
+            self,
+            Self::User {
+                wallet_allowed: true
+            }
+        );
+        let permitted =
+            remaining > 0 && admitted && subscriptions.wallet_overflow_allowed(user_id, now);
+        collect_wallet_remainder(remaining, admitted, permitted, charge)
+    }
 }
 
 fn collect_wallet_remainder(
@@ -138,7 +176,7 @@ fn collect_wallet_remainder(
 pub(super) fn record_assistant_usage(
     state: &AppState,
     user_id: &str,
-    is_admin: bool,
+    payer: PlaygroundPayer,
     model: &str,
     channel_id: &str,
     channel_name: &str,
@@ -150,7 +188,7 @@ pub(super) fn record_assistant_usage(
     record_playground_usage_with_quote(
         state,
         user_id,
-        is_admin,
+        payer,
         "assistant",
         model,
         Some(channel_id),
@@ -167,7 +205,7 @@ pub(super) fn record_assistant_usage(
 fn record_playground_usage_with_quote(
     state: &AppState,
     user_id: &str,
-    is_admin: bool,
+    payer: PlaygroundPayer,
     kind: &str,
     model: &str,
     channel_id: Option<&str>,
@@ -194,6 +232,7 @@ fn record_playground_usage_with_quote(
     log.input_tokens = prompt_tokens;
     log.output_tokens = completion_tokens;
     log.latency_ms = latency_ms;
+    let is_admin = matches!(payer, PlaygroundPayer::Admin);
     let Some(u) = state.user_store.get_by_id(user_id) else {
         finalize_usage_log(&mut log, 0, !is_admin);
         state.log_store.record_request(log);
@@ -215,7 +254,7 @@ fn record_playground_usage_with_quote(
     let mut unconfirmed = false;
     if !is_admin {
         use DirectChargeOutcome::{Confirmed, Rejected, Unconfirmed};
-        // 订阅池优先 + 钱包兜底（与数据面 charge_usage 相同顺序）
+        // 订阅优先，仅准入和结算时均允许才能扣钱包差额。
         let now = chrono::Utc::now().timestamp();
         let subs = state.subscription_store.find_active(user_id, now);
         let mut remaining = cost;
@@ -268,15 +307,8 @@ fn record_playground_usage_with_quote(
                 }
             }
         }
-        let at_admission = audio_quote
-            .as_ref()
-            .is_none_or(|quote| quote.wallet_overflow_allowed);
-        let at_completion = audio_quote.is_none()
-            || state
-                .subscription_store
-                .wallet_overflow_allowed(user_id, now);
         let (wallet_credit, outcome) =
-            collect_wallet_remainder(remaining, at_admission, at_completion, |q| {
+            payer.collect_remainder(&state.subscription_store, user_id, now, remaining, |q| {
                 state.user_store.try_charge_with_receipt(user_id, q)
             });
         collected += wallet_credit;
@@ -418,40 +450,30 @@ pub struct PlaygroundChatRequest {
     pub max_tokens: Option<i32>,
 }
 
-/// Playground 入口的公共准入校验（非管理员）：
-/// 1. 余额必须 > 0（计费发生在上游响应之后，0 余额会白嫖站方成本）
-/// 2. 模型必须在用户分组白名单内（与数据面 `check_group_model_permission` 同口径）
-///
-/// 抽成一处是因为 chat / images / tts / transcriptions 四个入口都要做，
-/// 分散实现迟早会漏掉某个（改造前 images/tts/transcriptions 就没有余额预检）。
-pub(crate) fn playground_guard(
+/// 助手和音频请求共用准入检查：订阅池或获准使用的钱包有余额，且分组允许该模型。
+pub(super) fn playground_guard(
     state: &AppState,
     user: &crate::user::User,
     model: &str,
-) -> Option<Response> {
+) -> Result<PlaygroundPayer, (StatusCode, Json<Value>)> {
     if user.is_admin() {
-        return None;
+        return Ok(PlaygroundPayer::Admin);
     }
-    if user.remaining() <= 0
-        && !state
-            .subscription_store
-            .has_active_available_pool(&user.id, chrono::Utc::now().timestamp())
-    {
-        return Some(
-            error_response("余额不足，请先充值", StatusCode::PAYMENT_REQUIRED).into_response(),
-        );
-    }
+    let payer = PlaygroundPayer::admit_user(
+        &state.subscription_store,
+        &user.id,
+        user.remaining(),
+        chrono::Utc::now().timestamp(),
+    )
+    .ok_or_else(|| error_response("可用额度不足", StatusCode::PAYMENT_REQUIRED))?;
     let model = model.trim();
     if !model.is_empty() && !state.user_group_store.allows_model(&user.group, model) {
-        return Some(
-            error_response(
-                &format!("模型 '{model}' 不在当前分组允许范围内"),
-                StatusCode::FORBIDDEN,
-            )
-            .into_response(),
-        );
+        return Err(error_response(
+            &format!("模型 '{model}' 不在当前分组允许范围内"),
+            StatusCode::FORBIDDEN,
+        ));
     }
-    None
+    Ok(payer)
 }
 
 /// POST /api/playground/tts - Playground 文本转语音（登录即可）
@@ -480,9 +502,10 @@ pub async fn handle_playground_tts(
     }
 
     // 余额预检 + 分组模型白名单（改造前 tts 无这两项校验）
-    if let Some(resp) = playground_guard(&state, &user, body.model.trim()) {
-        return resp;
-    }
+    let payer = match playground_guard(&state, &user, body.model.trim()) {
+        Ok(payer) => payer,
+        Err(response) => return response.into_response(),
+    };
 
     // 按 model 路由到声明该模型的启用渠道（与 playground/chat 同口径）
     let requested_model = body.model.trim().to_string();
@@ -554,7 +577,7 @@ pub async fn handle_playground_tts(
                     record_playground_usage_with_quote(
                         &state,
                         &user.id,
-                        user.is_admin(),
+                        payer,
                         "tts",
                         &model,
                         Some(&ch.id),
@@ -645,9 +668,10 @@ pub async fn handle_playground_transcriptions(
     // 按上传的 model 路由到声明该模型的启用渠道（与 playground/chat 同口径）
     let requested_model = model.trim().to_string();
     // 余额预检 + 分组模型白名单（改造前 transcriptions 无这两项校验）
-    if let Some(resp) = playground_guard(&state, &user, &requested_model) {
-        return resp;
-    }
+    let payer = match playground_guard(&state, &user, &requested_model) {
+        Ok(payer) => payer,
+        Err(response) => return response.into_response(),
+    };
 
     let (ch, model, upstream) = match audio_route(
         &state.channel_store.snapshot(),
@@ -720,7 +744,7 @@ pub async fn handle_playground_transcriptions(
                     record_playground_usage_with_quote(
                         &state,
                         &user.id,
-                        user.is_admin(),
+                        payer,
                         "transcriptions",
                         &model,
                         Some(&ch.id),
@@ -879,6 +903,58 @@ mod tests {
         );
         assert_eq!(subscriptions.get("a-tie-pro").unwrap().amount_used, 1445);
         assert_eq!(subscriptions.get("z-tie-plus").unwrap().amount_used, 0);
+    }
+
+    #[test]
+    fn assistant_and_audio_keep_the_stricter_wallet_policy_across_subscription_boundaries() {
+        use super::{PlaygroundPayer, SubscriptionStore};
+        use std::sync::Arc;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let subscriptions = SubscriptionStore::new(Arc::new(crate::storage::FileStore::new(
+            dir.path().to_path_buf(),
+        )));
+        let start = chrono::Utc::now().timestamp() - 60;
+        let end = start + 3600;
+        let sub = serde_json::from_value(serde_json::json!({
+            "id": "strict", "user_id": "user", "plan_id": "plan",
+            "start_time": start, "end_time": end, "created_at": start,
+            "amount_total": 10, "allow_wallet_overflow": false
+        }))
+        .unwrap();
+        subscriptions.create(sub).unwrap();
+        let admit =
+            |balance, now| PlaygroundPayer::admit_user(&subscriptions, "user", balance, now);
+        let before = admit(100, start - 1).unwrap();
+        let during = admit(0, start).unwrap();
+        assert_eq!(
+            subscriptions.try_charge_with_receipt("strict", 10),
+            Confirmed
+        );
+        // 钱包有余额也不能为已耗尽且禁止溢出的订阅放行。
+        assert!(admit(100, start + 1).is_none());
+        for (payer, now) in [
+            (before, start + 1),
+            (during, start + 1),
+            (during, end),
+            (PlaygroundPayer::Admin, end),
+        ] {
+            assert_eq!(
+                payer.collect_remainder(&subscriptions, "user", now, 7, |_| panic!(
+                    "unexpected wallet debit"
+                )),
+                (0, Confirmed),
+            );
+        }
+        assert!(admit(0, end).is_none());
+        let after = admit(100, end).unwrap();
+        assert_eq!(
+            after.collect_remainder(&subscriptions, "user", end, 7, |amount| {
+                assert_eq!(amount, 7);
+                Confirmed
+            }),
+            (7, Confirmed),
+        );
     }
 
     #[test]
