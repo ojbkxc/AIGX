@@ -110,6 +110,29 @@ function fillSource(name: string) {
   fireEvent.click(screen.getByRole('button', { name: '添加并刷新' }));
 }
 describe('remote plugin source registration', () => {
+  it('registers a signed source and refuses to retry after the publisher key changes', async () => {
+    const saved = { ...source, signature_format: 'a2a_task_v1', trusted_keys: [{ key_id: 'release', public_key: hash }] };
+    api.saveSource.mockResolvedValue(saved);
+    api.refresh.mockRejectedValue(new Error('offline'));
+    mount(true);
+    fireEvent.change(screen.getByLabelText('在线目录地址'), { target: { value: source.url } });
+    fireEvent.change(screen.getByLabelText('源标识'), { target: { value: source.id } });
+    fireEvent.change(screen.getByLabelText('签名格式'), { target: { value: 'a2a_task_v1' } });
+    const save = screen.getByRole('button', { name: '添加并刷新' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('源信任公钥列表'), { target: { value: 'release=' + hash } });
+    fireEvent.click(save);
+    const retry = await screen.findByRole('button', { name: '刷新目录' });
+    expect(api.saveSource).toHaveBeenCalledWith('sample', expect.objectContaining({
+      trusted_keys: saved.trusted_keys, signature_format: 'a2a_task_v1',
+    }), expect.any(AbortSignal));
+    api.sources.mockResolvedValue([{ ...saved, revision: 3, trusted_keys: [{ key_id: 'release', public_key: 'b'.repeat(64) }] }]);
+    fireEvent.click(retry);
+    expect(await screen.findByText('操作结果未确认，请刷新后核对。')).toBeTruthy();
+    expect(api.refresh).toHaveBeenCalledTimes(1);
+    expect(api.saveSource).toHaveBeenCalledTimes(1);
+  });
+
   it('retains the committed source and retries only the failed stage with a checked fresh revision', async () => {
     api.saveSource.mockResolvedValue(source);
     api.rename.mockRejectedValueOnce(new Error('uncertain')).mockResolvedValue({ displayName: 'Demo', enabled: false });
@@ -143,6 +166,14 @@ describe('remote plugin source registration', () => {
     expect(api.refresh).toHaveBeenCalledTimes(1);
     expect(api.saveSource).toHaveBeenCalledTimes(1);
   });
+  it('rejects registration pointing to a different source ID before refreshing or renaming', async () => {
+    api.saveSource.mockResolvedValue({ ...source, id: 'other' });
+    fillSource('Demo');
+    expect(await screen.findByText('核对返回了异常结果，请刷新后核对。')).toBeTruthy();
+    expect(api.refresh).not.toHaveBeenCalled();
+    expect(api.rename).not.toHaveBeenCalled();
+  });
+
   it('does not refresh or write a name after an unconfirmed registration', async () => {
     api.saveSource.mockRejectedValue(Object.assign(new Error(), { status: 409 }));
     fillSource('x');

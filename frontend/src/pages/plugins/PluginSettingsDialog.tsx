@@ -29,6 +29,7 @@ import {
   type PluginSettings,
   type SourceMeta,
 } from '../../api/pluginExtras';
+import { matchesSourceSnapshot, parseSourceKeys, sameSourcePolicy } from './sourcePolicy';
 import type { Resource } from './resourceTypes';
 import { PLUGIN_PAGES } from '../../lib/plugin-routes';
 import { snapshotEntries } from './mappers';
@@ -97,6 +98,8 @@ export function PluginSettingsDialog({
   const [newFormat, setNewFormat] = useState<SourceSignatureFormat>('detached_zip_sha256');
   const [newKeysText, setNewKeysText] = useState('');
   const [savingSource, setSavingSource] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const sourceBusy = Boolean(savingSource || togglingId || refreshingId || removingId || refreshingAll);
   const [poolSelecting, setPoolSelecting] = useState(false);
 
   useEffect(() => {
@@ -171,7 +174,7 @@ export function PluginSettingsDialog({
     : null;
 
   const handleRefreshAll = () => {
-    if (refreshingId || removingId || refreshingAll) return;
+    if (sourceBusy) return;
     setRefreshingAll(true);
     setFeedback(null);
     refreshAllPluginSources(new AbortController().signal).then(
@@ -197,12 +200,14 @@ export function PluginSettingsDialog({
   };
 
   const handleRefreshSource = (source: PluginSource) => {
-    if (refreshingId || removingId) return;
+    if (sourceBusy) return;
     setRefreshingId(source.id);
     setFeedback(null);
     refreshPluginSource(source.id, source.revision, new AbortController().signal).then(
-      () => {
-        setFeedback({ tone: 'status', text: t('已刷新目录快照：{{id}}', { id: source.id }) });
+      (result) => {
+        setFeedback(matchesSourceSnapshot(result, source)
+          ? { tone: 'status', text: t('已刷新目录快照：{{id}}', { id: source.id }) }
+          : { tone: 'alert', text: t('操作结果未确认，请刷新后核对。') });
         onReload();
       },
       (error: unknown) => {
@@ -217,8 +222,16 @@ export function PluginSettingsDialog({
   };
 
   const handleToggleSourceMeta = (source: PluginSource, enabled: boolean) => {
+    if (sourceBusy) return;
+    setTogglingId(source.id);
+    setFeedback(null);
     patchPluginSourceMeta(source.id, { enabled }).then(
       (meta) => {
+        if (meta.enabled !== enabled) {
+          setFeedback({ tone: 'alert', text: t('操作结果未确认，请刷新后核对。') });
+          onReload();
+          return;
+        }
         onSourceMetaChange(source.id, meta);
         setFeedback({
           tone: 'status',
@@ -229,11 +242,11 @@ export function PluginSettingsDialog({
         onReload();
       },
       () => setFeedback({ tone: 'alert', text: t('更新插件源状态失败。') }),
-    );
+    ).finally(() => setTogglingId(null));
   };
 
   const handleRemoveSource = (source: PluginSource) => {
-    if (removingId || refreshingId) return;
+    if (sourceBusy) return;
     setRemovingId(source.id);
     setFeedback(null);
     removePluginSource(source.id, source.revision, new AbortController().signal).then(
@@ -256,6 +269,7 @@ export function PluginSettingsDialog({
 
   const handleAddSource = (event: FormEvent) => {
     event.preventDefault();
+    if (sourceBusy) return;
     const id = newId.trim();
     const url = newUrl.trim();
     const displayName = newName.trim();
@@ -267,23 +281,14 @@ export function PluginSettingsDialog({
       setFeedback({ tone: 'alert', text: t('插件源地址必须以 https:// 开头。') });
       return;
     }
-    if (newFormat === 'a2a_task_v1') {
-      setFeedback({ tone: 'alert', text: t('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。') });
+    const trustedKeys = parseSourceKeys(newKeysText);
+    if (!trustedKeys) {
+      setFeedback({ tone: 'alert', text: t('可信公钥格式无效。') });
       return;
     }
-    const trustedKeys: Array<{ key_id: string; public_key: string }> = [];
-    for (const rawLine of newKeysText.split('\n')) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      const sep = line.includes(':') ? ':' : ' ';
-      const idx = line.indexOf(sep);
-      const keyId = idx > 0 ? line.slice(0, idx).trim() : '';
-      const publicKey = idx > 0 ? line.slice(idx + 1).trim() : '';
-      if (!keyId || keyId.length > 64 || !publicKey || publicKey.length > 128 || trustedKeys.length >= 8) {
-        setFeedback({ tone: 'alert', text: t('公钥格式无效：请每行填写「keyId:64位公钥hex」，最多 8 条。') });
-        return;
-      }
-      trustedKeys.push({ key_id: keyId, public_key: publicKey });
+    if (newFormat === 'a2a_task_v1' && !trustedKeys.length) {
+      setFeedback({ tone: 'alert', text: t('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。') });
+      return;
     }
     setSavingSource(true);
     setFeedback(null);
@@ -293,19 +298,30 @@ export function PluginSettingsDialog({
       expected_revision: 0,
       signature_format: newFormat,
     }, new AbortController().signal).then(
-      async () => {
+      async (saved) => {
+        if (!sameSourcePolicy(saved, { id, url, signature_format: newFormat, trusted_keys: trustedKeys })
+          || !Number.isSafeInteger(saved.revision) || saved.revision < 1) {
+          setFeedback({ tone: 'alert', text: t('核对返回了异常结果，请刷新后核对。') });
+          onReload();
+          return;
+        }
         let named = !displayName;
         if (displayName) {
           const meta = await patchPluginSourceMeta(id, { displayName }).catch(() => null);
           if (meta) { onSourceMetaChange(id, meta); named = meta.displayName === displayName; }
         }
+        const snapshot = await refreshPluginSource(id, saved.revision, new AbortController().signal).catch(() => null);
+        const refreshed = snapshot && matchesSourceSnapshot(snapshot, saved);
         setNewName('');
         setNewId('');
         setNewUrl('');
         setNewKeysText('');
+        setNewFormat('detached_zip_sha256');
         setAddingSource(false);
-        setFeedback({ tone: named ? 'status' : 'alert', text: named ? t('已添加插件源：{{id}}', { id })
-          : t('已添加插件源：{{id}}', { id }) + ' · ' + t('来源名称') + '：' + t('未确认') });
+        const result = [t('已添加插件源：{{id}}', { id })];
+        if (!named) result.push(t('来源名称') + '：' + t('未确认'));
+        result.push(refreshed ? t('已刷新目录快照：{{id}}', { id }) : t('刷新插件源目录失败：{{id}}', { id }));
+        setFeedback({ tone: named && refreshed ? 'status' : 'alert', text: result.join(' · ') });
         onReload();
       },
       (error: unknown) => {
@@ -514,7 +530,7 @@ export function PluginSettingsDialog({
                       variant="outline"
                       size="xs"
                       loading={refreshingAll}
-                      disabled={refreshingAll || refreshingId !== null || removingId !== null}
+                      disabled={sourceBusy}
                       onClick={handleRefreshAll}
                     >
                       {t('刷新全部插件源')}
@@ -539,8 +555,8 @@ export function PluginSettingsDialog({
                           <li key={s.id} className="plugins-source-item">
                             <div className="plugins-source-head">
                               <div className="plugins-badges">
-                                <strong>{meta?.displayName || s.id}</strong>
-                                {meta?.displayName && <code>{s.id}</code>}
+                                <strong>{meta?.displayName || s.display_name || s.id}</strong>
+                                {(meta?.displayName || s.display_name) && <code>{s.id}</code>}
                                 <Badge tone="neutral">{s.snapshot?.upstream_discovery !== undefined ? 'Agent2API' : t('自定义源')}</Badge>
                               </div>
                               <div className="plugins-badges">
@@ -548,6 +564,7 @@ export function PluginSettingsDialog({
                                   <input
                                     type="checkbox"
                                     checked={srcEnabled}
+                                    disabled={sourceBusy}
                                     aria-label={`${t('启用')} ${s.id}`}
                                     onChange={(e) => handleToggleSourceMeta(s, e.target.checked)}
                                   />
@@ -557,7 +574,7 @@ export function PluginSettingsDialog({
                                   variant="outline"
                                   size="xs"
                                   loading={refreshingId === s.id}
-                                  disabled={!srcEnabled || (refreshingId !== null && refreshingId !== s.id) || removingId !== null}
+                                  disabled={!srcEnabled || sourceBusy}
                                   title={!srcEnabled ? t('源已停用，请先启用后再刷新') : undefined}
                                   onClick={() => handleRefreshSource(s)}
                                 >
@@ -565,7 +582,7 @@ export function PluginSettingsDialog({
                                 </Button>
                                 {confirmRemoveId === s.id ? (
                                   <>
-                                    <Button variant="danger" size="xs" loading={removingId === s.id} onClick={() => handleRemoveSource(s)}>
+                                    <Button variant="danger" size="xs" loading={removingId === s.id} disabled={sourceBusy} onClick={() => handleRemoveSource(s)}>
                                       {t('确认删除')}
                                     </Button>
                                     <Button variant="ghost" size="xs" disabled={removingId !== null} onClick={() => setConfirmRemoveId(null)}>
@@ -576,7 +593,7 @@ export function PluginSettingsDialog({
                                   <Button
                                     variant="ghost"
                                     size="xs"
-                                    disabled={refreshingId !== null || removingId !== null}
+                                    disabled={sourceBusy}
                                     onClick={() => setConfirmRemoveId(s.id)}
                                   >
                                     {t('删除')}
@@ -586,7 +603,9 @@ export function PluginSettingsDialog({
                             </div>
                             <p className="plugins-source-url">{s.url}</p>
                             <p className="form-hint" style={{ margin: 0 }}>
-                              {t('快照条目 {{count}}', { count: s.snapshot ? snapshotEntries(s.snapshot).length : 0 })}
+                              {s.snapshot ? t('快照条目 {{count}}', { count: snapshotEntries(s.snapshot).length }) : t('未确认')}
+                              {' · '}{s.signature_format ?? 'detached_zip_sha256'}
+                              {s.trusted_keys.length > 0 && <> · {t('可信公钥')} {s.trusted_keys.map((key) => key.key_id).join(', ')}</>}
                               {' · '}{t('修订 {{revision}}', { revision: s.revision })}
                             </p>
                           </li>
@@ -626,20 +645,22 @@ export function PluginSettingsDialog({
                     disabled={savingSource}
                     onChange={(e) => setNewUrl(e.target.value)}
                   />
+                  <p className="form-hint">{t('可信公钥（每行 key_id=公钥，十六进制或 Base64）')}</p>
                   <textarea
                     className="plugins-script-textarea"
                     aria-label={t('源信任公钥列表')}
-                    placeholder={t('可选：自定义目录源公钥，每行 keyId:64位公钥hex（最多 8 条）')}
+                    placeholder={t('可信公钥（每行 key_id=公钥，十六进制或 Base64）')}
                     rows={3}
                     value={newKeysText}
                     disabled={savingSource}
                     onChange={(e) => setNewKeysText(e.target.value)}
                   />
-                  {newKeysText.trim() === '' && (
+                  {newFormat !== 'a2a_task_v1' && newKeysText.trim() === '' && (
                     <p className="form-hint" style={{ margin: 0 }}>
                       {t('未填公钥的非目录 feed 源无法通过可信签名自动评估更新（UntrustedSource）；官方 feed 地址会自动识别。')}
                     </p>
                   )}
+                  <p className="form-hint">{t('保存后将刷新目录，不会安装或启用插件。')}</p>
                   <div className="plugins-verify-row">
                     <select
                       aria-label={t('签名格式')}
@@ -653,7 +674,7 @@ export function PluginSettingsDialog({
                     </select>
                     {newFormat === 'a2a_task_v1' && <p className="form-hint">{t('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。')} <Link to={PLUGIN_PAGES.center}>{t('前往安装管理')}</Link></p>}
                     <div className="plugins-badges">
-                      <Button type="submit" size="xs" variant="primary" loading={savingSource} disabled={newFormat === 'a2a_task_v1'}>{t('保存')}</Button>
+                      <Button type="submit" size="xs" variant="primary" loading={savingSource} disabled={sourceBusy || (newFormat === 'a2a_task_v1' && !newKeysText.trim())}>{t('保存')}</Button>
                       <Button type="button" size="xs" variant="ghost" disabled={savingSource} onClick={() => setAddingSource(false)}>{t('取消')}</Button>
                     </div>
                   </div>

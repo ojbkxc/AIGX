@@ -36,6 +36,7 @@ import {
   parseTaskPluginScript,
   type TaskScriptParseResult,
 } from '../../api/taskPlugins';
+import { matchesSourceSnapshot, parseSourceKeys, sameSourcePolicy } from './sourcePolicy';
 import { LocalInstallPreviewPanel } from './LocalInstallPreviewPanel';
 
 type SourceOutcome = {
@@ -129,6 +130,7 @@ export function UnifiedInstallDialog({
   const [remotePreview, setRemotePreview] = useState<LocalPackagePreviewResult | null>(null);
   const [remoteName, setRemoteName] = useState('');
   const [remoteId, setRemoteId] = useState('');
+  const [remoteKeys, setRemoteKeys] = useState('');
   const [remoteFormat, setRemoteFormat] = useState<SourceSignatureFormat>('detached_zip_sha256');
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [remoteFeedback, setRemoteFeedback] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
@@ -364,6 +366,7 @@ export function UnifiedInstallDialog({
     }
   }
 
+  const registerSource = remoteIntent === 'source' || (remoteIntent === 'auto' && isCatalogJsonUrl(remoteUrl.trim()));
   const runRemotePreview = async () => {
     const raw = remoteUrl.trim();
     if (!raw || remoteBusy || remoteLock.current) return;
@@ -385,8 +388,7 @@ export function UnifiedInstallDialog({
 
   const refreshSnapshot = async (source: PluginSource, signal: AbortSignal) => {
     const result = await refreshPluginSource(source.id, source.revision, signal);
-    if (result.url !== source.url || result.revision !== source.revision ||
-        result.snapshot?.source_revision !== source.revision) throw new Error('Unexpected snapshot');
+    if (!matchesSourceSnapshot(result, source)) throw new Error('Unexpected snapshot');
   };
 
   const handleRetry = async (step: 'name' | 'refresh') => {
@@ -398,8 +400,7 @@ export function UnifiedInstallDialog({
     try {
       const matches = (await listPluginSources(signal)).filter(s => s.id === outcome.saved.id);
       const current = matches[0];
-      if (matches.length !== 1 || current.url !== outcome.saved.url ||
-          current.signature_format !== outcome.saved.signature_format || current.trusted_keys.length !== 0) {
+      if (matches.length !== 1 || !sameSourcePolicy(current, outcome.saved)) {
         throw new Error('Source changed');
       }
       if (step === 'name') {
@@ -426,8 +427,7 @@ export function UnifiedInstallDialog({
   const handleRemoteSubmit = async (event: FormEvent) => {
     event.preventDefault();
     const raw = remoteUrl.trim();
-    const wantPackage = remoteIntent === 'package' || (remoteIntent === 'auto' && !isCatalogJsonUrl(raw));
-    if (wantPackage) {
+    if (!registerSource) {
       if (remoteBusy || remoteLock.current) return;
       await runRemotePreview();
       return;
@@ -439,7 +439,12 @@ export function UnifiedInstallDialog({
         : t('插件源地址必须以 https:// 开头。') });
       return;
     }
-    if (remoteFormat === 'a2a_task_v1') {
+    const trustedKeys = parseSourceKeys(remoteKeys);
+    if (!trustedKeys) {
+      setRemoteFeedback({ tone: 'alert', text: t('可信公钥格式无效。') });
+      return;
+    }
+    if (remoteFormat === 'a2a_task_v1' && !trustedKeys.length) {
       setRemoteFeedback({ tone: 'alert', text: t('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。') });
       return;
     }
@@ -452,12 +457,10 @@ export function UnifiedInstallDialog({
     setOutcome(null);
     try {
       const saved = await savePluginSource(slug, {
-        url: raw, trusted_keys: [], expected_revision: 0, signature_format: remoteFormat,
+        url: raw, trusted_keys: trustedKeys, expected_revision: 0, signature_format: remoteFormat,
       }, signal);
-      if (typeof saved.id !== 'string' || !saved.id || typeof saved.revision !== 'number' ||
-          (saved.url !== undefined && saved.url !== raw) ||
-          (saved.trusted_keys !== undefined && saved.trusted_keys.length !== 0) ||
-          (saved.signature_format !== undefined && saved.signature_format !== remoteFormat)) {
+      if (!Number.isSafeInteger(saved.revision) || saved.revision < 1
+        || !sameSourcePolicy(saved, { id: slug, url: raw, trusted_keys: trustedKeys, signature_format: remoteFormat })) {
         setRemoteFeedback({ tone: 'alert', text: t('核对返回了异常结果，请刷新后核对。') });
         return;
       }
@@ -473,6 +476,8 @@ export function UnifiedInstallDialog({
       setRemoteUrl('');
       setRemoteName('');
       setRemoteId('');
+      setRemoteKeys('');
+      setRemoteFormat('detached_zip_sha256');
       onReload();
     } catch (error) {
       setRemoteFeedback({ tone: 'alert', text: errorStatusOf(error) === 409
@@ -728,6 +733,13 @@ export function UnifiedInstallDialog({
                 onChange={(e) => setRemoteId(e.target.value)}
               />
             </div>
+            {registerSource && (
+              <label className="form-hint">
+                {t('可信公钥（每行 key_id=公钥，十六进制或 Base64）')}
+                <textarea className="plugins-script-textarea" rows={3} aria-label={t('源信任公钥列表')}
+                  value={remoteKeys} disabled={remoteBusy} onChange={(event) => setRemoteKeys(event.target.value)} />
+              </label>
+            )}
             <div className="plugins-verify-row">
               <select
                 aria-label={t('签名格式')}
@@ -740,13 +752,13 @@ export function UnifiedInstallDialog({
                 ))}
               </select>
               <Button type="submit" size="sm" variant="primary" loading={remoteBusy}
-                disabled={!remoteUrl.trim() || ((remoteIntent === 'source' || (remoteIntent === 'auto' && isCatalogJsonUrl(remoteUrl.trim()))) && remoteFormat === 'a2a_task_v1')}>
-                {remoteIntent === 'source' || (remoteIntent === 'auto' && isCatalogJsonUrl(remoteUrl.trim()))
+                disabled={!remoteUrl.trim() || (registerSource && remoteFormat === 'a2a_task_v1' && !remoteKeys.trim())}>
+                {registerSource
                   ? t('添加并刷新')
                   : t('预览远程安装包')}
               </Button>
             </div>
-            {(remoteIntent === 'source' || (remoteIntent === 'auto' && isCatalogJsonUrl(remoteUrl.trim()))) && remoteFormat === 'a2a_task_v1' && (
+            {registerSource && remoteFormat === 'a2a_task_v1' && (
               <p className="form-hint">{t('a2a_task_v1 需要至少一个可信公钥，且创建后不可更改。')} <Link to={PLUGIN_PAGES.center}>{t('前往安装管理')}</Link></p>
             )}
             {outcome && <div role={outcome.named && outcome.refreshed ? 'status' : 'alert'}>

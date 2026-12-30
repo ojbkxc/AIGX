@@ -274,8 +274,9 @@ describe('UnifiedInstallDialog real preview-and-install wiring', () => {
       permission_change_from: null,
       archive_url: 'https://github.com/o/r/releases/download/v1/a.zip',
     });
-    saveSourceMock.mockResolvedValueOnce({ id: 'example-com-catalog-json', revision: 1 });
-    refreshSourceMock.mockResolvedValueOnce({});
+    const config = { url: 'https://example.com/catalog.json', revision: 1, trusted_keys: [], signature_format: 'detached_zip_sha256' };
+    saveSourceMock.mockImplementationOnce(async (id: string) => ({ ...config, id, snapshot: null }));
+    refreshSourceMock.mockImplementationOnce(async (id: string) => ({ ...config, id, snapshot: { source_revision: 1 } }));
 
     render(
       <UnifiedInstallDialog open initialTab="remote" onClose={() => undefined} onReload={() => undefined} />,
@@ -292,5 +293,6 @@ describe('UnifiedInstallDialog real preview-and-install wiring', () => {
     fireEvent.click(screen.getByRole('button', { name: '添加并刷新' }));
     await waitFor(() => expect(saveSourceMock).toHaveBeenCalledTimes(1));
     expect(refreshSourceMock).toHaveBeenCalledTimes(1);
+    expect(refreshSourceMock).toHaveBeenCalledWith(saveSourceMock.mock.calls[0][0], 1, expect.any(AbortSignal));
   });
 });

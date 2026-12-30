@@ -50,7 +50,8 @@ const pluginMocks = vi.hoisted(() => ({
   listPluginAudit: vi.fn(() => Promise.resolve([
     { seq: 1, at_utc_ms: 1700000000000, actor_id: 'admin', action: 'approve_install', plugin_id: 'agent2api-wasm-deepseek-web', version: '1.0.0', revision: 2, detail: {} },
   ])),
-  savePluginSource: vi.fn(() => Promise.resolve({})),
+  savePluginSource: vi.fn(async (id: string, input: Record<string, unknown>) => ({ id, ...input, revision: 1 })),
+  refreshSource: vi.fn(),
   removePluginSource: vi.fn(() => Promise.resolve(undefined)),
   verifyPluginRelease: vi.fn(() => Promise.resolve({
     source_id: 'official',
@@ -175,7 +176,7 @@ vi.mock('../../api/pluginCenter', async (importOriginal) => {
         },
       },
     ]); },
-    refreshPluginSource: () => Promise.resolve({}),
+    refreshPluginSource: pluginMocks.refreshSource,
     refreshAllPluginSources: pluginMocks.refreshSources,
     listPluginInstalls: () => Promise.resolve([
       { plugin_id: installedProviderId, revision: 1, state: 'enabled', active_version: '1.0.0', versions: { '1.0.0': { installed: true, version: '1.0.0', source_id: 'official', archive_sha256: 'a'.repeat(64), archive_bytes: 1024, permissions_digest: 'c'.repeat(64) } }, updatable: false },
@@ -357,16 +358,48 @@ describe('PluginsPage（插件主页面）', () => {
     expect(within(dialog).getByText(/快照条目 2/)).toBeTruthy();
     expect(within(dialog).getByRole('button', { name: '刷新目录' })).toBeTruthy();
 
+    pluginMocks.refreshSource.mockRejectedValueOnce(new Error('unavailable'));
     fireEvent.click(within(dialog).getByRole('button', { name: '添加自定义源' }));
     fireEvent.change(within(dialog).getByLabelText('源标识'), { target: { value: 'custom-a' } });
     fireEvent.change(within(dialog).getByLabelText('插件源地址'), { target: { value: 'https://example.com/catalog.json' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }));
     expect(await within(dialog).findByText(/已添加插件源/)).toBeTruthy();
+    expect(within(dialog).getByText(/刷新插件源目录失败：custom-a/)).toBeTruthy();
+    expect(pluginMocks.refreshSource).toHaveBeenCalledWith('custom-a', 1, expect.any(AbortSignal));
     expect(pluginMocks.savePluginSource).toHaveBeenCalledWith(
       'custom-a',
       expect.objectContaining({ url: 'https://example.com/catalog.json', expected_revision: 0 }),
       expect.anything(),
     );
+  });
+
+  it('adds a signed task source and verifies the first snapshot, without approving a package', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt();
+    await screen.findByText('Alpha');
+    fireEvent.click(screen.getByRole('button', { name: '插件源' }));
+    const panel = within(await screen.findByRole('dialog', { name: '插件源' }));
+    fireEvent.click(panel.getByRole('button', { name: '添加自定义源' }));
+    const url = 'https://example.test/catalog.json';
+    const trustedKeys = [{ key_id: 'publisher', public_key: 'ab'.repeat(32) }];
+    fireEvent.change(panel.getByLabelText('源标识'), { target: { value: 'signed' } });
+    fireEvent.change(panel.getByLabelText('插件源地址'), { target: { value: url } });
+    fireEvent.change(panel.getByLabelText('签名格式'), { target: { value: 'a2a_task_v1' } });
+    const save = panel.getByRole('button', { name: '保存' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    fireEvent.change(panel.getByLabelText('源信任公钥列表'), { target: { value: 'publisher:bad' } });
+    fireEvent.click(save);
+    expect(panel.getByText('可信公钥格式无效。')).toBeTruthy();
+    expect(pluginMocks.savePluginSource).not.toHaveBeenCalled();
+    fireEvent.change(panel.getByLabelText('源信任公钥列表'), { target: { value: 'publisher:' + 'AB'.repeat(32) } });
+    pluginMocks.refreshSource.mockResolvedValueOnce({ id: 'signed', revision: 1, url, signature_format: 'a2a_task_v1',
+      trusted_keys: trustedKeys, snapshot: { source_revision: 1 } });
+    fireEvent.click(save);
+    expect(await panel.findByText(/已刷新目录快照：signed/)).toBeTruthy();
+    expect(pluginMocks.savePluginSource).toHaveBeenCalledWith('signed', {
+      url, signature_format: 'a2a_task_v1', trusted_keys: trustedKeys, expected_revision: 0,
+    }, expect.any(AbortSignal));
+    expect(pluginMocks.approvePluginInstall).not.toHaveBeenCalled();
   });
 
   it('supports in-place verify and approve inside DetailDialog', async () => {
