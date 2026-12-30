@@ -271,6 +271,55 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('ScheduledTasksPage (A2A 1:1)', () => {
+  it('coalesces visibility and timer polls and releases the next poll after a failed read', async () => {
+    vi.useFakeTimers();
+    try {
+      let fail!: (error: Error) => void;
+      mocks.getTaskJobsPayload
+        .mockResolvedValueOnce({ jobs: [job({ id: 'j1', lastStatus: 'running' })], proxySupported: false })
+        .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+        .mockResolvedValueOnce({ jobs: [job({ id: 'j1', lastStatus: 'success' })], proxySupported: false });
+      await act(async () => { renderPage(); });
+      expect(screen.getByText('运行中')).toBeTruthy();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6_000);
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(mocks.getTaskJobsPayload).toHaveBeenCalledTimes(2);
+      await act(async () => { fail(new TypeError('offline')); });
+      expect(screen.getByText('运行中')).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(screen.queryByText('运行中')).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+      expect(mocks.getTaskJobsPayload).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prevents a late job poll from reverting the completed status after a full refresh', async () => {
+    const active = { jobs: [job({ id: 'j1', lastStatus: 'running' })], proxySupported: false };
+    const done = { jobs: [job({ id: 'j1', lastStatus: 'success' })], proxySupported: false };
+    let finishFull!: (value: typeof done) => void;
+    let finishOld!: (value: typeof active) => void;
+    mocks.getTaskJobsPayload.mockResolvedValueOnce(active)
+      .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishFull = resolve; }))
+      .mockResolvedValue(active);
+    await act(async () => { renderPage(); });
+    const show = () => document.dispatchEvent(new Event('visibilitychange'));
+    await act(async () => { show(); });
+    const pollSignal = mocks.getTaskJobsPayload.mock.calls[1][0] as AbortSignal;
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    expect(pollSignal.aborted).toBe(true);
+    await act(async () => { show(); });
+    expect(mocks.getTaskJobsPayload).toHaveBeenCalledTimes(3);
+    await act(async () => { finishFull(done); });
+    await act(async () => { finishOld(active); });
+    expect(screen.queryByText('运行中')).toBeNull();
+    expect(screen.queryByRole('button', { name: '停止' })).toBeNull();
+  });
+
   it('renders the six-column jobs table from real payloads', async () => {
     mocks.getTaskJobsPayload.mockResolvedValue({
       jobs: [

@@ -215,6 +215,7 @@ export function ScheduledTasksPage(): JSX.Element {
       getTaskJobsPayload(controller.signal),
     ]);
     if (!mountedRef.current || controller.signal.aborted || seq !== loadSeqRef.current) return;
+    loadAbortRef.current = null;
     let nextError: string | null = null;
     if (pluginsResult.status === 'fulfilled') {
       setPayload(pluginsResult.value);
@@ -259,14 +260,19 @@ export function ScheduledTasksPage(): JSX.Element {
   );
 
   const refreshJobsOnly = useCallback(async () => {
-    const seq = loadSeqRef.current;
+    // 定时器和切回页面可能同时触发。后台读取让位于完整刷新，避免旧状态覆盖新结果。
+    if (loadAbortRef.current) return;
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     try {
-      const result = await getTaskJobsPayload(loadAbortRef.current?.signal);
-      if (!mountedRef.current || seq !== loadSeqRef.current) return;
+      const result = await getTaskJobsPayload(controller.signal);
+      if (!mountedRef.current || controller.signal.aborted) return;
       setJobs(result.jobs);
       setProxySupported(result.proxySupported);
     } catch {
       // 后台轮询失败保持既有列表，不打断用户当前操作
+    } finally {
+      if (loadAbortRef.current === controller) loadAbortRef.current = null;
     }
   }, []);
 
