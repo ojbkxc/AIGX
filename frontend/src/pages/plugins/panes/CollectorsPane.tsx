@@ -30,6 +30,9 @@ import {
   type PaneResults,
 } from './managePanes';
 import { InstallBadge, ResourceStatus, Segmented } from './ManageShared';
+import { PluginNotesButton } from '../PluginsCards';
+import type { PluginNotesValue } from '../PluginNotesDialog';
+import type { PluginRow } from '../mappers';
 import { PluginUpdateControl } from '../PluginUpdateControl';
 import { useCollectorsData } from './useManageData';
 import './managePanes.css';
@@ -46,6 +49,8 @@ export type CollectorsPaneProps = {
   onClearQuery?: () => void;
   onOpenSources?: () => void;
   onPaneResults?: (results: PaneResults) => void;
+  collectorCatalog?: readonly PluginRow[];
+  onOpenNotes?: (notes: PluginNotesValue) => void;
   directoryOpen?: boolean;
   onDirectoryChange?: (open: boolean) => void;
   sharedSources?: Resource<PluginSource[]>;
@@ -124,6 +129,8 @@ export default function CollectorsPane({
   onClearQuery,
   onOpenSources,
   onPaneResults,
+  collectorCatalog,
+  onOpenNotes,
   directoryOpen,
   onDirectoryChange,
   sharedSources,
@@ -152,6 +159,7 @@ export default function CollectorsPane({
   const [runtime, setRuntime] = useState<RuntimeLoad>({ kind: 'loading' });
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [rescan, setRescan] = useState<LocalCollectorRuntime | null>(null);
+  const [directoryTarget, setDirectoryTarget] = useState<string | null>(null);
   const [detailRowId, setDetailRowId] = useState<string | null>(null);
   const [rowFeedback, setRowFeedback] = useState<Record<string, RowActionResult>>({});
   const actionControllersRef = useRef<Set<AbortController>>(new Set());
@@ -230,6 +238,30 @@ export default function CollectorsPane({
     });
   }, [onPaneResults, rows, installRecordById]);
 
+  // Use the exact installation receipt or a single visible origin. Never show
+  // another source's notes or links for a merged collector row.
+  const metadataById = useMemo(() => {
+    const byId = new Map<string, PluginRow>();
+    const visible = new Map(rows.map((row) => [row.id, row]));
+    const duplicates = new Set<string>();
+    for (const item of collectorCatalog ?? []) {
+      if (item.family !== 'local_collector') continue;
+      const row = visible.get(item.entryId);
+      if (!row || row.installed === null) continue;
+      const record = installRecordById.get(row.id);
+      if (record) {
+        if (item.installed !== true || item.installRevision !== record.revision
+          || item.sourceName !== collectorVersion(record)?.source_id) continue;
+      } else if (row.installSources.length !== 1 || item.sourceName !== row.installSources[0] || item.installed !== false) {
+        continue;
+      }
+      if (byId.has(row.id)) duplicates.add(row.id);
+      byId.set(row.id, item);
+    }
+    for (const id of duplicates) byId.delete(id);
+    return byId;
+  }, [rows, collectorCatalog, installRecordById]);
+
   // Independent reads may straddle an install/disable/upgrade. Never attach an
   // old runner's status, permissions or counters to the new install revision.
   const matchedRuntime = useMemo(() => {
@@ -249,6 +281,9 @@ export default function CollectorsPane({
     return map;
   }, [runtime, installRecordById]);
   const installedRows = allRows.filter((row) => row.installed === true);
+  const directoryRows = directoryTarget
+    ? [...installedRows].sort((a, b) => Number(b.id === directoryTarget) - Number(a.id === directoryTarget))
+    : installedRows;
   const installedCount = installs.kind === 'ready' && !allRows.some((row) => row.installed === null)
     ? installedRows.length : null;
   const readyRunnerCount = installedCount !== null && runtime.kind === 'ready'
@@ -523,6 +558,8 @@ export default function CollectorsPane({
                   key={row.key}
                   row={row}
                   installRecord={record}
+                  metadata={metadataById.get(row.id)}
+                  onOpenNotes={onOpenNotes}
                   selecting={selecting}
                   selected={selectedIds?.has(row.id) ?? false}
                   onToggleSelect={onToggleSelect}
@@ -547,7 +584,7 @@ export default function CollectorsPane({
       </section>
 
       {directoryOpen && onDirectoryChange && (
-        <Modal open size="md" title={t('目录与同步')} onClose={() => { setRescan(null); onDirectoryChange(false); }}>
+        <Modal open size="md" title={t('目录与同步')} onClose={() => { setRescan(null); setDirectoryTarget(null); onDirectoryChange(false); }}>
           <div className="manage-pane">
             <div className="manage-row-head">
               <strong>{t('授权目录')}</strong>
@@ -564,7 +601,7 @@ export default function CollectorsPane({
             )}
             {installedCount === 0 && <p role="status">{t('尚未安装采集器，请先从用量采集目录安装。')}</p>}
             <ul className="manage-list">
-              {installedRows.map((row) => {
+              {directoryRows.map((row) => {
                 const state = matchedRuntime.get(row.id);
                 const enabled = state?.runtime_authorized === true;
                 const confirming = state && rescan === state;
@@ -607,6 +644,7 @@ export default function CollectorsPane({
                           <Button size="sm" variant="outline" disabled={locked} onClick={() => setRescan(state ?? null)}>{t('重新扫描')}</Button>
                           <Button size="sm" variant="ghost" onClick={() => {
                             setRescan(null);
+                            setDirectoryTarget(null);
                             onDirectoryChange(false);
                             setDetailRowId(row.id);
                           }}>{t('详情')}</Button>
@@ -628,6 +666,13 @@ export default function CollectorsPane({
           row={detailRow}
           receipt={rowFeedback[detailRow.id]}
           installRecord={installRecordById.get(detailRow.id)}
+          metadata={metadataById.get(detailRow.id)}
+          onOpenNotes={onOpenNotes && ((notes) => { setDetailRowId(null); onOpenNotes(notes); })}
+          onDirectory={detailRow.installed === true && onDirectoryChange ? () => {
+            setDirectoryTarget(detailRow.id);
+            setDetailRowId(null);
+            onDirectoryChange(true);
+          } : undefined}
           runtimeAvailable={runtime.kind === 'ready'}
           runtimeState={matchedRuntime.get(detailRow.id)}
           fmtTime={fmtTime}
@@ -653,8 +698,15 @@ function collectorHref(id: string, source?: string): string {
   return '/plugin-installations?' + params.toString();
 }
 
+type CollectorMetadata = {
+  metadata?: PluginRow;
+  onOpenNotes?: (notes: PluginNotesValue) => void;
+};
+
 function CollectorRowItem({
   row,
+  metadata,
+  onOpenNotes,
   installRecord,
   selecting,
   selected,
@@ -668,7 +720,7 @@ function CollectorRowItem({
   onOpenDetail,
   onScan,
   onPreview,
-}: {
+}: CollectorMetadata & {
   row: CollectorRow;
   installRecord?: PluginInstall;
   selecting: boolean;
@@ -724,6 +776,7 @@ function CollectorRowItem({
         {t('来源')}：{row.sourceIds.join('、') || '—'}
         {' · '}{t('声明版本')}：{row.versions.length ? row.versions.join(', ') : '—'}
       </p>
+      {metadata?.description && <p className="manage-row-meta">{metadata.description}</p>}
       {runtimeState && (runtimeState.total_scans > 0 || runtimeState.last_scan_at_ms != null) && (
         <p className="manage-row-meta">
           {t('最近采集：{{time}} · 本次 {{last}} 条 · 累计 {{total}} 条（{{scans}} 次）', {
@@ -758,6 +811,7 @@ function CollectorRowItem({
         >
           {t('预览')}
         </Button>
+        {metadata && <PluginNotesButton row={metadata} onOpen={onOpenNotes} />}
         {row.installed === true && installRecord && (
           <PluginUpdateControl collectorId={row.id} revision={installRecord.revision} />
         )}
@@ -810,6 +864,9 @@ function CollectorReceipt({ receipt }: { receipt: RowActionResult }): JSX.Elemen
 
 function CollectorDetailDialog({
   row,
+  metadata,
+  onOpenNotes,
+  onDirectory,
   receipt,
   installRecord,
   runtimeAvailable,
@@ -820,9 +877,10 @@ function CollectorDetailDialog({
   onPreview,
   onUninstalled,
   onClose,
-}: {
+}: CollectorMetadata & {
   row: CollectorRow;
   receipt?: RowActionResult;
+  onDirectory?: () => void;
   installRecord?: PluginInstall;
   runtimeAvailable: boolean;
   runtimeState?: LocalCollectorRuntime;
@@ -902,6 +960,14 @@ function CollectorDetailDialog({
 
       <dl className="plugins-detail-grid">
         <div><dt>{t('插件标识')}</dt><dd><code>{row.id}</code></dd></div>
+        {metadata?.sourceName && <div><dt>{t('来源')}</dt><dd>{metadata.sourceName}</dd></div>}
+        {metadata?.repository && (
+          <div><dt>{t('开源仓库')}</dt><dd>
+            {metadata.homepage && /^https?:\/\//i.test(metadata.homepage)
+              ? <a href={metadata.homepage} target="_blank" rel="noopener noreferrer">{metadata.repository}</a>
+              : <code>{metadata.repository}</code>}
+          </dd></div>
+        )}
         <div><dt>{t('安装版本')}</dt><dd>{runtimeState?.installed_version ? `v${runtimeState.installed_version}` : (installRecord?.active_version ? `v${installRecord.active_version}` : '—')}</dd></div>
         <div><dt>{t('最近采集')}</dt><dd>{fmtTime(runtimeState?.last_scan_at_ms)}</dd></div>
         <div><dt>{t('来源')}</dt><dd>{row.sourceIds.join('、') || '—'}</dd></div>
@@ -952,6 +1018,8 @@ function CollectorDetailDialog({
         <Button variant="outline" size="sm" disabled={!canRun || busyKey !== null} onClick={onPreview}>
           {t('预览')}
         </Button>
+        {onDirectory && <Button variant="outline" size="sm" onClick={onDirectory}>{t('目录与同步')}</Button>}
+        {metadata && <PluginNotesButton row={metadata} onOpen={onOpenNotes} />}
         {installRecord && collectorVersion(installRecord)?.installed && (
           <Button variant="outline" size="sm" loading={exporting} onClick={handleExportZip}>
             {t('导出 ZIP')}

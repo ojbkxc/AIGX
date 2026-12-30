@@ -132,7 +132,7 @@ function detailHref(row: PluginRow): string {
   return `/plugin-installations?ecosystem=${encodeURIComponent(eco)}&source=${encodeURIComponent(row.sourceName ?? '')}&entry=${encodeURIComponent(row.entryId)}`;
 }
 
-function NotesButton({ row, onOpen }: { row: PluginRow; onOpen?: (notes: PluginNotesValue) => void }) {
+export function PluginNotesButton({ row, onOpen }: { row: PluginRow; onOpen?: (notes: PluginNotesValue) => void }) {
   const { t } = useTranslation();
   if (!onOpen || (!row.updateNotes && !row.notes && !row.releasePage)) return null;
   const release = row.updateNotes ?? {
@@ -293,7 +293,7 @@ export function PluginCard({
             {row.installed === true ? <Settings size={13} aria-hidden="true" /> : t('详情')}
           </Button>
         )}
-        <NotesButton row={row} onOpen={onOpenNotes} />
+        <PluginNotesButton row={row} onOpen={onOpenNotes} />
       </div>
     </li>
   );
@@ -442,7 +442,7 @@ export function PluginRows({
                     {!isTaskPseudo && (
                       <Button size="xs" variant="ghost" onClick={() => onOpenDetail(row)}>{t('详情')}</Button>
                     )}
-                    <NotesButton row={row} onOpen={onOpenNotes} />
+                    <PluginNotesButton row={row} onOpen={onOpenNotes} />
                   </td>
                 </tr>
               );

@@ -239,9 +239,12 @@ test('plugin categories isolate records, catalog families and local inspection',
   await choose('启动异常');
   await expect(page.getByText(/无法确认启动异常/)).toBeVisible();
   await choose('定时任务插件');
+  await expect(page.getByRole('link', { name: '返回插件页' })).toHaveAttribute('href', '/plugins?rail=scheduled');
   await expect(page.getByRole('button', { name: 'Timer' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Meter' })).toHaveCount(0);
   await choose('用量采集插件');
+  await expect(page.getByRole('link', { name: '返回插件页' })).toHaveAttribute('href', '/plugins?rail=collectors');
+  await expect(page.getByRole('link', { name: '目录与同步' })).toHaveAttribute('href', '/plugins?rail=collectors&panel=sync');
   await expect(page.getByRole('button', { name: 'Meter' })).toBeVisible();
   await choose('安装与来源');
   await page.getByText('本地文件检查（不会安装）').click();

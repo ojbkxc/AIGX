@@ -603,6 +603,49 @@ describe('PluginsPage（插件主页面）', () => {
     }
   });
 
+  it('opens exact collector notes, repository and sync from detail without a second modal or mutation', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    const signal = new AbortController().signal;
+    const [source] = await pluginApi.listPluginSources(signal);
+    const [, installed] = await pluginApi.listPluginInstalls(signal);
+    const pkg = {
+      id: 'col-a', name: 'CollectorA', family: 'local_collector', enabled: true,
+      repository: 'org/usage', repository_url: 'https://example.test/org/usage',
+      releases: [
+        { notes: 'Original release', artifact: { version: '1.0.0', sha256: 'b'.repeat(64), size: 1024 } },
+        { notes: 'Verified update details', artifact: { version: '1.1.0', sha256: 'd'.repeat(64), size: 2048 } },
+      ],
+    };
+    const origin = { ...source, snapshot: { ...source.snapshot!, upstream_discovery: { feed_kind: 'official', packages: [pkg] } } };
+    const sources = vi.spyOn(pluginApi, 'listPluginSources').mockResolvedValue([{ ...origin, id: 'mirror' }, origin]);
+    const installs = vi.spyOn(pluginApi, 'listPluginInstalls').mockResolvedValue([{
+      ...installed, updatable: true, update: {
+        current_version: '1.0.0', candidate_version: '1.1.0', source_id: 'official',
+        archive_sha256: 'd'.repeat(64), archive_bytes: 2048, already_approved: true,
+      },
+    }]);
+    try {
+      renderAt('/plugins?rail=collectors');
+      const row = (await screen.findByText('CollectorA')).closest('li')!;
+      expect(within(row).getByRole('button', { name: /更新日志.*1.1.0/ })).toBeTruthy();
+      fireEvent.click(within(row).getByRole('button', { name: '详情' }));
+      const detail = within(screen.getByRole('dialog'));
+      expect(detail.getByRole('link', { name: 'org/usage' }).getAttribute('href')).toBe(pkg.repository_url);
+      fireEvent.click(detail.getByRole('button', { name: /更新日志.*1.1.0/ }));
+      expect(await within(screen.getByRole('dialog')).findByText('Verified update details')).toBeTruthy();
+      expect(screen.queryByText('Original release')).toBeNull();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      fireEvent.click(within(row).getByRole('button', { name: '详情' }));
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '目录与同步' }));
+      expect(within(screen.getByRole('dialog')).getByText('CollectorA')).toBeTruthy();
+      expect(pluginMocks.pluginInstallAction).not.toHaveBeenCalled();
+    } finally {
+      sources.mockRestore();
+      installs.mockRestore();
+    }
+  });
+
   it('opens directory and sync from the menu, including when already on collectors', async () => {
     magpieResource = { kind: 'ready', catalog: { entries: [sampleMagpie], counts: { total: 1 }, refreshing: false } };
     renderAt('/plugins?rail=collectors');

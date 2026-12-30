@@ -1056,6 +1056,7 @@ export function PluginsPage(): JSX.Element {
                 onPaneResults={setPaneResults}
                 sharedTasks={taskCatalog}
                 scheduledRows={scheduledRows}
+                collectorCatalog={rail === 'collectors' ? rows : undefined}
                 onOpenSources={() => setDialog({ kind: 'sources' })}
                 onCreatePlugin={createTaskPlugin}
                 onBrowseProviders={() => changeRail('providers')}

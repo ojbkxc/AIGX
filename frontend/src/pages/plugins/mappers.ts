@@ -73,6 +73,7 @@ export type PluginRow = {
   runnerAttached?: boolean;
   activeVersion?: string | null;
   installRevision?: number;
+  installedArchiveSha256?: string;
   updateCandidate?: PluginInstall['update'];
   updateNotes?: { version: string; notes?: string | null; page?: string | null };
   updatable: boolean;
@@ -406,6 +407,7 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
       runnerAttached: activeMatch?.runner_attached,
       activeVersion: activeMatch?.active_version ?? null,
       installRevision: activeMatch?.revision,
+      installedArchiveSha256: activeVerRec?.installed ? activeVerRec.archive_sha256 : undefined,
       updateCandidate: update,
       updatable: Boolean(candidate),
       updateNotes: candidate && (candidate.notes || candidate.page)
@@ -462,6 +464,7 @@ function orphanInstallRows(
       runnerAttached: inst.runner_attached,
       activeVersion: inst.active_version ?? null,
       installRevision: activeRec ? inst.revision : undefined,
+      installedArchiveSha256: activeRec?.installed ? activeRec.archive_sha256 : undefined,
       updatable: false, // No matching live catalogue row to substantiate this candidate.
       errored: isInstallErrored(inst),
       name: inst.plugin_id,

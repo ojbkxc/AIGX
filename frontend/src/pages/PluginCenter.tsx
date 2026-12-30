@@ -1092,7 +1092,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
         <div>
         {magpieContract && scriptCount > 0 && <MagpieInventory contract={{ ...magpieContract, sources: scriptSources }} />}
         {section === 'error' ? <p role="status">{t('当前后端没有返回逐插件启动诊断，无法确认启动异常。')}</p> : <>
-        {section === 'collectors' && <p className="form-hint">{t('未接入当前电脑或服务器的本地用量扫描，仅展示目录与安装信息。')}</p>}
+        {section === 'collectors' && <p className="form-hint">{t('采集器运行受已批准的 wasm.json 声明目录限制，不会访问未授权路径。')}</p>}
         {section === 'updatable' && <p className="form-hint">{t('仅显示当前目录中身份与摘要匹配的更新。请核对权限后再批准，不会自动安装。')}</p>}
         <p className="form-hint">
           {t('管理员配置 HTTPS 插件源、目录快照、包校验预览与安装生命周期。校验只是预览，批准安装与启用分开；不改变原生请求。')}

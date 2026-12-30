@@ -29,6 +29,8 @@ import {
 } from '../../../api/taskPlugins';
 import { downloadBase64Zip, downloadTextFile } from '../../../api/pluginExtras';
 import type { PluginSortKey, PluginViewMode } from '../docs';
+import { PluginNotesButton } from '../PluginsCards';
+import type { PluginNotesValue } from '../PluginNotesDialog';
 import { PluginUpdateControl } from '../PluginUpdateControl';
 import { useScheduledData } from './useManageData';
 import type { Resource } from '../resourceTypes';
@@ -42,6 +44,7 @@ export type ScheduledStoreProps = {
   onPaneResults?: (results: PaneResults) => void;
   renderStore?: (rows: readonly PluginRow[]) => JSX.Element;
   onOpenDetail?: (row: PluginRow) => void;
+  onOpenNotes?: (notes: PluginNotesValue) => void;
 };
 
 type InstallFilter = 'all' | 'installed' | 'missing' | 'updatable';
@@ -85,6 +88,7 @@ export default function ScheduledPane({
   renderStore,
   onPaneResults,
   onOpenDetail,
+  onOpenNotes,
   onOpenSources,
   onCreatePlugin,
 }: ScheduledPaneProps): JSX.Element {
@@ -96,15 +100,36 @@ export default function ScheduledPane({
   const [source, setSource] = useState('');
   const sources = useMemo(() => Array.from(new Set(scheduledRows.flatMap((row) => row.sourceName ? [row.sourceName] : []))), [scheduledRows]);
   const activeSource = sources.includes(source) ? source : '';
-  const installedById = useMemo(() => new Map(scheduledRows.filter((row) => row.installed === true)
-    .map((row) => [row.entryId, row])), [scheduledRows]);
+  const pluginList = plugins.kind === 'ready' ? plugins.value : EMPTY_PLUGINS;
+  // The registry and task lists are independent reads. Do not put a newer
+  // installation's controls or notes on a stale runner snapshot.
+  const { installedById, staleIds } = useMemo(() => {
+    const installedById = new Map(scheduledRows.filter((row) => row.installed === true)
+      .map((row) => [row.entryId, row]));
+    const staleIds = new Set<string>();
+    const seen = new Set<string>();
+    for (const plugin of pluginList) {
+      const row = installedById.get(plugin.id);
+      if (seen.has(plugin.id) || (row?.installRevision != null && (
+        row.activeVersion !== plugin.version || !row.installedArchiveSha256
+        || row.installedArchiveSha256 !== plugin.archiveSha256
+        || (row.installState === 'enabled') !== (plugin.enabled !== false)
+      ))) {
+        staleIds.add(plugin.id);
+        installedById.delete(plugin.id);
+      }
+      seen.add(plugin.id);
+    }
+    return { installedById, staleIds };
+  }, [scheduledRows, pluginList]);
   const updatableIds = useMemo(() => {
     const ids = new Set(scheduledRows.filter((row) => row.updatable).map((row) => row.entryId));
     if (catalog.kind === 'ready') {
       for (const item of catalog.value.updates) if (item.id) ids.add(item.id);
     }
+    for (const id of staleIds) ids.delete(id);
     return ids;
-  }, [catalog, scheduledRows]);
+  }, [catalog, scheduledRows, staleIds]);
   const [runtime, setRuntime] = useState<'all' | 'ready' | 'not-ready' | 'draft'>('all');
   const [enabled, setEnabled] = useState<'all' | 'enabled' | 'disabled'>('all');
   const [jobBusy, setJobBusy] = useState<string | null>(null);
@@ -265,7 +290,6 @@ export default function ScheduledPane({
     setRunsFailed(false);
   };
 
-  const pluginList = plugins.kind === 'ready' ? plugins.value : EMPTY_PLUGINS;
   const jobList = jobs.kind === 'ready' ? jobs.value : EMPTY_JOBS;
   const counts = useMemo(() => countScheduled(pluginList, jobList), [pluginList, jobList]);
 
@@ -446,13 +470,14 @@ export default function ScheduledPane({
                       {row.runtimeReady ? t('运行器已就绪') : t('运行器未就绪')}
                     </Badge>
                   ) : <Badge tone="neutral">{t('已停用')}</Badge>}
+                  {staleIds.has(row.id) && <Badge tone="warning">{t('安装状态未确认')}</Badge>}
                   {updatableIds.has(row.id) && <Badge tone="warning">{t('有更新')}</Badge>}
                   <Badge tone="neutral">{jobs.kind === 'ready' ? t('实例 {{count}}', { count: row.jobCount }) : t('任务实例') + ' —'}</Badge>
                 </div>
                 {row.description && <p className="manage-row-meta">{row.description}</p>}
                 {row.domainsText && <p className="manage-row-meta">{t('适用域')}：{row.domainsText}</p>}
                 <div className="manage-row-actions">
-                  {row.enabled && (
+                  {row.enabled && !staleIds.has(row.id) && (
                     <Link className="btn btn-outline btn-xs" to={`/scheduled-tasks?plugin=${encodeURIComponent(row.id)}`}>
                       {t('新建任务')}
                     </Link>
@@ -460,6 +485,7 @@ export default function ScheduledPane({
                   {installedById.get(row.id)?.installRevision != null && (
                     <>
                       <PluginUpdateControl row={installedById.get(row.id)!} />
+                      <PluginNotesButton row={installedById.get(row.id)!} onOpen={onOpenNotes} />
                       {onOpenDetail && <Button size="xs" variant="outline" onClick={() => onOpenDetail(installedById.get(row.id)!)}>
                         {t('管理')}
                       </Button>}

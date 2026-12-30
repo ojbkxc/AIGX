@@ -12,6 +12,7 @@ export default function PluginInstallations(): JSX.Element {
   const detailLock = location.state && typeof location.state === 'object' ? location.state.pluginSourceLock : undefined;
   const section = pluginSection(params);
   const scheduled = section === 'scheduled';
+  const returnPath = section === 'providers' || section === 'sources' ? '/plugins' : '/plugins?rail=' + section;
   const ecosystem = params.get('ecosystem');
   const initialEcosystem = ecosystem === 'magpie' || ecosystem === 'a2a' || ecosystem === 'custom' ? ecosystem : 'all';
   // Keep this callback stable so PluginCenter's lock-resolution effect does
@@ -33,7 +34,8 @@ export default function PluginInstallations(): JSX.Element {
           <p className="form-hint">{t('在这里管理插件来源和安装；账号、模型和路由仍在各自的页面配置。')}</p>
         </div>
         <nav className="flex flex-wrap gap-3" aria-label={t('插件页面导航')}>
-          <Link to="/plugins">{t('返回插件页')}</Link>
+          <Link to={returnPath}>{t('返回插件页')}</Link>
+          {section === 'collectors' && <Link to="/plugins?rail=collectors&panel=sync">{t('目录与同步')}</Link>}
           {scheduled && <Link to={PLUGIN_PAGES.scheduledTasks}>{t('插件定时任务')}</Link>}
         </nav>
       </header>

@@ -51,6 +51,7 @@ vi.mock('../../../api/pluginExtras', async (importOriginal) => {
 });
 
 import ScheduledPane from './ScheduledPane';
+import { buildTaskPluginRows } from '../mappers';
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
@@ -106,6 +107,33 @@ const renderPane = (query?: string) => {
 };
 
 describe('ScheduledPane', () => {
+  it.each(['matching', 'version', 'digest', 'state'])('only exposes management and notes for the matching task install (%s)', async (kind) => {
+    const task = plugin({ id: 'clock', name: 'Clock', archiveSha256: 'd'.repeat(64) });
+    const [record] = buildTaskPluginRows([task]);
+    record.installRevision = 7;
+    record.installedArchiveSha256 = kind === 'digest' ? 'e'.repeat(64) : task.archiveSha256;
+    if (kind === 'version') record.activeVersion = '0.9';
+    if (kind === 'state') record.installState = 'disabled';
+    record.updateNotes = { version: '2', notes: 'New version' };
+    mocks.getTaskPluginsPayload.mockResolvedValue({ plugins: [task], drafts: [], updates: [], installs: [], store: [] });
+    mocks.listTaskJobs.mockResolvedValue([]);
+    const notes = vi.fn();
+    const results = vi.fn();
+    render(<MemoryRouter><ScheduledPane scheduledRows={[record]} onOpenDetail={vi.fn()}
+      onOpenNotes={notes} onPaneResults={results} /></MemoryRouter>);
+    const row = within((await screen.findByText('Clock')).closest('li')!);
+    if (kind === 'matching') {
+      expect(row.getByRole('button', { name: '管理' })).toBeTruthy();
+      fireEvent.click(row.getByRole('button', { name: /更新日志.*v2/ }));
+      expect(notes).toHaveBeenCalledWith({ name: 'Clock', version: '2', notes: 'New version' });
+    } else {
+      expect(row.getByText('安装状态未确认')).toBeTruthy();
+      expect(row.queryByRole('button', { name: /管理|更新日志/ })).toBeNull();
+      expect(row.queryByRole('link', { name: '新建任务' })).toBeNull();
+      expect(results.mock.calls[results.mock.calls.length - 1][0].installedIds.size).toBe(0);
+    }
+  });
+
   it('renders real plugins and jobs, and filters by runtime readiness', async () => {
     mocks.listTaskPlugins.mockResolvedValue([
       plugin({ id: 'signin', name: '每日签到' }),

@@ -32,6 +32,7 @@ type PaneProps = ScheduledStoreProps & {
   onClearQuery?: () => void;
   onOpenSources?: () => void;
   onCreatePlugin?: () => void;
+  collectorCatalog?: readonly PluginRow[];
   directoryOpen?: boolean;
   onDirectoryChange?: (open: boolean) => void;
   sharedSources?: Resource<PluginSource[]>;
@@ -53,6 +54,7 @@ export interface PluginsGalleryPaneProps {
   onPaneResults?: (results: PaneResults) => void;
   onBrowseProviders?: () => void;
   onCheckUpdates?: () => void;
+  collectorCatalog?: readonly PluginRow[];
   directoryOpen?: boolean;
   onDirectoryChange?: (open: boolean) => void;
   sharedSources?: Resource<PluginSource[]>;
@@ -148,6 +150,7 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
           onPaneResults={props.onPaneResults}
           sharedTasks={props.sharedTasks}
           scheduledRows={props.scheduledRows}
+          onOpenNotes={onOpenNotes}
           visibleTasks={visible}
           renderStore={(items) => renderList(items, 'scheduled')}
           onOpenDetail={onOpenDetail}
@@ -174,6 +177,8 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
             onClearQuery={onClearQuery}
             onOpenSources={onOpenSources}
             onPaneResults={props.onPaneResults}
+            collectorCatalog={props.collectorCatalog}
+            onOpenNotes={onOpenNotes}
             directoryOpen={props.directoryOpen}
             onDirectoryChange={props.onDirectoryChange}
             sharedSources={sharedSources}
