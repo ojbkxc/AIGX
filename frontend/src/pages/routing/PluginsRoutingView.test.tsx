@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PluginsRoutingView from './PluginsRoutingView';
 
@@ -32,6 +32,44 @@ function stub(network: unknown) {
 const base = { route_version: 4, runner_ready: true, channels: [] };
 
 describe('PluginsRoutingView', () => {
+  it('drops the previous account label while reloading and falls back to the exact ID on failure', async () => {
+    const network = { ...base, models: [{ public_model: 'public-alias', candidates: [
+      candidate({ eligible: false, reason: 'runner_unavailable' }),
+    ] }] };
+    stub(network);
+    render(<PluginsRoutingView />);
+    const oldLabel = 'fixture-plugin@1.0.0 · ' + accountId.slice(-8);
+    expect(await screen.findByText(oldLabel)).toBeTruthy();
+    let rejectLabels!: (error: Error) => void;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/plugins/route-network'
+      ? ok({ network: { ...network, route_version: 5 } })
+      : new Promise<never>((_, reject) => { rejectLabels = reject; })));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '刷新插件路由一览' })); });
+    expect(screen.getByText(/路由快照版本 5/)).toBeTruthy();
+    expect(screen.queryByText(oldLabel)).toBeNull();
+    expect(screen.getByText(accountId)).toBeTruthy();
+    await act(async () => { rejectLabels(new TypeError('offline')); });
+    expect(screen.getByText('无法读取账号名称，账号按 ID 显示。')).toBeTruthy();
+    expect(screen.getByText(accountId)).toBeTruthy();
+    expect(screen.queryByText(oldLabel)).toBeNull();
+  });
+
+  it('distinguishes an empty search from a genuinely unconfigured plugin network', async () => {
+    stub({ ...base, models: [{ public_model: 'public-alias', candidates: [candidate()] }] });
+    const { unmount } = render(<PluginsRoutingView />);
+    const search = await screen.findByRole('searchbox');
+    fireEvent.change(search, { target: { value: 'missing' } });
+    expect(screen.getByText('没有匹配的模型别名。')).toBeTruthy();
+    expect(screen.queryByText('尚未配置插件路由。')).toBeNull();
+    fireEvent.change(search, { target: { value: '' } });
+    expect(screen.getByRole('heading', { name: 'public-alias' })).toBeTruthy();
+    unmount();
+    stub({ ...base, models: [] });
+    render(<PluginsRoutingView />);
+    expect(await screen.findByText('尚未配置插件路由。')).toBeTruthy();
+    expect(screen.queryByText('没有匹配的模型别名。')).toBeNull();
+  });
+
   it('shows snapshot version, runner state, and per-reason exclusion breakdown with raw codes', async () => {
     stub({
       ...base,

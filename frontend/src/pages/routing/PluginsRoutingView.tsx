@@ -48,6 +48,7 @@ export default function PluginsRoutingView({ reloadSignal = 0 }: { reloadSignal?
     const ac = new AbortController();
     setStatus('loading');
     setNetwork(null);
+    setLabels(new Map());
     setLabelsUnavailable(false);
     request(ac.signal, '/api/plugins/route-network').then(readNetwork).then((n) => {
       if (!ac.signal.aborted) { setNetwork(n); setStatus('ready'); }
@@ -110,7 +111,7 @@ export default function PluginsRoutingView({ reloadSignal = 0 }: { reloadSignal?
             onChange={(e) => setQuery(e.target.value)} />
         </label>
         {visible.length === 0
-          ? <p className="prv-note">{t('没有匹配的模型别名。')}</p>
+          ? <p className="prv-note" role="status">{summary.models.length ? t('没有匹配的模型别名。') : t('尚未配置插件路由。')}</p>
           : <ul id={listId} className="prv-list" aria-label={t('模型别名')}>
             {visible.map((m) => <li key={m.publicModel}>
               <button type="button" className={`prv-item${m.publicModel === current?.publicModel ? ' is-on' : ''}`}
@@ -126,7 +127,7 @@ export default function PluginsRoutingView({ reloadSignal = 0 }: { reloadSignal?
           </ul>}
       </div>
       <div className="prv-detail" aria-live="polite">
-        {current ? <ModelDetail model={current} labels={labels} /> : <p className="prv-note">{t('尚未配置插件路由。')}</p>}
+        {current && <ModelDetail model={current} labels={labels} />}
       </div>
     </div>
   </section>;
