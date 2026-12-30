@@ -170,11 +170,47 @@ it('keeps package verification as preview and rejects identity or authority drif
   await expect(verifyPluginRelease('custom', input, signal)).rejects.toThrow('Invalid plugin verification preview response');
 });
 
+const enabledReceipt = {
+  ...install, revision: 2, state: 'enabled', active_version: '1.0.0',
+  versions: { '1.0.0': { ...version, installed: true, installed_at_utc_ms: 2 } },
+};
+const disabledReceipt = { ...enabledReceipt, state: 'disabled', revision: 3 };
+const removedReceipt = { ...install, state: 'uninstalled', revision: 4, versions: {} };
+
+function lifecycle(receipt: unknown) {
+  return envelope({
+    mode: 'plugin_install_lifecycle', runner_attached: false, runtime_authorized: false, install: receipt,
+  });
+}
+
+it.each([
+  ['disable', { expected_revision: 2 }, enabledReceipt],
+  ['enable', { expected_revision: 2, version: '1.0.0' }, disabledReceipt],
+  ['enable', { expected_revision: 1, version: '1.1.0' }, enabledReceipt],
+  ['uninstall', { expected_revision: 2 }, disabledReceipt],
+  ['uninstall', { expected_revision: 5 }, removedReceipt],
+  ['upgrade', { expected_revision: 2, version: '1.0.0' }, enabledReceipt],
+  ['rollback', { expected_revision: 1, version: '1.1.0' }, disabledReceipt],
+] as const)('rejects an inconsistent %s receipt for %j even on HTTP success', async (action, input, receipt) => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(lifecycle(receipt)));
+  await expect(pluginInstallAction('fixture', action, input, new AbortController().signal))
+    .rejects.toThrow('Invalid plugin install lifecycle response');
+});
+
+it.each([
+  ['enable', { expected_revision: 2, version: '1.0.0' }, enabledReceipt],
+  ['disable', { expected_revision: 3 }, disabledReceipt],
+  ['uninstall', { expected_revision: 4 }, removedReceipt],
+  ['upgrade', { expected_revision: 2, version: '1.0.0' }, disabledReceipt],
+  ['rollback', { expected_revision: 2, version: '1.0.0' }, disabledReceipt],
+] as const)('accepts an idempotent action or a disabled version switch for %s', async (action, input, receipt) => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(lifecycle(receipt)));
+  await expect(pluginInstallAction('fixture', action, input, new AbortController().signal)).resolves.toEqual(receipt);
+});
+
 it('approves installation and runs revision-protected lifecycle actions', async () => {
-  const approved = {
-    ...install, revision: 2, state: 'enabled', active_version: '1.0.0',
-    versions: { '1.0.0': { ...version, installed: true, installed_at_utc_ms: 2 } },
-  };
+  const approved = enabledReceipt;
+  const rolledBack = { ...disabledReceipt, revision: 4 };
   const fetch = vi.fn().mockResolvedValue(envelope({
     mode: 'plugin_install_approval', install_approved: true, enabled: true,
     runner_attached: false, runtime_authorized: false, install: approved,
@@ -191,16 +227,16 @@ it('approves installation and runs revision-protected lifecycle actions', async 
     expected_preview_revision: 1, acknowledge_unsigned: true, confirm_permission_change: false,
   });
 
-  fetch.mockReset().mockImplementation(async () => envelope({
-    mode: 'plugin_install_lifecycle', runner_attached: false,
-    runtime_authorized: false, install: approved,
-  }));
+  fetch.mockReset()
+    .mockResolvedValueOnce(lifecycle(approved))
+    .mockResolvedValueOnce(lifecycle(disabledReceipt))
+    .mockResolvedValueOnce(lifecycle(rolledBack));
   await expect(pluginInstallAction('fixture', 'enable', { expected_revision: 1, version: '1.0.0' }, signal))
     .resolves.toEqual(approved);
   await expect(pluginInstallAction('fixture', 'disable', { expected_revision: 2 }, signal))
-    .resolves.toEqual(approved);
+    .resolves.toEqual(disabledReceipt);
   await expect(pluginInstallAction('fixture', 'rollback', { expected_revision: 3, version: '1.0.0' }, signal))
-    .resolves.toEqual(approved);
+    .resolves.toEqual(rolledBack);
   expect(fetch.mock.calls.map(call => [call[0], JSON.parse(call[1].body as string)])).toEqual([
     ['/api/plugins/installs/fixture/enable', { expected_revision: 1, version: '1.0.0' }],
     ['/api/plugins/installs/fixture/disable', { expected_revision: 2 }],
@@ -213,12 +249,12 @@ it('approves installation and runs revision-protected lifecycle actions', async 
     runtime_authorized: true, install: approved,
   })).mockResolvedValueOnce(envelope({
     mode: 'plugin_install_lifecycle', runner_attached: true,
-    runtime_authorized: false, install: approved,
+    runtime_authorized: false, install: disabledReceipt,
   }));
   await expect(pluginInstallAction('fixture', 'enable', { expected_revision: 1, version: '1.0.0' }, signal))
     .resolves.toEqual(approved);
   await expect(pluginInstallAction('fixture', 'disable', { expected_revision: 2 }, signal))
-    .resolves.toEqual(approved);
+    .resolves.toEqual(disabledReceipt);
   fetch.mockResolvedValueOnce(envelope({
     mode: 'plugin_install_lifecycle', runner_attached: true,
     runtime_authorized: 'yes', install: approved,

@@ -632,6 +632,23 @@ export async function approvePluginInstall(
 
 export type InstallAction = 'enable' | 'disable' | 'upgrade' | 'rollback' | 'uninstall';
 
+// 启停、卸载允许后端幂等返回同一修订号。升级和回滚必须确实切换版本，
+// 且已停用插件切换版本后仍可保持停用。
+function matchesLifecycleReceipt(
+  receipt: PluginInstall, action: InstallAction, input: { expected_revision: number; version?: string },
+): boolean {
+  if (receipt.revision < input.expected_revision) return false;
+  switch (action) {
+    case 'enable': return receipt.state === 'enabled' && receipt.active_version === input.version;
+    case 'disable': return receipt.state === 'disabled';
+    case 'uninstall': return receipt.state === 'uninstalled';
+    case 'upgrade':
+    case 'rollback':
+      return receipt.revision > input.expected_revision && receipt.active_version === input.version
+        && (receipt.state === 'enabled' || receipt.state === 'disabled');
+  }
+}
+
 export async function pluginInstallAction(
   pluginId: string,
   action: InstallAction,
@@ -651,7 +668,7 @@ export async function pluginInstallAction(
   });
   if (data.mode !== 'plugin_install_lifecycle' || typeof data.runner_attached !== 'boolean'
       || typeof data.runtime_authorized !== 'boolean' || !isInstall(data.install)
-      || data.install.plugin_id !== pluginId) {
+      || data.install.plugin_id !== pluginId || !matchesLifecycleReceipt(data.install, action, input)) {
     throw new Error('Invalid plugin install lifecycle response');
   }
   return data.install;

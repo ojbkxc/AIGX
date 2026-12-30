@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as pluginApi from '../../api/pluginCenter';
 import type { MagpieCatalogEntry } from '../../api/magpieCatalog';
 
 vi.mock('react-i18next', () => ({
@@ -360,6 +361,92 @@ describe('PluginsPage（插件主页面）', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '批量停用' }));
     expect(await screen.findByText(/批量操作完成/)).toBeTruthy();
     expect(pluginMocks.pluginInstallAction).toHaveBeenCalledTimes(2);
+  });
+
+  async function confirmBatchDisable() {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt('/plugins?rail=installed');
+    await screen.findByText('Alpha');
+    fireEvent.click(screen.getByRole('button', { name: '批量管理' }));
+    fireEvent.click(screen.getByRole('button', { name: '全选' }));
+    fireEvent.click(screen.getByRole('button', { name: '批量停用' }));
+    const confirm = screen.getByRole('dialog', { name: '批量停用插件' });
+    fireEvent.click(within(confirm).getByRole('button', { name: '批量停用' }));
+    return screen.findByTestId('plugin-batch-dialog');
+  }
+
+  it('shows the disable queue during execution and retries only the failed plugin', async () => {
+    let rejectFirst!: (error: Error) => void;
+    pluginMocks.pluginInstallAction.mockReset().mockImplementationOnce(() =>
+      new Promise((_, reject) => { rejectFirst = reject; })).mockResolvedValue({});
+    const queue = await confirmBatchDisable();
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(within(queue).getByText('处理中…')).toBeTruthy();
+    expect(within(queue).getByRole('button', { name: '关闭' }).hasAttribute('disabled')).toBe(true);
+    await act(async () => { rejectFirst(new Error('temporarily unavailable')); });
+    const failed = within(queue).getByText('操作失败').closest('li')!;
+    const name = within(failed).getByText(/^(Alpha|CollectorA)$/).textContent;
+    expect(pluginMocks.pluginInstallAction).toHaveBeenCalledTimes(2);
+    fireEvent.click(within(queue).getByRole('button', { name: '失败' }));
+    fireEvent.click(within(queue).getByRole('button', { name: '重试失败项' }));
+    await waitFor(() => expect(within(queue).getAllByRole('listitem')).toHaveLength(2));
+    expect(pluginMocks.pluginInstallAction).toHaveBeenCalledTimes(3);
+    expect(pluginMocks.pluginInstallAction).toHaveBeenLastCalledWith(
+      name === 'Alpha' ? installedProviderId : 'col-a', 'disable', { expected_revision: 1 }, expect.any(AbortSignal),
+    );
+    expect(screen.getByText('批量操作完成：成功 2，冲突 0，失败 0。')).toBeTruthy();
+  });
+
+  it('keeps a revision conflict out of retry rather than replaying stale writes', async () => {
+    pluginMocks.pluginInstallAction.mockReset()
+      .mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }))
+      .mockRejectedValueOnce(new Error('temporary')).mockResolvedValue({});
+    const queue = await confirmBatchDisable();
+    expect(await within(queue).findByText(/修订号冲突/)).toBeTruthy();
+    fireEvent.click(within(queue).getByRole('button', { name: '重试失败项' }));
+    await waitFor(() => expect(within(queue).queryByRole('button', { name: '重试失败项' })).toBeNull());
+    expect(pluginMocks.pluginInstallAction).toHaveBeenCalledTimes(3);
+    expect(within(queue).getByText(/修订号冲突/)).toBeTruthy();
+    expect(screen.getByText('批量操作完成：成功 1，冲突 1，失败 0。')).toBeTruthy();
+  });
+
+  it('shows a failed update preflight in the queue without approving or upgrading anything', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    const signal = new AbortController().signal;
+    const [source] = await pluginApi.listPluginSources(signal);
+    const [installed] = await pluginApi.listPluginInstalls(signal);
+    const release = {
+      enabled: true, prerelease: false, size: 1024, target: 'wasm32-unknown-unknown',
+      asset_url: 'https://example.test/file.zip', signature: { state: 'absent' as const },
+    };
+    source.snapshot!.entries = [{
+      id: installedProviderId, name: 'Alpha', category: 'agent', enabled: true, omitted_releases: 0,
+      releases: [{ ...release, version: '1.0.0', sha256: 'a'.repeat(64) }, { ...release, version: '1.1.0', sha256: 'd'.repeat(64) }],
+    }];
+    const sources = vi.spyOn(pluginApi, 'listPluginSources').mockResolvedValueOnce([source]);
+    const installs = vi.spyOn(pluginApi, 'listPluginInstalls').mockResolvedValueOnce([{
+      ...installed, updatable: true, update: {
+        current_version: '1.0.0', candidate_version: '1.1.0', source_id: 'official',
+        archive_sha256: 'd'.repeat(64), archive_bytes: 1024, already_approved: false,
+      },
+    }]).mockRejectedValueOnce(new Error('offline'));
+    try {
+      renderAt();
+      await screen.findByText('Alpha');
+      fireEvent.click(screen.getByRole('button', { name: '批量管理' }));
+      fireEvent.click(screen.getByRole('button', { name: '全选' }));
+      fireEvent.click(screen.getByRole('button', { name: '批量更新' }));
+      const confirm = screen.getByRole('dialog', { name: '批量更新插件' });
+      fireEvent.click(within(confirm).getByRole('button', { name: '批量更新' }));
+      const queue = await screen.findByTestId('plugin-batch-dialog');
+      expect(await within(queue).findByText('读取最新安装状态失败，批量更新未执行。')).toBeTruthy();
+      expect(within(queue).getByRole('button', { name: '重试失败项' })).toBeTruthy();
+      expect(pluginMocks.approvePluginInstall).not.toHaveBeenCalled();
+      expect(pluginMocks.pluginInstallAction).not.toHaveBeenCalled();
+    } finally {
+      sources.mockRestore();
+      installs.mockRestore();
+    }
   });
 
   it('collectors rail renders only one unavailable notice and reuses parent data', async () => {

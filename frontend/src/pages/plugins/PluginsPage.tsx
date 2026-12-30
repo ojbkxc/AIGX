@@ -654,26 +654,28 @@ export function PluginsPage(): JSX.Element {
   const executeBatchQueue = async (action: BatchActionKind, initialItems: BatchQueueItem[]) => {
     setBatchBusy(true);
     setNotice(null);
-    let ok = 0;
-    let conflict = 0;
-    let failedCount = 0;
     const working = [...initialItems];
     let freshInstallsById: Map<string, PluginInstall> | null = null;
     let freshSources: PluginSource[] = [];
     if (action === 'update') {
+      const controller = startActionController();
       try {
         const [freshInstalls, sources] = await Promise.all([
-          listPluginInstalls(new AbortController().signal),
-          listPluginSources(new AbortController().signal),
+          listPluginInstalls(controller.signal),
+          listPluginSources(controller.signal),
         ]);
         if (!mountedRef.current) return;
         freshInstallsById = new Map(freshInstalls.map((item) => [item.plugin_id, item]));
         freshSources = sources;
       } catch {
         if (!mountedRef.current) return;
+        const error = t('读取最新安装状态失败，批量更新未执行。');
+        setBatchItems(working.map(item => item.status === 'pending' ? { ...item, status: 'failed', error } : item));
         setBatchBusy(false);
-        setNotice({ tone: 'alert', text: t('读取最新安装状态失败，批量更新未执行。') });
+        setNotice({ tone: 'alert', text: error });
         return;
+      } finally {
+        actionControllersRef.current.delete(controller);
       }
     }
     for (let i = 0; i < working.length; i += 1) {
@@ -682,7 +684,6 @@ export function PluginsPage(): JSX.Element {
       const row = entry.row;
       const version = row.activeVersion ?? row.version ?? row.versions[row.versions.length - 1];
       if (row.installRevision == null || (action === 'enable' && !version)) {
-        failedCount += 1;
         working[i] = { ...entry, status: 'failed', error: t('缺少安装修订号或版本信息') };
         if (mountedRef.current) setBatchItems([...working]);
         continue;
@@ -708,15 +709,12 @@ export function PluginsPage(): JSX.Element {
           );
         }
         if (!mountedRef.current || controller.signal.aborted) return;
-        ok += 1;
         working[i] = { ...entry, status: 'done', error: undefined };
       } catch (error) {
         if (!mountedRef.current || controller.signal.aborted) return;
         if (statusOfError(error) === 409) {
-          conflict += 1;
-          working[i] = { ...entry, status: 'failed', error: t('修订号冲突（409），请刷新后重试') };
+          working[i] = { ...entry, status: 'failed', conflict: true, error: t('修订号冲突（409），请刷新后重试') };
         } else {
-          failedCount += 1;
           const detail = action === 'update' && error instanceof Error && error.message ? error.message : t('操作失败');
           working[i] = { ...entry, status: 'failed', error: detail };
         }
@@ -726,6 +724,10 @@ export function PluginsPage(): JSX.Element {
       }
     }
     if (!mountedRef.current) return;
+    // 重试只执行可重试的失败项，汇总始终覆盖整个队列。
+    const ok = working.filter(item => item.status === 'done').length;
+    const conflict = working.filter(item => item.conflict).length;
+    const failedCount = working.length - ok - conflict;
     setBatchBusy(false);
     setSelectedIds(new Set());
     setSelecting(false);
@@ -751,10 +753,16 @@ export function PluginsPage(): JSX.Element {
             : r.installRevision != null
     ));
     if (targets.length === 0 || batchBusy) return;
-    if (action === 'uninstall') {
-      setBatchAction('uninstall');
-      setBatchItems(targets.map((row) => ({ row, status: 'pending' })));
+    const openQueue = () => {
+      const queued: BatchQueueItem[] = targets.map(row => ({ row, status: 'pending' }));
+      setBatchAction(action);
+      setBatchItems(queued);
       setBatchOpen(true);
+      // 确认框同步关闭，由队列弹窗独占进度和重试。卸载仍需逐项核对后再点开始。
+      if (action !== 'uninstall') void executeBatchQueue(action, queued);
+    };
+    if (action === 'uninstall') {
+      openQueue();
       return;
     }
     if (action === 'update') {
@@ -763,13 +771,7 @@ export function PluginsPage(): JSX.Element {
         message: t('将校验并升级选中的 {{count}} 个可更新插件（含社区/自定义目录源）。未签名包将按包摘要钉住确认安装；权限有变化的项不会自动批准，将标为失败供单独确认。', { count: targets.length }),
         confirmText: t('批量更新'),
         danger: false,
-        onConfirm: async () => {
-          const queued: BatchQueueItem[] = targets.map((row) => ({ row, status: 'pending' }));
-          setBatchAction('update');
-          setBatchItems(queued);
-          setBatchOpen(true);
-          await executeBatchQueue('update', queued);
-        },
+        onConfirm: openQueue,
       });
       return;
     }
@@ -780,18 +782,13 @@ export function PluginsPage(): JSX.Element {
         : t('将停用选中的 {{count}} 个插件，账号和配置不会删除。', { count: targets.length }),
       confirmText: action === 'enable' ? t('批量启用') : t('批量停用'),
       danger: action === 'disable',
-      onConfirm: async () => {
-        const queued: BatchQueueItem[] = targets.map((row) => ({ row, status: 'pending' }));
-        setBatchAction(action);
-        setBatchItems(queued);
-        await executeBatchQueue(action, queued);
-      },
+      onConfirm: openQueue,
     });
   };
 
   const handleRetryFailedBatch = () => {
     if (batchBusy) return;
-    const reset = batchItems.map((item) => (item.status === 'failed' ? { ...item, status: 'pending' as const, error: undefined } : item));
+    const reset = batchItems.map((item) => (item.status === 'failed' && !item.conflict ? { ...item, status: 'pending' as const, error: undefined } : item));
     setBatchItems(reset);
     void executeBatchQueue(batchAction, reset);
   };

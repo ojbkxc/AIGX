@@ -14,6 +14,7 @@ export type BatchItemStatus = 'pending' | 'running' | 'done' | 'failed';
 export type BatchQueueItem = {
   row: PluginRow;
   status: BatchItemStatus;
+  conflict?: boolean;
   error?: string;
 };
 
@@ -116,8 +117,8 @@ export function PluginBatchDialog({
         </ul>
 
         <div className="plugins-detail-actions">
-          {counts.failed > 0 && !running && (
-            <Button variant="outline" size="sm" onClick={onRetryFailed}>
+          {!running && items.some(item => item.status === 'failed' && !item.conflict) && (
+            <Button variant="outline" size="sm" onClick={() => { setFilter('all'); onRetryFailed(); }}>
               {t('重试失败项')}
             </Button>
           )}
