@@ -2,7 +2,7 @@
  * API client for A2A Plugins Page parity endpoints (`/api/plugins/*`, `/api/cline/headers`, `/api/zcode/captcha-pool`).
  */
 import { authHeaders } from './auth-session';
-import { requestPluginCenter } from './pluginCenter';
+import { requestPluginCenter, type VersionRecord } from './pluginCenter';
 
 export type PluginSettings = {
   checkMode: 'follow' | 'custom';
@@ -261,9 +261,23 @@ export async function exportPluginZip(id: string, signal?: AbortSignal): Promise
   };
 }
 
-export function downloadBase64Zip(filename: string, zipBase64: string): void {
-  if (!zipBase64) return;
+/** An upgrade may have completed between rendering the dialog and GET /export. */
+export function downloadInstalledPluginZip(
+  receipt: PluginExportZip,
+  expected: Pick<VersionRecord, 'version' | 'archive_sha256' | 'archive_bytes' | 'installed'>,
+): void {
+  if (!expected.installed || receipt.version !== expected.version
+      || !receipt.sha256 || receipt.sha256 !== expected.archive_sha256 || receipt.bytes !== expected.archive_bytes) {
+    throw new Error('Plugin export does not match the selected installation');
+  }
+  downloadBase64Zip(receipt.filename, receipt.zipBase64, receipt.bytes);
+}
+
+export function downloadBase64Zip(filename: string, zipBase64: string, expectedBytes: number): void {
   const binary = atob(zipBase64);
+  if (!binary.startsWith('PK\x03\x04') || binary.length !== expectedBytes) {
+    throw new Error('Invalid ZIP payload');
+  }
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   const blob = new Blob([bytes], { type: 'application/zip' });
@@ -272,9 +286,12 @@ export function downloadBase64Zip(filename: string, zipBase64: string): void {
   link.href = url;
   link.download = filename;
   document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
 }
 
 export function downloadTextFile(filename: string, content: string, mime = 'text/javascript;charset=utf-8'): void {
@@ -284,9 +301,12 @@ export function downloadTextFile(filename: string, content: string, mime = 'text
   link.href = url;
   link.download = filename;
   document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
 }
 
 export async function getPluginSourcesMeta(signal?: AbortSignal): Promise<Record<string, SourceMeta>> {

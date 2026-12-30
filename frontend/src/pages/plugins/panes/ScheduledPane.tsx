@@ -153,11 +153,11 @@ export default function ScheduledPane({
   }, []);
 
   const handleExportPlugin = (pluginId: string, version: string, draft: boolean) => {
-    if (exportingId) return;
+    if (exportingId || exportZipId) return;
     const key = `${draft ? 'draft' : 'plugin'}:${pluginId}`;
     setExportingId(key);
     setJobNotice(null);
-    exportTaskPlugin(pluginId, version).then(
+    exportTaskPlugin(pluginId, version, draft ? 'draft' : 'installed').then(
       (exported) => {
         if (!mountedRef.current) return;
         if (exported.version !== version || exported.draft !== draft) {
@@ -167,29 +167,32 @@ export default function ScheduledPane({
         downloadTextFile(exported.filename || `${pluginId}.js`, exported.content);
         setJobNotice({ tone: 'status', text: t('已导出脚本：{{filename}}', { filename: exported.filename || `${pluginId}.js` }) });
       },
-      () => {
-        if (!mountedRef.current) return;
-        setJobNotice({ tone: 'alert', text: t('导出任务脚本失败：{{id}}', { id: pluginId }) });
-      },
-    ).finally(() => { if (mountedRef.current) setExportingId(null); });
+    ).catch(() => {
+      if (!mountedRef.current) return;
+      setJobNotice({ tone: 'alert', text: t('导出任务脚本失败：{{id}}', { id: pluginId }) });
+    }).finally(() => { if (mountedRef.current) setExportingId(null); });
   };
 
-  const handleExportPluginZip = (pluginId: string) => {
+  const handleExportPluginZip = async (pluginId: string, version: string, draft: boolean) => {
     if (exportZipId || exportingId) return;
-    setExportZipId(pluginId);
+    setExportZipId((draft ? 'draft:' : 'plugin:') + pluginId);
     setJobNotice(null);
-    exportTaskPluginZip(pluginId).then(
-      (exported) => {
-        if (!mountedRef.current) return;
-        downloadBase64Zip(exported.filename || `${pluginId}.zip`, exported.zipBase64);
-        setJobNotice({ tone: 'status', text: t('已导出插件包：{{filename}}', { filename: exported.filename || `${pluginId}.zip` }) });
-      },
-      (error: unknown) => {
-        if (!mountedRef.current) return;
-        const detail = error instanceof Error && error.message ? error.message : t('未知');
-        setJobNotice({ tone: 'alert', text: t('导出插件包失败：{{detail}}', { detail }) });
-      },
-    ).finally(() => { if (mountedRef.current) setExportZipId(null); });
+    try {
+      const exported = await exportTaskPluginZip(pluginId, version, undefined, draft ? 'draft' : 'installed');
+      if (!mountedRef.current) return;
+      if (exported.draft !== draft || exported.version !== version) {
+        setJobNotice({ tone: 'alert', text: t('导出插件包失败。') });
+        return;
+      }
+      downloadBase64Zip(exported.filename, exported.zipBase64, exported.size);
+      setJobNotice({ tone: 'status', text: t('已导出插件包：{{filename}}', { filename: exported.filename }) });
+    } catch (error) {
+      if (!mountedRef.current) return;
+      const detail = error instanceof Error && error.message ? error.message : t('未知');
+      setJobNotice({ tone: 'alert', text: t('导出插件包失败：{{detail}}', { detail }) });
+    } finally {
+      if (mountedRef.current) setExportZipId(null);
+    }
   };
 
   const handleRunJob = (job: TaskJob) => {
@@ -495,7 +498,7 @@ export default function ScheduledPane({
                     size="xs"
                     variant="ghost"
                     loading={exportingId === `plugin:${row.id}`}
-                    disabled={exportingId !== null}
+                    disabled={exportingId !== null || exportZipId !== null || staleIds.has(row.id)}
                     onClick={() => handleExportPlugin(row.id, row.version, false)}
                   >
                     {t('导出 .js')}
@@ -503,9 +506,9 @@ export default function ScheduledPane({
                   <Button
                     size="xs"
                     variant="ghost"
-                    loading={exportZipId === row.id}
-                    disabled={exportingId !== null || (exportZipId !== null && exportZipId !== row.id)}
-                    onClick={() => handleExportPluginZip(row.id)}
+                    loading={exportZipId === 'plugin:' + row.id}
+                    disabled={exportingId !== null || exportZipId !== null || staleIds.has(row.id)}
+                    onClick={() => void handleExportPluginZip(row.id, row.version, false)}
                   >
                     {t('导出 ZIP')}
                   </Button>
@@ -533,7 +536,7 @@ export default function ScheduledPane({
                     size="xs"
                     variant="ghost"
                     loading={exportingId === `draft:${draft.id}`}
-                    disabled={exportingId !== null}
+                    disabled={exportingId !== null || exportZipId !== null}
                     onClick={() => handleExportPlugin(draft.id, draft.activeVersion, true)}
                   >
                     {t('导出 .js')}
@@ -541,9 +544,9 @@ export default function ScheduledPane({
                   <Button
                     size="xs"
                     variant="ghost"
-                    loading={exportZipId === draft.id}
-                    disabled={exportingId !== null || (exportZipId !== null && exportZipId !== draft.id)}
-                    onClick={() => handleExportPluginZip(draft.id)}
+                    loading={exportZipId === 'draft:' + draft.id}
+                    disabled={exportingId !== null || exportZipId !== null}
+                    onClick={() => void handleExportPluginZip(draft.id, draft.activeVersion, true)}
                   >
                     {t('导出 ZIP')}
                   </Button>

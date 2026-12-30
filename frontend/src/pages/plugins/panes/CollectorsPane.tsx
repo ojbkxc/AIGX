@@ -14,7 +14,7 @@ import {
   scanLocalCollector,
   type LocalCollectorRuntime,
 } from '../../../api/localCollectors';
-import { downloadBase64Zip, exportPluginZip } from '../../../api/pluginExtras';
+import { downloadInstalledPluginZip, exportPluginZip } from '../../../api/pluginExtras';
 import type { PluginSortKey, PluginViewMode } from '../docs';
 import {
   collectorEntries,
@@ -900,19 +900,24 @@ function CollectorDetailDialog({
   const roots = runtimeState?.allowed_roots ?? [];
   const requires = runtimeState?.requires ?? [];
 
+  const exportController = useRef<AbortController | null>(null);
+  useEffect(() => () => exportController.current?.abort(), []);
   const handleExportZip = () => {
-    if (exporting) return;
+    const version = installRecord && collectorVersion(installRecord);
+    if (exporting || !version?.installed) return;
+    const controller = new AbortController();
+    exportController.current = controller;
     setExporting(true);
     setFeedback(null);
-    exportPluginZip(row.id).then(
-      (res) => {
-        downloadBase64Zip(res.filename, res.zipBase64);
-        setFeedback({ tone: 'status', text: t('已导出插件包：{{filename}}', { filename: res.filename }) });
-      },
-      () => {
-        setFeedback({ tone: 'alert', text: t('导出插件包失败。') });
-      },
-    ).finally(() => setExporting(false));
+    exportPluginZip(row.id, controller.signal).then((res) => {
+      if (controller.signal.aborted) return;
+      downloadInstalledPluginZip(res, version);
+      setFeedback({ tone: 'status', text: t('已导出插件包：{{filename}}', { filename: res.filename }) });
+    }).catch(() => {
+      if (!controller.signal.aborted) setFeedback({ tone: 'alert', text: t('导出插件包失败。') });
+    }).finally(() => {
+      if (!controller.signal.aborted) setExporting(false);
+    });
   };
 
   const handleUninstall = () => {

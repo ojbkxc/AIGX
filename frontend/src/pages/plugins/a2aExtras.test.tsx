@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { downloadBase64Zip, downloadInstalledPluginZip } from '../../api/pluginExtras';
 import type { PermissionSet } from '../../api/pluginCenter';
 import { PermissionDiffView, capabilityLabel } from './PermissionDiffView';
 import { PluginBatchDialog, type BatchQueueItem } from './PluginBatchDialog';
@@ -156,5 +157,19 @@ describe('Wave 1 A2A extras components', () => {
     expect(screen.getByText('更新内容')).toBeTruthy();
     expect(screen.getByRole('link', { name: /查看发布页面/ }).getAttribute('href'))
       .toBe('https://github.com/example/repo/releases/tag/v2.0.0');
+  });
+});
+
+describe('installed plugin downloads', () => {
+  it('does not download a changed archive or a package with missing ZIP data', () => {
+    const approved = { version: '1', archive_sha256: 'a'.repeat(64), archive_bytes: 5, installed: true };
+    const receipt = { version: '1', sha256: approved.archive_sha256, bytes: 5, filename: 'p.zip', zipBase64: 'UEsDBBQ=' };
+    for (const changed of [{ version: '2' }, { sha256: 'b'.repeat(64) }, { bytes: 4 }]) {
+      expect(() => downloadInstalledPluginZip({ ...receipt, ...changed }, approved)).toThrow(/does not match/);
+    }
+    expect(() => downloadInstalledPluginZip(receipt, { ...approved, installed: false })).toThrow(/does not match/);
+    expect(() => downloadBase64Zip('p.zip', '', 0)).toThrow('Invalid ZIP payload');
+    expect(() => downloadBase64Zip('p.zip', btoa('error'), 5)).toThrow('Invalid ZIP payload');
+    expect(() => downloadBase64Zip('p.zip', receipt.zipBase64, 7)).toThrow('Invalid ZIP payload');
   });
 });

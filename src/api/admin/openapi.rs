@@ -2003,10 +2003,10 @@ fn paths_settings_ops() -> Value {
             "get": op_params("插件", "读取停用草稿详情（含当前活动版本 rawScript 与版本列表；不含任务参数/密钥）", &[path_param("id")])
         },
         "/api/task-plugins/{id}/export": {
-            "get": op_params("插件", "导出单文件任务脚本（仅头部声明与脚本体，不含任务参数、密钥、运行结果）", &[path_param("id"), query_param("version", "string", "草稿版本；省略时用活动版本")])
+            "get": op_params("插件", "导出单文件任务脚本（仅头部声明与脚本体，不含任务参数、密钥、运行结果）", &[path_param("id"), query_param("version", "string", "指定导出版本，省略时使用活动版本"), query_param("draft", "boolean", "true 仅导出草稿，false 仅导出已安装插件，省略时优先草稿")])
         },
         "/api/task-plugins/{id}/export-zip": {
-            "get": op_params("插件", "导出可重新导入的任务插件 ZIP 包（pack.json + script.js + 可选图标，不含任务参数、密钥与运行记录）", &[path_param("id"), query_param("version", "string", "草稿版本；省略时用活动版本")])
+            "get": op_params("插件", "导出可重新导入的任务插件 ZIP 包（pack.json + script.js + 可选图标，不含任务参数、密钥与运行记录）", &[path_param("id"), query_param("version", "string", "指定导出版本，省略时使用活动版本"), query_param("draft", "boolean", "true 仅导出草稿，false 仅导出已安装插件，省略时优先草稿")])
         },
         "/api/task-plugins/{id}/versions/{version}/activate": {
             "post": op_params("插件", "把草稿的指定版本设为当前版本（草稿仍不可运行）", &[path_param("id"), path_param("version")])

@@ -700,7 +700,7 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     expect((within(rows[1]).getByRole('button', { name: '设为当前' }) as HTMLButtonElement).disabled).toBe(true);
 
     fireEvent.click(within(rows[0]).getByRole('button', { name: '导出' }));
-    await waitFor(() => expect(mocks.exportTaskPlugin).toHaveBeenCalledWith('draft-a', '0.1.0'));
+    await waitFor(() => expect(mocks.exportTaskPlugin).toHaveBeenCalledWith('draft-a', '0.1.0', 'draft'));
     expect(await screen.findByTestId('scheduled-export-content')).toBeTruthy();
     fireEvent.click(screen.getAllByRole('button', { name: '关闭' }).slice(-1)[0]);
 
@@ -737,7 +737,7 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     const card = await screen.findByTestId('scheduled-draft-card');
 
     fireEvent.click(within(card).getByRole('button', { name: '导出' }));
-    await waitFor(() => expect(mocks.exportTaskPlugin).toHaveBeenCalledWith('draft-a', '0.1.0'));
+    await waitFor(() => expect(mocks.exportTaskPlugin).toHaveBeenCalledWith('draft-a', '0.1.0', 'draft'));
     expect((await screen.findByTestId('scheduled-export-content')).textContent).toBe('/* script body */');
     expect(screen.getByText(/仅导出草稿脚本头部与脚本体/)).toBeTruthy();
     fireEvent.click(screen.getAllByRole('button', { name: '关闭' }).slice(-1)[0]);
@@ -762,7 +762,7 @@ describe('ScheduledTasksPage (A2A 1:1)', () => {
     const exportButton = within(card).getByRole('button', { name: '导出' });
     fireEvent.click(exportButton);
     await screen.findByText('导出任务脚本失败：signin');
-    expect(mocks.exportTaskPlugin).toHaveBeenCalledWith('signin', '1.0.0');
+    expect(mocks.exportTaskPlugin).toHaveBeenCalledWith('signin', '1.0.0', 'installed');
     expect(screen.queryByTestId('scheduled-export-content')).toBeNull();
     fireEvent.click(exportButton);
     expect((await screen.findByTestId('scheduled-export-content')).textContent).toBe('enabled script');

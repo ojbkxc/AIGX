@@ -157,6 +157,7 @@ export type TaskPluginExport = {
 
 /** Exported re-importable task plugin ZIP package (pack.json + script.js + icon). */
 export type TaskPluginExportZip = {
+  draft?: boolean;
   filename: string;
   zipBase64: string;
   size: number;
@@ -800,14 +801,27 @@ export async function deleteTaskPluginDraft(id: string): Promise<void> {
   await requestData(`${PLUGINS_PATH}/${encodeURIComponent(id)}`, jsonInit('DELETE'));
 }
 
+type TaskExportOrigin = 'installed' | 'draft';
+
+function exportQuery(version?: string, origin?: TaskExportOrigin): string {
+  const query = new URLSearchParams();
+  if (version) query.set('version', version);
+  if (origin) query.set('draft', String(origin === 'draft'));
+  const params = query.toString();
+  return params ? '?' + params : '';
+}
+
 /** `GET /api/task-plugins/:id/export`: script header + body only (no secrets/results). */
-export async function exportTaskPlugin(id: string, version?: string): Promise<TaskPluginExport> {
-  const query = version ? `?version=${encodeURIComponent(version)}` : '';
+export async function exportTaskPlugin(id: string, version?: string, origin?: TaskExportOrigin): Promise<TaskPluginExport> {
+  const query = exportQuery(version, origin);
   const data = await requestData(
     `${PLUGINS_PATH}/${encodeURIComponent(id)}/export${query}`,
     { method: 'GET', headers: authHeaders() },
   );
-  if (!isExport(data)) throw new Error('Invalid task plugin export response');
+  if (!isExport(data) || !data.content || (version && data.version !== version)
+      || (origin && data.draft !== (origin === 'draft'))) {
+    throw new Error('Invalid task plugin export response');
+  }
   return data;
 }
 
@@ -816,21 +830,26 @@ export async function exportTaskPluginZip(
   id: string,
   version?: string,
   signal?: AbortSignal,
+  origin?: TaskExportOrigin,
 ): Promise<TaskPluginExportZip> {
-  const query = version ? `?version=${encodeURIComponent(version)}` : '';
+  const query = exportQuery(version, origin);
   const data = await requestData(
     `${PLUGINS_PATH}/${encodeURIComponent(id)}/export-zip${query}`,
     { method: 'GET', headers: authHeaders(), signal },
   );
   if (typeof data.filename !== 'string' || !data.filename
-      || typeof data.zipBase64 !== 'string' || !data.zipBase64) {
+      || typeof data.zipBase64 !== 'string' || !data.zipBase64
+      || !Number.isSafeInteger(data.size) || Number(data.size) <= 0
+      || typeof data.version !== 'string' || !data.version || (version && data.version !== version)
+      || (origin && data.draft !== (origin === 'draft'))) {
     throw new Error('Invalid task plugin zip export response');
   }
   return {
     filename: data.filename,
     zipBase64: data.zipBase64,
-    size: typeof data.size === 'number' ? data.size : 0,
-    version: typeof data.version === 'string' ? data.version : '',
+    size: Number(data.size),
+    version: data.version,
+    draft: typeof data.draft === 'boolean' ? data.draft : undefined,
   };
 }
 

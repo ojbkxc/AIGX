@@ -196,6 +196,10 @@ pub(crate) async fn get_task_plugin_draft(
 pub(crate) struct ExportQuery {
     #[serde(default)]
     version: Option<String>,
+    /// An explicit choice must never fall through to the other record. Older
+    /// clients omit this flag and retain draft-first resolution.
+    #[serde(default)]
+    draft: Option<bool>,
 }
 
 pub(crate) async fn export_task_plugin(
@@ -207,11 +211,11 @@ pub(crate) async fn export_task_plugin(
     let _actor = authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        enabled::export_task_plugin(state, id, query.version)
+        enabled::export_task_plugin(state, id, query.version, query.draft)
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = (state, id, query.version);
+        let _ = (state, id, query.version, query.draft);
         Err(unavailable())
     }
 }
@@ -229,11 +233,11 @@ pub(crate) async fn export_task_plugin_zip(
     let _actor = authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
     {
-        enabled::export_task_plugin_zip(state, id, query.version)
+        enabled::export_task_plugin_zip(state, id, query.version, query.draft)
     }
     #[cfg(not(feature = "sqlite-kv"))]
     {
-        let _ = (state, id, query.version);
+        let _ = (state, id, query.version, query.draft);
         Err(unavailable())
     }
 }
@@ -1472,6 +1476,21 @@ mod enabled {
         Ok(no_store(json!({"draft": draft})))
     }
 
+    /// Draft lookup is optional for legacy links and forbidden for installed-only exports.
+    pub(super) fn select_export_draft(
+        draft: Option<bool>,
+        read: impl FnOnce() -> anyhow::Result<Option<DraftRecord>>,
+    ) -> Result<Option<DraftRecord>, (StatusCode, Json<Value>)> {
+        if draft == Some(false) {
+            return Ok(None);
+        }
+        let record = read().map_err(|error| map_draft_error(&error))?;
+        if draft == Some(true) && record.is_none() {
+            return Err(error_response("草稿不存在", StatusCode::NOT_FOUND));
+        }
+        Ok(record)
+    }
+
     /// Export an A2A single-file task script: header + script body only.
     /// Task job values, encrypted secrets, storage snapshots and run history
     /// live in `TaskStore` and are never read or included here.
@@ -1479,9 +1498,9 @@ mod enabled {
         state: AppState,
         id: String,
         version: Option<String>,
+        draft: Option<bool>,
     ) -> Reply {
-        let store = drafts(&state);
-        if let Some(record) = store.get(&id).map_err(|error| map_draft_error(&error))? {
+        if let Some(record) = select_export_draft(draft, || drafts(&state).get(&id))? {
             let requested = version.unwrap_or_else(|| record.active_version.clone());
             let Some(entry) = record.versions.get(&requested) else {
                 return Err(error_response(
@@ -1633,9 +1652,11 @@ mod enabled {
         state: AppState,
         id: String,
         version: Option<String>,
+        draft: Option<bool>,
     ) -> Reply {
-        let store = drafts(&state);
-        let view = if let Some(record) = store.get(&id).map_err(|error| map_draft_error(&error))? {
+        let record = select_export_draft(draft, || drafts(&state).get(&id))?;
+        let is_draft = record.is_some();
+        let view = if let Some(record) = record {
             let requested = version.unwrap_or_else(|| record.active_version.clone());
             let Some(entry) = record.versions.get(&requested) else {
                 return Err(error_response(
@@ -1675,6 +1696,7 @@ mod enabled {
             "zipBase64": zip_base64,
             "size": size,
             "version": version_value,
+            "draft": is_draft,
         })))
     }
 
@@ -1983,6 +2005,38 @@ mod tests {
         InlinePatchBody,
     };
     use serde_json::json;
+
+    #[test]
+    fn export_never_substitutes_a_namesake_for_an_explicit_origin() {
+        use super::enabled::select_export_draft;
+        use crate::plugin_package::task_plugins::drafts::DraftRecord;
+
+        let record = || DraftRecord {
+            id: "daily".into(),
+            revision: 1,
+            active_version: "1.0".into(),
+            versions: Default::default(),
+            created_at: 0,
+            updated_at: 0,
+            updated_by: String::new(),
+        };
+        assert!(
+            select_export_draft(Some(false), || panic!("unexpected draft read"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            select_export_draft(Some(true), || Ok(None)).unwrap_err().0,
+            super::StatusCode::NOT_FOUND
+        );
+        assert!(select_export_draft(Some(true), || Ok(Some(record())))
+            .unwrap()
+            .is_some());
+        assert!(select_export_draft(None, || Ok(Some(record())))
+            .unwrap()
+            .is_some());
+        assert!(select_export_draft(None, || Ok(None)).unwrap().is_none());
+    }
 
     #[test]
     fn unpersisted_success_is_explicit_and_not_retryable() {

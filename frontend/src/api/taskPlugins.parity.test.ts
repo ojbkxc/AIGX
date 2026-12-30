@@ -6,6 +6,7 @@ import {
   duplicateTaskJob,
   exportTaskJobTemplate,
   exportTaskPlugin,
+  exportTaskPluginZip,
   getTaskJobsPayload,
   getTaskPluginDraft,
   getTaskPluginsPayload,
@@ -197,6 +198,35 @@ describe('task plugin drafts and schedule template API', () => {
       message: '草稿版本已变化，请刷新后重试',
       status: 409,
     });
+  });
+
+  it('binds JS and ZIP requests to the requested origin and version', async () => {
+    const zip = { filename: 'daily.zip', version: '1+1', zipBase64: 'UEsDBBQ=', size: 5, draft: true };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(envelope({ ...exportRow, draft: false }))
+      .mockResolvedValueOnce(envelope(zip));
+    vi.stubGlobal('fetch', fetch);
+    await expect(exportTaskPlugin('daily', '0.1.0', 'installed')).resolves.toMatchObject({ draft: false });
+    await expect(exportTaskPluginZip('daily', '1+1', undefined, 'draft')).resolves.toEqual(zip);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      '/api/task-plugins/daily/export?version=0.1.0&draft=false',
+      '/api/task-plugins/daily/export-zip?version=1%2B1&draft=true',
+    ]);
+  });
+
+  it('rejects ambiguous, stale, or wrong-origin export responses', async () => {
+    const zip = { filename: 'daily.zip', version: '1', zipBase64: 'UEsDBBQ=', size: 5 };
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(envelope(exportRow))
+      .mockResolvedValueOnce(envelope(zip))
+      .mockResolvedValueOnce(envelope({ ...zip, draft: false }))
+      .mockResolvedValueOnce(envelope({ ...zip, draft: true, version: '2' }))
+      .mockResolvedValueOnce(envelope({ ...zip, draft: true, size: 0 }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(exportTaskPlugin('daily', '0.1.0', 'installed')).rejects.toThrow('Invalid task plugin export response');
+    for (let i = 0; i < 4; ++i) {
+      await expect(exportTaskPluginZip('daily', '1', undefined, 'draft')).rejects.toThrow('Invalid task plugin zip export response');
+    }
   });
 
   it('exports a draft version and deletes a single version', async () => {

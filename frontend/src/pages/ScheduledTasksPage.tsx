@@ -545,7 +545,7 @@ export function ScheduledTasksPage(): JSX.Element {
     setBusyDraftId(draft.id);
     try {
       const requestedVersion = version ?? draft.activeVersion;
-      const res = await exportTaskPlugin(draft.id, requestedVersion);
+      const res = await exportTaskPlugin(draft.id, requestedVersion, 'draft');
       if (!res.draft || res.version !== requestedVersion) {
         throw new Error(t('导出任务脚本失败：{{id}}', { id: draft.id }));
       }
@@ -567,7 +567,7 @@ export function ScheduledTasksPage(): JSX.Element {
 
   const handleExportPlugin = (plugin: TaskPlugin) => void (async () => {
     try {
-      const res = await exportTaskPlugin(plugin.id, plugin.version);
+      const res = await exportTaskPlugin(plugin.id, plugin.version, 'installed');
       if (res.draft || res.version !== plugin.version) {
         throw new Error(t('导出任务脚本失败：{{id}}', { id: plugin.id }));
       }
@@ -1089,7 +1089,7 @@ export function ScheduledTasksPage(): JSX.Element {
         onEditPlugin={(plugin) => void (async () => {
           // 已审批启用的插件不能原地编辑：导出为单文件脚本后在编辑器里作为新草稿打开。
           try {
-            const res = await exportTaskPlugin(plugin.id, plugin.version);
+            const res = await exportTaskPlugin(plugin.id, plugin.version, 'installed');
             if (res.draft || res.version !== plugin.version) {
               throw new Error(t('导出任务脚本失败：{{id}}', { id: plugin.id }));
             }

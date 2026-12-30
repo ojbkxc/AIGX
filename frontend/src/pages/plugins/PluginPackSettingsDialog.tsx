@@ -25,7 +25,7 @@ import {
   type PluginSource,
 } from '../../api/pluginCenter';
 import {
-  downloadBase64Zip,
+  downloadInstalledPluginZip,
   exportPluginZip,
   reloadPlugin,
   setPluginProviderEnabled,
@@ -285,20 +285,16 @@ export function PluginPackSettingsDialog({
   };
 
   const handleExportZip = () => {
-    if (exporting) return;
+    if (exporting || !activeVersionRecord?.installed) return;
     setExporting(true);
     setOpFeedback(null);
-    exportPluginZip(row.entryId).then(
-      (res) => {
-        downloadBase64Zip(res.filename, res.zipBase64);
-        if (mountedRef.current) {
-          setOpFeedback({ tone: 'status', text: t('已导出插件包：{{name}}', { name: res.filename }) });
-        }
-      },
-      () => {
-        if (mountedRef.current) setOpFeedback({ tone: 'alert', text: t('导出插件包失败。') });
-      },
-    ).finally(() => { if (mountedRef.current) setExporting(false); });
+    exportPluginZip(row.entryId).then((res) => {
+      if (!mountedRef.current) return;
+      downloadInstalledPluginZip(res, activeVersionRecord);
+      setOpFeedback({ tone: 'status', text: t('已导出插件包：{{name}}', { name: res.filename }) });
+    }).catch(() => {
+      if (mountedRef.current) setOpFeedback({ tone: 'alert', text: t('导出插件包失败。') });
+    }).finally(() => { if (mountedRef.current) setExporting(false); });
   };
 
   const handleProviderToggle = (providerId: string, enabled: boolean) => {
@@ -473,9 +469,11 @@ export function PluginPackSettingsDialog({
                       {t('加载诊断')}
                     </Button>
                   )}
-                  <Button size="xs" variant="ghost" loading={exporting} onClick={handleExportZip}>
-                    <Download size={12} aria-hidden="true" /> {t('导出 ZIP')}
-                  </Button>
+                  {activeVersionRecord?.installed && (
+                    <Button size="xs" variant="ghost" loading={exporting} onClick={handleExportZip}>
+                      <Download size={12} aria-hidden="true" /> {t('导出 ZIP')}
+                    </Button>
+                  )}
                 </div>
               </div>
               {startupItem?.error && <p className="plugins-card-reason" style={{ margin: 0 }}>{startupItem.error}</p>}

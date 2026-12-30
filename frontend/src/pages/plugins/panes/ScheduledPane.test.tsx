@@ -304,7 +304,7 @@ describe('ScheduledPane', () => {
     const button = await screen.findByRole('button', { name: '导出 .js' });
     fireEvent.click(button);
     await screen.findByText('导出任务脚本失败：signin');
-    expect(mocks.exportTaskPlugin).toHaveBeenCalledWith('signin', '1.0.0');
+    expect(mocks.exportTaskPlugin).toHaveBeenCalledWith('signin', '1.0.0', 'installed');
     expect(mocks.downloadTextFile).not.toHaveBeenCalled();
     fireEvent.click(button);
     await screen.findByText('导出任务脚本失败：signin');
@@ -332,19 +332,41 @@ describe('ScheduledPane', () => {
     expect(screen.getByText('早间任务')).toBeTruthy();
   });
 
+  it('separates ZIP exports for a draft and an installed task with identical IDs and versions', async () => {
+    const task = plugin({ id: 'shared', name: 'Installed' });
+    mocks.listTaskJobs.mockResolvedValue([]);
+    mocks.getTaskPluginsPayload.mockResolvedValue({ plugins: [task], drafts: [
+      { ...task, name: 'Working copy', activeVersion: '1.0.0' },
+    ], updates: [], installs: [], store: [] });
+    const receipt = { filename: 'shared.zip', zipBase64: 'UEsDBBQ=', version: '1.0.0', size: 5, draft: true };
+    mocks.exportTaskPluginZip.mockResolvedValueOnce(receipt).mockResolvedValueOnce(receipt);
+    render(<MemoryRouter><ScheduledPane /></MemoryRouter>);
+    const installed = within((await screen.findByText('Installed')).closest('li')!);
+    const draft = within(screen.getByText('Working copy').closest('li')!);
+    fireEvent.click(installed.getByRole('button', { name: '导出 ZIP' }));
+    expect(await screen.findByText('导出插件包失败。')).toBeTruthy();
+    expect(mocks.exportTaskPluginZip).toHaveBeenCalledWith('shared', '1.0.0', undefined, 'installed');
+    expect(mocks.downloadBase64Zip).not.toHaveBeenCalled();
+    fireEvent.click(draft.getByRole('button', { name: '导出 ZIP' }));
+    expect(await screen.findByText('已导出插件包：shared.zip')).toBeTruthy();
+    expect(mocks.exportTaskPluginZip).toHaveBeenCalledWith('shared', '1.0.0', undefined, 'draft');
+    expect(mocks.downloadBase64Zip).toHaveBeenCalledTimes(1);
+    expect(mocks.downloadBase64Zip).toHaveBeenCalledWith('shared.zip', 'UEsDBBQ=', 5);
+  });
+
   it('exports task plugin ZIP via export-zip and surfaces backend errors without fake success', async () => {
     mocks.listTaskPlugins.mockResolvedValue([plugin({ id: 'signin', name: '每日签到' })]);
     mocks.listTaskJobs.mockResolvedValue([]);
     mocks.exportTaskPluginZip.mockResolvedValueOnce({
-      filename: 'signin-1.0.0.zip', zipBase64: 'UEsDBBQ=', size: 128, version: '1.0.0',
+      filename: 'signin-1.0.0.zip', zipBase64: 'UEsDBBQ=', size: 5, version: '1.0.0', draft: false,
     });
     renderPane();
 
     const pluginsRegion = await screen.findByRole('region', { name: '任务插件' });
     const exportButtons = await within(pluginsRegion).findAllByRole('button', { name: '导出 ZIP' });
     fireEvent.click(exportButtons[0]);
-    await waitFor(() => expect(mocks.downloadBase64Zip).toHaveBeenCalledWith('signin-1.0.0.zip', 'UEsDBBQ='));
-    expect(mocks.exportTaskPluginZip).toHaveBeenCalledWith('signin');
+    await waitFor(() => expect(mocks.downloadBase64Zip).toHaveBeenCalledWith('signin-1.0.0.zip', 'UEsDBBQ=', 5));
+    expect(mocks.exportTaskPluginZip).toHaveBeenCalledWith('signin', '1.0.0', undefined, 'installed');
     expect(await screen.findByText('已导出插件包：signin-1.0.0.zip')).toBeTruthy();
 
     mocks.downloadBase64Zip.mockClear();

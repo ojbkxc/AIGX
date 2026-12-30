@@ -67,7 +67,8 @@ A2A camelCase 命名。
 | `PUT /api/task-plugins/:id` | 编辑停用草稿 `{rawScript, expectedRevision?}`；rawScript 头部 id 必须一致；`expectedRevision` 过期返回 409；已审批启用插件不可直接编辑（409） |
 | `DELETE /api/task-plugins/:id` | 删除整个停用草稿；已启用任务插件返回 409（请走插件中心停用/卸载） |
 | `GET /api/task-plugins/:id/draft` | 读取停用草稿详情（含当前活动版本 `rawScript` 与版本列表；不含任务参数/密钥） |
-| `GET /api/task-plugins/:id/export?version=` | 导出单文件脚本（仅头部声明与脚本体，不含任务参数、密钥、运行结果）；草稿任意版本或已启用插件 |
+| `GET /api/task-plugins/:id/export` | 导出单文件脚本。仅包含头部声明与脚本体，排除任务参数、密钥与运行结果 |
+| `GET /api/task-plugins/:id/export-zip` | 导出可重新导入的任务插件包，包含 `pack.json`、`script.js` 和可选图标 |
 | `POST /api/task-plugins/:id/versions/:version/activate` | 切换草稿当前版本（草稿仍不可运行） |
 | `DELETE /api/task-plugins/:id/versions/:version` | 删除草稿指定版本；最后一个版本返回 409（需删除整个草稿） |
 | `POST /api/task-plugins/parse` | `{rawScript}` 只读解析/归一化单文件脚本，返回 `plugin` 与归一化 `rawScript`；不安装、不执行 |
@@ -86,6 +87,11 @@ A2A camelCase 命名。
 | `POST /api/task-jobs/cron-preview` | `{cronExpression,timezone?,count?}` 校验并预览最多 5 次执行时间；无效时 200 `{valid:false,error}`（与 A2A 一致） |
 | `GET /api/task-jobs/:id/template` | 导出调度模板（仅 `schema/kind/pluginId/pluginVersion/cronExpression/timezone/timeoutSeconds`；不含任务名、参数、密钥、运行结果或历史） |
 | `POST /api/task-jobs/template/validate` | 白名单校验调度模板（拒绝 `values`/`secrets`/结果等其它字段），返回停用草稿预填（`enabled:false`）与插件可用性（`ready`/`runner_not_ready`/`disabled`/`not_installed`）及 `versionMismatch` |
+
+两个导出接口都接受可选的 `version` 和 `draft` 查询参数。省略版本时使用活动版本。
+`draft=true` 只查草稿，`draft=false` 只查已安装插件。指定来源下找不到目标时返回 404。
+旧链接未指定来源时仍优先查找同 ID 草稿。两种响应都包含实际的 `draft` 与 `version`。
+前后端分离升级时请先更新服务端。旧版 ZIP 响应缺少来源标记，新页面会拒绝该下载，以免导出同名草稿。
 
 路径与 A2A v3.7.4 对齐：`/api/task-plugins*`、`/api/task-jobs*`。A2A 中
 商店安装（`/install-store`）、编辑器试跑（`/preview`）、验证码租约（`/captcha/*`）
