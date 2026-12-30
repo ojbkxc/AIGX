@@ -109,7 +109,7 @@ export function duration(t: T, ms: number | null | undefined): string {
 }
 
 export function hasFailures(run: MaintenanceRunView): boolean {
-  return run.failed > 0 || run.metadata?.status === 'failed';
+  return run.status === 'failed' || run.status === 'partial' || run.failed > 0 || run.metadata?.status === 'failed';
 }
 
 /**

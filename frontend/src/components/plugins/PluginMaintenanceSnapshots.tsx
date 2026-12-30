@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../api';
 import { listPluginSources, type PluginSource } from '../../api/pluginCenter';
 import { formatDateTime } from '../../lib/format';
+import { maintenanceReceipt, matchesMaintenanceRun } from '../../lib/maintenanceReceipt';
 import { PLUGIN_PAGES } from '../../lib/pluginStatus';
+import { hasFailures, runOutcomeMessage } from '../../pages/maintenance/format';
 import type { MaintenanceRunView, MaintenanceTaskId, MaintenanceTaskView } from '../../types';
 import { Button, Card, SkeletonList } from '../ui';
 import { PluginMaintenanceControls, type MaintenanceScope } from './PluginMaintenanceControls';
@@ -48,7 +50,7 @@ function snapshotUtc(ms: number) {
 }
 
 function isoOrUndefined(ms: number | null | undefined) {
-  return ms && Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : undefined;
+  return ms ? snapshotUtc(ms) ?? undefined : undefined;
 }
 
 function runStatusLabel(t: (s: string) => string, status: string): string {
@@ -70,8 +72,9 @@ export default function PluginMaintenanceSnapshots({ refreshTrigger = 0 }: { ref
   const [maintenance, setMaintenance] = useState<MaintenanceRead>({ kind: 'loading' });
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState('');
-  const [actionNotice, setActionNotice] = useState('');
+  const [submitted, setSubmitted] = useState<MaintenanceRunView | null>(null);
   const inflight = useRef<AbortController | null>(null);
+  const overviewRead = useRef<AbortController | null>(null);
   const manualLock = useRef(false);
   const mounted = useRef(true);
 
@@ -80,31 +83,50 @@ export default function PluginMaintenanceSnapshots({ refreshTrigger = 0 }: { ref
     return () => {
       mounted.current = false;
       inflight.current?.abort();
+      overviewRead.current?.abort();
     };
   }, []);
 
-  const loadMaintenance = useCallback(async (): Promise<void> => {
+  const loadMaintenance = useCallback(async (poll = false): Promise<void> => {
+    if (poll && overviewRead.current) return;
+    overviewRead.current?.abort();
+    const controller = new AbortController();
+    overviewRead.current = controller;
     try {
-      const res = await api.getMaintenanceOverview({ limit: 1 });
-      if (!mounted.current) return;
+      const res = await api.getMaintenanceOverview({ limit: 1 }, controller.signal);
+      if (controller.signal.aborted) return;
       const data = res?.data;
+      if (res?.success !== true || !Array.isArray(data?.tasks)) throw new Error('Invalid maintenance overview');
       const tasks: Partial<Record<MaintenanceTaskId, MaintenanceTaskView>> = {};
-      for (const row of data?.tasks ?? []) {
+      for (const row of data.tasks) {
         if (row && (row.id === 'pluginCatalogCheck' || row.id === 'magpiePluginCheck' || row.id === 'installedScriptCheck')) {
           tasks[row.id] = row;
         }
       }
       const latest: Partial<Record<MaintenanceTaskId, MaintenanceRunView>> = {};
       for (const [, taskId] of SCOPES) {
-        const run = data?.latest?.[taskId];
-        if (run) latest[taskId] = run;
+        const run = data.latest?.[taskId];
+        if (!run) continue;
+        if (!matchesMaintenanceRun(run, taskId)) throw new Error('Invalid maintenance run');
+        latest[taskId] = run;
       }
       setMaintenance({ kind: 'ready', tasks, latest });
+      // 概览可能暂时还停留在上一轮。只有同一次执行的终态可以更新本次提示。
+      setSubmitted(current => {
+        if (!current || !tasks[current.taskId]) return null;
+        const next = latest[current.taskId];
+        if (!next) return current;
+        if (next.id !== current.id) return next.startedAt > current.startedAt ? null : current;
+        if ((next.retryOf ?? null) !== (current.retryOf ?? null)) return null;
+        return current.status === 'running' ? next : current;
+      });
     } catch (error) {
-      if (!mounted.current) return;
+      if (controller.signal.aborted) return;
       const status = error && typeof error === 'object' && 'status' in error
         ? (error as { status?: unknown }).status : undefined;
       setMaintenance({ kind: status === 404 || status === 503 ? 'unavailable' : 'error' });
+    } finally {
+      if (overviewRead.current === controller) overviewRead.current = null;
     }
   }, []);
 
@@ -112,17 +134,23 @@ export default function PluginMaintenanceSnapshots({ refreshTrigger = 0 }: { ref
     void loadMaintenance();
   }, [loadMaintenance, refreshTrigger]);
 
+  const ready = useMemo(() => {
+    if (maintenance.kind !== 'ready') return null;
+    if (!submitted) return maintenance;
+    return { ...maintenance, latest: { ...maintenance.latest, [submitted.taskId]: submitted } };
+  }, [maintenance, submitted]);
+
   // 检查执行中时轻量轮询，跑完后自动转为最新结果（页面不可见时不请求）。
   useEffect(() => {
-    if (maintenance.kind !== 'ready') return;
+    if (!ready) return;
     const running = SCOPES.some(([, taskId]) =>
-      maintenance.tasks[taskId]?.running || maintenance.latest[taskId]?.status === 'running');
+      ready.tasks[taskId]?.running || ready.latest[taskId]?.status === 'running');
     if (!running) return;
     const timer = window.setInterval(() => {
-      if (!document.hidden) void loadMaintenance();
+      if (!document.hidden) void loadMaintenance(true);
     }, 2_000);
     return () => window.clearInterval(timer);
-  }, [maintenance, loadMaintenance]);
+  }, [ready, loadMaintenance]);
 
   function readStoredSnapshots() {
     if (inflight.current) return;
@@ -140,7 +168,6 @@ export default function PluginMaintenanceSnapshots({ refreshTrigger = 0 }: { ref
     });
   }
 
-  const ready = maintenance.kind === 'ready' ? maintenance : null;
   const task = ready?.tasks[PLUGIN_TASK_ID] ?? null;
   const latest = ready?.latest[PLUGIN_TASK_ID] ?? null;
   const outcomeOf = (status: string, failed: number): 'success' | 'failure' | 'partial' | 'skipped' | 'interrupted' | 'running' => {
@@ -166,31 +193,42 @@ export default function PluginMaintenanceSnapshots({ refreshTrigger = 0 }: { ref
         };
         actions[scope] = {
           setEnabled: (enabled: boolean) => { void setAutoEnabled(taskId, enabled); },
-          pending: actionBusy || scopeTask.running,
+          pending: actionBusy || scopeTask.running || run?.status === 'running',
         };
       }
-      if (run) {
+      const at = isoOrUndefined(run?.startedAt);
+      if (run && at) {
         results[scope] = {
           outcome: outcomeOf(run.status, run.failed),
-          at: new Date(run.startedAt).toISOString(),
+          at,
         };
       }
     }
   }
 
-  async function runCheck(id: 'pluginCatalogCheck' | 'magpiePluginCheck') {
+  function actionResult(run: MaintenanceRunView) {
+    if (run.status !== 'running' && (run.status !== 'completed' || hasFailures(run))) {
+      return <p role="alert">{runOutcomeMessage(t, run.status, hasFailures(run))}</p>;
+    }
+    if (run.taskId === 'magpiePluginCheck') return <p role="status">{t('已提交 Magpie 清单刷新，请查看运行结果')}</p>;
+    if (run.retryOf) return <p role="status">{run.status === 'running' ? t('已重试失败项，完成后会自动刷新状态') : t('已重新执行插件目录检查')}</p>;
+    return <p role="status">{run.status === 'running' ? t('插件目录检查已开始，完成后会自动刷新状态') : t('插件目录检查已完成')}</p>;
+  }
+
+  async function runCheck(id: 'pluginCatalogCheck' | 'magpiePluginCheck', retryOf?: string) {
     if (manualLock.current || actionBusy || !ready?.tasks[id] || ready.tasks[id]?.running || ready.latest[id]?.status === 'running') return;
+    if (retryOf && (latest?.id !== retryOf || latest.failed <= 0)) return;
     manualLock.current = true;
     setActionBusy(true);
     setActionError('');
-    setActionNotice('');
+    setSubmitted(null);
     try {
-      const res = await api.runMaintenance(id);
+      const res = retryOf ? await api.retryMaintenance(retryOf) : await api.runMaintenance(id);
       if (!mounted.current) return;
-      const running = res?.data?.status === 'running';
-      setActionNotice(id === 'magpiePluginCheck' ? t('已提交 Magpie 清单刷新，请查看运行结果') : running ? t('插件目录检查已开始，完成后会自动刷新状态') : t('插件目录检查已完成'));
+      const detail = maintenanceReceipt(res, { taskId: id, retryOf });
+      if (detail) setSubmitted(detail);
+      else setActionError(t('操作结果未确认，请刷新后核对。'));
       await loadMaintenance();
-      if (running) window.setTimeout(() => { if (mounted.current) void loadMaintenance(); }, 2_000);
     } catch (error) {
       if (!mounted.current) return;
       setActionError(error instanceof Error ? error.message : String(error));
@@ -209,26 +247,6 @@ export default function PluginMaintenanceSnapshots({ refreshTrigger = 0 }: { ref
       if (mounted.current) await loadMaintenance();
     } catch (error) {
       if (mounted.current) setActionError(error instanceof Error ? error.message : String(error));
-    } finally {
-      if (mounted.current) setActionBusy(false);
-    }
-  }
-
-  async function retryLatest() {
-    if (actionBusy || !latest) return;
-    setActionBusy(true);
-    setActionError('');
-    setActionNotice('');
-    try {
-      const res = await api.retryMaintenance(latest.id);
-      if (!mounted.current) return;
-      setActionNotice(res?.data?.status === 'running'
-        ? t('已重试失败项，完成后会自动刷新状态')
-        : t('已重新执行插件目录检查'));
-      await loadMaintenance();
-    } catch (error) {
-      if (!mounted.current) return;
-      setActionError(error instanceof Error ? error.message : String(error));
     } finally {
       if (mounted.current) setActionBusy(false);
     }
@@ -269,7 +287,9 @@ export default function PluginMaintenanceSnapshots({ refreshTrigger = 0 }: { ref
         <p>{t('自动升级：未启用（当前版本仅检查并报告可更新，不自动升级插件）')}</p>
         {maintenance.kind === 'loading' && <p role="status">{t('正在读取插件目录检查状态…')}</p>}
         {maintenance.kind === 'unavailable' && <p role="status">{t('当前后端未提供插件目录检查状态接口。')}</p>}
-        {maintenance.kind === 'error' && <p role="alert">{t('无法读取插件目录检查状态。')}</p>}
+        {maintenance.kind === 'error' && <p role="alert">{t('无法读取插件目录检查状态。')}{' '}
+          <Button size="sm" variant="outline" onClick={() => void loadMaintenance()}>{t('重试')}</Button>
+        </p>}
         {ready && !task && <p role="status">{t('当前后端未提供 pluginCatalogCheck 维护任务。')}</p>}
         {ready && task ? <>
           {latest ? (() => {
@@ -293,15 +313,15 @@ export default function PluginMaintenanceSnapshots({ refreshTrigger = 0 }: { ref
             {latest && latest.failed > 0 ? <Button
               size="sm"
               variant="outline"
-              disabled={actionBusy}
-              onClick={() => void retryLatest()}
+              disabled={actionBusy || task.running || latest.status === 'running'}
+              onClick={() => void runCheck(PLUGIN_TASK_ID, latest.id)}
             >{t('重试失败项')}</Button> : null}
           </div>
         </> : null}
         {ready?.tasks.magpiePluginCheck && <Button size="sm" variant="outline"
           disabled={actionBusy || ready.tasks.magpiePluginCheck.running || ready.latest.magpiePluginCheck?.status === 'running'}
           onClick={() => void runCheck('magpiePluginCheck')}>{t('立即刷新 Magpie 清单')}</Button>}
-        {actionNotice && <p role="status">{actionNotice}</p>}
+        {ready && submitted && actionResult(submitted)}
         {actionError && <p role="alert">{actionError}</p>}
         <PluginMaintenanceControls
           preferences={ready ? preferences : undefined}

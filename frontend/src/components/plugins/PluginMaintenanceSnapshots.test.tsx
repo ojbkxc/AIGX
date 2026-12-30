@@ -1,10 +1,10 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { api } from '../../api';
 import { listPluginSources, type PluginSource } from '../../api/pluginCenter';
 import { formatDateTime } from '../../lib/format';
-import type { MaintenanceOverviewView } from '../../types';
+import type { MaintenanceDetailView, MaintenanceOverviewView } from '../../types';
 import PluginMaintenanceSnapshots from './PluginMaintenanceSnapshots';
 
 vi.mock('../../api', () => ({
@@ -56,6 +56,114 @@ const overview = (): { success: true; data: MaintenanceOverviewView } => ({
 
 const mount = () => render(<MemoryRouter><PluginMaintenanceSnapshots /></MemoryRouter>);
 const read = () => fireEvent.click(screen.getByRole('button', { name: '读取已保存的目录快照' }));
+const receipt = (patch: Partial<MaintenanceDetailView> = {}): MaintenanceDetailView => ({
+  ...overview().data.latest!.pluginCatalogCheck!, id: 'run-2', results: [], ...patch,
+});
+
+it.each([
+  ['failed', '维护已结束，有失败项，请查看明细'],
+  ['partial', '维护已结束，有失败项，请查看明细'],
+  ['skipped', '维护已结束，本次全部跳过'],
+  ['interrupted', '维护已中断，结果可能已部分生效，请查看明细'],
+] as const)('does not claim a completed check for a %s receipt', async (status, message) => {
+  vi.mocked(api.getMaintenanceOverview).mockResolvedValue(overview());
+  vi.mocked(api.runMaintenance).mockResolvedValue({ success: true, data: receipt({
+    status, failed: status === 'failed' || status === 'partial' ? 1 : 0, refreshed: status === 'partial' ? 1 : 0,
+  }) });
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: '立即执行插件目录检查' }));
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(screen.queryByText('插件目录检查已完成')).toBeNull();
+});
+
+it.each([
+  { success: true },
+  { success: false, data: receipt() },
+  { success: true, data: receipt({ taskId: 'magpiePluginCheck' }) },
+  { success: true, data: receipt({ id: '' }) },
+])('requires a matching check receipt before announcing completion %#', async response => {
+  vi.mocked(api.getMaintenanceOverview).mockResolvedValue(overview());
+  vi.mocked(api.runMaintenance).mockResolvedValue(response);
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: '立即执行插件目录检查' }));
+  expect(await screen.findByText('操作结果未确认，请刷新后核对。')).toBeTruthy();
+  expect(screen.queryByText('插件目录检查已完成')).toBeNull();
+  expect(api.runMaintenance).toHaveBeenCalledTimes(1);
+});
+
+it('rejects a retry of a different run and never retries a running task', async () => {
+  const response = overview();
+  const latest = response.data.latest!.pluginCatalogCheck!;
+  latest.failed = 1;
+  latest.status = 'partial';
+  vi.mocked(api.getMaintenanceOverview).mockResolvedValue(response);
+  vi.mocked(api.retryMaintenance).mockResolvedValue({ success: true, data: receipt({ retryOf: 'unrelated' }) });
+  const { unmount } = mount();
+  fireEvent.click(await screen.findByRole('button', { name: '重试失败项' }));
+  expect(await screen.findByText('操作结果未确认，请刷新后核对。')).toBeTruthy();
+  expect(api.retryMaintenance).toHaveBeenCalledWith('run-1');
+  unmount();
+  response.data.tasks[0]!.running = true;
+  mount();
+  expect((await screen.findByRole('button', { name: '重试失败项' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('ignores an older maintenance overview after a newer refresh has settled', async () => {
+  let finish!: (result: ReturnType<typeof overview>) => void;
+  const old = overview();
+  old.data.tasks[0]!.enabled = false;
+  vi.mocked(api.getMaintenanceOverview).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue(overview());
+  const { rerender } = mount();
+  rerender(<MemoryRouter><PluginMaintenanceSnapshots refreshTrigger={1} /></MemoryRouter>);
+  expect(await screen.findByText('自动执行：已启用')).toBeTruthy();
+  await act(async () => { finish(old); });
+  expect(screen.getByText('自动执行：已启用')).toBeTruthy();
+});
+
+it.each([
+  ['completed', '插件目录检查已完成'],
+  ['failed', '维护已结束，有失败项，请查看明细'],
+] as const)('follows the submitted run through a delayed overview until it is %s', async (status, message) => {
+  vi.useFakeTimers();
+  try {
+    const running = receipt({ status: 'running', startedAt: startedAt + 2000, finishedAt: null, durationMs: null,
+      refreshed: 0, skipped: 0, total: 0 });
+    const done = overview();
+    done.data.latest!.pluginCatalogCheck = { ...running, status, finishedAt: startedAt + 3000, total: 1,
+      failed: status === 'failed' ? 1 : 0, refreshed: status === 'completed' ? 1 : 0 };
+    let finish!: (result: ReturnType<typeof overview>) => void;
+    const reads = vi.mocked(api.getMaintenanceOverview)
+      .mockResolvedValueOnce(overview()).mockResolvedValueOnce(overview())
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    vi.mocked(api.runMaintenance).mockResolvedValue({ success: true, data: running });
+    await act(async () => { mount(); });
+    const run = screen.getByRole('button', { name: '立即执行插件目录检查' }) as HTMLButtonElement;
+    await act(async () => { fireEvent.click(run); });
+    expect(screen.getByText('插件目录检查已开始，完成后会自动刷新状态')).toBeTruthy();
+    expect(run.disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+    expect(reads).toHaveBeenCalledTimes(3);
+    await act(async () => { finish(done); });
+    expect(screen.queryByText('插件目录检查已开始，完成后会自动刷新状态')).toBeNull();
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(run.disabled).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(api.runMaintenance).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not expose a retry for a different task in the overview', async () => {
+  const response = overview();
+  response.data.latest!.pluginCatalogCheck = receipt({ taskId: 'magpiePluginCheck', status: 'failed', failed: 1 });
+  vi.mocked(api.getMaintenanceOverview).mockResolvedValue(response);
+  mount();
+  expect(await screen.findByText('无法读取插件目录检查状态。')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '重试失败项' })).toBeNull();
+});
 
 it('loads only on demand for snapshots and shows the real maintenance task state', async () => {
   vi.mocked(api.getMaintenanceOverview).mockResolvedValue(overview());
@@ -136,6 +244,7 @@ it('runs only the advertised Magpie catalog task on manual request', async () =>
   if (!catalogTask) throw new Error('Missing maintenance fixture task');
   response.data.tasks.push({ ...catalogTask, id: 'magpiePluginCheck' });
   vi.mocked(api.getMaintenanceOverview).mockResolvedValue(response);
+  vi.mocked(api.runMaintenance).mockResolvedValue({ success: true, data: receipt({ taskId: 'magpiePluginCheck' }) });
   mount();
   const button = await screen.findByRole('button', { name: '立即刷新 Magpie 清单' });
   expect(api.runMaintenance).not.toHaveBeenCalled();

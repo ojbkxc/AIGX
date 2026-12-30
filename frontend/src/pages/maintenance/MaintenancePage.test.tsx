@@ -58,6 +58,28 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('MaintenancePage（A2A 自动维护 1:1 面板）', () => {
+  it('不展示其他记录的明细，也不允许据此重试', async () => {
+    mocks.getMaintenanceRecord.mockResolvedValueOnce({ success: true, data: {
+      ...overview().records.items[0], id: 'another-run', status: 'failed', failed: 1, results: [],
+    } });
+    render(<MaintenancePage t={t} />);
+    fireEvent.click(await screen.findByRole('button', { name: '查看明细' }));
+    expect(await screen.findByText('操作结果未确认，请刷新后核对。')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '仅重试失败项' })).toBeNull();
+  });
+
+  it('任务不匹配时不播报成功、不打开错误明细', async () => {
+    const onMutated = vi.fn();
+    mocks.runMaintenance.mockResolvedValueOnce({ success: true, data: {
+      ...overview().records.items[0], taskId: 'pluginCatalogCheck', results: [],
+    } });
+    render(<MaintenancePage t={t} onMutated={onMutated} />);
+    fireEvent.click((await screen.findAllByRole('button', { name: '立即更新' }))[0]);
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('操作结果未确认，请刷新后核对。', 'error'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(onMutated).not.toHaveBeenCalled();
+  });
+
   it('渲染维护项目清单（五类任务，三类插件检查分开）与执行记录表', async () => {
     render(<MaintenancePage t={t} />);
     // 左栏「维护项目」清单里五类任务名各出现（默认显示名：任务名 + 记录表里的任务名）
@@ -90,8 +112,8 @@ describe('MaintenancePage（A2A 自动维护 1:1 面板）', () => {
 
   it('明细仍在运行且与列表不同步时，等待下一次概览刷新再查询', async () => {
     const running = { ...overview().records.items[0], status: 'running', results: [] };
-    mocks.getMaintenanceRecord.mockResolvedValueOnce({ data: { ...running } })
-      .mockResolvedValueOnce({ data: { ...running } });
+    mocks.getMaintenanceRecord.mockResolvedValueOnce({ success: true, data: { ...running } })
+      .mockResolvedValueOnce({ success: true, data: { ...running } });
     render(<MaintenancePage t={t} />);
     fireEvent.click(await screen.findByRole('button', { name: '查看明细' }));
     await screen.findByText('重试生成新记录，不覆盖本次结果');
@@ -196,6 +218,7 @@ describe('MaintenancePage（A2A 自动维护 1:1 面板）', () => {
       data: {
         ...overview().records.items[0],
         id: 'run-retried',
+        retryOf: 'run-not-in-list',
         taskId: 'modelRefresh',
         status: 'completed',
         failed: 0,

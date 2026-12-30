@@ -12,6 +12,7 @@ import { Loader2, RefreshCw } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import { useToast } from '../../components/Toast';
 import { api } from '../../api';
+import { maintenanceReceipt } from '../../lib/maintenanceReceipt';
 import type {
   MaintenanceDetailView, MaintenanceOverviewView, MaintenanceQueryParams, MaintenanceRunView,
 } from '../../types/a2a';
@@ -178,8 +179,10 @@ export default function MaintenancePage({
     try {
       const res = await api.getMaintenanceRecord(id);
       if (!mounted.current) return;
-      const data = res?.data ?? null;
-      if (!data) throw new Error(t('维护记录不存在或已清理'));
+      if (!res?.data) throw new Error(t('维护记录不存在或已清理'));
+      const taskId = overviewRef.current?.records.items.find(row => row.id === id)?.taskId;
+      const data = maintenanceReceipt(res, { recordId: id, taskId });
+      if (!data) throw new Error(t('操作结果未确认，请刷新后核对。'));
       setDetails((prev) => remember(prev, id, data));
     } catch (failure) {
       if (mounted.current) {
@@ -223,8 +226,9 @@ export default function MaintenancePage({
       const res = retryId
         ? await api.retryMaintenance(retryId, itemId)
         : await api.runMaintenance(taskId as never);
-      const detail = res?.data;
-      if (!mounted.current || !detail) return;
+      if (!mounted.current) return;
+      const detail = maintenanceReceipt(res, { taskId, retryOf: retryId });
+      if (!detail) throw new Error(t('操作结果未确认，请刷新后核对。'));
       setDetails((prev) => remember(prev, detail.id, detail));
       setOpenId(detail.id);
       const nextQuery: MaintenanceQueryParams = { ...INITIAL_QUERY, taskId: queryRef.current.taskId };
