@@ -35,6 +35,32 @@ const schedule = (over: Record<string, unknown> = {}) => ({
 const reply = (data: unknown) => ({ ok: true, status: 200, json: async () => ({ success: true, data }) });
 
 describe('ScheduleTab platform-level plans', () => {
+  it('does not replace a slow schedule read on each index poll', async () => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Promise<never>(() => {}));
+    vi.stubGlobal('fetch', fetch);
+    const rows = [account('a', 'alpha')];
+    const view = () => <MemoryRouter><ScheduleTab index={index(rows)} scoped={rows} /></MemoryRouter>;
+    const { rerender, unmount } = render(view());
+    rerender(view());
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(false);
+    unmount();
+    expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  });
+
+  it('does not assume a platform is available while the schedule list is pending or failed', async () => {
+    const fetch = vi.fn().mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(reply({ schedules: [] }));
+    vi.stubGlobal('fetch', fetch);
+    const rows = [account('a', 'alpha')];
+    render(<MemoryRouter><ScheduleTab index={index(rows)} scoped={rows} /></MemoryRouter>);
+    const create = screen.getByRole('button', { name: '新建平台级计划' }) as HTMLButtonElement;
+    expect(create.disabled).toBe(true);
+    const retry = await screen.findByRole('button', { name: '重试' });
+    expect(create.disabled).toBe(true);
+    await act(async () => { fireEvent.click(retry); });
+    expect(create.disabled).toBe(false);
+  });
+
   it('keeps confirmed master settings while the refreshed index is delayed or stale', async () => {
     const settings = { auto_enabled: false, updated_utc_ms: 20 };
     const previous = { ...index([]), settings: { auto_enabled: true, updated_utc_ms: 10 } };

@@ -50,29 +50,42 @@ export function groupAccounts(accounts: readonly CheckinAccount[], registry?: re
     .sort((a, b) => Number(a.totalCount === 0) - Number(b.totalCount === 0));
 }
 
+function transientReadFailure(error: unknown): boolean {
+  const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
+  if (typeof status === 'number') return status === 408 || status === 429 || (status >= 500 && status < 600);
+  return error instanceof TypeError; // fetch 网络中断；协议校验错误不能沿用旧索引。
+}
+
 /** 拉签到中心索引（一次拉全，四 tab 共用；照 A2A 聚合快照取向）。 */
-export function useCheckinIndex() {
+export function useCheckinIndex(enabled = true) {
   const [index, setIndex] = useState<CheckinIndex | null>(null);
   const [failed, setFailed] = useState(false);
   const [generation, setGeneration] = useState(0);
   const [refreshSeq, setRefreshSeq] = useState(0);
   useEffect(() => {
+    if (!enabled) {
+      setIndex(null);
+      setFailed(false);
+      return;
+    }
     const controller = new AbortController();
-    setFailed(false);
+    let settled = false;
     fetchCheckinIndex(controller.signal).then(value => {
       if (controller.signal.aborted) return;
+      setFailed(false);
       setIndex(current => current && current.settings.updated_utc_ms > value.settings.updated_utc_ms
         ? { ...value, settings: current.settings } : value);
-    }).catch(() => { if (!controller.signal.aborted) { setIndex(null); setFailed(true); } });
-    return () => controller.abort();
-  }, [generation, refreshSeq]);
-  // 后台定时/批次执行期间页面状态自动对齐（仅页面可见时 15s 轻轮询，走 refreshSeq 不重挂详情、不清提示）。
-  useEffect(() => {
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      if (!transientReadFailure(error)) setIndex(null);
+      setFailed(true);
+    }).finally(() => { settled = true; });
+    // 轮询跳过未完成的读取，用户刷新或保存后仍可立即替换旧请求。
     const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') setRefreshSeq(n => n + 1);
+      if (settled && document.visibilityState === 'visible') setRefreshSeq(n => n + 1);
     }, 15_000);
-    return () => clearInterval(timer);
-  }, []);
+    return () => { clearInterval(timer); controller.abort(); };
+  }, [enabled, generation, refreshSeq]);
   return {
     index,
     failed,

@@ -71,14 +71,17 @@ function VerifyDialog({ account, onClose, onVerified }: {
  * 对发起过但结果未确认的账号，可核对上游今日是否真的签上。本页如实呈现「待核对」
  * 账号并提供「核对（不补签）」入口 —— 不伪造自动补签，口径与 pluginStatus 一致。
  */
-export default function MakeupTab({ index, scoped, activePlugin = '', onChanged }: {
+export default function MakeupTab({ index, scoped, stale = false, activePlugin = '', onChanged }: {
   index: CheckinIndex;
   scoped: CheckinAccount[];
+  stale?: boolean;
   activePlugin?: string;
   onChanged?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const [verifyTarget, setVerifyTarget] = useState<CheckinAccount | null>(null);
+  // 核对弹窗挂在 body，不能依靠页面的 disabled fieldset 禁用它。
+  useEffect(() => { if (stale) setVerifyTarget(null); }, [stale]);
   const pending = scoped.filter(needsCheckinReconcile);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);

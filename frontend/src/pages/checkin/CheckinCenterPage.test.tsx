@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import CheckinCenterPage from './CheckinCenterPage';
+import { useCheckinIndex } from './types';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -45,6 +46,88 @@ const mount = (entry = '/channels/checkins') => render(<MemoryRouter initialEntr
 </Routes></MemoryRouter>);
 
 describe('checkin center page (A2A 1:1, AIGX real data)', () => {
+  it('lets a slow index read finish across poll ticks, but a manual refresh supersedes it', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = stub(indexData([account(idB, 'beta')]));
+      let resolve!: (value: ReturnType<typeof reply>) => void;
+      fetch.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+      const { result, unmount } = renderHook(() => useCheckinIndex());
+      await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(false);
+      await act(async () => { result.current.reload(); });
+      expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      await act(async () => { resolve(reply(indexData([account(idA, 'alpha')]))); });
+      expect(result.current.index?.accounts[0].account_id).toBe(idB);
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(fetch).toHaveBeenCalledTimes(3);
+      unmount();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('only reads platform schedules while their tab is visible', async () => {
+    const fetch = stub(indexData([account(idA, 'alpha')]));
+    const schedules = () => fetch.mock.calls.filter(([path]) => path === '/api/plugins/checkins/schedules');
+    await act(async () => { mount(); });
+    expect(screen.getByRole('complementary')).toBeTruthy();
+    expect(schedules()).toHaveLength(0);
+    fireEvent.click(screen.getByRole('tab', { name: '定时签到' }));
+    expect(schedules()).toHaveLength(1);
+    fireEvent.click(screen.getByRole('tab', { name: '签到记录' }));
+    expect(schedules()[0][1]?.signal?.aborted).toBe(true);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '刷新' })); });
+    expect(schedules()).toHaveLength(1);
+    await act(async () => { fireEvent.click(screen.getByRole('tab', { name: '定时签到' })); });
+    expect(schedules()).toHaveLength(2);
+  });
+
+  it('drops a malformed index and closes a verification dialog if the index goes stale', async () => {
+    const latest = { occurrence_day: '2026-12-23', due_utc_ms: 1, trigger: 'manual', status: 'indeterminate',
+      claimed_utc_ms: 1, started_utc_ms: 1, finished_utc_ms: null, verification: null };
+    const fetch = stub(indexData([account(idA, 'alpha', { latest })]));
+    mount('/channels/checkins?tab=makeup');
+    const open = await screen.findByRole('button', { name: '核对（不补签）' });
+    const refresh = screen.getByRole('button', { name: '刷新' });
+    fireEvent.click(open);
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    fetch.mockRejectedValueOnce(new TypeError('offline'));
+    await act(async () => { fireEvent.click(refresh); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText('刷新失败，显示上次数据')).toBeTruthy();
+    fetch.mockResolvedValueOnce(reply({ accounts: [] }));
+    await act(async () => { fireEvent.click(refresh); });
+    expect(screen.getByText('无法读取上游签到状态。')).toBeTruthy();
+    expect(screen.queryByRole('complementary')).toBeNull();
+  });
+
+  it('retains the filter during an outage, disables stale controls and clears data on access loss', async () => {
+    const fetch = stub(indexData([account(idA, 'alpha')]));
+    mount('/channels/checkins?tab=records');
+    const search = await screen.findByRole('searchbox', { name: /搜索保留记录/ });
+    fireEvent.change(search, { target: { value: 'draft' } });
+    const refresh = async () => act(async () => { fireEvent.click(screen.getByRole('button', { name: '刷新' })); });
+    fetch.mockRejectedValueOnce(new TypeError('offline'));
+    await refresh();
+    expect(screen.getByText('刷新失败，显示上次数据')).toBeTruthy();
+    expect(screen.getByDisplayValue('draft').matches(':disabled')).toBe(true);
+    fetch.mockResolvedValueOnce({ ...reply(null), ok: false, status: 503 });
+    await refresh();
+    expect(screen.getByDisplayValue('draft').matches(':disabled')).toBe(true);
+    await refresh();
+    expect(screen.queryByText('刷新失败，显示上次数据')).toBeNull();
+    expect(screen.getByDisplayValue('draft').matches(':disabled')).toBe(false);
+    fetch.mockResolvedValueOnce({ ...reply(null), ok: false, status: 403 });
+    await refresh();
+    expect(screen.getByText('无法读取上游签到状态。')).toBeTruthy();
+    expect(screen.queryByDisplayValue('draft')).toBeNull();
+    expect(screen.queryByRole('complementary')).toBeNull();
+  });
+
   it('renders four tabs (all enabled), stats bar, and a provider rail grouped by plugin without writing', async () => {
     const fetch = stub(indexData([account(idA, 'alpha'), account(idB, 'beta')]));
     mount();
@@ -213,10 +296,14 @@ describe('checkin center page (A2A 1:1, AIGX real data)', () => {
   });
 
   it('renders a pinned async batch view instead of the center when ?batch= is set', async () => {
-    stub(indexData([account(idA, 'alpha')]));
+    const fetch = stub(indexData([account(idA, 'alpha')]));
     mount('/channels/checkins?batch=batch-1');
     expect(await screen.findByRole('heading', { name: '异步批量签到' })).toBeTruthy();
     expect(screen.queryByRole('tablist')).toBeNull();
+    expect(fetch.mock.calls.some(([url]) => url === '/api/plugins/checkins')).toBe(false);
+    fireEvent.click(screen.getByRole('link', { name: '返回签到中心' }));
+    expect(await screen.findByRole('complementary')).toBeTruthy();
+    expect(fetch.mock.calls.filter(([url]) => url === '/api/plugins/checkins')).toHaveLength(1);
   });
 
   it('links every tab to its matching role="tabpanel" via ck-tab ids', async () => {
@@ -379,7 +466,7 @@ describe('A2A v3.7.4 parity: master switch, participation, clear records', () =>
     mount('/channels/checkins?tab=schedule');
     const toggle = await screen.findByRole('switch', { name: '自动执行总开关' });
     expect(toggle.getAttribute('aria-checked')).toBe('true');
-    fireEvent.click(toggle);
+    await act(async () => { fireEvent.click(toggle); });
     await vi.waitFor(() => {
       const put = calls.find(([path, init]) => path === '/api/plugins/checkins/settings' && init?.method === 'PUT');
       expect(put).toBeTruthy();
@@ -398,7 +485,8 @@ describe('A2A v3.7.4 parity: master switch, participation, clear records', () =>
       return undefined;
     });
     mount('/channels/checkins?tab=schedule');
-    fireEvent.click(await screen.findByRole('switch', { name: '自动执行总开关' }));
+    const toggle = await screen.findByRole('switch', { name: '自动执行总开关' });
+    await act(async () => { fireEvent.click(toggle); });
     await vi.waitFor(() => expect(calls.filter(([path]) => path === '/api/plugins/checkins').length).toBeGreaterThan(1));
     expect(screen.getByRole('switch', { name: '自动执行总开关' }).getAttribute('aria-checked')).toBe('false');
     expect(screen.getByText(/自动执行总开关已关闭/)).toBeTruthy();

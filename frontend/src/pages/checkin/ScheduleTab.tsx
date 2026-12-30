@@ -73,9 +73,11 @@ function statusOf(error: unknown): number | undefined {
 }
 
 /** 「定时签到」tab：平台级（按 provider 插件）签到计划 + 账号级计划。 */
-export default function ScheduleTab({ index, scoped, activePlugin = '', onSelectPlugin, onChanged }: {
+export default function ScheduleTab({ index, scoped, visible = true, generation = 0, activePlugin = '', onSelectPlugin, onChanged }: {
   index: CheckinIndex;
   scoped: CheckinAccount[];
+  visible?: boolean;
+  generation?: number;
   activePlugin?: string;
   onSelectPlugin?: (id: string) => void;
   onChanged?: (settings?: CheckinIndex['settings']) => void;
@@ -89,6 +91,7 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
   const [applyResults, setApplyResults] = useState<PlatformApplyResult[] | null>(null);
   const [detail, setDetail] = useState<DetailState | null>(null);
   const lock = useRef(false);
+  const listController = useRef<AbortController | null>(null);
   const detailController = useRef<AbortController | null>(null);
   const actionControllers = useRef<Set<AbortController>>(new Set());
 
@@ -98,16 +101,24 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
     actionControllers.current.clear();
   }, []);
 
+  // 隐藏、手动刷新或写入后替换请求。普通索引轮询复用仍在途的读取。
   useEffect(() => {
+    if (!visible) setPlatform({ kind: 'loading' });
+    return () => {
+      listController.current?.abort();
+      listController.current = null;
+    };
+  }, [visible, generation, reloadToken]);
+
+  useEffect(() => {
+    if (!visible || listController.current) return;
     const controller = new AbortController();
+    listController.current = controller;
     listPlatformSchedules(controller.signal).then(
       rows => { if (!controller.signal.aborted) setPlatform({ kind: 'ready', schedules: rows }); },
       () => { if (!controller.signal.aborted) setPlatform({ kind: 'error' }); },
-    );
-    return () => controller.abort();
-  // A page refresh supplies a new index. Re-read platform revisions too, so a
-  // coverage read rejected for an externally edited plan can recover.
-  }, [reloadToken, index]);
+    ).finally(() => { if (listController.current === controller) listController.current = null; });
+  }, [visible, generation, reloadToken, index]);
 
   const describeError = (error: unknown): string => {
     const status = statusOf(error);
@@ -149,7 +160,7 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
   };
 
   const saveDraft = () => {
-    if (!editing) return;
+    if (!editing || !canSave) return;
     const draft = editing;
     void runAction(async signal => {
       const payload = { cron: draft.cron, timezone: draft.timezone, enabled: draft.enabled };
@@ -224,7 +235,9 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
     : [];
   const accountPlugins = [...new Set(index.accounts.map(row => row.plugin_id))].sort();
   const pluginOptions = [...new Set([...accountPlugins, ...schedulePlugins])].sort();
-  const availableForNew = accountPlugins.filter(id => !schedulePlugins.includes(id));
+  const availableForNew = platform.kind === 'ready' ? accountPlugins.filter(id => !schedulePlugins.includes(id)) : [];
+  const canSave = platform.kind === 'ready' && !!editing?.plugin_id &&
+    (editing.revision !== null || availableForNew.includes(editing.plugin_id));
   const defaultNewPlugin = activePlugin && availableForNew.includes(activePlugin) ? activePlugin : (availableForNew[0] ?? '');
 
   const enabled = scoped.filter(row => ENABLED_STATES.includes(readCheckinSchedule(row).state));
@@ -269,7 +282,7 @@ export default function ScheduleTab({ index, scoped, activePlugin = '', onSelect
         </label>
         <p className="ck-warn">{t('保存平台级计划可能覆盖该插件已有的账号级计划。请先核对实际账号计划总览。')}</p>
         <div className="ck-platform-actions">
-          <Button size="sm" loading={busy} disabled={busy || !editing.plugin_id} type="submit">{t('保存')}</Button>
+          <Button size="sm" loading={busy} disabled={busy || !canSave} type="submit">{t('保存')}</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(null)}>{t('取消')}</Button>
         </div>
       </form>

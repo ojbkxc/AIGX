@@ -85,7 +85,6 @@ function AutoBadge({ index, accounts }: { index: CheckinIndex | null; accounts: 
 export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }: { batchMonitor?: import('../../api/checkinBatch').BatchMonitor } = {}) {
   const { t } = useTranslation();
   const [params, setParams] = useSearchParams();
-  const { index, failed, reload, reloadIndexOnly, generation } = useCheckinIndex();
 
   const tabParam = params.get('tab');
   // 旧深链 `?tab=history` 归一到现在唯一的记录视图：records tab。
@@ -95,6 +94,9 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
   const pluginParam = params.get('plugin') ?? '';
   const accountId = params.get('account');
   const batchId = params.get('batch');
+  const pinnedRegistry = params.has('registry_account');
+  const batchOnly = !!batchId && !accountId && !pinnedRegistry;
+  const { index, failed, reload, reloadIndexOnly, generation } = useCheckinIndex(!batchOnly);
 
   const update = (patch: Record<string, string | null>) => setParams(current => {
     const next = new URLSearchParams(current);
@@ -121,7 +123,6 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
   };
 
   const accounts = index?.accounts ?? [];
-  const pinnedRegistry = params.has('registry_account');
   const target = pinnedRegistry && !params.has('account') && !params.has('batch') ? registryAccountFromQuery(params) : null;
   const registry = index?.registryAccounts;
   const pinned = target && registry?.find(row => matchesRegistryTarget({ ...row, id: row.provider_account_id }, target));
@@ -144,7 +145,7 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
   }, [fromRecords, selectedAccountId]);
 
   // A pinned batch view reads only that job (deep link from records / async progress).
-  if (batchId && !accountId && !pinnedRegistry) return <div className="ck-page">
+  if (batchOnly) return <div className="ck-page">
     <nav aria-label={t('签到中心')}><Link to="/channels/checkins">{t('返回签到中心')}</Link></nav>
     <h1>{t('签到中心')}</h1>
     <AsyncCheckinProgress monitor={batchMonitor} batchId={batchId} />
@@ -190,6 +191,7 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
         </div>
       </div>
       <p className="ck-page-note">{t('仅管理员管理上游账号的签到，与客户每日领额度签到完全分离。')}</p>
+      {failed && index && <p role="alert" className="ck-warn">{t('刷新失败，显示上次数据')}</p>}
     </header>
 
     {index && accounts.length > 0 && <Stats index={index} accounts={accounts} onTab={selectTab} />}
@@ -198,13 +200,13 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
       <Tabs items={tabItems} active={tab} onChange={selectTab} ariaLabel={t('签到功能分类')} idPrefix="ck-tab" />
     </div>
 
-    {failed ? <EmptyState variant="error" message={t('无法读取上游签到状态。')}
+    {failed && !index ? <EmptyState variant="error" message={t('无法读取上游签到状态。')}
       action={<Button variant="outline" size="sm" onClick={() => reload()}>{t('重试')}</Button>} />
       : !index ? <SkeletonList rows={3} />
         : accounts.length === 0 && !registry?.length ? <EmptyState variant="guide" title={t('还没有可签到的账号')}
             hint={t('签到能力由插件提供。请先到「插件」页安装提供商插件，并在「账号」页添加并启用账号，这里会自动出现。')}
             footer={<Link className="ck-empty-link" to="/channels?tab=provider-accounts">{t('前往账号页')}</Link>} />
-          : <div className="ck-split">
+          : <fieldset className="ck-split" disabled={failed}>
             {accountId && !selected && <div className="ck-task-panel-wrap"><p role="alert">{t('未找到该账号（可能已删除或链接参数有误）。')}</p></div>}
             <ProviderRail groups={groups} total={railTotal} selected={activePlugin} onSelect={selectPlugin} />
             <div className="ck-panel-stack">
@@ -244,17 +246,18 @@ export default function CheckinCenterPage({ batchMonitor = checkinBatchMonitor }
               <div role="tabpanel" id="ck-tab-panel-schedule" aria-labelledby="ck-tab-tab-schedule"
                 hidden={tab !== 'schedule' || Boolean(selected)}>
                 <Card className="ck-task-panel-wrap">
-                  <ScheduleTab index={index} scoped={scoped} activePlugin={activePlugin} onSelectPlugin={selectPlugin} onChanged={reloadIndexOnly} />
+                  <ScheduleTab index={index} scoped={scoped} generation={generation} visible={tab === 'schedule' && !selected && !failed}
+                    activePlugin={activePlugin} onSelectPlugin={selectPlugin} onChanged={reloadIndexOnly} />
                 </Card>
               </div>
               <div role="tabpanel" id="ck-tab-panel-makeup" aria-labelledby="ck-tab-tab-makeup"
                 hidden={tab !== 'makeup' || Boolean(selected)}>
                 <Card className="ck-task-panel-wrap">
-                  <MakeupTab index={index} scoped={scoped} activePlugin={activePlugin} onChanged={reloadIndexOnly} />
+                  <MakeupTab index={index} scoped={scoped} stale={failed} activePlugin={activePlugin} onChanged={reloadIndexOnly} />
                 </Card>
               </div>
             </div>
-          </div>}
+          </fieldset>}
 
     {/* 福利兑换码浮卡（A2A v3.7.5 checkin-voucher-card）：无有效活动/离线时自行隐藏，不占布局 */}
     <CheckinVoucherCard />
