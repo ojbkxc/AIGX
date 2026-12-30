@@ -74,6 +74,7 @@ export type PluginRow = {
   activeVersion?: string | null;
   installRevision?: number;
   updateCandidate?: PluginInstall['update'];
+  updateNotes?: { version: string; notes?: string | null; page?: string | null };
   updatable: boolean;
   errored: boolean;
   name: string;
@@ -362,6 +363,12 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
     const versions = entry.releases.map((release) => release.version);
     const version = (activeMatch ? saved?.version : undefined) ?? versions[versions.length - 1] ?? versions[0];
     const update = activeMatch?.update;
+    const candidate = update && activeMatch.state === 'enabled' && activeMatch.updatable === true
+      && update.source_id === source.id && update.current_version === activeMatch.active_version
+      && update.candidate_version !== activeMatch.active_version
+      ? entry.releases.find((release) => release.enabled && release.version === update.candidate_version
+        && release.sha256 === update.archive_sha256 && release.size === update.archive_bytes)
+      : undefined;
     const matchedRelease = entry.releases.find((r) => r.version === version) ?? entry.releases[entry.releases.length - 1];
     // 只使用真实发行发布时间（published_at），绝不用本地抓取时间冒充「最近更新」。
     const publishedMs = parsePublishedMs(matchedRelease?.publishedAt)
@@ -398,11 +405,9 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
       activeVersion: activeMatch?.active_version ?? null,
       installRevision: activeMatch?.revision,
       updateCandidate: update,
-      updatable: activeMatch?.state === 'enabled' && activeMatch.updatable === true && !!update
-        && update.source_id === source.id && update.current_version === activeMatch.active_version
-        && update.candidate_version !== activeMatch.active_version
-        && entry.releases.some(release => release.enabled && release.version === update.candidate_version
-          && release.sha256 === update.archive_sha256 && release.size === update.archive_bytes),
+      updatable: Boolean(candidate),
+      updateNotes: candidate && (candidate.notes || candidate.page)
+        ? { version: candidate.version, notes: candidate.notes, page: candidate.page } : undefined,
       errored: isInstallErrored(activeMatch),
       name: entry.name,
       version,

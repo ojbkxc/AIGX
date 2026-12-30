@@ -5,6 +5,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge, Button, Modal } from '../../components/ui';
+import type { PluginSource } from '../../api/pluginCenter';
 import type { PluginRow } from './mappers';
 
 export type BatchActionKind = 'enable' | 'disable' | 'update' | 'uninstall';
@@ -14,6 +15,7 @@ export type BatchItemStatus = 'pending' | 'running' | 'done' | 'failed';
 export type BatchQueueItem = {
   row: PluginRow;
   status: BatchItemStatus;
+  confirmedSource?: PluginSource;
   conflict?: boolean;
   error?: string;
 };
@@ -102,6 +104,9 @@ export function PluginBatchDialog({
             <li key={row.entryId} className="plugins-queue-item">
               <div className="plugins-queue-head">
                 <strong>{row.name}</strong>
+                {action === 'update' && row.updateCandidate && (
+                  <span className="form-hint">v{row.updateCandidate.current_version} → v{row.updateCandidate.candidate_version}</span>
+                )}
                 <div className="plugins-badges">
                   <Badge tone={status === 'done' ? 'success' : status === 'failed' ? 'danger' : status === 'running' ? 'info' : 'neutral'}>
                     {status === 'done' ? t('已完成') : status === 'failed' ? t('失败') : status === 'running' ? t('处理中…') : t('待处理')}

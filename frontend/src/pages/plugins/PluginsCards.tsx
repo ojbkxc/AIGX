@@ -19,6 +19,7 @@ import {
 import PluginIcon from '../../components/plugins/PluginIcon';
 import { Badge, Button } from '../../components/ui';
 import type { PluginSortKey } from './docs';
+import { PluginUpdateControl } from './PluginUpdateControl';
 import { ecosystemOf, tierOf, type PluginRow } from './mappers';
 import type { PluginNotesValue } from './PluginNotesDialog';
 
@@ -129,6 +130,19 @@ function detailHref(row: PluginRow): string {
   }
   const eco = ecosystemOf(row);
   return `/plugin-installations?ecosystem=${encodeURIComponent(eco)}&source=${encodeURIComponent(row.sourceName ?? '')}&entry=${encodeURIComponent(row.entryId)}`;
+}
+
+function NotesButton({ row, onOpen }: { row: PluginRow; onOpen?: (notes: PluginNotesValue) => void }) {
+  const { t } = useTranslation();
+  if (!onOpen || (!row.updateNotes && !row.notes && !row.releasePage)) return null;
+  const release = row.updateNotes ?? {
+    version: row.version ?? '', notes: row.notes, page: row.releasePage, prerelease: row.prerelease,
+  };
+  return (
+    <Button size="xs" variant="ghost" onClick={() => onOpen({ name: row.name, ...release })}>
+      {t('更新日志')}{release.version && ' · v' + release.version}
+    </Button>
+  );
 }
 
 export function PluginCard({
@@ -246,6 +260,7 @@ export function PluginCard({
       )}
 
       <div className="plugins-card-actions">
+        <PluginUpdateControl row={row} />
         {isMagpie ? (
           <>
             <Button size="xs" variant="outline" disabled title={row.unavailableReason ? t(row.unavailableReason) : t('AIGX 当前无 Magpie 脚本宿主')}>
@@ -255,8 +270,6 @@ export function PluginCard({
           </>
         ) : isTaskPseudo ? (
           <Link className="btn btn-primary btn-xs" to={detailHref(row)}>{t('管理')}</Link>
-        ) : row.updatable ? (
-          <Button size="xs" variant="primary" onClick={() => onOpenDetail(row)}>{t('更新')}</Button>
         ) : row.aigxInstallSupported ? (
           <Link className="btn btn-primary btn-xs" to={detailHref(row)}>
             {row.installed === true ? t('管理') : t('校验并安装')}
@@ -280,21 +293,7 @@ export function PluginCard({
             {row.installed === true ? <Settings size={13} aria-hidden="true" /> : t('详情')}
           </Button>
         )}
-        {onOpenNotes && (row.notes || row.releasePage) && (
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => onOpenNotes({
-              name: row.name,
-              version: row.version ?? '',
-              notes: row.notes,
-              page: row.releasePage,
-              prerelease: row.prerelease,
-            })}
-          >
-            {t('更新日志')}
-          </Button>
-        )}
+        <NotesButton row={row} onOpen={onOpenNotes} />
       </div>
     </li>
   );
@@ -432,6 +431,7 @@ export function PluginRows({
                         {row.installState === 'enabled' ? t('停用') : t('启用')}
                       </Button>
                     )}
+                    <PluginUpdateControl row={row} />
                     {isTaskPseudo ? (
                       <Link className="btn btn-primary btn-xs" to={detailHref(row)}>{t('管理')}</Link>
                     ) : row.kind !== 'magpie-catalog' && row.aigxInstallSupported && (
@@ -442,21 +442,7 @@ export function PluginRows({
                     {!isTaskPseudo && (
                       <Button size="xs" variant="ghost" onClick={() => onOpenDetail(row)}>{t('详情')}</Button>
                     )}
-                    {onOpenNotes && (row.notes || row.releasePage) && (
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        onClick={() => onOpenNotes({
-                          name: row.name,
-                          version: row.version ?? '',
-                          notes: row.notes,
-                          page: row.releasePage,
-                          prerelease: row.prerelease,
-                        })}
-                      >
-                        {t('更新日志')}
-                      </Button>
-                    )}
+                    <NotesButton row={row} onOpen={onOpenNotes} />
                   </td>
                 </tr>
               );

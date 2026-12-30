@@ -50,6 +50,7 @@ export interface PluginsToolbarProps {
   onRefresh: () => void;
   onCheckUpdates: () => void;
   onUpdateAll?: () => void;
+  updateDisabled?: boolean;
   onOpenSettings?: () => void;
   onOpenDiagnostics?: () => void;
   onOpenMissing?: () => void;
@@ -84,6 +85,7 @@ export function PluginsToolbar({
   onRefresh,
   onCheckUpdates,
   onUpdateAll,
+  updateDisabled,
   onOpenSettings,
   onOpenDiagnostics,
   onOpenMissing,
@@ -111,7 +113,7 @@ export function PluginsToolbar({
         </div>
         <div className="plugins-toolbar-actions">
           {updatableCount > 0 && onUpdateAll && (
-            <Button variant="primary" size="sm" onClick={onUpdateAll}>
+            <Button variant="primary" size="sm" disabled={updateDisabled} onClick={onUpdateAll}>
               {t('全部更新')} ({updatableCount})
             </Button>
           )}

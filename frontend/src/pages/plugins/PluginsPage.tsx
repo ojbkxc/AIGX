@@ -28,6 +28,7 @@ import {
   listPluginSources,
   pluginInstallAction,
   refreshAllPluginSources,
+  refreshPluginSource,
   type PluginInstall,
   type PluginSource,
 } from '../../api/pluginCenter';
@@ -74,6 +75,8 @@ import type { PluginNotesValue } from './PluginNotesDialog';
 import type { PluginSettingsPaneId } from './PluginSettingsDialog';
 import type { UnifiedInstallTab } from './UnifiedInstallDialog';
 import type { BatchActionKind, BatchQueueItem } from './PluginBatchDialog';
+import { PluginUpdates } from './PluginUpdateControl';
+import { matchesSourceSnapshot, sameSourcePolicy } from './sourcePolicy';
 import { updateOnePluginInstall } from './batchUpdate';
 import type { PaneResults } from './panes/managePanes';
 import { useScheduledCatalog } from './panes/useManageData';
@@ -193,6 +196,7 @@ export function PluginsPage(): JSX.Element {
   const [reload, setReload] = useState(0);
   const [childReload, setChildReload] = useState(0);
   const [refreshingSources, setRefreshingSources] = useState(false);
+  const [checkingId, setCheckingId] = useState<string | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
@@ -330,14 +334,27 @@ export function PluginsPage(): JSX.Element {
     const matches = rows.filter(r => (!source || r.sourceName === source)
       && (!ecosystem || ecosystemOf(r) === ecosystem)
       && (entry ? r.entryId === entry : r.entryId === provider || (provider !== null && !!r.providerIds?.includes(provider))));
-    if (matches.length === 0) return;
+    if (entry && taskCatalog.kind === 'loading') return;
     deepLinkHandledRef.current = targetKey;
-    if (matches.length === 1) setDialog({ kind: 'detail', row: matches[0] });
-    else {
-      setDialog(null);
-      setNotice({ tone: 'alert', text: t('未找到可唯一确认的插件详情。') });
+    if (matches.length === 1) {
+      setDialog({ kind: 'detail', row: matches[0] });
+      return;
     }
-  }, [params, rows, data.sources.kind, data.installs.kind, magpie.resource.kind, t]);
+    // Show alternatives without automatically selecting a namesake from a different source.
+    const next = new URLSearchParams(params);
+    next.delete('provider');
+    next.delete('entry');
+    next.delete('source');
+    next.delete('ecosystem');
+    next.set('rail', 'providers');
+    setParams(next, { replace: true });
+    setFilter(DEFAULT_FILTER);
+    setQuery(entry || provider || '');
+    setDialog(null);
+    setSelecting(false);
+    setSelectedIds(new Set());
+    setNotice({ tone: 'alert', text: t('未找到可唯一确认的插件详情。') });
+  }, [params, rows, data.sources.kind, data.installs.kind, taskCatalog.kind, magpie.resource.kind, setParams, t]);
 
   // 回到可见页时重读本地安装/源状态，保证跨标签操作后显示不陈旧。
   useEffect(() => {
@@ -508,6 +525,46 @@ export function PluginsPage(): JSX.Element {
    *     原生 provider 的 updatable 由 `GET /api/plugins/installs` 的列表评估给出。
    * 只评估、不批准、不安装。失败逐源如实统计，不显示成「全部已刷新」。
    */
+  const sourcesById = useMemo(() => {
+    const available = data.sources.kind === 'ready' ? data.sources.value : [];
+    return new Map(available.filter((s) => (sourceMeta[s.id]?.enabled ?? s.enabled) !== false)
+      .map((s) => [s.id, s]));
+  }, [data.sources, sourceMeta]);
+  const enabledSources = useMemo(() => new Set(sourcesById.keys()), [sourcesById]);
+  const installedById = useMemo(() => new Map(rows.filter((row) =>
+    row.installed === true && row.installRevision != null && row.kind === 'native-installed'
+  ).map((row) => [row.entryId, row])), [rows]);
+  const updatesBusy = refreshingSources || checkingUpdates || batchBusy || actionBusyId !== null;
+
+  const checkOne = async (row: PluginRow) => {
+    const source = row.sourceName && sourcesById.get(row.sourceName);
+    if (updatesBusy || !source) return;
+    setRefreshingSources(true);
+    setCheckingId(row.entryId);
+    setNotice(null);
+    const controller = startActionController();
+    try {
+      const fresh = await refreshPluginSource(source.id, source.revision, controller.signal);
+      if (controller.signal.aborted) return;
+      setNotice(matchesSourceSnapshot(fresh, source)
+        ? { tone: 'status', text: t('已刷新目录快照：{{id}}', { id: source.id }) }
+        : { tone: 'alert', text: t('操作结果未确认，请刷新后核对。') });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setNotice({ tone: 'alert', text: statusOfError(error) === 409
+        ? t('插件源修订已变化，请先刷新页面后再试。')
+        : t('刷新插件源目录失败：{{id}}', { id: source.id }) });
+    } finally {
+      actionControllersRef.current.delete(controller);
+      if (mountedRef.current) {
+        setCheckingId(null);
+        setRefreshingSources(false);
+        setReload((n) => n + 1);
+        setChildReload((n) => n + 1);
+      }
+    }
+  };
+
   const handleCheckUpdates = () => {
     if (checkingUpdates || refreshingSources) return;
     setCheckingUpdates(true);
@@ -646,10 +703,10 @@ export function PluginsPage(): JSX.Element {
     () => selectedRows.filter((r) => r.installState === 'enabled'),
     [selectedRows],
   );
-  const updateTargets = useMemo(
-    () => selectedRows.filter((r) => r.updatable),
-    [selectedRows],
-  );
+  const updatable = useMemo(() => selectableRows.filter((row) =>
+    row.updatable && row.updateCandidate && enabledSources.has(row.updateCandidate.source_id)
+  ), [selectableRows, enabledSources]);
+  const updateTargets = updatable.filter((row) => selectedIds.has(row.entryId));
 
   const toggleSelect = (entryId: string, checked: boolean) => {
     setSelectedIds((prev) => {
@@ -704,6 +761,12 @@ export function PluginsPage(): JSX.Element {
         if (action === 'update') {
           const freshInstall = freshInstallsById?.get(row.entryId);
           if (!freshInstall) throw new Error(t('安装记录不存在或已卸载'));
+          const confirmedSource = entry.confirmedSource;
+          const freshSource = freshSources.find((source) => source.id === row.sourceName);
+          if (!confirmedSource || !freshSource || freshSource.enabled === false
+            || freshSource.revision !== confirmedSource.revision || !sameSourcePolicy(freshSource, confirmedSource)) {
+            throw new Error(t('插件源修订已变化，请先刷新页面后再试。'));
+          }
           await updateOnePluginInstall(freshInstall, freshSources, controller.signal, {
             revision: row.installRevision, update: row.updateCandidate,
           });
@@ -751,19 +814,20 @@ export function PluginsPage(): JSX.Element {
     reloadSnapshots();
   };
 
-  const runBatchAction = (action: BatchActionKind) => {
-    const targets = selectedRows.filter((r) => (
+  const runBatchAction = (action: BatchActionKind, explicit?: readonly PluginRow[]) => {
+    const targets = action === 'update' ? (explicit ?? updateTargets).filter((row) => row.updatable) : selectedRows.filter((r) => (
       action === 'enable'
         ? r.installState === 'disabled' || r.installState === 'approved'
         : action === 'disable'
           ? r.installState === 'enabled'
-          : action === 'update'
-            ? r.updatable
-            : r.installRevision != null
+          : r.installRevision != null
     ));
-    if (targets.length === 0 || batchBusy) return;
+    if (targets.length === 0 || batchBusy || (action === 'update' && updatesBusy)) return;
     const openQueue = () => {
-      const queued: BatchQueueItem[] = targets.map(row => ({ row, status: 'pending' }));
+      const queued: BatchQueueItem[] = targets.map(row => ({
+        row, status: 'pending',
+        confirmedSource: action === 'update' && row.sourceName ? sourcesById.get(row.sourceName) : undefined,
+      }));
       setBatchAction(action);
       setBatchItems(queued);
       setBatchOpen(true);
@@ -776,9 +840,22 @@ export function PluginsPage(): JSX.Element {
     }
     if (action === 'update') {
       setConfirm({
-        title: t('批量更新插件'),
-        message: t('将校验并升级选中的 {{count}} 个可更新插件（含社区/自定义目录源）。未签名包将按包摘要钉住确认安装；权限有变化的项不会自动批准，将标为失败供单独确认。', { count: targets.length }),
-        confirmText: t('批量更新'),
+        title: explicit?.length === 1 ? t('更新到 v{{version}}', { version: targets[0].updateCandidate?.candidate_version }) : t('批量更新插件'),
+        message: (
+          <>
+            <p>{t('将校验并升级选中的 {{count}} 个可更新插件（含社区/自定义目录源）。未签名包将按包摘要钉住确认安装；权限有变化的项不会自动批准，将标为失败供单独确认。', { count: targets.length })}</p>
+            <ul className="plugins-update-review">
+              {targets.map((row) => (
+                <li key={row.key}>
+                  <strong>{row.name}</strong> · {row.sourceName}
+                  <div>v{row.activeVersion} → v{row.updateCandidate?.candidate_version}</div>
+                  <code>SHA-256 {row.updateCandidate?.archive_sha256}</code>
+                </li>
+              ))}
+            </ul>
+          </>
+        ),
+        confirmText: explicit?.length === 1 ? t('更新') : t('批量更新'),
         danger: false,
         onConfirm: openQueue,
       });
@@ -864,7 +941,9 @@ export function PluginsPage(): JSX.Element {
           <PluginsToolbar
             rail={rail}
             count={displayedCount}
-            updatableCount={counts.updatable}
+            updatableCount={updatable.length}
+            onUpdateAll={selecting ? undefined : () => runBatchAction('update', updatable)}
+            updateDisabled={updatesBusy}
             query={query}
             onQuery={setQuery}
             sort={sort}
@@ -922,7 +1001,7 @@ export function PluginsPage(): JSX.Element {
                 >
                   {t('批量检查更新')}
                 </Button>
-                <Button size="xs" variant="outline" loading={batchBusy && batchAction === 'update'} disabled={updateTargets.length === 0 || batchBusy} onClick={() => runBatchAction('update')}>
+                <Button size="xs" variant="outline" loading={batchBusy && batchAction === 'update'} disabled={updateTargets.length === 0 || updatesBusy} onClick={() => runBatchAction('update')}>
                   {t('批量更新')}
                   {updateTargets.length > 0 && <span className="plugins-seg-count" aria-hidden="true">{updateTargets.length}</span>}
                 </Button>
@@ -958,47 +1037,56 @@ export function PluginsPage(): JSX.Element {
               </Button>
             </div>
           ) : (
-            <PluginsGalleryPane
-              rail={rail}
-              visible={visible}
-              query={query}
-              sort={sort}
-              reloadToken={childReload}
-              onRefresh={reloadSnapshots}
-              onPaneResults={setPaneResults}
-              sharedTasks={taskCatalog}
-              scheduledRows={scheduledRows}
-              onOpenSources={() => setDialog({ kind: 'sources' })}
-              onCreatePlugin={createTaskPlugin}
-              onBrowseProviders={() => changeRail('providers')}
-              onCheckUpdates={handleCheckUpdates}
-              sharedSources={data.sources}
-              sharedInstalls={data.installs}
-              scheduledPane={ScheduledPane}
-              collectorsPane={CollectorsPane}
-              directoryOpen={params.get('panel') === 'sync'}
-              onDirectoryChange={(open) => changeRail('collectors', open)}
-              overviewType={overviewType}
-              onOverviewType={setOverviewType}
-              overviewCounts={overviewCounts}
-              filter={filter}
-              onFilter={setFilter}
-              ecoCounts={ecoCounts}
-              tierCounts={tierCounts}
-              hasMagpie={!!magpieCatalog && (magpieCatalog.entries.length > 0 || magpieCatalog.counts.total > 0)}
-              view={view}
-              selecting={selecting}
-              selectedIds={selectedIds}
-              onToggleSelect={toggleSelect}
-              actionBusyId={actionBusyId}
-              onToggleEnable={handleToggleEnable}
-              onOpenDetail={(row) => setDialog({ kind: 'detail', row })}
-              onOpenNotes={(value) => setDialog({ kind: 'notes', value })}
-              isFiltered={isFiltered}
-              onResetFilters={handleResetFilters}
-              onClearQuery={() => setQuery('')}
-              resetKey={resetKey}
-            />
+            <PluginUpdates.Provider value={{
+              installed: installedById,
+              enabledSources,
+              busy: updatesBusy || selecting,
+              checkingId,
+              check: checkOne,
+              update: (row) => runBatchAction('update', [row]),
+            }}>
+              <PluginsGalleryPane
+                rail={rail}
+                visible={visible}
+                query={query}
+                sort={sort}
+                reloadToken={childReload}
+                onRefresh={reloadSnapshots}
+                onPaneResults={setPaneResults}
+                sharedTasks={taskCatalog}
+                scheduledRows={scheduledRows}
+                onOpenSources={() => setDialog({ kind: 'sources' })}
+                onCreatePlugin={createTaskPlugin}
+                onBrowseProviders={() => changeRail('providers')}
+                onCheckUpdates={handleCheckUpdates}
+                sharedSources={data.sources}
+                sharedInstalls={data.installs}
+                scheduledPane={ScheduledPane}
+                collectorsPane={CollectorsPane}
+                directoryOpen={params.get('panel') === 'sync'}
+                onDirectoryChange={(open) => changeRail('collectors', open)}
+                overviewType={overviewType}
+                onOverviewType={setOverviewType}
+                overviewCounts={overviewCounts}
+                filter={filter}
+                onFilter={setFilter}
+                ecoCounts={ecoCounts}
+                tierCounts={tierCounts}
+                hasMagpie={!!magpieCatalog && (magpieCatalog.entries.length > 0 || magpieCatalog.counts.total > 0)}
+                view={view}
+                selecting={selecting}
+                selectedIds={selectedIds}
+                onToggleSelect={toggleSelect}
+                actionBusyId={actionBusyId}
+                onToggleEnable={handleToggleEnable}
+                onOpenDetail={(row) => setDialog({ kind: 'detail', row })}
+                onOpenNotes={(value) => setDialog({ kind: 'notes', value })}
+                isFiltered={isFiltered}
+                onResetFilters={handleResetFilters}
+                onClearQuery={() => setQuery('')}
+                resetKey={resetKey}
+              />
+            </PluginUpdates.Provider>
           )}
         </section>
       </div>

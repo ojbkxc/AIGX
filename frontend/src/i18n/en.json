@@ -1,4 +1,5 @@
 {
+  "更新到 v{{version}}": "Update to v{{version}}",
   "保存后将刷新目录，不会安装或启用插件。": "Saving refreshes the catalog without installing or enabling plugins.",
   "尚未安装采集器，请先从用量采集目录安装。": "No collectors installed. Install one from the usage collector catalog.",
   "重新扫描将重置此采集器的进度，可能重复统计已采集的记录。": "Rescanning resets this collector’s progress and may count existing records again.",

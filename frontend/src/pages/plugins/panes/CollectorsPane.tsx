@@ -30,6 +30,7 @@ import {
   type PaneResults,
 } from './managePanes';
 import { InstallBadge, ResourceStatus, Segmented } from './ManageShared';
+import { PluginUpdateControl } from '../PluginUpdateControl';
 import { useCollectorsData } from './useManageData';
 import './managePanes.css';
 
@@ -724,6 +725,9 @@ function CollectorRowItem({
         >
           {t('预览')}
         </Button>
+        {row.installed === true && installRecord && (
+          <PluginUpdateControl collectorId={row.id} revision={installRecord.revision} />
+        )}
         {row.installed === false && row.installSources.map((source) => (
           <Link key={source} className="btn btn-primary btn-sm" to={collectorHref(row.id, source)}>
             {t('校验并安装')}{row.installSources.length > 1 ? ' · ' + source : ''}

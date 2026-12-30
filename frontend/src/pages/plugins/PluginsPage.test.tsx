@@ -478,6 +478,90 @@ describe('PluginsPage（插件主页面）', () => {
     expect(screen.getByText('批量操作完成：成功 1，冲突 1，失败 0。')).toBeTruthy();
   });
 
+  it('falls back to a searchable catalog for an unmatched source instead of opening a namesake', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    renderAt('/plugins?source=deleted&entry=' + installedProviderId);
+    expect(await screen.findByText('未找到可唯一确认的插件详情。')).toBeTruthy();
+    await waitFor(() => expect(screen.getByTestId('plugins-page').getAttribute('data-rail')).toBe('providers'));
+    expect((screen.getByRole('searchbox', { name: '搜索插件' }) as HTMLInputElement).value).toBe(installedProviderId);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(pluginMocks.pluginInstallAction).not.toHaveBeenCalled();
+  });
+
+  it('checks only the installed source and rejects a receipt for another catalog', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    const [source] = await pluginApi.listPluginSources(new AbortController().signal);
+    pluginMocks.refreshSource.mockResolvedValueOnce({ ...source, id: 'wrong' }).mockResolvedValueOnce(source);
+    renderAt();
+    fireEvent.click(await screen.findByRole('button', { name: '检查更新 · Alpha' }));
+    expect(await screen.findByText('操作结果未确认，请刷新后核对。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '列表视图' }));
+    fireEvent.click(await screen.findByRole('button', { name: '检查更新 · Alpha' }));
+    expect(await screen.findByText('已刷新目录快照：official')).toBeTruthy();
+    expect(pluginMocks.refreshSource).toHaveBeenCalledWith('official', 1, expect.any(AbortSignal));
+    expect(pluginMocks.refreshSources).not.toHaveBeenCalled();
+    expect(pluginMocks.approvePluginInstall).not.toHaveBeenCalled();
+  });
+
+  it.each(['card', 'list', 'all', 'changed'])('confirms a precise update target before any mutation (%s)', async (mode) => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    const signal = new AbortController().signal;
+    const [source] = await pluginApi.listPluginSources(signal);
+    const [installed] = await pluginApi.listPluginInstalls(signal);
+    const release = {
+      enabled: true, prerelease: false, size: 1024, target: 'wasm32-unknown-unknown',
+      asset_url: 'https://example.test/file.zip', signature: { state: 'absent' as const },
+    };
+    source.snapshot!.entries = [{
+      id: installedProviderId, name: 'Alpha', category: 'agent', enabled: true, omitted_releases: 0,
+      releases: [{ ...release, version: '1.0.0', sha256: 'a'.repeat(64) }, { ...release, version: '1.1.0', sha256: 'd'.repeat(64) }],
+    }];
+    const sources = vi.spyOn(pluginApi, 'listPluginSources').mockResolvedValueOnce([source])
+      .mockResolvedValue([mode === 'changed' ? { ...source, revision: 2 } : source]);
+    const installs = vi.spyOn(pluginApi, 'listPluginInstalls').mockResolvedValue([{
+      ...installed, updatable: true, update: {
+        current_version: '1.0.0', candidate_version: '1.1.0', source_id: 'official',
+        archive_sha256: 'd'.repeat(64), archive_bytes: 1024, already_approved: true,
+      },
+    }]);
+    pluginMocks.pluginInstallAction.mockResolvedValueOnce({ state: 'enabled', active_version: '1.1.0', revision: 2 });
+    try {
+      renderAt();
+      await screen.findByText('Alpha');
+      if (mode === 'list') fireEvent.click(screen.getByRole('button', { name: '列表视图' }));
+      if (mode === 'all') {
+        const search = screen.getByRole('searchbox', { name: '搜索插件' });
+        fireEvent.change(search, { target: { value: 'absent-plugin' } });
+        expect(screen.queryByRole('button', { name: /全部更新/ })).toBeNull();
+        fireEvent.change(search, { target: { value: 'Alpha' } });
+      }
+      const action = () => screen.getByRole('button', { name: mode === 'all' ? /全部更新/ : '更新到 v1.1.0' });
+      fireEvent.click(action());
+      const confirm = screen.getByRole('dialog', { name: '更新到 v1.1.0' });
+      expect(confirm.textContent).toContain('v1.0.0 → v1.1.0');
+      expect(confirm.textContent).toContain('d'.repeat(64));
+      fireEvent.click(within(confirm).getByRole('button', { name: '取消' }));
+      expect(pluginMocks.pluginInstallAction).not.toHaveBeenCalled();
+      fireEvent.click(action());
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '更新' }));
+      const queue = within(await screen.findByTestId('plugin-batch-dialog'));
+      if (mode === 'changed') {
+        expect(await queue.findByText('插件源修订已变化，请先刷新页面后再试。')).toBeTruthy();
+        expect(pluginMocks.pluginInstallAction).not.toHaveBeenCalled();
+      } else {
+        const item = await queue.findByRole('listitem');
+        expect(await within(item).findByText('已完成')).toBeTruthy();
+        expect(pluginMocks.pluginInstallAction).toHaveBeenCalledWith(installedProviderId, 'upgrade',
+          { expected_revision: 1, version: '1.1.0' }, expect.any(AbortSignal));
+      }
+      expect(pluginMocks.approvePluginInstall).not.toHaveBeenCalled();
+    } finally {
+      pluginMocks.pluginInstallAction.mockReset();
+      sources.mockRestore();
+      installs.mockRestore();
+    }
+  });
+
   it('shows a failed update preflight in the queue without approving or upgrading anything', async () => {
     magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
     const signal = new AbortController().signal;

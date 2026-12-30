@@ -29,6 +29,7 @@ import {
 } from '../../../api/taskPlugins';
 import { downloadBase64Zip, downloadTextFile } from '../../../api/pluginExtras';
 import type { PluginSortKey, PluginViewMode } from '../docs';
+import { PluginUpdateControl } from '../PluginUpdateControl';
 import { useScheduledData } from './useManageData';
 import type { Resource } from '../resourceTypes';
 import type { PluginRow } from '../mappers';
@@ -456,11 +457,13 @@ export default function ScheduledPane({
                       {t('新建任务')}
                     </Link>
                   )}
-                  {onOpenDetail && installedById.get(row.id)?.installRevision != null && (
-                    <Button size="xs" variant="outline" onClick={() => {
-                      const target = installedById.get(row.id);
-                      if (target) onOpenDetail(target);
-                    }}>{t('管理')}</Button>
+                  {installedById.get(row.id)?.installRevision != null && (
+                    <>
+                      <PluginUpdateControl row={installedById.get(row.id)!} />
+                      {onOpenDetail && <Button size="xs" variant="outline" onClick={() => onOpenDetail(installedById.get(row.id)!)}>
+                        {t('管理')}
+                      </Button>}
+                    </>
                   )}
                   <Button
                     size="xs"
