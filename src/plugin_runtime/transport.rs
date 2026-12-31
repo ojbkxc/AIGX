@@ -104,6 +104,91 @@ impl RuntimePluginTransport {
         Ok(context)
     }
 
+    async fn chat_resolved(
+        &self,
+        call: &PluginChatCall,
+        context: RouteAccountContext,
+    ) -> Result<PluginChatResult, PluginTransportError> {
+        let lease = self.acquire_lease(
+            &call.binding.plugin_id,
+            &call.binding.plugin_version,
+            &context,
+        )?;
+        let timeout = invocation_timeout();
+        let cancel = CancelHandle::new();
+        let _cancel_guard = CancelOnDrop(cancel.clone());
+        let request = build_conversation_request(call, &context, timeout, cancel)?;
+        let _attempt_guard = self
+            .admit(&call.binding.account_id, &context, &call.binding.model_id)
+            .await?;
+        crate::bridge::logical_accounts::admitted(
+            &context.tenant_id,
+            &context.account_id,
+            context.account_generation,
+        );
+        let (events_rx, done_rx) = spawn_invocation(lease, request);
+        let collect = async move {
+            let mut events_rx = events_rx;
+            let done_rx = done_rx;
+            let mut parser = SseParser::new();
+            let mut accumulator = ChatAccumulator::default();
+            let mut event_output: Option<Value> = None;
+            while let Some(event) = events_rx.recv().await {
+                match event {
+                    InvocationEvent::Head { value } => {
+                        if let Some(error) = head_failure(&value) {
+                            return Err(error);
+                        }
+                    }
+                    InvocationEvent::Chunk { data } => {
+                        for event in parser.feed(&data)? {
+                            accumulator.push(&event)?;
+                        }
+                    }
+                    InvocationEvent::Usage { value } => {
+                        if let Some(usage) = usage_from_value(&value) {
+                            accumulator.set_usage(usage);
+                        }
+                    }
+                    InvocationEvent::Output { value } => {
+                        if let Some(error) = value_error(&value) {
+                            return Err(error);
+                        }
+                        event_output = Some(value);
+                    }
+                    InvocationEvent::Terminated => {}
+                }
+            }
+            for event in parser.finish()? {
+                accumulator.push(&event)?;
+            }
+            let value = match done_rx.await {
+                Ok(Ok(value)) => value,
+                Ok(Err(failure)) => {
+                    return Err(map_runtime_failure(failure, !accumulator.saw_stream));
+                }
+                Err(_) => {
+                    return Err(decode_error("plugin invocation task ended unexpectedly"));
+                }
+            };
+            let output = event_output.unwrap_or(value);
+            if let Some(error) = value_error(&output) {
+                return Err(error);
+            }
+            if accumulator.saw_stream {
+                return Ok(accumulator.finish());
+            }
+            if let Some(result) = result_from_output(&output) {
+                return Ok(result);
+            }
+            Err(decode_error("plugin returned no conversation output"))
+        };
+        match tokio::time::timeout(timeout, collect).await {
+            Ok(result) => result,
+            Err(_) => Err(map_runtime_failure(RuntimeFailure::timed_out(), true)),
+        }
+    }
+
     async fn admit(
         &self,
         route: &str,
@@ -360,84 +445,31 @@ impl PluginTransport for RuntimePluginTransport {
 
     async fn chat(&self, call: &PluginChatCall) -> Result<PluginChatResult, PluginTransportError> {
         let context = self.resolve_account(&call.binding.account_id)?;
-        let lease = self.acquire_lease(
-            &call.binding.plugin_id,
-            &call.binding.plugin_version,
-            &context,
-        )?;
-        let timeout = invocation_timeout();
-        let cancel = CancelHandle::new();
-        let _cancel_guard = CancelOnDrop(cancel.clone());
-        let request = build_conversation_request(call, &context, timeout, cancel)?;
-        let _attempt_guard = self
-            .admit(&call.binding.account_id, &context, &call.binding.model_id)
-            .await?;
-        crate::bridge::logical_accounts::admitted(
-            &context.tenant_id,
-            &context.account_id,
-            context.account_generation,
-        );
-        let (events_rx, done_rx) = spawn_invocation(lease, request);
-        let collect = async move {
-            let mut events_rx = events_rx;
-            let done_rx = done_rx;
-            let mut parser = SseParser::new();
-            let mut accumulator = ChatAccumulator::default();
-            let mut event_output: Option<Value> = None;
-            while let Some(event) = events_rx.recv().await {
-                match event {
-                    InvocationEvent::Head { value } => {
-                        if let Some(error) = head_failure(&value) {
-                            return Err(error);
-                        }
-                    }
-                    InvocationEvent::Chunk { data } => {
-                        for event in parser.feed(&data)? {
-                            accumulator.push(&event)?;
-                        }
-                    }
-                    InvocationEvent::Usage { value } => {
-                        if let Some(usage) = usage_from_value(&value) {
-                            accumulator.set_usage(usage);
-                        }
-                    }
-                    InvocationEvent::Output { value } => {
-                        if let Some(error) = value_error(&value) {
-                            return Err(error);
-                        }
-                        event_output = Some(value);
-                    }
-                    InvocationEvent::Terminated => {}
-                }
-            }
-            for event in parser.finish()? {
-                accumulator.push(&event)?;
-            }
-            let value = match done_rx.await {
-                Ok(Ok(value)) => value,
-                Ok(Err(failure)) => {
-                    return Err(map_runtime_failure(failure, !accumulator.saw_stream));
-                }
-                Err(_) => {
-                    return Err(decode_error("plugin invocation task ended unexpectedly"));
-                }
-            };
-            let output = event_output.unwrap_or(value);
-            if let Some(error) = value_error(&output) {
-                return Err(error);
-            }
-            if accumulator.saw_stream {
-                return Ok(accumulator.finish());
-            }
-            if let Some(result) = result_from_output(&output) {
-                return Ok(result);
-            }
-            Err(decode_error("plugin returned no conversation output"))
-        };
-        match tokio::time::timeout(timeout, collect).await {
-            Ok(result) => result,
-            Err(_) => Err(map_runtime_failure(RuntimeFailure::timed_out(), true)),
+        self.chat_resolved(call, context).await
+    }
+
+    fn supports_warmup(&self) -> bool {
+        true
+    }
+
+    async fn warmup(
+        &self,
+        call: &PluginChatCall,
+        tenant: &str,
+        account: &str,
+        generation: u64,
+        source: &str,
+    ) -> Result<PluginChatResult, PluginTransportError> {
+        let context = self.resolve_account(&call.binding.account_id)?;
+        if context.tenant_id != tenant
+            || context.account_id != account
+            || context.account_generation != generation
+            || context.source_lock.as_deref() != Some(source)
+        {
+            return Err(unavailable("Warmup account changed"));
         }
+        // Do not resolve the route a second time after the comparison.
+        self.chat_resolved(call, context).await
     }
 
     async fn chat_stream(
@@ -1746,6 +1778,35 @@ mod tests {
         let mut task_runner = FakeRunner::new();
         task_runner.family = PluginFamily::QuickJsTask;
         assert!(!transport(Arc::new(task_runner)).ready());
+    }
+
+    #[tokio::test]
+    async fn warmup_rejects_replaced_accounts_and_reuses_pinned_chat_admission() {
+        let runner = Arc::new(FakeRunner::with_events(sse_events()));
+        let transport = transport(runner.clone());
+        let call = chat_call(false);
+        let pin = route_context();
+        let source = pin.source_lock.as_deref().unwrap();
+        assert!(transport.supports_warmup());
+        for (tenant, account, generation, lock) in [
+            ("other", pin.account_id.as_str(), 7, source),
+            ("default", "other", 7, source),
+            ("default", pin.account_id.as_str(), 6, source),
+            ("default", pin.account_id.as_str(), 7, "changed"),
+        ] {
+            let error = transport
+                .warmup(&call, tenant, account, generation, lock)
+                .await
+                .unwrap_err();
+            assert!(error.pre_send);
+        }
+        assert!(runner.seen().is_empty());
+        let result = transport
+            .warmup(&call, &pin.tenant_id, &pin.account_id, 7, source)
+            .await
+            .unwrap();
+        assert_eq!(result.content.as_deref(), Some("Hello world"));
+        assert_eq!(runner.seen().len(), 1);
     }
 
     #[tokio::test]

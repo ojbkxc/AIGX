@@ -265,6 +265,24 @@ pub(crate) trait PluginTransport: Send + Sync + 'static {
 
     async fn chat(&self, call: &PluginChatCall) -> Result<PluginChatResult, PluginTransportError>;
 
+    /// Only the local provider runtime can prove which stored credential generation it will use.
+    fn supports_warmup(&self) -> bool {
+        false
+    }
+
+    async fn warmup(
+        &self,
+        _call: &PluginChatCall,
+        _tenant: &str,
+        _account: &str,
+        _generation: u64,
+        _source: &str,
+    ) -> Result<PluginChatResult, PluginTransportError> {
+        Err(PluginTransportError::unavailable(
+            "Pinned warmup is unavailable",
+        ))
+    }
+
     async fn chat_stream(
         &self,
         call: &PluginChatCall,

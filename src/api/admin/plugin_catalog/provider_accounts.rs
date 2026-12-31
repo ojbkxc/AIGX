@@ -10,6 +10,8 @@ pub(crate) mod sorting;
 pub(crate) mod sorting_handlers;
 pub(crate) mod usage_jobs;
 #[cfg(feature = "sqlite-kv")]
+mod warmup;
+#[cfg(feature = "sqlite-kv")]
 mod window_readings;
 
 use axum::{
@@ -341,6 +343,30 @@ async fn authorized(
         return Err(unavailable());
     }
     Ok(actor)
+}
+
+pub(crate) async fn warmup_config(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        warmup::options(state).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn warmup_manual(State(state): State<AppState>, request: Request) -> Reply {
+    authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        warmup::manual(state, read_json(request, 128 * 1024).await?).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        Err(unavailable())
+    }
 }
 
 fn unavailable() -> (StatusCode, Json<Value>) {

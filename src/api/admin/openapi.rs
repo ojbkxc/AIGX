@@ -968,13 +968,19 @@ fn paths_tools_maintenance() -> Value {
         // ── 维护任务：凭证维护 / 模型目录刷新 / 软件版本检查 / 原生目录检查 / 喜鹊清单刷新 / 已安装脚本更新检查 ──
         "/api/maintenance": {
             "get": op_params("维护", "维护任务总览 + 执行记录（可按任务/来源/状态/关键词筛选、分页）", &[
-                query_param("taskId", "string", "credentialMaintenance | modelRefresh | updateCheck | pluginCatalogCheck | magpiePluginCheck | installedScriptCheck"),
+                query_param("taskId", "string", "credentialMaintenance | accountWarmup | modelRefresh | updateCheck | pluginCatalogCheck | magpiePluginCheck | installedScriptCheck"),
                 query_param("source", "string", "manual | automatic"),
                 query_param("status", "string", "执行状态过滤"),
                 query_param("keyword", "string", "关键词"),
                 query_param("offset", "integer", "分页偏移"),
                 query_param("limit", "integer", "每页条数"),
             ])
+        },
+        "/api/maintenance/warmup/config": {
+            "get": op("维护", "账号预热可用性与已发布路由的账号、模型快照。仅读取，不调用上游")
+        },
+        "/api/maintenance/warmup/manual": {
+            "post": op_body("维护", "管理员确认后逐账号启动限量预热。指定账号与路由，不切换或自动重试", "{ confirm: true, requestId, targets: [预热候选快照], onlyFullWindow, windowTarget: weekly | 5h | either, prompt }")
         },
         "/api/maintenance/records/{id}": {
             "get": op("维护", "单次执行明细：逐账号/逐项结果 + 耗时 + 错误")
@@ -2974,6 +2980,8 @@ mod tests {
         add("/api/tools/mcp-bridge/image-generation.cjs", &["get"]);
         // ── 维护任务（T7）──────────────────────────────────────────
         add("/api/maintenance", &["get"]);
+        add("/api/maintenance/warmup/config", &["get"]);
+        add("/api/maintenance/warmup/manual", &["post"]);
         add("/api/maintenance/records/{id}", &["get"]);
         add("/api/maintenance/run/{task}", &["post"]);
         add("/api/maintenance/records/{id}/retry", &["post"]);

@@ -119,9 +119,18 @@ pub async fn retry_record(
 
 /// 维护管理面路由。
 pub fn router() -> axum::Router<AppState> {
+    use super::plugin_catalog::provider_accounts;
     use axum::routing::{get, post};
     axum::Router::new()
         .route("/api/maintenance", get(overview))
+        .route(
+            "/api/maintenance/warmup/config",
+            get(provider_accounts::warmup_config),
+        )
+        .route(
+            "/api/maintenance/warmup/manual",
+            post(provider_accounts::warmup_manual),
+        )
         .route("/api/maintenance/records/:id", get(record_detail))
         .route("/api/maintenance/run/:task", post(run_task))
         .route("/api/maintenance/records/:id/retry", post(retry_record))
