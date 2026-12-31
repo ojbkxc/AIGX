@@ -6,6 +6,7 @@ import { checkinOccurrenceLabel, checkinVerificationLabel } from '../../lib/plug
 import { checkinVerifyNotice, requestCheckin } from '../../components/PluginAccountCheckin';
 import type { CheckinAccount, CheckinIndex } from './types';
 import { formatTime, needsCheckinReconcile } from './shared';
+import MakeupPlans from './MakeupPlans';
 
 function accountHref(accountId: string, plugin = ''): string {
   const query = new URLSearchParams({ tab: 'makeup' });
@@ -14,14 +15,7 @@ function accountHref(accountId: string, plugin = ''): string {
   return '/channels/checkins?' + query.toString();
 }
 
-/**
- * 「核对（不补签）」弹窗：调 POST /api/plugins/checkins/accounts/:id/verify。
- *
- * A2A 的 makeup editor 在这里做的是「设置定时补签时刻」。AIGX 后端没有自动补签
- * （不会自动重发签到），只有只读 verify：对发起过但结果未确认的账号，向上游查
- * 今日是否真的签上。本弹窗如实调用 verify 并展示结果 —— 不伪装补签、不落账为
- * 成功；verify 的 checked_in 恒为 false（见后端 verify 契约）。
- */
+/** Reconcile an existing uncertain attempt. This path only calls verify. */
 function VerifyDialog({ account, onClose, onVerified }: {
   account: CheckinAccount;
   onClose: () => void;
@@ -64,19 +58,12 @@ function VerifyDialog({ account, onClose, onVerified }: {
   </Modal>;
 }
 
-/**
- * 「定时补签」tab。
- *
- * AIGX 后端**没有**自动补签接口（不会自动重发签到），但有 `verify`（联机核对）：
- * 对发起过但结果未确认的账号，可核对上游今日是否真的签上。本页如实呈现「待核对」
- * 账号并提供「核对（不补签）」入口 —— 不伪造自动补签，口径与 pluginStatus 一致。
- */
 export default function MakeupTab({ index, scoped, stale = false, activePlugin = '', onChanged }: {
   index: CheckinIndex;
   scoped: CheckinAccount[];
   stale?: boolean;
   activePlugin?: string;
-  onChanged?: () => void;
+  onChanged?: (saved?: CheckinIndex['settings']) => void;
 }) {
   const { t, i18n } = useTranslation();
   const [verifyTarget, setVerifyTarget] = useState<CheckinAccount | null>(null);
@@ -139,9 +126,11 @@ export default function MakeupTab({ index, scoped, stale = false, activePlugin =
   // verification for an already started or indeterminate occurrence.
   const firstVerifiable = pending.find(canVerify);
   return <section className="ck-task-panel" aria-label={t('定时补签')}>
+    {index.settings?.makeup && <MakeupPlans index={index} defaults={index.settings.makeup}
+      scope={activePlugin} stale={stale} onChanged={onChanged} />}
     <header className="ck-task-head">
       <div>
-        <h2>{t('定时补签')}</h2>
+        <h2>{index.settings?.makeup ? t('待人工核对') : t('定时补签')}</h2>
         <span className="ck-task-summary">{t('{{n}} 个账号待核对', { n: pending.length })}</span>
       </div>
       {firstVerifiable && <div className="flex flex-wrap gap-2">
@@ -153,7 +142,9 @@ export default function MakeupTab({ index, scoped, stale = false, activePlugin =
         </Button>
       </div>}
     </header>
-    <p className="ck-task-lead">{t('AIGX 不会自动补签：结果待核对时请到账号详情核对上游状态，再决定是否手动签到。')}</p>
+    <p className="ck-task-lead">{index.settings?.makeup
+      ? t('已发起过签到的账号不会重复提交。下方操作只查询上游状态。')
+      : t('AIGX 不会自动补签：结果待核对时请到账号详情核对上游状态，再决定是否手动签到。')}</p>
     {batchProgress && <p role="status">{t('核对进度：{{done}} / {{total}}', batchProgress)}</p>}
     {batchSummary && <p role="status">{batchSummary}</p>}
     {pending.length === 0

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { mergeCheckinSettings } from '../../api/checkinSettings';
 import type { BatchMonitor } from '../../api/checkinBatch';
 import { fetchCheckinIndex } from '../../components/PluginAccountCheckin';
 import type { RegistryCheckinAccount } from '../../api/checkinRegistry';
@@ -73,8 +74,8 @@ export function useCheckinIndex(enabled = true) {
     fetchCheckinIndex(controller.signal).then(value => {
       if (controller.signal.aborted) return;
       setFailed(false);
-      setIndex(current => current && current.settings.updated_utc_ms > value.settings.updated_utc_ms
-        ? { ...value, settings: current.settings } : value);
+      setIndex(current => current
+        ? { ...value, settings: mergeCheckinSettings(current.settings, value.settings) } : value);
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
       if (!transientReadFailure(error)) setIndex(null);
@@ -92,8 +93,8 @@ export function useCheckinIndex(enabled = true) {
     reload: () => setGeneration(n => n + 1),
     reloadIndexOnly: (saved?: CheckinSettings) => {
       if (saved) {
-        setIndex(current => current && saved.updated_utc_ms >= current.settings.updated_utc_ms
-          ? { ...current, settings: saved } : current);
+        setIndex(current => current
+          ? { ...current, settings: mergeCheckinSettings(current.settings, saved) } : current);
       }
       setRefreshSeq(n => n + 1);
     },

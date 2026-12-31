@@ -158,6 +158,7 @@ export function readCheckinSchedule(row: AccountView): {
   timezone?: string;
   cron?: string;
   windowText?: string;
+  windowEnd?: number;
 } {
   const legacy = row.plan;
   const configuredLegacy = legacy.exists && !!legacy.cron.trim() && !!legacy.timezone.trim();
@@ -188,7 +189,7 @@ export function readCheckinSchedule(row: AccountView): {
   const pad2 = (v: number) => String(v).padStart(2, '0');
   const fmtMinute = (m: number) => `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
   const windowText = `${fmtMinute(start)}–${fmtMinute(end)}`;
-  return { state: calendar.enabled ? 'window_active' : 'window_disabled', timezone: calendar.timezone, windowText };
+  return { state: calendar.enabled ? 'window_active' : 'window_disabled', timezone: calendar.timezone, windowText, windowEnd: end };
 }
 
 function isAccountView(value: unknown): value is AccountView {
@@ -385,7 +386,18 @@ function verificationText(verification: Verification, t: (key: string) => string
   }
 }
 
+export function makeupHistoryLabels(t: (key: string) => string): Record<string, string> {
+  return {
+    makeup_probe: t('补签前核对上游'),
+    makeup_unknown: t('上游状态不明，未补签'),
+    makeup_already_checked_in: t('上游已签到，未补签'),
+    makeup_not_checked_in: t('上游确认未签，等待补签'),
+    makeup_cancelled: t('补签条件已变化，未补签'),
+  };
+}
+
 function historyOutcomeText(outcome: string, t: (key: string) => string): string {
+  if (outcome.startsWith('makeup_')) return makeupHistoryLabels(t)[outcome] ?? t('其他记录');
   switch (outcome) {
     case 'claimed':
       return t('已占用当日签到名额');
@@ -427,7 +439,7 @@ export async function fetchCheckinIndex(signal: AbortSignal) {
     throw new Error('Invalid upstream check-in index');
   // Older backends do not ship settings; absence means the scheduler master
   // switch is on (the historical behaviour).
-  const settings = data.settings === undefined ? { auto_enabled: true, updated_utc_ms: 0 } : readSettings(data.settings);
+  const settings: CheckinSettings | null = data.settings === undefined ? { auto_enabled: true, updated_utc_ms: 0 } : readSettings(data.settings);
   if (!settings) throw new Error('Invalid upstream check-in settings');
   const registryAccounts = data.registry_accounts === undefined ? undefined : readRegistryCheckins(data.registry_accounts, data.account_profiles);
   const linked = new Map(registryAccounts?.filter(row => row.binding_state === 'linked')

@@ -577,3 +577,60 @@
     max-width: none;
   }
 }
+
+/* 补签编辑器与平台批次预览，弹窗挂载在页面容器外。 */
+.ck-makeup-editor {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ck-makeup-fields {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+}
+
+.ck-makeup-fields .form-group {
+  margin: 0;
+  min-width: 0;
+}
+
+.ck-makeup-preview {
+  max-height: 18rem;
+  overflow: auto;
+  min-width: 0;
+}
+
+.ck-makeup-preview table {
+  border-collapse: collapse;
+  width: 100%;
+  table-layout: fixed;
+  text-align: left;
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.ck-makeup-preview th,
+.ck-makeup-preview td {
+  padding: 8px 4px;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--border-color, #e5e7eb);
+}
+
+.ck-makeup-preview th,
+.ck-makeup-preview small {
+  font-size: 0.76rem;
+  color: var(--text-secondary, #6b7280);
+  font-weight: 500;
+}
+
+.ck-makeup-preview small {
+  display: block;
+  margin-top: 3px;
+}
+
+.ck-makeup-preview :is(th, td):last-child {
+  text-align: right;
+  width: 27%;
+}

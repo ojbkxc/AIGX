@@ -1,3 +1,4 @@
+import { makeupHistoryLabels } from './PluginAccountCheckin';
 import FilterDisclosure from './ui/FilterDisclosure';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -117,6 +118,7 @@ export default function CheckinRetainedHistory({plugins,accounts=[],visible=true
     link.scrollIntoView?.({block:'nearest'});
   },[visible]);
   const labels:Record<string,string>={
+    ...makeupHistoryLabels(t),
     confirmed:t('已确认签到成功'),rejected:t('上游拒绝'),captcha:t('需人工处理（人机验证）'),unconfirmed:t('结果待核对（不会自动补签）'),
     already_claimed:t('当日已有记录（未重复发起）'),claimed:t('已占用当日签到名额'),dispatched:t('已发起一次签到'),
     verified:t('已核对上游状态'),capability_recorded:t('已记录能力声明'),schedule_updated:t('签到计划已更新'),
