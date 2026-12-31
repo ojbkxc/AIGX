@@ -568,10 +568,30 @@ mod enabled {
     }
 
     #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct SettingsBody {
-        /// Strict: only a real boolean changes the master switch.
-        auto_enabled: bool,
+    #[serde(untagged, deny_unknown_fields)]
+    enum SettingsBody {
+        Master {
+            auto_enabled: bool,
+        },
+        Makeup {
+            makeup: crate::plugin_package::checkin_settings::MakeupInput,
+        },
+    }
+
+    #[test]
+    fn checkin_settings_write_has_one_unambiguous_intent() {
+        let makeup = serde_json::json!({"enabled":true,"time":"12:30","gap_minutes":10,"expected_revision":0,"confirm":true});
+        assert!(
+            serde_json::from_value::<SettingsBody>(serde_json::json!({"makeup":makeup})).is_ok()
+        );
+        assert!(serde_json::from_value::<SettingsBody>(
+            serde_json::json!({"auto_enabled":true,"makeup":makeup})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<SettingsBody>(
+            serde_json::json!({"auto_enabled":"false"})
+        )
+        .is_err());
     }
 
     #[derive(serde::Deserialize)]
@@ -1689,11 +1709,14 @@ mod enabled {
     ) -> Reply {
         let input: SettingsBody = read_json(request, 4 * 1024).await?;
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let settings = crate::plugin_package::checkin_settings::set_auto(
-            state.alert_store.as_ref(),
-            input.auto_enabled,
-            now_ms,
-        )
+        use crate::plugin_package::checkin_settings;
+        let store = state.alert_store.as_ref();
+        let settings = match input {
+            SettingsBody::Master { auto_enabled } => {
+                checkin_settings::set_auto(store, auto_enabled, now_ms)
+            }
+            SettingsBody::Makeup { makeup } => checkin_settings::set_makeup(store, makeup, now_ms),
+        }
         .map_err(|error| map_error(&error))?;
         Ok(no_store(serde_json::json!({
             "mode": "admin_upstream_checkin_settings",

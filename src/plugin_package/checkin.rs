@@ -32,6 +32,10 @@ use crate::storage::FileStore;
 #[path = "checkin_window.rs"]
 pub(crate) mod calendar_window;
 
+#[cfg(feature = "sqlite-kv")]
+#[path = "checkin_makeup.rs"]
+mod makeup;
+
 #[cfg(all(test, feature = "sqlite-kv"))]
 #[path = "checkin_v373_contract.rs"]
 mod upstream_v373_contract;
@@ -311,6 +315,9 @@ struct Ledger {
     #[serde(default)]
     manifest_requires: Vec<String>,
     plan: Option<Plan>,
+    /// Reserve the read-only makeup probe once per local day across replicas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    makeup_day: Option<String>,
     occurrences: BTreeMap<String, Occurrence>,
     history: Vec<HistoryEvent>,
     history_seq: u64,
@@ -338,6 +345,7 @@ impl Ledger {
             source_lock: authority.source_lock.clone().unwrap_or_default(),
             manifest_requires: authority.manifest_requires.clone(),
             plan: None,
+            makeup_day: None,
             occurrences: BTreeMap::new(),
             history: Vec::new(),
             history_seq: 0,
@@ -365,7 +373,9 @@ impl Ledger {
             Refusal::Corrupt
         );
         anyhow::ensure!(
-            self.occurrences.len() <= MAX_OCCURRENCES && self.history.len() <= MAX_HISTORY,
+            self.occurrences.len() <= MAX_OCCURRENCES
+                && self.history.len() <= MAX_HISTORY
+                && self.makeup_day.as_deref().is_none_or(valid_day),
             Refusal::Corrupt
         );
         anyhow::ensure!(
@@ -1559,6 +1569,12 @@ pub(crate) async fn run_reviewed_manual(
     .await
 }
 
+#[derive(Clone, Copy)]
+struct ExtraSlot {
+    minute: i64,
+    makeup: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_fenced_checkin(
     store: Arc<FileStore>,
@@ -1569,7 +1585,7 @@ async fn run_fenced_checkin(
     now_ms: i64,
     timeout_ms: u64,
     fence: Option<ManualFence>,
-    calendar_minute: Option<i64>,
+    extra_slot: Option<ExtraSlot>,
 ) -> anyhow::Result<RunResult> {
     let elapsed = std::time::Instant::now();
     let timeout_ms = timeout_ms.clamp(1, MAX_HOST_TIMEOUT_MS);
@@ -1663,11 +1679,18 @@ async fn run_fenced_checkin(
                     false,
                 ));
             };
-            if let Some(due) = calendar_minute {
-                anyhow::ensure!(
-                    fence.is_some() && !plan_config.auto_enabled && due == floor_minute(now_ms),
-                    Refusal::Conflict
-                );
+            if let Some(slot) = extra_slot {
+                let expected = fence.as_ref().ok_or(Refusal::Conflict)?;
+                anyhow::ensure!(slot.minute == floor_minute(now_ms), Refusal::Conflict);
+                if slot.makeup {
+                    anyhow::ensure!(
+                        ledger.makeup_day.as_ref() == Some(&expected.occurrence_day)
+                            && ledger.checkin_participation,
+                        Refusal::Conflict
+                    );
+                } else {
+                    anyhow::ensure!(!plan_config.auto_enabled, Refusal::Conflict);
+                }
                 manual_occurrence(Some(plan_config), now_ms)?
             } else {
                 if !plan_config.auto_enabled {
@@ -1719,9 +1742,11 @@ async fn run_fenced_checkin(
     let actor_for_claim = actor.clone();
     let auth_for_claim = authority.clone();
     let claim = mutate_ledger(store.as_ref(), &authority.account_id, move |ledger| {
-        if let Some(due) = calendar_minute {
+        if let Some(slot) = extra_slot {
             anyhow::ensure!(
-                due == floor_minute(Utc::now().timestamp_millis()),
+                slot.minute == floor_minute(Utc::now().timestamp_millis())
+                    && ledger.checkin_participation
+                    && (!slot.makeup || ledger.makeup_day.as_ref() == Some(&day_for_claim)),
                 Refusal::Conflict
             );
         }
@@ -2000,6 +2025,41 @@ async fn run_fenced_checkin(
     ))
 }
 
+async fn probe_status(
+    host: &dyn CheckinHost,
+    authority: &AccountAuthority,
+    ledger: &Ledger,
+    provider_account_id: String,
+) -> VerificationOutcome {
+    let cancel = HostCancel::new();
+    let _cancel_guard = CancelOnDrop(cancel.clone());
+    let context = HostContext {
+        account_id: authority.account_id.clone(),
+        provider_account_id,
+        tenant_id: authority.tenant_id.clone(),
+        source_lock: authority.source_lock.clone(),
+        plugin_id: ledger.plugin_id.clone(),
+        plugin_version: ledger.plugin_version.clone(),
+        package_digest: ledger.package_digest.clone(),
+        account_generation: ledger.account_generation,
+        account_active: authority.active,
+        timeout_ms: VERIFY_TIMEOUT_MS,
+        cancel: cancel.clone(),
+    };
+    match tokio::time::timeout(
+        Duration::from_millis(VERIFY_TIMEOUT_MS),
+        host.verify(&context),
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            cancel.cancel();
+            VerificationOutcome::Unknown
+        }
+    }
+}
+
 pub(crate) async fn verify_checkin(
     store: Arc<FileStore>,
     host: Arc<dyn CheckinHost>,
@@ -2082,33 +2142,7 @@ pub(crate) async fn verify_checkin(
             slot_evidence,
         });
     }
-    let cancel = HostCancel::new();
-    let _cancel_guard = CancelOnDrop(cancel.clone());
-    let context = HostContext {
-        account_id: authority.account_id.clone(),
-        provider_account_id,
-        tenant_id: authority.tenant_id.clone(),
-        source_lock: authority.source_lock.clone(),
-        plugin_id: ledger.plugin_id.clone(),
-        plugin_version: ledger.plugin_version.clone(),
-        package_digest: ledger.package_digest.clone(),
-        account_generation: ledger.account_generation,
-        account_active: authority.active,
-        timeout_ms: VERIFY_TIMEOUT_MS,
-        cancel: cancel.clone(),
-    };
-    let verification = match tokio::time::timeout(
-        Duration::from_millis(VERIFY_TIMEOUT_MS),
-        host.verify(&context),
-    )
-    .await
-    {
-        Ok(outcome) => outcome,
-        Err(_) => {
-            cancel.cancel();
-            VerificationOutcome::Unknown
-        }
-    };
+    let verification = probe_status(host.as_ref(), &authority, &ledger, provider_account_id).await;
     let day = target.occurrence_day.clone();
     let actor_day = day.clone();
     let verified = mutate_ledger(store.as_ref(), &authority.account_id, move |ledger| {
@@ -2963,7 +2997,10 @@ where
             now_ms,
             DEFAULT_CLAIM_TIMEOUT_MS,
             Some(fence),
-            Some(slot.at_utc_ms),
+            Some(ExtraSlot {
+                minute: slot.at_utc_ms,
+                makeup: false,
+            }),
         )
         .await
         {
@@ -3056,16 +3093,27 @@ async fn worker_tick_with_host(
 }
 
 pub(crate) fn spawn_worker(state: crate::api::openai::AppState) {
+    spawn_loop(&state, 15, worker_tick_with_host);
+    // A slow status query must not hold up the primary minute scheduler.
+    #[cfg(feature = "sqlite-kv")]
+    spawn_loop(&state, 60, makeup::tick);
+}
+
+fn spawn_loop<F, Fut>(state: &crate::api::openai::AppState, seconds: u64, tick: F)
+where
+    F: Fn(Arc<FileStore>, std::path::PathBuf, Arc<dyn CheckinHost>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = anyhow::Result<WorkerTickOutcome>> + Send,
+{
     let store = state.alert_store.clone();
     let data_dir = state.data_dir.clone();
     let notify_service = state.notify_service.clone();
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(seconds));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         ticker.tick().await;
         loop {
             ticker.tick().await;
-            match worker_tick_with_host(store.clone(), data_dir.clone(), host()).await {
+            match tick(store.clone(), data_dir.clone(), host()).await {
                 Ok(tick) => {
                     // 自动签到失败通知（对照 A2A `notify_checkin_failure`）：仅定时 worker
                     // 失败汇总触发（source = "schedule"），手动签到路径从不调用此处；
@@ -4460,6 +4508,157 @@ mod tests {
                 scheduled_failure_line("acc-a", outcome, Some("x")),
                 None,
                 "{outcome} 不应进入自动签到失败通知"
+            );
+        }
+    }
+
+    fn makeup_fixture(
+        dir: &std::path::Path,
+    ) -> (
+        Arc<FileStore>,
+        crate::plugin_package::checkin_settings::Settings,
+        String,
+    ) {
+        use crate::plugin_package::checkin_settings::{set_makeup, MakeupInput};
+        use chrono::Timelike;
+        let account = authority();
+        let store = Arc::new(enabled_store(dir, &account));
+        // Always test a missed morning in a zone comfortably away from midnight.
+        let now = Utc::now();
+        let tz = if (6..18).contains(&now.hour()) {
+            "UTC"
+        } else {
+            "Pacific/Tarawa"
+        };
+        let prior = now.timestamp_millis() - 86_400_000;
+        set_schedule(
+            &store,
+            &account,
+            ScheduleInput {
+                cron: "0 2 * * *".into(),
+                timezone: tz.into(),
+                auto_enabled: true,
+                expected_plan_revision: 0,
+            },
+            None,
+            prior,
+        )
+        .unwrap();
+        let settings = set_makeup(
+            &store,
+            MakeupInput {
+                enabled: true,
+                time: "02:20".into(),
+                gap_minutes: 10,
+                expected_revision: 0,
+                confirm: true,
+            },
+            prior,
+        )
+        .unwrap();
+        (store, settings, ledger_key(&account.account_id))
+    }
+
+    #[tokio::test]
+    async fn makeup_probes_once_and_only_claims_a_definite_missed_day() {
+        for status in [
+            VerificationOutcome::NotCheckedIn,
+            VerificationOutcome::CheckedIn,
+            VerificationOutcome::Unknown,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, settings, key) = makeup_fixture(dir.path());
+            let second = Arc::new(FileStore::open(dir.path().to_owned()).unwrap());
+            let host = Arc::new(FakeHost::new(UpstreamOutcome::Confirmed, status));
+            let resolve =
+                |_: &FileStore, _: &std::path::Path, l: &Ledger, _: i64| authority_from_ledger(l);
+            let first = makeup::process(
+                store.clone(),
+                dir.path(),
+                host.clone(),
+                &key,
+                &settings,
+                &resolve,
+            );
+            let other =
+                makeup::process(second, dir.path(), host.clone(), &key, &settings, &resolve);
+            let (a, b) = tokio::join!(first, other);
+            let runs: Vec<_> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
+            let expected = usize::from(status == VerificationOutcome::NotCheckedIn);
+            assert_eq!(runs.len(), expected);
+            assert!(runs.iter().all(|run| run.checked_in));
+            assert_eq!(
+                store
+                    .get::<Ledger>(&key)
+                    .unwrap()
+                    .unwrap()
+                    .occurrences
+                    .len(),
+                expected
+            );
+            clear_history(&store).unwrap();
+            assert!(
+                makeup::process(store, dir.path(), host.clone(), &key, &settings, &resolve)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(host.verifies.load(Ordering::SeqCst), 1);
+            assert_eq!(host.claims.load(Ordering::SeqCst), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn makeup_rechecks_switch_and_identity_after_probe_and_never_reopens_a_spent_day() {
+        for case in ["master", "remap", "spent", "withdrawn"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, settings, key) = makeup_fixture(dir.path());
+            let host = Arc::new(FakeHost::new(
+                UpstreamOutcome::Rejected,
+                VerificationOutcome::NotCheckedIn,
+            ));
+            let now = Utc::now().timestamp_millis();
+            if case == "spent" {
+                let run = run_checkin(
+                    store.clone(),
+                    host.clone(),
+                    authority(),
+                    Trigger::Manual,
+                    None,
+                    now,
+                )
+                .await
+                .unwrap();
+                assert_eq!(run.outcome, "rejected");
+            }
+            if case == "withdrawn" {
+                set_participation(&store, &authority(), false, None, now).unwrap();
+            }
+            let resolve = |store: &FileStore, _: &std::path::Path, l: &Ledger, _: i64| {
+                let mut auth = authority_from_ledger(l);
+                if host.verifies.load(Ordering::SeqCst) > 0 {
+                    if case == "master" {
+                        crate::plugin_package::checkin_settings::set_auto(store, false, now)
+                            .unwrap();
+                    } else {
+                        auth.provider_account_id = Some("different".into());
+                    }
+                }
+                auth
+            };
+            assert!(
+                makeup::process(store, dir.path(), host.clone(), &key, &settings, &resolve)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(
+                host.verifies.load(Ordering::SeqCst),
+                usize::from(matches!(case, "master" | "remap"))
+            );
+            assert_eq!(
+                host.claims.load(Ordering::SeqCst),
+                usize::from(case == "spent")
             );
         }
     }
