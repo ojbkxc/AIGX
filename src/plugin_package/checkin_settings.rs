@@ -6,7 +6,9 @@
 //! switch). The switch defaults to enabled so existing deployments keep their
 //! configured plans.
 
+use super::checkin_platform::valid_plugin_id;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use super::checkin::Refusal;
 use crate::storage::FileStore;
@@ -55,6 +57,16 @@ pub(crate) struct Settings {
     pub(crate) updated_utc_ms: i64,
     #[serde(default)]
     pub(crate) makeup: MakeupSettings,
+    #[serde(default)]
+    pub(crate) makeup_platforms: BTreeMap<String, PlatformMakeup>,
+}
+
+/// Keep the reset timestamp so restoring inheritance cannot backfill a missed slot.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlatformMakeup {
+    pub(crate) rule: Option<MakeupSettings>,
+    pub(crate) updated_utc_ms: i64,
 }
 
 impl Default for MakeupSettings {
@@ -70,10 +82,41 @@ impl Default for MakeupSettings {
 }
 
 impl Settings {
+    pub(crate) fn makeup_for(&self, plugin: &str) -> MakeupSettings {
+        let Some(platform) = self.makeup_platforms.get(plugin) else {
+            return self.makeup.clone();
+        };
+        let mut rule = platform.rule.as_ref().unwrap_or(&self.makeup).clone();
+        rule.updated_utc_ms = rule.updated_utc_ms.max(platform.updated_utc_ms);
+        rule
+    }
+
+    pub(crate) fn makeup_enabled(&self) -> bool {
+        self.auto_enabled
+            && (self.makeup.enabled
+                || self
+                    .makeup_platforms
+                    .values()
+                    .any(|platform| platform.rule.as_ref().is_some_and(|rule| rule.enabled)))
+    }
+
     fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.schema == 1
                 && self.updated_utc_ms >= 0
+                && self
+                    .makeup_platforms
+                    .iter()
+                    .all(|(id, platform)| valid_plugin_id(id)
+                        && platform.updated_utc_ms > 0
+                        && platform
+                            .rule
+                            .as_ref()
+                            .is_none_or(|rule| rule.minute().is_some()
+                                && rule.gap_minutes <= 120
+                                && rule.revision > 0
+                                && rule.revision <= self.makeup.revision
+                                && rule.updated_utc_ms == platform.updated_utc_ms))
                 && self.makeup.minute().is_some()
                 && self.makeup.gap_minutes <= 120
                 && self.makeup.updated_utc_ms >= 0
@@ -90,6 +133,7 @@ fn default_settings() -> Settings {
         schema: 1,
         auto_enabled: true,
         makeup: MakeupSettings::default(),
+        makeup_platforms: BTreeMap::new(),
         updated_utc_ms: 0,
     }
 }
@@ -128,6 +172,29 @@ pub(crate) fn set_makeup(
     input: MakeupInput,
     now_ms: i64,
 ) -> anyhow::Result<Settings> {
+    update_makeup(store, input, now_ms, None)
+}
+
+pub(crate) fn set_platform_makeup(
+    store: &FileStore,
+    plugin_id: String,
+    inherit: bool,
+    input: MakeupInput,
+    now_ms: i64,
+) -> anyhow::Result<Settings> {
+    anyhow::ensure!(
+        valid_plugin_id(&plugin_id) && (!inherit || input.confirm),
+        Refusal::Input
+    );
+    update_makeup(store, input, now_ms, Some((plugin_id, inherit)))
+}
+
+fn update_makeup(
+    store: &FileStore,
+    input: MakeupInput,
+    now_ms: i64,
+    scope: Option<(String, bool)>,
+) -> anyhow::Result<Settings> {
     anyhow::ensure!(
         now_ms > 0 && (!input.enabled || input.confirm),
         Refusal::Input
@@ -153,8 +220,27 @@ pub(crate) fn set_makeup(
             settings.makeup.revision == input.expected_revision,
             Refusal::Conflict
         );
-        next.updated_utc_ms = now_ms.max(settings.makeup.updated_utc_ms);
-        settings.makeup = next;
+        // The default revision orders all edits, including inherited overrides.
+        if let Some((plugin_id, inherit)) = scope {
+            anyhow::ensure!(
+                settings.makeup_platforms.len() < 1024
+                    || settings.makeup_platforms.contains_key(&plugin_id),
+                Refusal::Input
+            );
+            let at = now_ms.max(settings.makeup_for(&plugin_id).updated_utc_ms);
+            next.updated_utc_ms = at;
+            settings.makeup.revision = next.revision;
+            settings.makeup_platforms.insert(
+                plugin_id,
+                PlatformMakeup {
+                    rule: (!inherit).then_some(next),
+                    updated_utc_ms: at,
+                },
+            );
+        } else {
+            next.updated_utc_ms = now_ms.max(settings.makeup.updated_utc_ms);
+            settings.makeup = next;
+        }
         Ok(settings)
     })
 }
@@ -228,6 +314,46 @@ mod tests {
         .unwrap();
         assert!(off.auto_enabled && !off.makeup.enabled);
         assert_eq!(off.makeup.revision, 2);
+    }
+
+    #[test]
+    fn independent_platform_edits_are_versioned_and_reset_without_backfill() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileStore::open(dir.path().to_owned()).unwrap();
+        let input = |expected_revision| MakeupInput {
+            enabled: true,
+            time: "10:00".into(),
+            gap_minutes: 5,
+            confirm: true,
+            expected_revision,
+        };
+        let update = |name: &str, inherit, revision, at| {
+            set_platform_makeup(&store, name.into(), inherit, input(revision), at)
+        };
+        assert!(update("", false, 0, 1).is_err());
+        let one = update("one", false, 0, 1).unwrap();
+        assert!(one.makeup_enabled() && one.makeup_for("one").enabled);
+        assert!(!one.makeup_for("two").enabled);
+        assert!(update("two", false, 0, 2).is_err());
+        let reset = update("one", true, 1, 3).unwrap();
+        assert!(!reset.makeup_enabled());
+        assert_eq!(reset.makeup_for("one").updated_utc_ms, 3);
+        let both = set_makeup(&store, input(2), 4).unwrap();
+        assert!(both.makeup_for("one").enabled && both.makeup_for("two").enabled);
+        let excluded = set_platform_makeup(
+            &store,
+            "one".into(),
+            false,
+            MakeupInput {
+                enabled: false,
+                confirm: false,
+                ..input(3)
+            },
+            5,
+        )
+        .unwrap();
+        assert!(!excluded.makeup_for("one").enabled && excluded.makeup_for("two").enabled);
+        assert!(!set_auto(&store, false, 6).unwrap().makeup_enabled());
     }
 
     #[test]

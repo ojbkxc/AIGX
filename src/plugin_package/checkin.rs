@@ -4108,7 +4108,10 @@ mod tests {
             now,
             1000,
             Some(fence),
-            Some(scheduled.at_utc_ms),
+            Some(ExtraSlot {
+                minute: scheduled.at_utc_ms,
+                makeup: false,
+            }),
         )
         .await
         .unwrap();

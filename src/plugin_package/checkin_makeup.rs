@@ -16,9 +16,11 @@ fn due(
     plan: &Plan,
     calendar: Option<&calendar_window::Calendar>,
     settings: &Settings,
+    plugin: &str,
     now_ms: i64,
 ) -> Option<(String, i64)> {
-    if !settings.auto_enabled || !settings.makeup.enabled {
+    let rule = settings.makeup_for(plugin);
+    if !settings.auto_enabled || !rule.enabled {
         return None;
     }
     let tz = task_calendar::parse_timezone(&plan.timezone).ok()?;
@@ -61,15 +63,15 @@ fn due(
         }
         (cal.window.end_minute, slot.at_utc_ms)
     };
-    let at = target(settings.makeup.minute()?, end, settings.makeup.gap_minutes)?;
+    let at = target(rule.minute()?, end, rule.gap_minutes)?;
     let earliest = instant(at)?;
-    let gap_ms = i64::from(settings.makeup.gap_minutes.max(1)) * MINUTE_MS;
+    let gap_ms = i64::from(rule.gap_minutes.max(1)) * MINUTE_MS;
     // No retroactive enrollment. A DST jump must not shorten the wait.
     (primary
         > plan
             .updated_utc_ms
             .max(settings.updated_utc_ms)
-            .max(settings.makeup.updated_utc_ms)
+            .max(rule.updated_utc_ms)
         && earliest >= instant(end)? + gap_ms
         && now_ms >= earliest)
         .then_some((day, primary))
@@ -129,7 +131,8 @@ where
     } else {
         calendar_window::from_ledger(&store, &authority_from_ledger(&ledger), &ledger)?
     };
-    let Some((day, primary)) = due(plan, calendar.as_ref(), settings, now) else {
+    let Some((day, primary)) = due(plan, calendar.as_ref(), settings, &ledger.plugin_id, now)
+    else {
         return Ok(None);
     };
     if !eligible(&ledger, &day, primary) {
@@ -232,7 +235,7 @@ pub(super) async fn tick(
         return Ok(tick);
     }
     let settings = checkin_settings::get(&store)?;
-    if !settings.auto_enabled || !settings.makeup.enabled {
+    if !settings.makeup_enabled() {
         return Ok(tick);
     }
     for key in store.list(KEY_PREFIX)? {
@@ -291,6 +294,7 @@ mod tests {
             schema: 1,
             auto_enabled: true,
             updated_utc_ms: 1,
+            makeup_platforms: BTreeMap::new(),
             makeup: MakeupSettings {
                 enabled: true,
                 revision: 1,
@@ -299,22 +303,22 @@ mod tests {
             },
         };
         let now = ms("2026-12-01T00:10:00Z");
-        assert!(due(&plan, None, &settings, now - 1).is_none());
+        assert!(due(&plan, None, &settings, "sample", now - 1).is_none());
         assert_eq!(
-            due(&plan, None, &settings, now),
+            due(&plan, None, &settings, "sample", now),
             Some(("2026-12-01".to_owned(), now - 10 * MINUTE_MS))
         );
-        assert!(due(&plan, None, &settings, ms("2026-12-01T16:00:00Z")).is_none());
+        assert!(due(&plan, None, &settings, "sample", ms("2026-12-01T16:00:00Z")).is_none());
         settings.makeup.updated_utc_ms = now - 5 * MINUTE_MS;
-        assert!(due(&plan, None, &settings, now).is_none());
+        assert!(due(&plan, None, &settings, "sample", now).is_none());
         settings.makeup.updated_utc_ms = 1;
         plan.cron = "0 8 2 * *".into();
-        assert!(due(&plan, None, &settings, now).is_none());
+        assert!(due(&plan, None, &settings, "sample", now).is_none());
         plan.cron = "*/5 * * * *".into();
-        assert!(due(&plan, None, &settings, now).is_none());
+        assert!(due(&plan, None, &settings, "sample", now).is_none());
         plan.timezone = "America/New_York".into();
         plan.cron = "55 1 * * *".into();
-        assert!(due(&plan, None, &settings, ms("2026-03-08T09:00:00Z")).is_none());
+        assert!(due(&plan, None, &settings, "sample", ms("2026-03-08T09:00:00Z")).is_none());
         plan.auto_enabled = false;
         plan.timezone = "UTC".into();
         let mut calendar = calendar_window::Calendar {
@@ -337,9 +341,9 @@ mod tests {
             next: None,
         };
         let at = ms("2026-12-01T01:50:00Z");
-        assert!(due(&plan, Some(&calendar), &settings, at - 1).is_none());
-        assert!(due(&plan, Some(&calendar), &settings, at).is_some());
+        assert!(due(&plan, Some(&calendar), &settings, "sample", at - 1).is_none());
+        assert!(due(&plan, Some(&calendar), &settings, "sample", at).is_some());
         calendar.previous.as_mut().unwrap().1 = "day_spent".into();
-        assert!(due(&plan, Some(&calendar), &settings, at).is_none());
+        assert!(due(&plan, Some(&calendar), &settings, "sample", at).is_none());
     }
 }

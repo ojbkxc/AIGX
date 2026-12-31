@@ -576,11 +576,26 @@ mod enabled {
         Makeup {
             makeup: crate::plugin_package::checkin_settings::MakeupInput,
         },
+        Platform {
+            plugin_id: String,
+            inherit: bool,
+            makeup: crate::plugin_package::checkin_settings::MakeupInput,
+        },
     }
 
     #[test]
     fn checkin_settings_write_has_one_unambiguous_intent() {
         let makeup = serde_json::json!({"enabled":true,"time":"12:30","gap_minutes":10,"expected_revision":0,"confirm":true});
+        assert!(matches!(
+            serde_json::from_value::<SettingsBody>(
+                serde_json::json!({"makeup":makeup,"plugin_id":"sample","inherit":false})
+            ),
+            Ok(SettingsBody::Platform { .. })
+        ));
+        assert!(serde_json::from_value::<SettingsBody>(
+            serde_json::json!({"makeup":makeup,"plugin_id":null})
+        )
+        .is_err());
         assert!(
             serde_json::from_value::<SettingsBody>(serde_json::json!({"makeup":makeup})).is_ok()
         );
@@ -1716,6 +1731,11 @@ mod enabled {
                 checkin_settings::set_auto(store, auto_enabled, now_ms)
             }
             SettingsBody::Makeup { makeup } => checkin_settings::set_makeup(store, makeup, now_ms),
+            SettingsBody::Platform {
+                plugin_id,
+                inherit,
+                makeup,
+            } => checkin_settings::set_platform_makeup(store, plugin_id, inherit, makeup, now_ms),
         }
         .map_err(|error| map_error(&error))?;
         Ok(no_store(serde_json::json!({
