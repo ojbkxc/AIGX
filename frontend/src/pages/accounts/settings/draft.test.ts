@@ -27,6 +27,19 @@ function makeAccount(extra: Partial<Account> = {}): Account {
 }
 
 describe('settings draft helpers', () => {
+  it('retains the account mode and rejects missing or conflicting schedule acknowledgements', () => {
+    const account = makeAccount({ usageQuery: { schedule_mode: 'global', interval_seconds: 900 } });
+    const draft = draftFromAccount(account);
+    expect(buildConfigChanges(account, draft).dirtyFields).toEqual([]);
+    draft.scheduleMode = 'fixed';
+    const { patch } = buildConfigChanges(account, draft);
+    expect(patch.usageQuery?.schedule_mode).toBe('fixed');
+    for (const schedule_mode of [undefined, 'global', 'fixed'] as const) {
+      const saved = makeAccount({ usageQuery: { ...patch.usageQuery, schedule_mode } });
+      expect(verifySavedFields(saved, patch).ok).toBe(schedule_mode === 'fixed');
+    }
+  });
+
   it('converts interval units to seconds and closes with 0', () => {
     const account = makeAccount({ usageQuery: { interval_seconds: 900, timeout_seconds: 60, retry_count: 2 } });
     const draft = draftFromAccount(account);

@@ -72,6 +72,28 @@ describe('BalanceQuerySchedulePanel', () => {
     expect(apiMock.updateUsageSchedule).toHaveBeenCalledWith({ activeSettleSeconds: 0 });
   });
 
+  it('previews all three A2A presets without a write and keeps thresholds in fixed mode', async () => {
+    render(<BalanceQuerySchedulePanel />);
+    const preset = (name: string) => screen.getByRole('button', { name });
+    const balanced = await screen.findByRole('button', { name: '智能调度' });
+    expect(balanced.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(preset('防风控优先'));
+    expect((screen.getByLabelText('同出口空闲最小间隔（分钟）') as HTMLInputElement).value).toBe('30');
+    expect((screen.getByLabelText('错峰最小间隔（秒）') as HTMLInputElement).value).toBe('20');
+    fireEvent.click(preset('固定间隔'));
+    expect((screen.getByLabelText('同出口空闲最小间隔（分钟）') as HTMLInputElement).value).toBe('30');
+    expect(preset('固定间隔').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(preset('撤销修改'));
+    expect(balanced.getAttribute('aria-pressed')).toBe('true');
+    expect((preset('保存更改') as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(preset('防风控优先'));
+    expect(apiMock.updateUsageSchedule).not.toHaveBeenCalled();
+    fireEvent.click(preset('保存更改'));
+    await waitFor(() => expect(apiMock.updateUsageSchedule).toHaveBeenCalledWith({
+      activeRecheckSeconds: 120, idleMinIntervalMinutes: 20, sharedEgressIdleMinMinutes: 30, sharedEgressStaggerSeconds: 20,
+    }));
+  });
+
   it('loads backend config into fields', async () => {
     render(<BalanceQuerySchedulePanel />);
     const input = await screen.findByLabelText('近期判定窗口（分钟）') as HTMLInputElement;

@@ -22,8 +22,7 @@ import {
 import MaintenanceRecords from './MaintenanceRecords';
 import MaintenanceSettingsDialog from './MaintenanceSettingsDialog';
 import MaintenanceSummary from './MaintenanceSummary';
-import Modal from '../../components/ui/Modal';
-import BalanceQuerySchedulePanel from '../../components/BalanceQuerySchedulePanel';
+import { BalanceQueryScheduleModal } from '../../components/BalanceQuerySchedulePanel';
 import AccountWarmupDialog from '../accounts/AccountWarmupDialog';
 import './maintenance.css';
 
@@ -57,7 +56,6 @@ export default function MaintenancePage({
   const [busy, setBusy] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [showPacing, setShowPacing] = useState(false);
-  const [savingPacing, setSavingPacing] = useState(false);
   const [warmup, setWarmup] = useState<'manual' | 'schedule' | null>(null);
   const [openId, setOpenId] = useState('');
   const [details, setDetails] = useState<Record<string, MaintenanceDetailView>>({});
@@ -306,10 +304,7 @@ export default function MaintenancePage({
           </Button>
         </div>
       </div>
-      {showPacing && <Modal open title={t('额度查询调度')} ariaLabel={t('额度查询调度')}
-        size="lg" disabledClose={savingPacing} onClose={() => setShowPacing(false)}>
-        <BalanceQuerySchedulePanel embedded onSaving={setSavingPacing} />
-      </Modal>}
+      {showPacing && <BalanceQueryScheduleModal onClose={() => setShowPacing(false)} />}
       {overview && overview.usageScheduleAvailable !== true && <p className="mm-muted" data-testid="usage-schedule-unavailable-note">
         {overview.usageScheduleAvailable === false
           ? t('当前部署未启用全局额度查询调度。需使用本地 SQLite 账号库并启用 AIGX_ENABLE_ACCOUNT_USAGE_SCHEDULES=1。')

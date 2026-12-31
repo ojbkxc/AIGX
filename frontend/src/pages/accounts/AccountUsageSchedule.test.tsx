@@ -18,6 +18,24 @@ it('reads only on demand, sends exactly one version-fenced PUT after explicit op
   expect(send.mock.calls[1]?.[1]?.method).toBe('PUT');expect(JSON.parse(String(send.mock.calls[1]?.[1]?.body))).toEqual({
     enabled:true,interval_minutes:60,expected_revision:2,expected_generation:1,expected_policy_revision:0});
 });
+it('blocks activation when automatic queries are disabled but allows stopping a previous plan',async()=>{
+  const send=setup();
+  send.mockResolvedValueOnce(reply({...policy,query_enabled:false}))
+    .mockResolvedValueOnce(reply({...policy,query_enabled:false,enabled:true,policy_revision:2}))
+    .mockResolvedValueOnce(reply({...policy,query_enabled:false,policy_revision:3}));
+  fireEvent.click(btn('读取查询计划'));
+  const toggle=await screen.findByRole('checkbox') as HTMLInputElement;
+  expect(toggle.disabled).toBe(true);
+  expect(btn('保存查询计划').disabled).toBe(true);
+  fireEvent.click(btn('读取查询计划'));
+  await screen.findByText('计划已暂停');
+  expect(toggle.disabled).toBe(false);
+  fireEvent.click(toggle);
+  fireEvent.click(btn('保存查询计划'));
+  await screen.findByText('查询计划已保存。');
+  expect(JSON.parse(String(send.mock.calls[2]?.[1]?.body)).enabled).toBe(false);
+  expect(toggle.disabled).toBe(true);
+});
 it('rejects wrong-account receipts, does not offer save or retry',async()=>{
   const send=setup();send.mockResolvedValueOnce(reply({...policy,account_id:'wrong'}));
   fireEvent.click(btn('读取查询计划'));await screen.findByText('无法读取此账号的查询计划。');

@@ -44,6 +44,7 @@ import AccountSettingsDialog from './AccountSettingsDialog';
 import CreditSplitPanel from './CreditSplitPanel';
 import AddAccountDialog from './AddAccountDialog';
 import BatchActionsDialog from './BatchActionsDialog';
+import { BalanceQueryScheduleModal } from '../../components/BalanceQuerySchedulePanel';
 import AccountWarmupDialog from './AccountWarmupDialog';
 import GroupSettingsDialog from './GroupSettingsDialog';
 import { validProviderGroups } from './groups/ProviderGroupsPanel';
@@ -173,6 +174,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const [existingProviders, setExistingProviders] = useState<Array<{ id?: string; name: string; baseUrl?: string }>>([]);
   const [batchScope, setBatchScope] = useState<{ provider?: string; allowed: Set<string>; picked: Set<string> } | null>(null);
   const [declaredLogin, setDeclaredLogin] = useState<{ provider: string; sourceLock: Account['source_lock']; methods: DeclaredMethod[] } | null>(null);
+  const [showPacing, setShowPacing] = useState(false);
   const [warmup, setWarmup] = useState<Account[] | null>(null);
   const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
   const [reveal, setReveal] = useState<RevealedCredential | null>(null);
@@ -302,7 +304,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           { kind: status === 503 ? 'disabled' : 'error' });
         // Do not reopen a confirmation or credential dialog against a stale revision.
         setConfirm(null); setReveal(null); setSettingsFor(null); setAddOpen(false);
-        setGroupSettingsOpen(false); setBatchScope(null); setWarmup(null); setDeclaredLogin(null); setAddLoginId(null);
+        setGroupSettingsOpen(false); setBatchScope(null); setWarmup(null); setShowPacing(false); setDeclaredLogin(null); setAddLoginId(null);
         setLogin({ kind: 'idle' });
         if (!retain) {
           listReads.current?.controller.abort();
@@ -1483,6 +1485,8 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
             {usage.kind === 'loading' ? t('查询中…') : t('查询余额')}
           </Button>
           <Button variant="outline" size="sm" disabled={pending || state.kind !== 'ready'}
+            onClick={() => setShowPacing(true)}>{t('额度查询调度')}</Button>
+          <Button variant="outline" size="sm" disabled={pending || state.kind !== 'ready'}
             title={t('批量刷新 24 小时内到期账号的 Token（未到期不处理）')}
             onClick={refreshExpiring}>
             {t('刷新临期令牌')}
@@ -1791,6 +1795,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           });
         }}
       />
+      {showPacing && <BalanceQueryScheduleModal onClose={() => setShowPacing(false)} />}
       {warmup && <AccountWarmupDialog selection={warmup} masked={maskAccountNames} ordinals={maskOrdinals}
         onClose={() => setWarmup(null)} onUpdated={() => { setUsage({ kind: 'idle' }); refresh(); }} />}
       {batchScope && (

@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Activity, ShieldCheck, Timer } from 'lucide-react';
+import Modal from './ui/Modal';
+import './BalanceQuerySchedulePanel.css';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import Switch from '../components/ui/Switch';
@@ -16,6 +19,31 @@ const ranges = {
 const switches = ['activeRecheckEnabled', 'idleThrottleEnabled', 'sharedEgressStaggerEnabled'] as const;
 const numbers = Object.keys(ranges) as (keyof typeof ranges)[];
 const editable = [...numbers, ...switches];
+
+// Agent2API v3.7.4 usage-query-settings presets. Disabled accounts remain
+// outside the worker; switching to fixed does not erase the saved thresholds.
+const balanced = {
+  activeRecheckEnabled: true, activeWindowMinutes: 10, activeRecheckSeconds: 60, activeSettleSeconds: 10,
+  idleThrottleEnabled: true, idleMinIntervalMinutes: 10, sharedEgressIdleMinMinutes: 15,
+  sharedEgressStaggerEnabled: true, sharedEgressStaggerSeconds: 10,
+};
+const presets = [
+  { name: '智能调度', icon: Activity, values: balanced, description: '补查 60 秒，空闲 10 分钟，共用出口 15 分钟。' },
+  { name: '防风控优先', icon: ShieldCheck, values: { ...balanced, activeRecheckSeconds: 120,
+    idleMinIntervalMinutes: 20, sharedEgressIdleMinMinutes: 30, sharedEgressStaggerSeconds: 20 },
+    description: '补查 120 秒，空闲 20 分钟，共用出口 30 分钟。' },
+  { name: '固定间隔', icon: Timer, values: { activeRecheckEnabled: false, idleThrottleEnabled: false,
+    sharedEgressStaggerEnabled: false }, description: '关闭补查、降频和错峰，保留已填的间隔。' },
+];
+
+export function BalanceQueryScheduleModal({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation();
+  const [saving, setSaving] = useState(false);
+  return <Modal open title={t('额度查询调度')} ariaLabel={t('额度查询调度')}
+    size="lg" disabledClose={saving} onClose={onClose}>
+    <BalanceQuerySchedulePanel embedded onSaving={setSaving} />
+  </Modal>;
+}
 
 function valid(settings: UsageScheduleSettings) {
   return settings?.workerAvailable === true && settings.disabledMode === 'skip'
@@ -99,7 +127,7 @@ export default function BalanceQuerySchedulePanel({ onSaving, embedded = false }
   }
 
   if (!draft || !config || !valid(config)) {
-    return <div className="card-body">
+    return <div className="card-body bqs-notice">
       <p role="status">{config?.workerAvailable === true
         ? t('调度数据不完整，暂时无法编辑。')
         : t('当前部署未启用全局额度查询调度。需使用本地 SQLite 账号库并启用 AIGX_ENABLE_ACCOUNT_USAGE_SCHEDULES=1。')}</p>
@@ -107,8 +135,10 @@ export default function BalanceQuerySchedulePanel({ onSaving, embedded = false }
     </div>;
   }
 
+  const selected = presets.find(({ values }) =>
+    Object.entries(values).every(([key, value]) => draft[key as keyof UsageScheduleSettings] === value));
   return (
-    <div className="card">
+    <div className={embedded ? 'bqs bqs-embedded' : 'card bqs'}>
       <div className="card-header">
         {!embedded && <h2>{t('余额查询调度')}</h2>}
         <p className="card-subtitle">
@@ -116,9 +146,21 @@ export default function BalanceQuerySchedulePanel({ onSaving, embedded = false }
         </p>
       </div>
       <div className="card-body">
-        {error && <div className="error-message" role="alert">{error}</div>}
-
-        <fieldset className="settings-form" disabled={saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+        <div className="bqs-heading">
+          <strong>{t('调度预设')}</strong>
+          <span className="form-hint" role="status">{t(selected?.name ?? '自定义')}{changed.length > 0 && ' · ' + t('未保存')}</span>
+        </div>
+        <div className="bqs-presets" role="group" aria-label={t('调度预设')}>
+          {presets.map(({ name, description, values, icon: Icon }) => (
+            <button type="button" key={name} aria-label={t(name)} aria-pressed={selected?.name === name}
+              disabled={saving} onClick={() => { setDraft({ ...draft, ...values }); setError(''); }}>
+              <span><Icon size={15} aria-hidden />{t(name)}</span>
+              <small>{t(description)}</small>
+            </button>
+          ))}
+        </div>
+        <p className="form-hint">{t('选择预设后可继续调整，点击保存更改后生效。')}</p>
+        <fieldset className="settings-form" disabled={saving}>
           <div className="form-group">
             <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Switch checked={draft.activeRecheckEnabled} onChange={(v) => patch('activeRecheckEnabled', v)} />
@@ -223,8 +265,9 @@ export default function BalanceQuerySchedulePanel({ onSaving, embedded = false }
           </div>
         </fieldset>
 
-        {!valid(draft) && <p role="alert" className="error-message">{t('请按提示填写范围内的整数。')}</p>}
         <div className="settings-actions">
+          {error && <div className="error-message" role="alert">{error}</div>}
+          {!valid(draft) && <p role="alert" className="error-message">{t('请按提示填写范围内的整数。')}</p>}
           <button
             type="button"
             className="btn btn-primary"
@@ -236,12 +279,15 @@ export default function BalanceQuerySchedulePanel({ onSaving, embedded = false }
           <button
             type="button"
             className="btn btn-secondary"
-            style={{ marginLeft: 8 }}
+            style={{ marginInlineStart: 8 }}
             onClick={() => void load()}
             disabled={saving}
           >
             {t('重新读取')}
           </button>
+          {changed.length > 0 && <button type="button" className="btn btn-outline btn-sm"
+            disabled={saving} style={{ marginInlineStart: 8 }}
+            onClick={() => { setDraft(config); setError(''); }}>{t('撤销修改')}</button>}
         </div>
       </div>
     </div>

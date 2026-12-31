@@ -44,6 +44,7 @@ export type SettingsDraft = {
   rpmWaitSeconds: string;
   limiters: AccountLimiterRule[];
   usageEnabled: boolean;
+  scheduleMode?: AccountUsageQueryConfig['schedule_mode'];
   intervalInput: string;
   unit: IntervalUnit;
   timeoutInput: string;
@@ -103,6 +104,7 @@ export function draftFromAccount(account: Account): SettingsDraft {
     rpmWaitSeconds: nonNegativeIntText(account.rpmWaitSeconds),
     limiters: (account.limiters ?? []).map(rule => ({ ...rule })),
     usageEnabled,
+    scheduleMode: uq.schedule_mode === 'fixed' || uq.schedule_mode === 'global' ? uq.schedule_mode : undefined,
     intervalInput: split.value,
     unit: split.unit,
     timeoutInput: String(typeof uq.timeout_seconds === 'number' ? uq.timeout_seconds : USAGE_DEFAULT_TIMEOUT),
@@ -157,6 +159,7 @@ export function buildUsageQuery(draft: SettingsDraft): AccountUsageQueryConfig {
   const retries = Number(draft.retriesInput);
   const threshold = lowBalanceOf(draft);
   const next: AccountUsageQueryConfig = {
+    ...(draft.scheduleMode && { schedule_mode: draft.scheduleMode }),
     interval_seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : 0,
     timeout_seconds: Number.isInteger(timeout) && timeout >= USAGE_MIN_TIMEOUT && timeout <= USAGE_MAX_TIMEOUT ? timeout : USAGE_DEFAULT_TIMEOUT,
     retry_count: Number.isInteger(retries) && retries >= 0 && retries <= USAGE_MAX_RETRIES ? retries : 0,
@@ -283,6 +286,7 @@ export function buildConfigChanges(
   const uqBase = usageQueryView(account);
   const uqChanged =
     (draft.usageEnabled ? Math.round(seconds) : 0) !== (uqBase.interval_seconds ?? 0)
+    || (draft.scheduleMode !== undefined && draft.scheduleMode !== uqBase.schedule_mode)
     || timeout !== (uqBase.timeout_seconds ?? USAGE_DEFAULT_TIMEOUT)
     || retries !== (uqBase.retry_count ?? 3)
     || (draft.credentialMode === 'custom' ? 'custom' : 'default') !== (uqBase.credential_mode ?? 'default')
@@ -397,6 +401,7 @@ export function verifySavedFields(
       const got = (row.usageQuery ?? null) as UsageQueryView | null;
       if (!got || typeof got !== 'object') { missing.push(key); continue; }
       const compareKeys: Array<keyof AccountUsageQueryConfig> = ['interval_seconds', 'timeout_seconds', 'retry_count', 'low_balance_threshold'];
+      if (sent.schedule_mode !== undefined) compareKeys.push('schedule_mode');
       const mismatch = compareKeys.some(field => {
         const want = sent[field] ?? null;
         const actual = got[field] ?? null;

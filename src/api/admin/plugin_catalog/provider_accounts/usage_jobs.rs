@@ -295,6 +295,14 @@ mod job {
         })
         .await
     }
+    // Only prefill a new draft when the account preference maps exactly to
+    // a supported interval. Existing plans always retain their own interval.
+    fn initial_minutes(seconds: u64) -> u64 {
+        match seconds {
+            900..=43_200 if seconds.is_multiple_of(60) => seconds / 60,
+            _ => 60,
+        }
+    }
     pub(super) async fn policy(
         s: AppState,
         actor: String,
@@ -305,29 +313,105 @@ mod job {
         if !canonical(&id) {
             return Err(map(Fault::Invalid.into()));
         }
-        let view=tx(&s,move|l,rows,now|{
-            let a=rows.iter().find(|a|a.id()==id).ok_or(Fault::Missing)?;
-            let mut q=l.schedules.get(&id).cloned().unwrap_or_else(||Schedule{
-                pin:Pin{id:id.clone(),revision:a.usage_revision(),generation:a.generation()}, actor:String::new(),tenant:a.tenant_id().to_owned(),
-                policy_revision:0,enabled:false,interval_minutes:60,next_run_ms:None,last_job:None,expired_success_ms:None,reason:None,
-            });
-            if let Some(c)=change{
-                anyhow::ensure!(q.policy_revision==c.expected_policy_revision && a.usage_revision()==c.expected_revision && a.generation()==c.expected_generation,Fault::Conflict);
-                anyhow::ensure!((15..=720).contains(&c.interval_minutes),Fault::Invalid);
-                let pin=Pin{id:id.clone(),revision:c.expected_revision,generation:c.expected_generation};
-                anyhow::ensure!(!c.enabled || (supported && eligible(rows,&pin,Some(a.tenant_id())).is_some()),Fault::Conflict);
-                anyhow::ensure!(q.policy_revision>0 || l.schedules.len()<512,Fault::Full);
-                if c.enabled {anyhow::ensure!(schedule_budget(l,&id,c.interval_minutes),Fault::Full);}
-                if let Some(last)=q.last_job.as_ref().and_then(|j|l.records.iter_mut().find(|r|&r.job.id==j && active(&r.job))) {
-                    anyhow::ensure!(!c.enabled,Fault::Conflict);cancel_record(last);
-                }
-                q.pin=pin;q.actor=actor;q.tenant=a.tenant_id().to_owned();q.enabled=c.enabled;q.interval_minutes=c.interval_minutes;
-                q.policy_revision+=1;q.next_run_ms=c.enabled.then_some(now+c.interval_minutes*60_000);q.reason=None;q.last_job=None;q.expired_success_ms=None;
-                l.schedules.insert(id,q.clone());
-            }
-            Ok(serde_json::json!({"account_id":q.pin.id,"account_revision":q.pin.revision,"generation":q.pin.generation,"policy_revision":q.policy_revision,"enabled":q.enabled,"interval_minutes":q.interval_minutes,"next_run_ms":pacing::next(l,rows,&q,now),"last_job_id":q.last_job,"pause_reason":q.reason,"worker_available":supported,"automatic_retries":0}))
-        }).await.map_err(map)?;
+        let view = tx(&s, move |ledger, rows, now| {
+            account_policy(ledger, rows, now, supported, actor, id, change)
+        })
+        .await
+        .map_err(map)?;
         ok_data(serde_json::json!({"schedule":view}))
+    }
+
+    fn account_policy(
+        l: &mut Ledger,
+        rows: &[AccountView],
+        now: u64,
+        supported: bool,
+        actor: String,
+        id: String,
+        change: Option<Change>,
+    ) -> anyhow::Result<Value> {
+        let a = rows.iter().find(|a| a.id() == id).ok_or(Fault::Missing)?;
+        let mut q = l.schedules.get(&id).cloned().unwrap_or_else(|| Schedule {
+            pin: Pin {
+                id: id.clone(),
+                revision: a.usage_revision(),
+                generation: a.generation(),
+            },
+            actor: String::new(),
+            tenant: a.tenant_id().to_owned(),
+            policy_revision: 0,
+            enabled: false,
+            interval_minutes: initial_minutes(a.usage_query_settings().interval),
+            next_run_ms: None,
+            last_job: None,
+            expired_success_ms: None,
+            reason: None,
+        });
+        if let Some(c) = change {
+            anyhow::ensure!(
+                q.policy_revision == c.expected_policy_revision
+                    && a.usage_revision() == c.expected_revision
+                    && a.generation() == c.expected_generation,
+                Fault::Conflict
+            );
+            anyhow::ensure!((15..=720).contains(&c.interval_minutes), Fault::Invalid);
+            let pin = Pin {
+                id: id.clone(),
+                revision: c.expected_revision,
+                generation: c.expected_generation,
+            };
+            if c.enabled {
+                anyhow::ensure!(
+                    supported
+                        && a.usage_query_settings().enabled
+                        && eligible(rows, &pin, Some(a.tenant_id())).is_some(),
+                    Fault::Conflict
+                );
+                anyhow::ensure!(schedule_budget(l, &id, c.interval_minutes), Fault::Full);
+            }
+            anyhow::ensure!(
+                q.policy_revision > 0 || l.schedules.len() < 512,
+                Fault::Full
+            );
+            if let Some(last) = q.last_job.as_ref().and_then(|j| {
+                l.records
+                    .iter_mut()
+                    .find(|r| &r.job.id == j && active(&r.job))
+            }) {
+                anyhow::ensure!(!c.enabled, Fault::Conflict);
+                cancel_record(last);
+            }
+            q.pin = pin;
+            q.actor = actor;
+            q.tenant = a.tenant_id().to_owned();
+            q.enabled = c.enabled;
+            q.interval_minutes = c.interval_minutes;
+            q.policy_revision += 1;
+            q.next_run_ms = c.enabled.then_some(now + c.interval_minutes * 60_000);
+            q.reason = None;
+            q.last_job = None;
+            q.expired_success_ms = None;
+            l.schedules.insert(id, q.clone());
+        }
+        let next = if supported {
+            pacing::next(l, rows, &q, now)
+        } else {
+            None
+        };
+        Ok(serde_json::json!({
+            "account_id": q.pin.id,
+            "account_revision": q.pin.revision,
+            "generation": q.pin.generation,
+            "policy_revision": q.policy_revision,
+            "enabled": q.enabled,
+            "interval_minutes": q.interval_minutes,
+            "next_run_ms": next,
+            "query_enabled": a.usage_query_settings().enabled,
+            "last_job_id": q.last_job,
+            "pause_reason": q.reason,
+            "worker_available": supported,
+            "automatic_retries": 0,
+        }))
     }
     // Separate 24h pools: scheduled reads cannot evict or consume manual idempotency
     // receipts. Leave eight slots for edits and boundaries; never exceed the hard cap.
@@ -905,6 +989,15 @@ mod job {
                 },
             )
         }
+        #[test]
+        fn a_new_draft_can_use_only_an_exact_supported_account_interval() {
+            assert_eq!(initial_minutes(900), 15);
+            assert_eq!(initial_minutes(5400), 90);
+            assert_eq!(initial_minutes(43_200), 720);
+            for seconds in [0, 600, 901, 86_400] {
+                assert_eq!(initial_minutes(seconds), 60);
+            }
+        }
         fn recurring(id: &str, minutes: u64) -> Schedule {
             Schedule {
                 pin: pin(id),
@@ -918,6 +1011,54 @@ mod job {
                 expired_success_ms: None,
                 reason: None,
             }
+        }
+        #[test]
+        fn query_opt_out_blocks_enable_but_never_blocks_disable() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = FileStore::open(dir.path().to_owned()).unwrap();
+            fixture(&store, 1);
+            let mut book = store
+                .get::<Value>("plugin_provider_accounts:v1")
+                .unwrap()
+                .unwrap();
+            book["accounts"][0]["settings"] =
+                json!({"usage_query":{"enabled":false,"interval":5400}});
+            store.put("plugin_provider_accounts:v1", &book).unwrap();
+            transaction(&store, |l, rows| {
+                let policy = |ledger: &mut Ledger, change| {
+                    account_policy(
+                        ledger,
+                        rows,
+                        100,
+                        true,
+                        "actor".into(),
+                        FIRST.into(),
+                        change,
+                    )
+                };
+                let view = policy(l, None)?;
+                assert_eq!(view["query_enabled"], false);
+                assert_eq!(view["interval_minutes"], 90);
+                let change = |enabled, rev| {
+                    Some(Change {
+                        expected_revision: 1,
+                        expected_generation: 1,
+                        expected_policy_revision: rev,
+                        enabled,
+                        interval_minutes: 60,
+                    })
+                };
+                assert!(policy(l, change(true, 0)).is_err());
+                assert!(l.schedules.is_empty());
+                l.schedules.insert(FIRST.into(), recurring(FIRST, 60));
+                assert!(choose(l, rows, 101)?.is_none());
+                let disabled = policy(l, change(false, 1))?;
+                assert_eq!(disabled["enabled"], false);
+                assert!(disabled["next_run_ms"].is_null());
+                assert!(l.records.is_empty());
+                Ok(())
+            })
+            .unwrap();
         }
         #[test]
         fn pacing_staggers_authorized_peers_and_respects_the_fixed_reservation() {

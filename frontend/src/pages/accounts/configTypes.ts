@@ -24,6 +24,7 @@ export type AccountProxyConfig = {
 export type AccountUsageQueryConfig = {
   /** 自动查询间隔秒数；0 表示关闭自动查询。范围 30 秒 – 24 小时（0 除外）。 */
   interval_seconds?: number;
+  schedule_mode?: 'global' | 'fixed';
   /** 整轮超时秒数。 */
   timeout_seconds?: number;
   /** 失败重试次数。 */

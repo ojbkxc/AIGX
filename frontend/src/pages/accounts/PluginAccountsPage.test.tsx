@@ -48,6 +48,8 @@ vi.mock('../../components/plugins/PluginDetailLink', () => ({ default: () => nul
 import { PLUGIN_ACCOUNTS } from '../../lib/storage-keys';
 import * as api from './api';
 import * as plugins from '../../api/pluginCenter';
+import { api as adminApi } from '../../api';
+import { USAGE_SCHEDULE_DEFAULTS } from '../../api/endpoints/usageSchedule';
 import PluginAccountsPage from './PluginAccountsPage';
 import { ToastProvider } from '../../components/Toast';
 import type { Account, AccountStatus } from './types';
@@ -75,6 +77,37 @@ const renderAt = (search: string, withToast = false) => {
 afterEach(() => { localStorage.removeItem('aigx-accounts-auto-refresh'); localStorage.removeItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
 describe('PluginAccountsPage', () => {
+  it('opens the global quota presets on demand from Accounts without invoking the provider', async () => {
+    const read = vi.spyOn(adminApi, 'getUsageSchedule').mockResolvedValue({
+      ...USAGE_SCHEDULE_DEFAULTS, workerAvailable: true, disabledMode: 'skip',
+    });
+    const installs = vi.spyOn(plugins, 'listPluginInstalls').mockResolvedValue([]);
+    try {
+      vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
+      renderPage();
+      const entry = await screen.findByRole('button', { name: '额度查询调度' });
+      await waitFor(() => expect((entry as HTMLButtonElement).disabled).toBe(false));
+      expect(read).not.toHaveBeenCalled();
+      fireEvent.click(entry);
+      const dialog = await screen.findByRole('dialog', { name: '额度查询调度' });
+      await within(dialog).findByRole('button', { name: '智能调度' });
+      fireEvent.click(within(dialog).getByRole('button', { name: '固定间隔' }));
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(api.queryProviderUsage).not.toHaveBeenCalled();
+      expect(api.querySingleAccountUsage).not.toHaveBeenCalled();
+      fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
+      expect(screen.queryByRole('dialog', { name: '额度查询调度' })).toBeNull();
+      fireEvent.click(entry);
+      const reopened = await screen.findByRole('dialog', { name: '额度查询调度' });
+      const smart = await within(reopened).findByRole('button', { name: '智能调度' });
+      expect(smart.getAttribute('aria-pressed')).toBe('true');
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      read.mockRestore();
+      installs.mockRestore();
+    }
+  });
+
   it('lets a slow account list settle before starting the next automatic refresh', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const installs = vi.spyOn(plugins, 'listPluginInstalls').mockResolvedValue([]);

@@ -35,7 +35,12 @@ an invocation.
 - GET/PUT `/api/plugins/provider-accounts/{id}/usage-schedule`: the returned
   `schedule` contains the pinned account revision/generation, policy revision,
   enabled state, interval (15–720 minutes), next run timestamp, last job ID,
-  pause reason, worker availability, and zero automatic retries.
+  pause reason, worker availability, account query permission (`query_enabled`),
+  and zero automatic retries. If a new plan can use the account's saved query
+  preference exactly (whole minutes in 15–720), it is shown as the initial
+  draft. Otherwise the draft shows 60 minutes. Existing plans keep their
+  authorized interval. Turning off account queries blocks new activation
+  without blocking the administrator from stopping an existing plan.
 - A PUT supplies `expected_revision`, `expected_generation`,
   `expected_policy_revision`, `enabled`, and `interval_minutes`. An account
   revision/generation mismatch fails instead of silently changing the target.

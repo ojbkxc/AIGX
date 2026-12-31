@@ -184,6 +184,21 @@ describe('AccountSettingsDialog (A2A full parity)', () => {
     expect(vi.mocked(api.updateAccountConfig).mock.calls[0]![2].usageQuery).not.toHaveProperty('credential_value');
   });
 
+  it('edits the account mode without enabling a schedule or overwriting global settings', async () => {
+    const props = renderDialog({}, { usageQuery: { schedule_mode: 'global', interval_seconds: 3600 } });
+    fireEvent.click(screen.getByRole('tab', { name: '查询' }));
+    expect(screen.getByRole('button', { name: '调整全局策略' })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText('调度模式'), { target: { value: 'fixed' } });
+    expect(screen.queryByRole('button', { name: '调整全局策略' })).toBeNull();
+    expect(api.updateAccountConfig).not.toHaveBeenCalled();
+    vi.mocked(api.updateAccountConfig).mockImplementationOnce(async (_signal, _account, patch) =>
+      baseAccount({ revision: 6, usageQuery: { ...patch.usageQuery, credential_configured: false } }));
+    fireEvent.click(screen.getByRole('button', { name: '保存账号信息' }));
+    await waitFor(() => expect(props.onClose).toHaveBeenCalledOnce());
+    expect(vi.mocked(api.updateAccountConfig).mock.calls[0]![2].usageQuery?.schedule_mode).toBe('fixed');
+    expect(api.accountUsageSchedule).not.toHaveBeenCalled();
+  });
+
   it('separates immediate credential clearing from drafts and adopts its confirmed revision', async () => {
     const savedUsage = { credential_mode: 'custom', timeout_seconds: 50, credential_configured: true };
     const cleared = baseAccount({ revision: 6, usageQuery: { ...savedUsage, credential_configured: false } });

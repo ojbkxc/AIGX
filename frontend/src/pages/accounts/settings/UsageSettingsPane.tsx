@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { BalanceQueryScheduleModal } from '../../../components/BalanceQuerySchedulePanel';
 import Button from '../../../components/ui/Button';
 import Switch from '../../../components/ui/Switch';
 import { apiExport } from './apiAccess';
@@ -42,6 +43,7 @@ export default function UsageSettingsPane({
 }) {
   const { t } = useTranslation();
   ensureSettingsI18n();
+  const [showPacing, setShowPacing] = useState(false);
   const [clearConfirm, setClearConfirm] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
   const [clearNotice, setClearNotice] = useState('');
@@ -128,7 +130,7 @@ export default function UsageSettingsPane({
           ariaLabel={t('自动查询余额')}
           onChange={next => onChange({ usageEnabled: next })}
         />
-        <small className="pa-muted">{t('自动查询余额（按下面的间隔自动刷新余额列的读数）')}</small>
+        <small className="pa-muted">{t('允许此账号参加定时查询。还需在下方单独开启查询计划。')}</small>
       </div>
 
       <label className="pa-field">
@@ -157,13 +159,31 @@ export default function UsageSettingsPane({
           </select>
         </div>
         <small className="pa-muted">
-          {t('30 秒 ~ 24 小时；填 0 表示关闭自动查询，手动查询会顺延下一轮。')}
+          {t('账号偏好为 30 秒至 24 小时，实际执行间隔以已授权的查询计划为准。')}
           {draft.usageEnabled && Number.isFinite(seconds) && seconds > 0
             ? ` · ${translateWithVars(t, '换算后 {{seconds}} 秒', { seconds })}`
             : ''}
           {` (${USAGE_MIN_SECONDS}s–${USAGE_MAX_SECONDS}s)`}
         </small>
       </label>
+
+      {draft.usageEnabled && draft.scheduleMode && <div className="pa-field">
+        <span>{t('调度模式')}</span>
+        <div className="pa-login-actions">
+          <select className="pa-input" value={draft.scheduleMode} aria-label={t('调度模式')} disabled={disabled}
+            onChange={event => onChange({ scheduleMode: event.target.value === 'fixed' ? 'fixed' : 'global' })}>
+            <option value="global">{t('遵循全局调度策略（默认）')}</option>
+            <option value="fixed">{t('严格按固定间隔')}</option>
+          </select>
+          {draft.scheduleMode === 'global' && <Button type="button" size="sm" variant="outline"
+            disabled={disabled} onClick={() => setShowPacing(true)}>{t('调整全局策略')}</Button>}
+        </div>
+        <small className="pa-muted">{draft.scheduleMode === 'fixed'
+          ? t('按已授权计划的间隔查询，跳过全局补查、降频和错峰。')
+          : t('允许全局策略调整已授权计划的查询时间。')}</small>
+        <small className="pa-muted">{t('账号版本变化后，请重新读取计划，核对绑定后再启用。')}</small>
+      </div>}
+      {showPacing && <BalanceQueryScheduleModal onClose={() => setShowPacing(false)} />}
 
       <label className="pa-field">
         <span>{t('整轮查询时限')}</span>
@@ -194,7 +214,7 @@ export default function UsageSettingsPane({
           aria-label={t('失败重试次数')}
           onChange={event => onChange({ retriesInput: event.target.value })}
         />
-        <small className="pa-muted">{t('只重试临时故障；次数与整轮时间上限任一用尽即停止，凭证错误不重试（0–10 次）。')}</small>
+        <small className="pa-muted">{t('仅用于手动查询，任务和预热检查不会自动重试。')}</small>
       </label>
 
       <div className="pa-field-group">
