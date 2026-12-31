@@ -28,6 +28,7 @@ import {
   credentialView, displayName, expiryState, formatDateTime, sourceLabel,
   type AccountStatusCounts, type ExpiryState, type ProviderAccountRow,
 } from './mappers';
+import { canRenew } from './renewSelected';
 import type { Account, AccountStatus } from './types';
 import { ACCOUNT_TABLE_DEFS, isAvailableColumn, unavailableReasonKey, type AccountColumnKey } from './AccountColumns';
 import {
@@ -236,9 +237,9 @@ function AccountMoreMenu({ account, pending, on, onCopyId, moveToFront, extraIte
             {t('复制账号 ID')}
           </button>
           <button type="button" role="menuitem" className="pa-more-item"
-            disabled={!refreshReady || account.status === 'revoked' || pending}
+            disabled={!refreshReady || !canRenew(account) || pending}
             title={refreshReady
-              ? t('逐个刷新 Token（未到期也会尝试），不改其他配置')
+              ? canRenew(account) ? t('逐个刷新 Token（未到期也会尝试），不改其他配置') : t('仅可刷新已有凭据且没有待处理登录的启用账号。')
               : `${t('不可用')}：${t('刷新 Token 接口尚未提供（A2A: runAccountAction refresh）')}`}
             onClick={() => close(() => on.onRefreshToken?.(account))}>
             {t('刷新 Token')}

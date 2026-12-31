@@ -969,16 +969,28 @@ export async function refreshExpiringAccounts(signal: AbortSignal, windowMs?: nu
       typeof data.refreshed !== 'number' || typeof data.failed !== 'number' || typeof data.window_ms !== 'number') {
     throw new Error('Invalid refresh-expiring receipt');
   }
+  const expectedWindow = Math.min(30 * 86_400_000, Math.max(60_000, windowMs ?? 86_400_000));
+  if (data.window_ms !== expectedWindow || data.candidates !== data.results.length) {
+    throw new Error('Invalid refresh-expiring receipt');
+  }
+  const seen = new Set<string>();
   const results: BatchItemOutcome[] = data.results.map(row => {
     const entry = object(row);
-    if (!entry || typeof entry.id !== 'string' || typeof entry.ok !== 'boolean') throw new Error('Invalid refresh-expiring receipt');
+    if (!entry || typeof entry.id !== 'string' || !entry.id.trim() || seen.has(entry.id) ||
+      typeof entry.ok !== 'boolean') throw new Error('Invalid refresh-expiring receipt');
+    seen.add(entry.id);
     if (entry.ok === true) {
-      if (!isAccount(entry.account) || entry.account.id !== entry.id) throw new Error('Invalid refresh-expiring receipt');
+      if (!isAccount(entry.account) || entry.account.id !== entry.id || entry.account.status !== 'active' ||
+        !entry.account.credential.present || entry.account.credential.version !== entry.account.generation) {
+        throw new Error('Invalid refresh-expiring receipt');
+      }
       return { id: entry.id, ok: true, account: entry.account };
     }
     return { id: entry.id, ok: false, error: typeof entry.error === 'string' ? entry.error : 'unknown' };
   });
-  return { results, candidates: data.candidates, refreshed: data.refreshed, failed: data.failed, windowMs: data.window_ms };
+  const refreshed = results.filter(r => r.ok).length;
+  if (data.refreshed !== refreshed || data.failed !== results.length - refreshed) throw new Error('Invalid refresh-expiring receipt');
+  return { results, candidates: data.candidates, refreshed, failed: data.failed, windowMs: data.window_ms };
 }
 
 export type ExportedAccountFile = { id: string; provider: string; credential: string | null; exported_at_ms: number };

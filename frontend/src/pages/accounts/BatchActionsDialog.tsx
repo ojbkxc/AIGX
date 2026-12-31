@@ -9,6 +9,7 @@ import type { ConfigVerb } from './settings/batch';
 import BatchRpmPolicy from './BatchRpmPolicy';
 import { matchesAccount } from './mappers';
 import { batchAccountName, batchAccountProfile, matchesMaskedAccount, readBatchAccountMask } from './batchAccountIdentity';
+import { canRenew } from './renewSelected';
 import type { Account, AccountStatus } from './types';
 
 export type BatchVerb = 'enable' | 'disable' | 'revoke' | 'renew' | 'refresh' | 'remove' | 'metadata';
@@ -79,7 +80,8 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
     return next;
   });
   const activeMeta = VERBS.find(item => item.value === verb);
-  const canRun = !locked && targets.length > 0;
+  const needsCredential = verb === 'refresh' || verb === 'renew';
+  const canRun = !locked && (needsCredential ? targets.some(canRenew) : targets.length > 0);
 
   return (
     <Modal open onClose={() => { if (!locked) onClose(); }} title={[provider, t('批量操作 · 已选 {{count}} 个账号', { count: targets.length })].filter(Boolean).join(' · ')}
@@ -117,6 +119,9 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
         </div>
         {activeMeta && <p className="pa-muted">{t(activeMeta.note, { count: targets.length })}</p>}
 
+        {needsCredential && !targets.every(canRenew) && <p className="pa-muted">
+          {t('仅可刷新已有凭据且没有待处理登录的启用账号。')}
+        </p>}
         <div className="pa-batchdlg-toolbar">
           <Button size="sm" variant="ghost" aria-controls={listId} aria-expanded={showList} onClick={() => setShowList(value => !value)}>
             {showList ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}

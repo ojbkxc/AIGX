@@ -34,7 +34,7 @@ import { AccountMobileEvidenceFilters, AccountMobileEmpty, AccountMobileFilters,
 import { useExpiryClock } from './useExpiryClock';
 import { hasBalanceReading, mobileExpiry, noMobileFacets } from './mobileAccountFacets';
 import AccountTable, { type RowActionHandlers } from './AccountTable';
-import { canRenew, renewSelected } from './renewSelected';
+import { canRenew, confirmedRenewal, renewSelected } from './renewSelected';
 import { deleteSelected } from './deleteSelected';
 import { AccountProviderFilter } from './AccountListControls';
 import { downloadAccountMetadata } from './accountMetadataExport';
@@ -563,10 +563,23 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     });
   };
 
+  // Count all known active accounts in each affected tenant, including filtered and collapsed rows.
+  const lastActiveWarning = (targets: Account[]) => {
+    const picked = new Set(targets.filter(a => a.status === 'active').map(selectionKey));
+    const affected = new Set(targets.filter(a => a.status === 'active').map(a => a.tenant_id));
+    for (const a of accounts) {
+      if (a.status === 'active' && !picked.has(selectionKey(a))) affected.delete(a.tenant_id);
+    }
+    return affected.size ? <p role="alert" className="pa-batchdlg-danger">
+      {t('此操作将影响该租户当前全部已启用的插件账号，依赖这些账号的转发可能中断。')}
+    </p> : null;
+  };
+
   const confirmRevoke = (account: Account) => setConfirm({
     title: t('撤销上游账号'),
     message: (
       <>
+        {lastActiveWarning([account])}
         <p>{t('撤销后将销毁服务端凭据并立即取消新派发资格，此操作不可恢复。')}</p>
         <strong>{namedTarget(account)}</strong><br />
         <strong>{[account.channel_id, account.provider].filter(Boolean).join(' · ')}</strong><br />
@@ -593,6 +606,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     title: t('删除账号'),
     message: (
       <>
+        {lastActiveWarning([account])}
         <p>{t('删除后账号记录与凭据一并销毁，不可恢复；进行中的登录会话会被取消。')}</p>
         <p>{t('此操作不能通过再次添加恢复原账号：重新添加会得到一个新的账号。')}</p>
         <strong>{namedTarget(account)}</strong><br />
@@ -627,6 +641,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     const targets = items.filter(account => account.id !== undefined);
     if (!targets.length) return;
     const hidden = hiddenSelectionIds(visible, selected);
+    const warning = action === 'enable' ? null : lastActiveWarning(targets);
     const label = action === 'revoke' ? t('批量撤销') : action === 'disable' ? t('批量停用')
       : action === 'remove' ? t('批量删除') : t('批量启用');
     const first = action === 'revoke' ? t('将撤销 {{n}} 个账号：服务端凭据被销毁、取消新派发资格，且不可恢复。', { n: targets.length })
@@ -637,6 +652,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       title: label,
       message: (
         <>
+          {warning}
           <p>{first}</p>
           <code>{targets.map(namedTarget).join('、')}</code>
           {hidden.length > 0 && (
@@ -645,7 +661,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
         </>
       ),
       confirmText: label,
-      danger: action === 'revoke' || action === 'remove',
+      danger: Boolean(warning) || action === 'revoke' || action === 'remove',
       onConfirm: () => {
         setConfirm(null);
         runBatch(action, targets, hidden.length);
@@ -708,7 +724,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   };
 
   /**
-   * 批量删除：后端没有批量删除接口（batchAccounts 只支持 enable/disable/revoke），
+   * 工具栏批量删除采用逐项提交，保留遇到未确认结果即停的语义。
    * 所以逐个调单账号删除接口，任何一条失败就停。确认前快照名单与 revision，
    * 确认后不再受筛选/列表变化影响。
    */
@@ -721,6 +737,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       title: t('批量删除'), confirmText: t('确认删除'),
       message: (
         <>
+          {lastActiveWarning(targets)}
           <p>{t('将删除下列 {{n}} 个账号：账号记录与凭据一并销毁，不可恢复；进行中的登录会话会被取消。', { n: targets.length })}</p>
           <p>{t('逐个删除，遇到失败立即停止并如实报告已删数量。')}</p>
           {skipped > 0 && (
@@ -1216,6 +1233,47 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
     });
   };
 
+  const requestRefreshFor = (items: Account[]) => {
+    const targets = items.filter(canRenew);
+    if (pending || !targets.length) return;
+    const skipped = items.length - targets.length;
+    setConfirm({
+      title: t('刷新 Token'), confirmText: t('刷新 Token'),
+      message: <>
+        <p>{t('将逐个刷新 {{count}} 个账号的 Token，跳过 {{skipped}} 个不符合条件的账号。', { count: targets.length, skipped })}</p>
+        <ul>{targets.map(a => <li key={a.id}>{namedTarget(a)}</li>)}</ul>
+      </>,
+      onConfirm: () => {
+        setConfirm(null);
+        void mutate(async signal => {
+          setLastBatch(null);
+          const confirmed: string[] = [];
+          const unknown: string[] = [];
+          for (const [i, account] of targets.entries()) {
+            if (signal.aborted) return;
+            setNotice(t('正在刷新 Token，第 {{n}} / {{total}} 个账号（{{name}}）。', {
+              n: i + 1, total: targets.length, name: namedTarget(account),
+            }));
+            try {
+              const receipt = await refreshProviderAccount(signal, account);
+              if (confirmedRenewal(account, receipt)) confirmed.push(account.id);
+              else unknown.push(namedTarget(account));
+            } catch (error) {
+              unknown.push(namedTarget(account));
+              if ([401, 403, 429].includes(failureStatus(error) ?? 0)) break;
+            }
+          }
+          if (signal.aborted) return;
+          setAllPicked(confirmed, false);
+          const summary = t('Token 刷新结束。已确认 {{ok}}，失败或未确认 {{unknown}}，跳过 {{skipped}}，未提交 {{unsent}}。', {
+            ok: confirmed.length, unknown: unknown.length, skipped, unsent: targets.length - confirmed.length - unknown.length,
+          });
+          return unknown.length ? summary + ' ' + t('请核对账号 {{names}}。', { names: unknown.join('、') }) : summary;
+        });
+      },
+    });
+  };
+
   const confirmCatalogLink = (account: Account) => setConfirm({
     title: t('创建并关联模型目录'),
     message: (
@@ -1253,14 +1311,16 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       ? t('已复制到剪贴板')
       : t('无法写入剪贴板，请手动复制账号 ID。')),
     onRefreshToken: account => void mutate(async signal => {
-      await refreshProviderAccount(signal, account);
+      const receipt = await refreshProviderAccount(signal, account);
+      if (!confirmedRenewal(account, receipt)) return t('操作结果未确认，请刷新后核对。');
       return t('已刷新该账号的 Token，服务端凭据版本已更新。');
     }),
     onDelete: account => confirmDelete(account),
     onExport: account => confirmExport(account),
     onReveal: account => confirmReveal(account),
     onRenew: account => void mutate(async signal => {
-      await runAccountAction(signal, account, 'renew');
+      const receipt = await runAccountAction(signal, account, 'renew');
+      if (!confirmedRenewal(account, receipt)) return t('操作结果未确认，请刷新后核对。');
       return t('账号授权已续期，服务端凭据版本已更新。');
     }),
     onRevoke: account => confirmRevoke(account),
@@ -1750,19 +1810,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
               const snapshot = targets.filter(account => canRenew(account));
               requestRenewFor(snapshot, targets.length - snapshot.length + hidden.length);
             } else if (verb === 'refresh') {
-              // 逐个刷新 Token：每步以最新修订号提交，失败继续并汇总（不改其他配置）。
-              void mutate(async signal => {
-                let ok = 0;
-                const failed: string[] = [];
-                for (const account of targets) {
-                  try { await refreshProviderAccount(signal, account); ok += 1; }
-                  catch { failed.push(account.id); }
-                  if (signal.aborted) break;
-                }
-                return failed.length > 0
-                  ? t('刷新 Token 完成：成功 {{ok}} 个，失败 {{fail}} 个。', { ok, fail: failed.length })
-                  : t('刷新 Token 完成：成功 {{ok}} 个。', { ok });
-              });
+              requestRefreshFor(targets);
             } else {
               requestBatchFor(verb, targets);
             }

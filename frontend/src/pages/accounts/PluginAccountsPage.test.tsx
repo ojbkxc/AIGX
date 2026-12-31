@@ -380,6 +380,7 @@ describe('PluginAccountsPage', () => {
     const preview = within(await screen.findByRole('dialog'));
     expect(preview.getByText('Green')).toBeTruthy();
     expect(preview.queryByText('Blue')).toBeNull();
+    expect(preview.queryByText(/将影响该租户当前全部/)).toBeNull();
     expect(api.batchAccounts).not.toHaveBeenCalled();
     fireEvent.click(preview.getByRole('button', { name: '批量停用' }));
     await waitFor(() => expect(api.batchAccounts).toHaveBeenCalledWith(
@@ -461,6 +462,7 @@ describe('PluginAccountsPage', () => {
     fireEvent.click(within(hub).getByRole('button', { name: '批量停用' }));
     fireEvent.click(within(hub).getByRole('button', { name: '确认并执行' }));
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/将影响该租户当前全部/)).toBeTruthy();
     expect(within(dialog).getByText(/将停用 \{\{n\}\} 个账号/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: '批量停用' }));
     await waitFor(() => expect(api.batchAccounts).toHaveBeenCalledWith(
@@ -747,6 +749,70 @@ describe('PluginAccountsPage', () => {
     expect(screen.getByRole('button', { name: '批量操作' })).toBeTruthy();
   });
 
+  it('previews only renewable accounts and shows progress without accepting a stale refresh response', async () => {
+    const first = account(id(1), 'WB', 'active'), second = account(id(2), 'WB', 'active');
+    const third = account(id(3), 'WB', 'active'), inactive = account(id(4), 'WB', 'disabled');
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [first, second, third, inactive] });
+    let finish!: (value: Account) => void;
+    vi.mocked(api.refreshProviderAccount)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(second)
+      .mockResolvedValueOnce({ ...third, revision: 2, generation: 2, credential: { ...third.credential, version: 2 } });
+    renderPage();
+    fireEvent.click(await screen.findByRole('checkbox', { name: '选择全部筛选结果' }));
+    fireEvent.click(screen.getByRole('button', { name: '批量操作' }));
+    const hub = within(await screen.findByRole('dialog'));
+    fireEvent.click(hub.getByRole('button', { name: '刷新 Token' }));
+    fireEvent.click(hub.getByRole('button', { name: '确认并执行' }));
+    expect(api.refreshProviderAccount).not.toHaveBeenCalled();
+    const preview = within(await screen.findByRole('dialog'));
+    expect(preview.getByText(/将逐个刷新/).textContent).toContain('"skipped":1');
+    fireEvent.click(preview.getByRole('button', { name: '刷新 Token' }));
+    expect(await screen.findByText(/正在刷新 Token/)).toBeTruthy();
+    await act(async () => { finish({ ...first, revision: 2, generation: 2, credential: { ...first.credential, version: 2 } }); });
+    const summary = await screen.findByText(/^Token 刷新结束/);
+    expect(summary.textContent).toContain('"ok":2');
+    expect(summary.textContent).toContain('"unknown":1');
+    expect(summary.textContent).toContain('"skipped":1');
+    expect(vi.mocked(api.refreshProviderAccount).mock.calls.map(([, a]) => a.id)).toEqual([first.id, second.id, third.id]);
+  });
+
+  it('never labels a token refresh from a different source as confirmed', async () => {
+    const original = account(id(1), 'WB', 'active');
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [original] });
+    vi.mocked(api.refreshProviderAccount).mockResolvedValueOnce({
+      ...original, revision: 2, generation: 2, credential: { ...original.credential, version: 2 },
+      dispatch: { ...original.dispatch, generation: 2 }, source_lock: { ...original.source_lock, version: '2.0.0' },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: '更多操作' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '刷新 Token' }));
+    expect(await screen.findByText('操作结果未确认，请刷新后核对。')).toBeTruthy();
+    expect(screen.queryByText('已刷新该账号的 Token，服务端凭据版本已更新。')).toBeNull();
+    expect(api.refreshProviderAccount).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not continue or leak account names on a rate-limited refresh', async () => {
+    localStorage.setItem(PLUGIN_ACCOUNTS.MASK_LIST_NAMES, '1');
+    const accounts = [1, 2].map(n => ({ ...account(id(n), 'WB', 'active'), label: 'private-account-' + n }));
+    vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts });
+    vi.mocked(api.refreshProviderAccount).mockRejectedValueOnce(Object.assign(new Error('server text'), { status: 429 }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('checkbox', { name: '选择全部筛选结果' }));
+    fireEvent.click(screen.getByRole('button', { name: '批量操作' }));
+    const hub = within(await screen.findByRole('dialog'));
+    fireEvent.click(hub.getByRole('button', { name: '刷新 Token' }));
+    fireEvent.click(hub.getByRole('button', { name: '确认并执行' }));
+    const preview = await screen.findByRole('dialog');
+    expect(preview.textContent).not.toContain('private-account-');
+    fireEvent.click(within(preview).getByRole('button', { name: '刷新 Token' }));
+    const summary = await screen.findByText(/^Token 刷新结束/);
+    expect(summary.textContent).toContain('"unsent":1');
+    expect(summary.textContent).toContain('••••');
+    expect(summary.textContent).not.toMatch(/private-account-|server text/);
+    expect(api.refreshProviderAccount).toHaveBeenCalledTimes(1);
+  });
+
   it('refreshes expiring tokens via refresh-expiring and reports the summary', async () => {
     vi.mocked(api.listProviderAccounts).mockResolvedValue({ accounts: [account(id(1), 'WB', 'active')] });
     vi.mocked(api.refreshExpiringAccounts).mockResolvedValue({
@@ -770,6 +836,7 @@ describe('PluginAccountsPage', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: '删除' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/账号记录与凭据一并销毁/)).toBeTruthy();
+    expect(within(dialog).getByText(/将影响该租户当前全部/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
     await waitFor(() => expect(api.deleteProviderAccount).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: id(1) })));
     expect(await screen.findByText('账号已删除。')).toBeTruthy();
@@ -862,6 +929,7 @@ describe('PluginAccountsPage', () => {
     fireEvent.click(picks[2]);
     fireEvent.click(screen.getByRole('button', { name: '批量删除' }));
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/将影响该租户当前全部/)).toBeTruthy();
     expect(within(dialog).getByText(/将删除下列 \{\{n\}\} 个账号/).textContent).toContain('"n":3');
     fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
     await waitFor(() => expect(api.deleteProviderAccount).toHaveBeenCalledTimes(2));

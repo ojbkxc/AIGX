@@ -51,6 +51,19 @@ describe('provider account A2A-extended api (accounts-api contract)', () => {
     expect(result.results[1]).toEqual({ id: 'x', ok: false, error: 'runner_unavailable' });
   });
 
+  it('rejects inconsistent, repeated or unsupported expiring-token receipts', async () => {
+    const item = { id: id1, ok: true, account: receipt };
+    const valid = { results: [item], candidates: 1, refreshed: 1, failed: 0, window_ms: 86_400_000 };
+    for (const patch of [
+      { results: [] }, { refreshed: 0, failed: 1 }, { candidates: -1 }, { window_ms: 0 },
+      { results: [item, item], candidates: 2, refreshed: 2 },
+      { results: [{ ...item, account: { ...receipt, credential: { ...receipt.credential, version: 8 } } }] },
+    ]) {
+      vi.stubGlobal('fetch', vi.fn(() => ok({ ...valid, ...patch })));
+      await expect(refreshExpiringAccounts(signal())).rejects.toThrow('Invalid refresh-expiring receipt');
+    }
+  });
+
   it('exportAccountFiles requires confirm and validates format', async () => {
     const fetchMock = vi.fn(() => ok({
       format: 'aigx-provider-accounts/v1', account_count: 1,

@@ -1,7 +1,16 @@
+import { sameEvidence } from '../../api/pluginPreview';
 import type { Account } from './types';
 
 export function canRenew(account: Account): boolean {
-  return account.status === 'active' && account.credential.present && account.login_session?.phase !== 'pending';
+  return account.status === 'active' && account.credential?.present === true && account.login_session?.phase !== 'pending';
+}
+
+// Refresh and renew share the same runner. A successful HTTP response alone does not
+// establish that this account received a new credential.
+export function confirmedRenewal(item: Account, row: Account) {
+  return row.id === item.id && row.provider === item.provider && row.tenant_id === item.tenant_id &&
+    row.channel_id === item.channel_id && sameEvidence(row.source_lock, item.source_lock) && canRenew(row) &&
+    row.revision > item.revision && row.generation > item.generation && row.credential.version === row.generation;
 }
 
 // Use the same revision-fenced single-account endpoint as the row action.
@@ -17,9 +26,7 @@ export async function renewSelected(
     try {
       const row = await renew(item);
       if (signal.aborted) break;
-      if (row.id !== item.id || row.provider !== item.provider || row.tenant_id !== item.tenant_id ||
-          !canRenew(row) || row.revision <= item.revision || row.generation <= item.generation ||
-          row.credential.version !== row.generation) throw new Error('unconfirmed');
+      if (!confirmedRenewal(item, row)) throw new Error('unconfirmed');
     } catch {
       return { confirmed, stoppedAt: item.id, unattempted: items.length - confirmed - 1 };
     }

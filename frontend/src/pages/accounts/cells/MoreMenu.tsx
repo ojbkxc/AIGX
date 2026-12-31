@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import Button from '../../../components/ui/Button';
+import { canRenew } from '../renewSelected';
 import type { Account } from '../types';
 import { useCellsT } from './utils';
 import './cells.css';
@@ -101,7 +102,7 @@ export default function MoreMenu({
         }
       : null,
     onRefreshToken
-      ? { key: 'refresh-token', label: t('刷新 Token'), disabled: account.status === 'revoked', onSelect: () => onRefreshToken(account) }
+      ? { key: 'refresh-token', label: t('刷新 Token'), disabled: !canRenew(account), onSelect: () => onRefreshToken(account) }
       : null,
     onExport
       ? { key: 'export', label: t('导出账号'), onSelect: () => onExport(account) }

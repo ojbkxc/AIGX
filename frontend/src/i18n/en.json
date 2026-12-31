@@ -11963,5 +11963,11 @@
   "复制自账号": "Copy from account",
   "仅填入草稿，确认后才会保存": "Fill the draft only. Confirm to save.",
   "原有规则将全部移除，包括多条件规则。": "All previous rules will be removed, including rules with multiple conditions.",
-  "请求窗口时长必须在 60 秒至 24 小时之间": "The request window must be between 60 seconds and 24 hours."
+  "请求窗口时长必须在 60 秒至 24 小时之间": "The request window must be between 60 seconds and 24 hours.",
+  "此操作将影响该租户当前全部已启用的插件账号，依赖这些账号的转发可能中断。": "This affects every enabled plugin account in the tenant. Requests routed through them may be interrupted.",
+  "仅可刷新已有凭据且没有待处理登录的启用账号。": "Only enabled accounts with saved credentials and no pending sign-in can be refreshed.",
+  "将逐个刷新 {{count}} 个账号的 Token，跳过 {{skipped}} 个不符合条件的账号。": "Refresh tokens for {{count}} accounts one at a time. {{skipped}} ineligible accounts will be skipped.",
+  "正在刷新 Token，第 {{n}} / {{total}} 个账号（{{name}}）。": "Refreshing token for account {{n}} of {{total}} ({{name}}).",
+  "Token 刷新结束。已确认 {{ok}}，失败或未确认 {{unknown}}，跳过 {{skipped}}，未提交 {{unsent}}。": "Token refresh finished. {{ok}} confirmed, {{unknown}} failed or unconfirmed, {{skipped}} skipped, {{unsent}} not submitted.",
+  "请核对账号 {{names}}。": "Check the following accounts ({{names}})."
 }
