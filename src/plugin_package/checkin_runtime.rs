@@ -255,31 +255,49 @@ pub(crate) fn install_runtime_host() {
 /// checked-in evidence maps to `CheckedIn`; availability/unknown fields are
 /// `Unknown` and can never be reported as a successful check-in.
 pub(crate) fn parse_claim_status(result: &Value) -> VerificationOutcome {
-    if let Some(checked) = result
-        .get("checked_in")
-        .or_else(|| result.get("checkedIn"))
-        .or_else(|| result.get("is_checked_in"))
-        .or_else(|| result.get("claimed"))
-        .and_then(Value::as_bool)
+    // A negative result can authorize a missed-slot check-in. Never infer it
+    // from pending work, an error envelope, or contradictory aliases.
+    if ["success", "ok"]
+        .iter()
+        .any(|key| result.get(*key).is_some_and(|v| v.as_bool() != Some(true)))
+        || result.get("error").is_some_and(|v| !v.is_null())
     {
-        return if checked {
-            VerificationOutcome::CheckedIn
-        } else {
-            VerificationOutcome::NotCheckedIn
-        };
+        return VerificationOutcome::Unknown;
     }
-    let status = result
-        .get("status")
-        .or_else(|| result.get("outcome"))
-        .and_then(Value::as_str);
-    match status {
-        Some("checked_in" | "checked-in" | "checked" | "claimed" | "done") => {
-            VerificationOutcome::CheckedIn
+    let mut evidence = None;
+    for key in [
+        "checked_in",
+        "checkedIn",
+        "is_checked_in",
+        "claimed",
+        "status",
+        "outcome",
+    ] {
+        let Some(value) = result.get(key) else {
+            continue;
+        };
+        let checked = match key {
+            "status" | "outcome" => match value.as_str() {
+                Some("checked_in" | "checked-in" | "checked" | "claimed" | "done") => true,
+                Some("not_checked_in" | "not-checked-in" | "not_claimed" | "unclaimed") => false,
+                _ => return VerificationOutcome::Unknown,
+            },
+            _ => match value.as_bool() {
+                Some(checked) => checked,
+                None => return VerificationOutcome::Unknown,
+            },
+        };
+        if evidence
+            .replace(checked)
+            .is_some_and(|previous| previous != checked)
+        {
+            return VerificationOutcome::Unknown;
         }
-        Some("not_checked_in" | "not-checked-in" | "not_claimed" | "unclaimed" | "pending") => {
-            VerificationOutcome::NotCheckedIn
-        }
-        _ => VerificationOutcome::Unknown,
+    }
+    match evidence {
+        Some(true) => VerificationOutcome::CheckedIn,
+        Some(false) => VerificationOutcome::NotCheckedIn,
+        None => VerificationOutcome::Unknown,
     }
 }
 
@@ -477,6 +495,33 @@ mod tests {
             assert_eq!(seen.len(), 1);
             assert_eq!(seen[0].0, METHOD_CLAIM_STATUS);
         }
+    }
+
+    #[test]
+    fn claim_status_requires_unambiguous_evidence() {
+        for result in [
+            json!({"status":"pending"}),
+            json!({"checked_in":false,"status":"pending"}),
+            json!({"checked_in":false,"claimed":true}),
+            json!({"status":"claimed","outcome":"unclaimed"}),
+            json!({"checkedIn":"false","claimed":false}),
+            json!({"checked_in":false,"success":false}),
+            json!({"error":"timeout","status":"not_checked_in"}),
+        ] {
+            assert_eq!(
+                parse_claim_status(&result),
+                VerificationOutcome::Unknown,
+                "{result}"
+            );
+        }
+        assert_eq!(
+            parse_claim_status(&json!({"checkedIn":false,"status":"unclaimed"})),
+            VerificationOutcome::NotCheckedIn
+        );
+        assert_eq!(
+            parse_claim_status(&json!({"is_checked_in":true,"outcome":"done"})),
+            VerificationOutcome::CheckedIn
+        );
     }
 
     #[tokio::test]
