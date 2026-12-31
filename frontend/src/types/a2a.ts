@@ -412,6 +412,7 @@ export interface MaintenanceDetailView extends MaintenanceRunView {
 }
 
 export interface MaintenanceOverviewView {
+  usageScheduleAvailable?: boolean;
   warmup?: MaintenanceTaskView | null;
   tasks: Array<MaintenanceTaskView | null>;
   latest?: Partial<Record<MaintenanceTaskId, MaintenanceRunView>>;

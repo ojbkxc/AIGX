@@ -3,26 +3,31 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../api';
 import { useToast } from '../components/Toast';
 import Switch from '../components/ui/Switch';
-import type { UsageScheduleSettings, UsageScheduleDisabledMode } from '../api/endpoints/usageSchedule';
+import type { UsageScheduleSettings } from '../api/endpoints/usageSchedule';
 
-/**
- * 余额自动查询全局调度（系统设置 → 网关 → 余额查询调度）
- *
- * 对照 Agent2API `settings-usage-schedule.tsx` 的设置内「余额自动查询全局调度策略」面板。
- * 后端 `GET/PUT /api/usage-schedule`（扁平 camelCase，无 envelope）已就绪，
- * 此前仅账号页（`AccountUsageSchedule`）使用，设置页无入口。
- *
- * 这里展示全局调度的关键字段，按组保存；只提交改动字段，后端合并后返回完整对象。
- * 不做假降级：后端未就绪会抛错，界面如实显示错误，不伪装「需更新服务端」。
- */
+const ranges = {
+  activeWindowMinutes: [1, 1440],
+  activeRecheckSeconds: [30, 3600],
+  activeSettleSeconds: [0, 300],
+  idleMinIntervalMinutes: [1, 1440],
+  sharedEgressIdleMinMinutes: [1, 1440],
+  sharedEgressStaggerSeconds: [5, 600],
+} as const;
+const switches = ['activeRecheckEnabled', 'idleThrottleEnabled', 'sharedEgressStaggerEnabled'] as const;
+const numbers = Object.keys(ranges) as (keyof typeof ranges)[];
+const editable = [...numbers, ...switches];
 
-const DISABLED_MODES: Array<{ value: UsageScheduleDisabledMode; labelKey: string }> = [
-  { value: 'throttle', labelKey: '降频' },
-  { value: 'followAccount', labelKey: '跟随账号间隔' },
-  { value: 'skip', labelKey: '不查询' },
-];
+function valid(settings: UsageScheduleSettings) {
+  return settings?.workerAvailable === true && settings.disabledMode === 'skip'
+    && switches.every(key => typeof settings[key] === 'boolean')
+    && numbers.every(key => Number.isInteger(settings[key]) && settings[key] >= ranges[key][0] && settings[key] <= ranges[key][1]);
+}
 
-export default function BalanceQuerySchedulePanel(): JSX.Element {
+/** Settings and maintenance share one capability-checked editor. */
+export default function BalanceQuerySchedulePanel({ onSaving, embedded = false }: {
+  onSaving?: (busy: boolean) => void;
+  embedded?: boolean;
+}): JSX.Element {
   const { t } = useTranslation();
   const addToast = useToast();
   const [config, setConfig] = useState<UsageScheduleSettings | null>(null);
@@ -53,31 +58,18 @@ export default function BalanceQuerySchedulePanel(): JSX.Element {
     setDraft((prev) => (prev ? { ...prev, [field]: value } : prev));
   };
 
-  const dirty = (): boolean =>
-    !!config && !!draft && JSON.stringify(config) !== JSON.stringify(draft);
-
+  const changed = config && draft ? editable.filter(key => config[key] !== draft[key]) : [];
   const save = async () => {
-    if (!draft || saving) return;
+    if (!draft || !config || !valid(config) || !valid(draft) || saving || !changed.length) return;
     setSaving(true);
+    onSaving?.(true);
     setError('');
     try {
-      // 只提交改动字段（后端 PUT 支持部分更新，返回合并后的完整对象）。
-      const delta: Partial<UsageScheduleSettings> = {};
-      if (!config || draft.activeRecheckEnabled !== config.activeRecheckEnabled) delta.activeRecheckEnabled = draft.activeRecheckEnabled;
-      if (!config || draft.activeWindowMinutes !== config.activeWindowMinutes) delta.activeWindowMinutes = draft.activeWindowMinutes;
-      if (!config || draft.activeRecheckSeconds !== config.activeRecheckSeconds) delta.activeRecheckSeconds = draft.activeRecheckSeconds;
-      if (!config || draft.activeSettleSeconds !== config.activeSettleSeconds) delta.activeSettleSeconds = draft.activeSettleSeconds;
-      if (!config || draft.idleThrottleEnabled !== config.idleThrottleEnabled) delta.idleThrottleEnabled = draft.idleThrottleEnabled;
-      if (!config || draft.idleMinIntervalMinutes !== config.idleMinIntervalMinutes) delta.idleMinIntervalMinutes = draft.idleMinIntervalMinutes;
-      if (!config || draft.disabledMode !== config.disabledMode) delta.disabledMode = draft.disabledMode;
-      if (!config || draft.disabledMinIntervalMinutes !== config.disabledMinIntervalMinutes) delta.disabledMinIntervalMinutes = draft.disabledMinIntervalMinutes;
-      if (!config || draft.sharedEgressStaggerEnabled !== config.sharedEgressStaggerEnabled) delta.sharedEgressStaggerEnabled = draft.sharedEgressStaggerEnabled;
-      if (!config || draft.sharedEgressStaggerSeconds !== config.sharedEgressStaggerSeconds) delta.sharedEgressStaggerSeconds = draft.sharedEgressStaggerSeconds;
-      if (Object.keys(delta).length === 0) {
-        setSaving(false);
-        return;
-      }
+      const delta = Object.fromEntries(changed.map(key => [key, draft[key]]));
       const saved = await api.updateUsageSchedule(delta);
+      if (!valid(saved) || changed.some(key => saved[key] !== draft[key])) {
+        throw new Error(t('服务端未确认调度变更，请重新读取。'));
+      }
       setConfig(saved);
       setDraft(saved);
       addToast(t('余额查询调度已保存'));
@@ -85,6 +77,7 @@ export default function BalanceQuerySchedulePanel(): JSX.Element {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
+      onSaving?.(false);
     }
   };
 
@@ -105,20 +98,27 @@ export default function BalanceQuerySchedulePanel(): JSX.Element {
     );
   }
 
-  if (!draft) return <div className="loading">{t('加载余额查询调度')}</div>;
+  if (!draft || !config || !valid(config)) {
+    return <div className="card-body">
+      <p role="status">{config?.workerAvailable === true
+        ? t('调度数据不完整，暂时无法编辑。')
+        : t('当前部署未启用全局额度查询调度。需使用本地 SQLite 账号库并启用 AIGX_ENABLE_ACCOUNT_USAGE_SCHEDULES=1。')}</p>
+      <button type="button" className="btn btn-outline btn-sm" onClick={() => void load()}>{t('重新读取')}</button>
+    </div>;
+  }
 
   return (
     <div className="card">
       <div className="card-header">
-        <h2>{t('余额查询调度')}</h2>
+        {!embedded && <h2>{t('余额查询调度')}</h2>}
         <p className="card-subtitle">
-          {t('全局控制各账号余额自动查询的节奏：活跃账号补查、空闲账号降频、禁用账号策略与同出口错峰。保存后对下一个调度轮次生效。')}
+          {t('仅影响已开启定时查询且跟随全局策略的账号。固定间隔账号不受影响，禁用账号始终跳过。每分钟检查一次，补查受每日任务上限约束。')}
         </p>
       </div>
       <div className="card-body">
         {error && <div className="error-message" role="alert">{error}</div>}
 
-        <div className="settings-form">
+        <fieldset className="settings-form" disabled={saving} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
           <div className="form-group">
             <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Switch checked={draft.activeRecheckEnabled} onChange={(v) => patch('activeRecheckEnabled', v)} />
@@ -134,8 +134,8 @@ export default function BalanceQuerySchedulePanel(): JSX.Element {
               type="number"
               min={1}
               max={1440}
-              value={draft.activeWindowMinutes}
-              onChange={(e) => patch('activeWindowMinutes', Number(e.target.value))}
+              value={Number.isNaN(draft.activeWindowMinutes) ? '' : draft.activeWindowMinutes}
+              onChange={(e) => patch('activeWindowMinutes', e.target.valueAsNumber)}
             />
             <span className="form-hint">{t('1–1440，判定账号是否属于「近期调用过」。')}</span>
           </div>
@@ -147,8 +147,8 @@ export default function BalanceQuerySchedulePanel(): JSX.Element {
               type="number"
               min={30}
               max={3600}
-              value={draft.activeRecheckSeconds}
-              onChange={(e) => patch('activeRecheckSeconds', Number(e.target.value))}
+              value={Number.isNaN(draft.activeRecheckSeconds) ? '' : draft.activeRecheckSeconds}
+              onChange={(e) => patch('activeRecheckSeconds', e.target.valueAsNumber)}
             />
             <span className="form-hint">{t('30–3600，调用后补查的最小间隔。')}</span>
           </div>
@@ -160,10 +160,10 @@ export default function BalanceQuerySchedulePanel(): JSX.Element {
               type="number"
               min={0}
               max={300}
-              value={draft.activeSettleSeconds}
-              onChange={(e) => patch('activeSettleSeconds', Number(e.target.value))}
+              value={Number.isNaN(draft.activeSettleSeconds) ? '' : draft.activeSettleSeconds}
+              onChange={(e) => patch('activeSettleSeconds', e.target.valueAsNumber)}
             />
-            <span className="form-hint">{t('0–300，调用结束后等上游落账的缓冲。')}</span>
+            <span className="form-hint">{t('0–300，从本机最近一次模型调用尝试起算。')}</span>
           </div>
 
           <div className="form-group">
@@ -181,38 +181,24 @@ export default function BalanceQuerySchedulePanel(): JSX.Element {
               type="number"
               min={1}
               max={1440}
-              value={draft.idleMinIntervalMinutes}
-              onChange={(e) => patch('idleMinIntervalMinutes', Number(e.target.value))}
+              value={Number.isNaN(draft.idleMinIntervalMinutes) ? '' : draft.idleMinIntervalMinutes}
+              onChange={(e) => patch('idleMinIntervalMinutes', e.target.valueAsNumber)}
             />
             <span className="form-hint">{t('1–1440，空闲启用账号的最小刷新间隔。')}</span>
           </div>
 
           <div className="form-group" style={{ maxWidth: 280 }}>
-            <label htmlFor="bqs-disabled-mode">{t('禁用账号策略')}</label>
-            <select
-              id="bqs-disabled-mode"
-              className="form-input"
-              value={draft.disabledMode}
-              onChange={(e) => patch('disabledMode', e.target.value as UsageScheduleDisabledMode)}
-            >
-              {DISABLED_MODES.map((m) => (
-                <option key={m.value} value={m.value}>{t(m.labelKey)}</option>
-              ))}
-            </select>
-            <span className="form-hint">{t('禁用账号的刷新策略：降频 / 跟随账号自身间隔 / 不查询。')}</span>
-          </div>
-          <div className="form-group" style={{ maxWidth: 280 }}>
-            <label htmlFor="bqs-disabled-min">{t('禁用账号最小间隔（分钟）')}</label>
+            <label htmlFor="bqs-shared-idle">{t('同出口空闲最小间隔（分钟）')}</label>
             <input
-              id="bqs-disabled-min"
+              id="bqs-shared-idle"
               className="form-input"
               type="number"
               min={1}
               max={1440}
-              value={draft.disabledMinIntervalMinutes}
-              onChange={(e) => patch('disabledMinIntervalMinutes', Number(e.target.value))}
+              value={Number.isNaN(draft.sharedEgressIdleMinMinutes) ? '' : draft.sharedEgressIdleMinMinutes}
+              onChange={(e) => patch('sharedEgressIdleMinMinutes', e.target.valueAsNumber)}
             />
-            <span className="form-hint">{t('1–1440，禁用账号降频策略下的最小刷新间隔。')}</span>
+            <span className="form-hint">{t('1–1440，同一提供商的多个账号共用出口时生效。')}</span>
           </div>
 
           <div className="form-group">
@@ -230,19 +216,20 @@ export default function BalanceQuerySchedulePanel(): JSX.Element {
               type="number"
               min={5}
               max={600}
-              value={draft.sharedEgressStaggerSeconds}
-              onChange={(e) => patch('sharedEgressStaggerSeconds', Number(e.target.value))}
+              value={Number.isNaN(draft.sharedEgressStaggerSeconds) ? '' : draft.sharedEgressStaggerSeconds}
+              onChange={(e) => patch('sharedEgressStaggerSeconds', e.target.valueAsNumber)}
             />
             <span className="form-hint">{t('5–600，同出口相邻两次探测的最小间隔。')}</span>
           </div>
-        </div>
+        </fieldset>
 
+        {!valid(draft) && <p role="alert" className="error-message">{t('请按提示填写范围内的整数。')}</p>}
         <div className="settings-actions">
           <button
             type="button"
             className="btn btn-primary"
             onClick={() => void save()}
-            disabled={!dirty() || saving}
+            disabled={!changed.length || !valid(draft) || saving}
           >
             {saving ? t('保存中...') : t('保存更改')}
           </button>

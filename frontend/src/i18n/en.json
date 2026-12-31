@@ -12049,5 +12049,13 @@
   "目录标记可安装": "Listed as installable",
   "目录未标记可安装": "Not marked installable",
   "上游说明": "Upstream notes",
-  "复制此版本的详情链接": "Copy link to this release"
+  "复制此版本的详情链接": "Copy link to this release",
+  "服务端未确认调度变更，请重新读取。": "The server did not confirm your changes. Reload the schedule.",
+  "调度数据不完整，暂时无法编辑。": "Schedule data is incomplete. Editing is unavailable.",
+  "当前部署未启用全局额度查询调度。需使用本地 SQLite 账号库并启用 AIGX_ENABLE_ACCOUNT_USAGE_SCHEDULES=1。": "Global quota scheduling is off. It requires a local SQLite account registry and AIGX_ENABLE_ACCOUNT_USAGE_SCHEDULES=1.",
+  "仅影响已开启定时查询且跟随全局策略的账号。固定间隔账号不受影响，禁用账号始终跳过。每分钟检查一次，补查受每日任务上限约束。": "Applies only to scheduled accounts that follow the global policy. Fixed intervals stay unchanged. Disabled accounts are skipped. The worker checks once a minute. Extra checks are subject to the daily job limit.",
+  "请按提示填写范围内的整数。": "Enter whole numbers within the stated ranges.",
+  "同出口空闲最小间隔（分钟）": "Minimum idle interval on a shared connection (minutes)",
+  "1–1440，同一提供商的多个账号共用出口时生效。": "1–1440. Applies to accounts with the same provider and outbound connection.",
+  "0–300，从本机最近一次模型调用尝试起算。": "0–300. Measured from the last model request attempted on this server."
 }

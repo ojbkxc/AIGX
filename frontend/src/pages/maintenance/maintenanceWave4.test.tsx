@@ -148,6 +148,20 @@ describe('Wave 4 maintenance fixes & A2A parity', () => {
     });
   });
 
+  it('loads the quota policy only on demand when the worker is available', async () => {
+    mocks.getMaintenanceOverview.mockResolvedValue({ success: true, data: { ...overview(), usageScheduleAvailable: true } });
+    mocks.getUsageSchedule.mockResolvedValue({ ...USAGE_SCHEDULE_DEFAULTS, workerAvailable: true, disabledMode: 'skip' });
+    render(<MaintenancePage t={t} />);
+    const entry = await screen.findByRole('button', { name: '额度查询调度' });
+    expect(mocks.getUsageSchedule).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('usage-schedule-unavailable-note')).toBeNull();
+    fireEvent.click(entry);
+    const dialog = await screen.findByRole('dialog', { name: '额度查询调度' });
+    await within(dialog).findByLabelText('同出口空闲最小间隔（分钟）');
+    expect(mocks.getUsageSchedule).toHaveBeenCalledTimes(1);
+    expect(mocks.updateUsageSchedule).not.toHaveBeenCalled();
+  });
+
   it('does not offer a saveable global usage schedule entry because no sweep consumer exists', async () => {
     render(<MaintenancePage t={t} />);
     await screen.findByText('执行记录');

@@ -22,6 +22,8 @@ import {
 import MaintenanceRecords from './MaintenanceRecords';
 import MaintenanceSettingsDialog from './MaintenanceSettingsDialog';
 import MaintenanceSummary from './MaintenanceSummary';
+import Modal from '../../components/ui/Modal';
+import BalanceQuerySchedulePanel from '../../components/BalanceQuerySchedulePanel';
 import AccountWarmupDialog from '../accounts/AccountWarmupDialog';
 import './maintenance.css';
 
@@ -54,6 +56,8 @@ export default function MaintenancePage({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [showPacing, setShowPacing] = useState(false);
+  const [savingPacing, setSavingPacing] = useState(false);
   const [warmup, setWarmup] = useState<'manual' | 'schedule' | null>(null);
   const [openId, setOpenId] = useState('');
   const [details, setDetails] = useState<Record<string, MaintenanceDetailView>>({});
@@ -293,6 +297,8 @@ export default function MaintenancePage({
             {loading ? <Loader2 size={13} className="mm-spin" /> : <RefreshCw size={13} />}
             {loading ? t('加载中…') : t('刷新记录')}
           </Button>
+          {overview?.usageScheduleAvailable === true && <Button variant="outline" size="sm" disabled={!!busy || stale}
+            onClick={() => setShowPacing(true)}>{t('额度查询调度')}</Button>}
           {overview?.warmup?.id === 'accountWarmup' && <Button variant="outline" size="sm" disabled={!!busy}
             onClick={() => setWarmup('schedule')}>{t('账号预热配置')}</Button>}
           <Button variant="outline" size="sm" disabled={!tasks.length} onClick={() => setSettingsOpen(true)}>
@@ -300,9 +306,15 @@ export default function MaintenancePage({
           </Button>
         </div>
       </div>
-      <p className="mm-muted" data-testid="usage-schedule-unavailable-note">
-        {t('额度查询调度当前未执行：本版本未接入全局补查、空闲降频与错峰策略的定时查询循环，已停用该配置入口；按账号定时查询额度请在账号页设置。')}
-      </p>
+      {showPacing && <Modal open title={t('额度查询调度')} ariaLabel={t('额度查询调度')}
+        size="lg" disabledClose={savingPacing} onClose={() => setShowPacing(false)}>
+        <BalanceQuerySchedulePanel embedded onSaving={setSavingPacing} />
+      </Modal>}
+      {overview && overview.usageScheduleAvailable !== true && <p className="mm-muted" data-testid="usage-schedule-unavailable-note">
+        {overview.usageScheduleAvailable === false
+          ? t('当前部署未启用全局额度查询调度。需使用本地 SQLite 账号库并启用 AIGX_ENABLE_ACCOUNT_USAGE_SCHEDULES=1。')
+          : t('额度查询调度当前未执行：本版本未接入全局补查、空闲降频与错峰策略的定时查询循环，已停用该配置入口；按账号定时查询额度请在账号页设置。')}
+      </p>}
 
       {error ? (
         <div className="mm-alert" role="alert">

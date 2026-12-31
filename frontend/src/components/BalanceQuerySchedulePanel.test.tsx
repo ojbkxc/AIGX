@@ -18,7 +18,8 @@ const BASE = {
   idleThrottleEnabled: true,
   idleMinIntervalMinutes: 10,
   sharedEgressIdleMinMinutes: 15,
-  disabledMode: 'throttle' as const,
+  workerAvailable: true,
+  disabledMode: 'skip' as const,
   disabledMinIntervalMinutes: 20,
   sharedEgressStaggerEnabled: true,
   sharedEgressStaggerSeconds: 10,
@@ -36,6 +37,40 @@ describe('BalanceQuerySchedulePanel', () => {
     apiMock.updateUsageSchedule.mockImplementation(async (patch: Partial<typeof BASE>) => ({ ...BASE, ...patch }));
   });
   afterEach(cleanup);
+
+  it.each([undefined, false])('does not write without explicit worker support (%s)', async workerAvailable => {
+    apiMock.getUsageSchedule.mockResolvedValueOnce({ ...BASE, workerAvailable });
+    render(<BalanceQuerySchedulePanel />);
+    await screen.findByText(/当前部署未启用全局额度查询调度/);
+    expect(screen.queryByRole('button', { name: '保存更改' })).toBeNull();
+    expect(apiMock.updateUsageSchedule).not.toHaveBeenCalled();
+  });
+
+  it('validates shared idle floors and sends only that field, with disabled accounts locked to skip', async () => {
+    render(<BalanceQuerySchedulePanel />);
+    const input = await screen.findByLabelText('同出口空闲最小间隔（分钟）');
+    const save = screen.getByRole('button', { name: '保存更改' }) as HTMLButtonElement;
+    expect(screen.queryByLabelText('禁用账号策略')).toBeNull();
+    for (const value of ['', '1.5', '1441']) {
+      fireEvent.change(input, { target: { value } });
+      expect(save.disabled).toBe(true);
+    }
+    fireEvent.change(input, { target: { value: '40' } });
+    fireEvent.click(save);
+    await waitFor(() => expect(apiMock.updateUsageSchedule).toHaveBeenCalledWith({ sharedEgressIdleMinMinutes: 40 }));
+    expect(apiMock.updateUsageSchedule).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the draft if a successful HTTP response did not confirm the change', async () => {
+    apiMock.updateUsageSchedule.mockResolvedValueOnce({ ...BASE });
+    render(<BalanceQuerySchedulePanel />);
+    const input = await screen.findByLabelText('落账缓冲（秒）') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存更改' }));
+    await screen.findByText('服务端未确认调度变更，请重新读取。');
+    expect(input.value).toBe('0');
+    expect(apiMock.updateUsageSchedule).toHaveBeenCalledWith({ activeSettleSeconds: 0 });
+  });
 
   it('loads backend config into fields', async () => {
     render(<BalanceQuerySchedulePanel />);
