@@ -68,6 +68,8 @@ export type AccountConfigPatch = {
   usageQuery?: AccountUsageQueryConfig | null;
   priority?: number | null;
   limiters?: AccountLimiterRule[] | null;
+  /** 原生规则可含多条件和模型范围，不能从 limiters 摘要还原。 */
+  limiterGroups?: Record<string, unknown>[];
   allowRouteSkip?: boolean;
 };
 
@@ -96,6 +98,7 @@ export type SaveAccountConfig = (patch: AccountConfigPatch) => Promise<unknown>;
 
 /** 共享组件 Props（由子组件实现方严格遵守，方便跨块拼装）。 */
 export type ProxyFormProps = {
+  batch?: boolean;
   value: AccountProxyConfig | undefined;
   onChange: (next: AccountProxyConfig) => void;
   disabled?: boolean;
@@ -104,6 +107,7 @@ export type ProxyFormProps = {
 };
 
 export type LimiterConditionDialogProps = {
+  batch?: boolean;
   open: boolean;
   isNew?: boolean;
   initial: AccountLimiterRule;
@@ -113,6 +117,7 @@ export type LimiterConditionDialogProps = {
 
 /** 账号限流规则编辑块（列表 + 增删改 + 条件构建弹窗入口）。 */
 export type LimiterSectionProps = {
+  batch?: boolean;
   rules: AccountLimiterRule[];
   onChange: (rules: AccountLimiterRule[]) => void;
   disabled?: boolean;

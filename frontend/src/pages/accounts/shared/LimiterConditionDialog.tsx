@@ -84,6 +84,7 @@ export function validateLimiterDraft(
 export function LimiterConditionDialog({
   open,
   isNew,
+  batch = false,
   initial,
   onCancel,
   onConfirm,
@@ -98,7 +99,9 @@ export function LimiterConditionDialog({
     // initial 每次引用变化时回填（与弹窗 open 生命周期对齐）
   }, [open, initial]);
 
-  const validationError = validateLimiterDraft(draft.kind, draft.threshold, draft.amount, draft.unit, draft.condition, t);
+  const batchWindow = batch && draft.kind === 'request' && Number(draft.amount) * unitSeconds(draft.unit) < 60;
+  const validationError = batchWindow ? t('请求窗口时长必须在 60 秒至 24 小时之间') :
+    validateLimiterDraft(draft.kind, draft.threshold, draft.amount, draft.unit, draft.condition, t);
 
   const handleKindChange = (nextKind: AccountLimiterRule['kind']): void => {
     setDraft(current => {
@@ -252,11 +255,11 @@ export function LimiterConditionDialog({
               ? t('低余额规则不使用时间窗口')
               : draft.kind === 'token'
                 ? t('窗口范围：30 分钟（1800 秒）– 24 小时')
-                : t('窗口范围：30 秒 – 24 小时')}
+                : batch ? t('请求窗口时长必须在 60 秒至 24 小时之间') : t('窗口范围：30 秒 – 24 小时')}
           </p>
         </div>
 
-        <div className="aigx-proxy-field">
+        {!batch && <div className="aigx-proxy-field">
           <label htmlFor="limiter-condition-input">{t('条件表达式')}</label>
           <input
             id="limiter-condition-input"
@@ -282,7 +285,7 @@ export function LimiterConditionDialog({
             </Button>
           </div>
           <p className="aigx-proxy-muted">model:&lt;模型名&gt; / provider:&lt;来源&gt; / group:&lt;分组&gt;</p>
-        </div>
+        </div>}
 
         <div className="aigx-dialog-preview">
           <strong>{t('实时预览')}：</strong>

@@ -100,6 +100,32 @@ test('account menu: browse without writes, refresh expiry and confirm deletion o
   const showNames = accounts.getByRole('button', {name:'显示列表账号名'});
   await expect(showNames).toHaveAttribute('aria-pressed', 'true');
   await expect(rowName).toHaveCount(0);
+  const batchBar = accounts.getByRole('group', { name: '批量操作', exact: true });
+  await batchBar.getByRole('checkbox', { name: '选择全部筛选结果' }).check();
+  await batchBar.getByRole('button', { name: '批量操作', exact: true }).click();
+  const batch = page.getByRole('dialog', { name: /批量操作/ });
+  for (const label of ['修改代理', '查询设置', '限制器', '并发上限']) {
+    await batch.getByRole('button', { name: label, exact: true }).click();
+    await expect(batch.getByRole('button', { name: '预览变更' })).toBeVisible();
+    expect(await batch.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  }
+  await batch.getByRole('spinbutton', { name: '并发上限数值' }).fill('9');
+  await batch.getByRole('button', { name: '预览变更' }).click();
+  await expect(batch.getByRole('button', { name: '确认修改 3 个账号' })).toBeEnabled();
+  await expect(batch).not.toContainText('receipt-account-');
+  for (const colorScheme of ['dark', 'light'] as const) {
+    await page.emulateMedia({ colorScheme });
+    await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme);
+    expect(await batch.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  }
+  await batch.getByRole('textbox', { name: '搜索账号' }).fill('#2');
+  await expect(batch.getByRole('button', { name: /确认修改/ })).toHaveCount(0);
+  await batch.getByRole('button', { name: '预览变更' }).click();
+  await expect(batch.getByRole('button', { name: '确认修改 1 个账号' })).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(batch).toHaveCount(0);
+  await batchBar.getByRole('button', { name: '取消选择', exact: true }).click();
+  expect(writes).toEqual([]);
   await showNames.click();
   await expect(rowName).toBeVisible();
   await band.focus();

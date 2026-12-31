@@ -477,6 +477,10 @@
 
 /* 批量操作中枢（照 A2A BatchDialog 的「动作胶囊 + 账号名单」） */
 .pa-batchdlg { display: grid; gap: 10px; font-size: 13px; }
+.pa-batch-settings { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.pa-batch-settings > button { justify-self: start; max-width: 100%; white-space: normal; }
+.pa-batch-settings-fields { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr)); align-items: end; }
+.pa-batch-settings .form-group { min-width: 0; margin: 0; }
 .pa-batchdlg-verbs { display: flex; flex-wrap: wrap; gap: 6px; }
 .pa-batchdlg-chip {
   padding: 4px 10px; border: 1px solid var(--border-color, rgb(0 0 0 / 14%)); border-radius: 999px;

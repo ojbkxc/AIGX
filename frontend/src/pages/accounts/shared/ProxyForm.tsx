@@ -74,7 +74,7 @@ function poolItemLabel(item: ProxyPoolItemLite, t: (key: string) => string): str
   return `${item.name}${address}${item.enabled ? '' : ` · ${t('已禁用')}`}`;
 }
 
-export function ProxyForm({ value, onChange, disabled = false, showTest = true }: ProxyFormProps) {
+export function ProxyForm({ value, onChange, disabled = false, showTest = true, batch = false }: ProxyFormProps) {
   const { t } = useTranslation();
   const current: AccountProxyConfig = value ?? { mode: 'direct' };
   const mode: AccountProxyMode = current.mode ?? 'direct';
@@ -399,18 +399,18 @@ export function ProxyForm({ value, onChange, disabled = false, showTest = true }
             hint={!urlError ? t('支持 http://、https://、socks5://、socks5h://；认证信息可内嵌为 user:password@host:port') : undefined}
             onChange={event => emit({ url: event.currentTarget.value })}
           />
-          <Input
+          {!batch && <Input
             label={t('Clash / 订阅地址')}
             placeholder="https://example.com/subscription"
             value={subscriptionUrl}
             disabled={disabled}
             hint={t('可选，用于记录关联的订阅来源')}
             onChange={event => emit({ subscription_url: event.currentTarget.value || null })}
-          />
+          />}
         </>
       )}
 
-      <div className="aigx-proxy-field">
+      {!batch && <div className="aigx-proxy-field">
         <label className="aigx-proxy-inline-check">
           <input
             type="checkbox"
@@ -421,9 +421,9 @@ export function ProxyForm({ value, onChange, disabled = false, showTest = true }
           <span>{t('跟随系统代理')}</span>
         </label>
         <p className="aigx-proxy-muted">{t('开启后按系统代理设置出网（自定义 URL 模式下仅作记录）')}</p>
-      </div>
+      </div>}
 
-      <p className="aigx-proxy-muted">{t('仅作用于当前账号的出网代理，保存后生效')}</p>
+      {!batch && <p className="aigx-proxy-muted">{t('仅作用于当前账号的出网代理，保存后生效')}</p>}
 
       {showTest && (
         <div className="aigx-proxy-field">

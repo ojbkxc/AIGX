@@ -52,6 +52,15 @@ describe('AccountProxyCell', () => {
     expect(trigger.textContent).not.toContain(longUrl);
   });
 
+  it('keeps user info and query parameters out of the account list and hover text', () => {
+    const url = 'https://operator:example@proxy.example.org:8080/?key=sample';
+    const account = { ...baseAccount, proxy: { mode: 'custom', url } } as Account;
+    render(<AccountProxyCell account={account} onChangeProxy={vi.fn()} />);
+    const trigger = screen.getByRole('button', { name: '出网代理' });
+    expect(trigger.title).toContain('proxy.example.org:8080');
+    expect(trigger.outerHTML).not.toMatch(/operator|example@|sample/);
+  });
+
   it('opens custom URL editor with confirm and cancel', async () => {
     const onChangeProxy = vi.fn().mockResolvedValue(undefined);
     render(<AccountProxyCell account={baseAccount} onChangeProxy={onChangeProxy} />);

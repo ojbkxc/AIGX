@@ -177,6 +177,8 @@ export type Account = {
   usageQuery?: AccountUsageQueryConfig | null;
   priority?: number | null;
   limiters?: AccountLimiterRule[] | null;
+  /** 原生规则可含多条件和模型范围，不能从 limiters 摘要还原。 */
+  limiterGroups?: Record<string, unknown>[];
   /** Derived by the API adapter from a matching account/tenant/provider/revision/generation receipt. */
   display_profile?: AccountDisplayProfile;
   /** 账号身份信息（后端若提供则用于身份列/详情展示）。 */

@@ -17,7 +17,7 @@ function newRuleTemplate(): AccountLimiterRule {
   return { id, enabled: true, kind: 'token', threshold: 100_000, window_seconds: 18_000, condition: null };
 }
 
-export function LimiterSection({ rules, onChange, disabled = false }: LimiterSectionProps) {
+export function LimiterSection({ rules, onChange, disabled = false, batch = false }: LimiterSectionProps) {
   const { t } = useTranslation();
   ensureSharedI18n();
 
@@ -130,7 +130,7 @@ export function LimiterSection({ rules, onChange, disabled = false }: LimiterSec
         </div>
       )}
 
-      <div className="aigx-limiter-default">
+      {!batch && <div className="aigx-limiter-default">
         <strong style={{ fontSize: 13 }}>{t('默认限制器')}</strong>
         <p className="aigx-proxy-muted">
           {t('A2A 的提供商默认限制器会在未显式配置规则时兜底（通常为余额低于阈值时跳过请求，Cline 免费池除外）。此处展示的是当前账号的规则配置快照，实时触发状态由服务端运行时统计。')}
@@ -139,10 +139,11 @@ export function LimiterSection({ rules, onChange, disabled = false }: LimiterSec
           {t('当前共')} {rules.length} {t('条规则，启用')} {enabledCount} {t('条')}
           {rules.length > 0 ? `：${rules.map(rule => kindLabel(rule.kind, t)).join('、')}` : ''}
         </p>
-      </div>
+      </div>}
 
       {editing ? (
         <LimiterConditionDialog
+          batch={batch}
           open
           isNew={editing.index < 0}
           initial={editing.initial}

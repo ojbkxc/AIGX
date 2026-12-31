@@ -11946,5 +11946,22 @@
   "无法访问剪贴板，请选中原文手动复制。": "Clipboard unavailable; select the raw text and copy manually.",
   "已有批量测试正在后台运行，已为你展开": "A batch test is already running in background; expanded for you",
   "已有另一模式的批量测试正在运行，请先等待完成或中止": "Another batch test in a different mode is running; wait for it to finish or abort it first",
-  "该模型已有测试正在后台运行，已为你展开": "A test for this model is already running in background; expanded for you"
+  "该模型已有测试正在后台运行，已为你展开": "A test for this model is already running in background; expanded for you",
+  "无法读取完整限制器规则，请刷新后重试。": "Could not read all limiter rules. Refresh and try again.",
+  "请至少添加一条限制规则，清空请使用清空操作。": "Add at least one rule. To remove all rules, choose Clear all rules.",
+  "每个账号最多可设置 32 组限制器规则。": "Each account can have up to 32 limiter groups.",
+  "存在重复的限制器规则，请重新核对。": "Check for duplicate limiter rules.",
+  "超时须为 15–180 秒，重试次数须为 0–10 的整数。": "Use whole numbers from 15 to 180 for the timeout in seconds and 0 to 10 for retries.",
+  "启用全部规则": "Enable all rules",
+  "停用全部规则": "Disable all rules",
+  "已保存 {{saved}}，无需更改 {{unchanged}}，冲突或未确认 {{failed}}，未提交 {{unsent}}。": "{{saved}} saved, {{unchanged}} unchanged, {{failed}} conflicting or unconfirmed, {{unsent}} not submitted.",
+  "预览变更": "Preview changes",
+  "确认修改 {{count}} 个账号": "Confirm changes to {{count}} accounts",
+  "当前页面不可用": "Unavailable on this page",
+  "预热": "Warm up",
+  "账号预热接口尚未提供": "Account warmup is not yet supported by the API",
+  "复制自账号": "Copy from account",
+  "仅填入草稿，确认后才会保存": "Fill the draft only. Confirm to save.",
+  "原有规则将全部移除，包括多条件规则。": "All previous rules will be removed, including rules with multiple conditions.",
+  "请求窗口时长必须在 60 秒至 24 小时之间": "The request window must be between 60 seconds and 24 hours."
 }

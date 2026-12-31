@@ -19,6 +19,18 @@ export type AccountProxyCellProps = {
 
 const MODES: AccountProxyMode[] = ['direct', 'pool', 'round-robin', 'custom'];
 
+// Authenticated proxy URLs are editable, but must not appear in the account table or tooltip.
+function proxyLabel(raw?: string | null) {
+  if (!raw) return '';
+  try {
+    const url = new URL(raw);
+    if (!url.hostname || !['http:', 'https:', 'socks5:', 'socks5h:'].includes(url.protocol)) return '';
+    return url.protocol + '//' + url.host + (url.pathname === '/' ? '' : url.pathname);
+  } catch {
+    return '';
+  }
+}
+
 export default function AccountProxyCell({ account, disabled = false, poolNodes, onChangeProxy }: AccountProxyCellProps) {
   const t = useCellsT();
   const [open, setOpen] = useState(false);
@@ -94,7 +106,7 @@ export default function AccountProxyCell({ account, disabled = false, poolNodes,
     ? effectiveNodes.find(node => node.id === displayed.pool_id)
     : undefined;
   const nodeLabel = matchedNode?.name ?? displayed?.pool_id ?? '';
-  const fullUrl = mode === 'custom' ? (displayed?.url ?? '') : '';
+  const fullUrl = mode === 'custom' ? proxyLabel(displayed?.url) : '';
   const shortUrl = fullUrl.length > 20 ? `${fullUrl.slice(0, 17)}…` : fullUrl;
 
   const save = async (next: AccountProxyConfig | null) => {

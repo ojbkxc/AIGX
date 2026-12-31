@@ -1736,6 +1736,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           accounts={visible.filter(account => batchScope.allowed.has(selectionKey(account))
             && (!batchScope.provider || account.provider === batchScope.provider))}
           selected={batchScope.picked}
+          runConfigBatch={mutate}
           busy={pending}
           onClose={() => setBatchScope(null)}
           onRun={(verb, targets) => {
