@@ -1414,9 +1414,25 @@ impl UsageReceipt {
 }
 
 #[cfg(feature = "sqlite-kv")]
+enum UsageRead {
+    Interactive,
+    SingleAttempt,
+}
+#[cfg(feature = "sqlite-kv")]
+impl UsageRead {
+    fn attempts(&self, retries: u32) -> u64 {
+        match self {
+            Self::Interactive => u64::from(retries.min(10)) + 1,
+            Self::SingleAttempt => 1,
+        }
+    }
+}
+
+#[cfg(feature = "sqlite-kv")]
 async fn query_single_account_usage(
     store: &crate::storage::FileStore,
     account: &crate::plugin_package::provider_accounts::AccountView,
+    mode: UsageRead,
 ) -> Value {
     use std::time::Duration;
 
@@ -1457,7 +1473,7 @@ async fn query_single_account_usage(
     }
     let q = account.usage_query_settings();
     let timeout = Duration::from_secs(q.timeout_seconds.clamp(5, 120));
-    let max_attempts = u64::from(q.retries.min(10)) + 1;
+    let max_attempts = mode.attempts(q.retries);
     let mut params = serde_json::json!({ "account": account.id() });
     if let Some(dst) = params.as_object_mut() {
         let bq = account.balance_query_settings();
@@ -1609,7 +1625,7 @@ pub(crate) async fn usage(State(state): State<AppState>, headers: HeaderMap) -> 
             let outer_timeout = {
                 let q = account.usage_query_settings();
                 Duration::from_secs(
-                    (q.timeout_seconds * (u64::from(q.retries.min(10)) + 1) + 5).min(150),
+                    (q.timeout_seconds * UsageRead::Interactive.attempts(q.retries) + 5).min(150),
                 )
             };
             tasks.push(async move {
@@ -1618,7 +1634,7 @@ pub(crate) async fn usage(State(state): State<AppState>, headers: HeaderMap) -> 
                 let provider = account.provider().to_owned();
                 let value = match tokio::time::timeout(
                     outer_timeout,
-                    query_single_account_usage(&receipt_store, &account),
+                    query_single_account_usage(&receipt_store, &account, UsageRead::Interactive),
                 )
                 .await
                 {
@@ -1808,7 +1824,12 @@ pub(crate) async fn account_usage(
         .map_err(|_| registry_error(&anyhow::anyhow!("provider account task failed")))?
         .map_err(|error| registry_error(&error))?;
         let started = now_ms();
-        let mut result = query_single_account_usage(state.alert_store.as_ref(), &account).await;
+        let mut result = query_single_account_usage(
+            state.alert_store.as_ref(),
+            &account,
+            UsageRead::Interactive,
+        )
+        .await;
         let receipt = UsageReceipt::project(account.generation(), started, now_ms(), &result);
         let store = state.alert_store.clone();
         let generation = account.generation();
@@ -3813,14 +3834,32 @@ fn save_usage_receipt(
     checked_at_ms: u64,
     value: &Value,
 ) {
-    let key = usage_receipt_key(account.id());
+    if value["account_id"].as_str() != Some(account.id())
+        || value["provider"].as_str() != Some(account.provider())
+        || !value["supported"]
+            .as_bool()
+            .is_some_and(|ok| !ok || value["usage"].is_object())
+        || started_at_ms == 0
+        || checked_at_ms < started_at_ms
+    {
+        return;
+    }
+    let current = ProviderAccounts::new(store, crate::crypto::secret::data_dir())
+        .and_then(|book| book.get(account.id(), now_ms()));
+    if !current.is_ok_and(|row| {
+        row.generation() == account.generation()
+            && row.tenant_id() == account.tenant_id()
+            && row.provider() == account.provider()
+            && row.status() == provider_accounts::Status::Active
+            && row.credential_present()
+    }) {
+        return;
+    }
     let receipt = UsageReceipt::project(account.generation(), started_at_ms, checked_at_ms, value);
-    let _ = store.mutate::<UsageReceipt, _>(&key, move |previous| {
-        Ok(match previous {
-            Some(previous) if !receipt.newer_than(&previous) => previous,
-            _ => receipt,
-        })
-    });
+    // Publish a matching, redacted window snapshot in the same transaction.
+    // Job history stays in the actor-scoped ledger, not the explicit daily ring.
+    let windows = window_readings::project(value);
+    let _ = daily_history::save(store, account.id(), receipt, windows, None);
 }
 
 #[cfg(feature = "sqlite-kv")]
@@ -5000,6 +5039,15 @@ mod tests {
     /// 快照投影：没有回执 → `at: null, results: []`（不伪造读数）；
     /// 有多轮 → 只取 `started_at_ms` 最大的那一轮；`started_at_ms == 0`
     /// 的探测回执不算一轮；`account_id` 过滤只筛读数、不改 `at`。
+    #[test]
+    fn jobs_and_warmup_never_inherit_interactive_retries() {
+        assert_eq!(UsageRead::SingleAttempt.attempts(3), 1);
+        assert_eq!(UsageRead::SingleAttempt.attempts(10), 1);
+        assert_eq!(UsageRead::Interactive.attempts(3), 4);
+        assert_eq!(UsageRead::Interactive.attempts(0), 1);
+        assert_eq!(UsageRead::Interactive.attempts(12), 11);
+    }
+
     #[test]
     fn usage_snapshot_projects_only_the_latest_real_round() {
         // 空：不假装有快照，也不拿当前时间冒充 at。

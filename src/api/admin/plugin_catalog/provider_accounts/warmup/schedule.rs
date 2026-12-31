@@ -303,6 +303,8 @@ fn ready(store: &FileStore, target: &Target, window: Window, now: u64) -> Option
         .ok()??;
     if summary.generation != target.generation
         || !summary.supported
+        || summary.started_at_ms == 0
+        || summary.started_at_ms > summary.checked_at_ms
         || summary.checked_at_ms > now
         || now - summary.checked_at_ms > HOUR
     {
@@ -313,11 +315,8 @@ fn ready(store: &FileStore, target: &Target, window: Window, now: u64) -> Option
         .ok()??
         .matching(&summary);
     rows.into_iter()
-        .any(|mut row| {
-            // Stored group numbers are opaque. The live check resolves the actual model.
-            if let Some(obj) = row.as_object_mut() {
-                obj.remove("group");
-            }
+        .any(|row| {
+            // Projected group indices are opaque. The live check resolves the actual model.
             full(
                 &json!({"supported":true,"usage":{"windows":[row]}}),
                 window,
@@ -463,6 +462,48 @@ mod tests {
             enabled: plan.is_some(),
             confirm: true,
             plan,
+        }
+    }
+
+    #[test]
+    fn reset_candidates_need_a_recent_matching_unstarted_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileStore::open(dir.path().to_owned()).unwrap();
+        let target = plan(Mode::OnReset).targets.remove(0);
+        let check = |at| ready(&store, &target, Window::Weekly, at).is_some();
+        assert!(!check(100));
+        let save = |at, window: Value| {
+            let result = json!({"supported":true,"usage":{"windows":[window]}});
+            let summary = UsageReceipt::project(1, at - 1, at, &result);
+            daily_history::save(
+                &store,
+                &target.account_id,
+                summary,
+                window_readings::project(&result),
+                None,
+            )
+            .unwrap();
+        };
+        save(
+            100,
+            json!({"window":"weekly","remainingPercent":"99.99","group":"opaque"}),
+        );
+        assert!(check(100));
+        assert!(!check(99));
+        assert!(!check(HOUR + 101));
+        assert!(ready(&store, &target, Window::FiveHour, 100).is_none());
+        let mut rotated = target.clone();
+        rotated.generation += 1;
+        assert!(ready(&store, &rotated, Window::Weekly, 100).is_none());
+        for (i, flag) in ["aside", "countdownActive", "unlimited"]
+            .into_iter()
+            .enumerate()
+        {
+            let at = 200 + i as u64;
+            let mut window = json!({"window":"weekly","remainingPercent":100});
+            window[flag] = true.into();
+            save(at, window);
+            assert!(!check(at));
         }
     }
 

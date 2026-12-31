@@ -72,3 +72,10 @@ Saving a policy never enrolls an account or invokes a provider.
   and configured egress. Proxy secrets are not persisted in scheduling data.
   The worker checks once a minute. The next timestamp is an estimate and
   can move as activity, budget, or other schedules change.
+
+Batch and scheduled reads publish the redacted windows and summary together.
+Later start time wins, including when an older response arrives last. Job
+history remains actor-scoped. A timeout clears the previous positive signal.
+A reset scan still requires a matching generation, a fresh snapshot, and a
+live model-specific recheck. Jobs and warmup use one provider query attempt.
+Only direct interactive balance queries apply the account retry setting.

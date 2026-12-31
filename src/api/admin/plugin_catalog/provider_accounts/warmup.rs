@@ -377,7 +377,7 @@ async fn read_usage(state: &AppState, account: &AccountView) -> Option<Value> {
     let started = now_ms();
     let result = tokio::time::timeout(
         Duration::from_secs(30),
-        query_single_account_usage(&state.alert_store, account),
+        query_single_account_usage(&state.alert_store, account, super::UsageRead::SingleAttempt),
     )
     .await
     .ok()?;

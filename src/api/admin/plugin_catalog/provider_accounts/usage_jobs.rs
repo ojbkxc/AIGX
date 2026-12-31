@@ -796,33 +796,18 @@ mod job {
             let started = now_ms();
             let response = tokio::time::timeout(
                 std::time::Duration::from_secs(20),
-                query_single_account_usage(store.as_ref(), &account),
+                query_single_account_usage(store.as_ref(), &account, UsageRead::SingleAttempt),
             )
             .await;
-            // 把真实读数落盘（哪怕超时也写 `timeout`），让快照/今日消耗看到
-            // 这一轮轮询结果；`checked_at_ms` 取结束时刻。
-            let round_started_ms = now_ms();
-            let receipt_value = match &response {
-                Ok(value) => value.clone(),
-                Err(_) => serde_json::json!({
-                    "account_id": account.id(),
-                    "provider": account.provider(),
-                    "supported": false,
-                    "reason": "timeout",
-                }),
-            };
-            save_usage_receipt(
-                store.as_ref(),
-                &account,
-                round_started_ms,
-                now_ms(),
-                &receipt_value,
-            );
+            let checked = now_ms();
+            let timed_out = response.is_err();
+            let value=response.unwrap_or_else(|_|serde_json::json!({
+                "account_id":account.id(),"provider":account.provider(),"supported":false,"reason":"timeout"
+            }));
             let (jid, token) = (id.clone(), worker.clone());
             let account_id = account.id().to_owned();
-            let checked = now_ms();
             let mut daily = None;
-            let outcome = response.ok().map(|value| {
+            let outcome = (!timed_out).then(|| {
                 // Never count an absent/malformed reading or misattribute a
                 // receipt. A known unsupported response needs no usage object.
                 let valid = value["account_id"].as_str() == Some(account.id())
@@ -850,15 +835,30 @@ mod job {
                     )
                 }
             });
-            tx(state, move |ledger, rows, now| {
+            let publish = tx(state, move |ledger, rows, now| {
                 let r = ledger
                     .records
                     .iter_mut()
                     .find(|r| r.job.id == jid && r.worker == token)
                     .ok_or(Fault::Missing)?;
-                finish(r, rows, now, &account_id, outcome, daily)
+                let running = r.job.phase == Phase::Running;
+                finish(r, rows, now, &account_id, outcome, daily)?;
+                Ok(running
+                    && r.job
+                        .items
+                        .iter()
+                        .any(|item| item.pin.id == account_id && item.status != State::Skipped))
             })
             .await?;
+            // Publish only after the lease and current identity were checked
+            // and the result committed. A slow earlier read must lose.
+            if publish {
+                let snapshot_store = store.clone();
+                tokio::task::spawn_blocking(move || {
+                    save_usage_receipt(&snapshot_store, &account, started, checked, &value)
+                })
+                .await?;
+            }
         }
     }
     #[cfg(test)]
@@ -1155,6 +1155,54 @@ mod job {
                 Ok(())
             })
             .unwrap();
+        }
+        #[test]
+        fn scheduled_windows_are_atomic_scoped_and_ordered_by_start() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = FileStore::open(dir.path().to_owned()).unwrap();
+            fixture(&store, 1);
+            let account = transaction(&store, |_, rows| {
+                Ok(eligible(rows, &pin(FIRST), Some("test")).unwrap().clone())
+            })
+            .unwrap();
+            let winner = json!({"account_id":FIRST,"provider":"offline","supported":true,
+                "usage":{"balance":0,"windows":[{"window":"weekly","remainingPercent":100,
+                "label":"private-marker","group":"private-marker"}]}});
+            let summary = UsageReceipt::project(1, 30, 32, &winner);
+            let snapshot = || {
+                store
+                    .get::<UsageReceipt>(&usage_receipt_key(FIRST))
+                    .unwrap()
+                    .unwrap()
+            };
+            let detail = || {
+                store
+                    .get::<window_readings::WindowReceipt>(&window_readings::key(FIRST))
+                    .unwrap()
+                    .unwrap()
+            };
+            save_usage_receipt(&store, &account, 30, 32, &winner);
+            assert!(snapshot() == summary);
+            assert_eq!(detail().matching(&summary)[0]["remainingPercent"], 100);
+            assert!(!serde_json::to_string(&detail())
+                .unwrap()
+                .contains("private-marker"));
+            let mut stale = winner.clone();
+            stale["usage"]["windows"][0]["remainingPercent"] = json!(0);
+            save_usage_receipt(&store, &account, 20, 40, &stale);
+            assert!(snapshot() == summary);
+            assert_eq!(detail().matching(&summary)[0]["remainingPercent"], 100);
+            let mut wrong = stale.clone();
+            wrong["account_id"] = json!(SECOND);
+            save_usage_receipt(&store, &account, 50, 51, &wrong);
+            assert!(snapshot() == summary);
+            let timeout = json!({"account_id":FIRST,"provider":"offline","supported":false,"reason":"timeout"});
+            save_usage_receipt(&store, &account, 55, 56, &timeout);
+            assert!(!snapshot().supported);
+            assert!(detail().matching(&summary).is_empty());
+            fixture(&store, 2);
+            save_usage_receipt(&store, &account, 60, 62, &winner);
+            assert!(!snapshot().supported);
         }
         #[test]
         fn history_only_joins_committed_actor_scoped_job_days() {

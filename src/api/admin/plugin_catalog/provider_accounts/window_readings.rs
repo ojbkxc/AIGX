@@ -171,11 +171,24 @@ fn project_rows(rows: &[Value], stored: bool) -> Vec<Value> {
                     }
                 }
             }
-            if raw["unlimited"] == true {
-                out.insert("unlimited".into(), true.into());
+            // The live reset check also accepts a numeric percentage string.
+            // Persist a bounded number only, never the provider's original text.
+            if let Some(percent) = raw["remainingPercent"]
+                .as_str()
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .filter(|v| (0.0..=100.0).contains(v))
+            {
+                out.insert("remainingPercent".into(), Value::from(percent));
             }
-            if out.is_empty() {
+            if out.is_empty() && raw["unlimited"] != true {
                 return None;
+            }
+            // A projection must not turn an excluded window into a positive
+            // reset signal. Keep exclusion flags, drop free-form metadata.
+            for flag in ["aside", "countdownActive", "unlimited"] {
+                if raw.get(flag).is_some_and(|v| v.as_bool() != Some(false)) {
+                    out.insert(flag.into(), true.into());
+                }
             }
             if let Some(ms) = raw["resetsAt"].as_u64() {
                 if (1_000_000_000_000..=8_640_000_000_000_000).contains(&ms) {
