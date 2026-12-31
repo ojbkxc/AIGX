@@ -43,6 +43,7 @@ const pluginMocks = vi.hoisted(() => ({
   magpieRefresh: vi.fn(async () => true),
   refreshSources: vi.fn(async () => ({ refreshed: 1, failed: 0, results: [] })),
   readSources: vi.fn(),
+  startup: vi.fn<[], Promise<unknown[]>>(async () => []),
   scriptChecks: vi.fn(),
   tasks: vi.fn<[], Promise<unknown>>(() => Promise.reject(Object.assign(new Error('off'), { status: 503 }))),
   extraSources: vi.fn<[], unknown[]>(() => []),
@@ -132,7 +133,7 @@ vi.mock('../../api/pluginExtras', async (importOriginal) => {
       host: { running: true, ready: true, runnerCount: 1, activeRunners: 1, lastError: null },
       runtime: { supported: false, host: 'none', reason: 'no_bun_host' },
     }),
-    getPluginStartup: () => Promise.resolve([]),
+    getPluginStartup: pluginMocks.startup,
     getPluginProvidersState: () => Promise.resolve({}),
     getPluginSourcesMeta: () => Promise.resolve({}),
     patchPluginSourceMeta: vi.fn((_id: string, meta: Record<string, unknown>) => Promise.resolve({ enabled: true, ...meta })),
@@ -301,6 +302,31 @@ describe('PluginsPage（插件主页面）', () => {
     expect(notice.textContent).toContain(failure === 'magpie' ? '喜鹊' : '脚本');
     expect(notice.textContent).not.toContain('0 个已安装脚本可更新');
     expect(pluginMocks.approvePluginInstall).not.toHaveBeenCalled();
+  });
+
+  it('waits for startup diagnostics before leaving the error rail and only shows the current runner', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [], counts: { total: 0 }, refreshing: false } };
+    let release!: (items: unknown[]) => void;
+    pluginMocks.startup.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+    renderAt('/plugins?rail=error');
+    await waitFor(() => expect(within(desktopRail()).getByText('已安装插件').closest('button')?.textContent).toContain('2'));
+    const page = screen.getByTestId('plugins-page');
+    expect(page.getAttribute('data-rail')).toBe('error');
+    const failed = { id: 'col-a', version: '1.0.0', family: 'local_collector', state: 'failed', ready: false, error: 'active failure' };
+    await act(async () => release([
+      failed, { ...failed, version: '0.9.0', error: 'obsolete failure' },
+      { ...failed, family: 'agent_wasm', error: 'other runner' },
+    ]));
+    const row = (await screen.findByText('CollectorA')).closest('li')!;
+    expect(within(desktopRail()).getByText('启动异常').closest('button')?.textContent).toContain('1');
+    expect(screen.queryByText('Alpha')).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: '详情' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '加载诊断' }));
+    const diagnostic = await screen.findByRole('dialog', { name: /加载诊断/ });
+    expect(diagnostic.textContent).toContain('active failure');
+    expect(diagnostic.textContent).not.toMatch(/obsolete failure|other runner/);
+    expect(within(diagnostic).getAllByText('—')).toHaveLength(2);
+    expect(pluginMocks.pluginInstallAction).not.toHaveBeenCalled();
   });
 
   it('shows the task store before opening the rail, reuses the catalog and keeps disabled plugins out of startup errors', async () => {

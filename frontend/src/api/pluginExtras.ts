@@ -43,8 +43,8 @@ export type PluginStartupItem = {
   state: string;
   ready: boolean;
   error: string | null;
-  activeLeases: number;
-  consecutiveFailures: number;
+  activeLeases: number | null;
+  consecutiveFailures: number | null;
 };
 
 export type PluginReloadResult = {
@@ -182,26 +182,31 @@ export async function getPluginDiagnostics(signal?: AbortSignal): Promise<Plugin
 
 export async function getPluginStartup(signal?: AbortSignal): Promise<PluginStartupItem[]> {
   const d = await requestPluginCenter('/api/plugins/startup', jsonInit('GET', undefined, signal));
-  if (!Array.isArray(d.items)) return [];
+  if (!Array.isArray(d.items)) throw new Error('Invalid plugin startup response');
+  const counter = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
   return d.items.map((raw): PluginStartupItem => {
     const r = asObj(raw);
     return {
       id: typeof r.id === 'string' ? r.id : '',
       version: typeof r.version === 'string' ? r.version : '',
       family: typeof r.family === 'string' ? r.family : '',
-      state: typeof r.state === 'string' ? r.state : 'not_ready',
-      ready: r.ready === true,
+      state: typeof r.state === 'string' && ['failed', 'ready', 'draining', 'disabled', 'not_ready'].includes(r.state)
+        && r.ready === (r.state === 'ready') ? r.state : '',
+      ready: r.ready === true && r.state === 'ready',
       error: typeof r.error === 'string' && r.error ? r.error : null,
-      activeLeases: typeof r.activeLeases === 'number' ? r.activeLeases : 0,
-      consecutiveFailures: typeof r.consecutiveFailures === 'number' ? r.consecutiveFailures : 0,
+      activeLeases: counter(r.activeLeases),
+      consecutiveFailures: counter(r.consecutiveFailures),
     };
-  }).filter((item) => item.id.length > 0);
+  }).filter((item) => item.id && item.version && item.family && item.state);
 }
 
 export async function reloadPlugin(id: string, signal?: AbortSignal): Promise<PluginReloadResult> {
   const d = await requestPluginCenter('/api/plugins/reload', jsonInit('POST', { id }, signal));
+  if (d.id !== id || typeof d.reloaded !== 'boolean' || typeof d.runner_attached !== 'boolean'
+    || typeof d.runtime_authorized !== 'boolean' || (d.runtime_authorized && !d.runner_attached)
+    || (d.reloaded && d.error != null)) throw new Error('Invalid plugin reload response');
   return {
-    id: typeof d.id === 'string' ? d.id : id,
+    id,
     reloaded: d.reloaded === true,
     runner_attached: d.runner_attached === true,
     runtime_authorized: d.runtime_authorized === true,

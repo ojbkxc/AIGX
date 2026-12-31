@@ -77,6 +77,7 @@ import type { UnifiedInstallTab } from './UnifiedInstallDialog';
 import type { BatchActionKind, BatchQueueItem } from './PluginBatchDialog';
 import { PluginUpdates } from './PluginUpdateControl';
 import { matchesSourceSnapshot, sameSourcePolicy } from './sourcePolicy';
+import { startupFailed, startupForInstalls } from './startup';
 import { updateOnePluginInstall } from './batchUpdate';
 import type { PaneResults } from './panes/managePanes';
 import { useScheduledCatalog } from './panes/useManageData';
@@ -90,7 +91,7 @@ function settle<T>(promise: Promise<T>): Promise<Resource<T>> {
   );
 }
 
-type NativeData = { sources: Resource<PluginSource[]>; installs: Resource<PluginInstall[]> };
+type NativeData = { cycle?: number; sources: Resource<PluginSource[]>; installs: Resource<PluginInstall[]> };
 const INITIAL: NativeData = { sources: { kind: 'loading' }, installs: { kind: 'loading' } };
 const EMPTY_MISSING: MissingPluginsPayload = { items: [], totalAccounts: 0 };
 
@@ -190,7 +191,7 @@ export function PluginsPage(): JSX.Element {
 
   const [data, setData] = useState<NativeData>(INITIAL);
   const [sourceMeta, setSourceMeta] = useState<Record<string, SourceMeta>>({});
-  const [startupItems, setStartupItems] = useState<PluginStartupItem[]>([]);
+  const [startupItems, setStartupItems] = useState<PluginStartupItem[] | null>(null);
   const [providerToggles, setProviderToggles] = useState<Record<string, Record<string, boolean>>>({});
   const [missingPlugins, setMissingPlugins] = useState<MissingPluginsPayload>(EMPTY_MISSING);
   const [reload, setReload] = useState(0);
@@ -248,13 +249,14 @@ export function PluginsPage(): JSX.Element {
       settle(listPluginSources(controller.signal)),
       settle(listPluginInstalls(controller.signal)),
     ]).then(([sources, installs]) => {
-      if (active) setData({ sources, installs });
+      if (active) setData({ sources, installs, cycle: reload });
     });
     // Fail-safe A2A extras: degrade silently when backend returns 404/503 or in narrow unit tests.
     getPluginSourcesMeta(controller.signal).then(
       (meta) => { if (active) setSourceMeta(meta); },
       () => { /* keep previous */ },
     );
+    setStartupItems(null);
     getPluginStartup(controller.signal).then(
       (items) => { if (active) setStartupItems(items); },
       () => { if (active) setStartupItems([]); },
@@ -270,11 +272,9 @@ export function PluginsPage(): JSX.Element {
     return () => { active = false; controller.abort(); };
   }, [reload]);
 
-  const startupById = useMemo(() => {
-    const map: Record<string, PluginStartupItem> = {};
-    for (const item of startupItems) map[item.id] = item;
-    return map;
-  }, [startupItems]);
+  const startupById = useMemo(() => startupForInstalls(
+    data.installs.kind === 'ready' ? data.installs.value : [], startupItems ?? [],
+  ), [data.installs, startupItems]);
 
   const magpieCatalog: MagpieCatalog | null = magpie.resource.kind === 'ready' ? magpie.resource.catalog : null;
 
@@ -282,13 +282,17 @@ export function PluginsPage(): JSX.Element {
     const sources = data.sources.kind === 'ready' ? data.sources.value : [];
     const installs = data.installs.kind === 'ready' ? data.installs.value : null; // null = 未知，不冒充“全未安装”
     const magpieEntries = magpieCatalog ? magpieCatalog.entries : [];
-    const base = buildPluginRows(sources, installs, magpieEntries);
+    const base = buildPluginRows(sources, installs, magpieEntries).map((row) => {
+      const runner = startupById.get(row.entryId);
+      return row.installed && row.installState === 'enabled' && row.activeVersion === runner?.version && startupFailed(runner)
+        ? { ...row, errored: true } : row;
+    });
     if (taskCatalog.kind !== 'ready' || taskCatalog.value.plugins.length === 0) return base;
     const taskPlugins = taskCatalog.value.plugins;
     const seen = new Set(base.filter((r) => r.family === 'scheduled_task' && r.installed === true).map((r) => r.entryId));
     const extras = buildTaskPluginRows(taskPlugins, []).filter((r) => !seen.has(r.entryId));
     return extras.length > 0 ? [...base, ...extras] : base;
-  }, [data, magpieCatalog, taskCatalog]);
+  }, [data, magpieCatalog, taskCatalog, startupById]);
 
   const counts = useMemo(() => countRows(rows), [rows]);
   const providerCount = useMemo(() => rows.filter(isProviderRow).length, [rows]);
@@ -312,13 +316,14 @@ export function PluginsPage(): JSX.Element {
 
   // Auto-exit error rail when there are no errored plugins left after load.
   useEffect(() => {
-    const isLoaded = data.sources.kind !== 'loading' && data.installs.kind !== 'loading';
+    const isLoaded = data.cycle === reload && startupItems !== null && taskCatalog.kind !== 'loading'
+      && data.sources.kind !== 'loading' && data.installs.kind !== 'loading';
     if (isLoaded && rail === 'error' && counts.error === 0) {
       const nextParams = new URLSearchParams(params);
       nextParams.set('rail', 'installed');
       setParams(nextParams, { replace: true });
     }
-  }, [data.sources.kind, data.installs.kind, rail, counts.error, params, setParams]);
+  }, [data.cycle, reload, data.sources.kind, data.installs.kind, startupItems, taskCatalog.kind, rail, counts.error, params, setParams]);
 
   // Support `?provider=` / `?entry=` deep-links: open matching pack detail; on miss
   // switch rail and seed the search box (A2A openProvider fallback semantics).
@@ -919,7 +924,8 @@ export function PluginsPage(): JSX.Element {
     return latest ? { kind: 'detail', row: latest } : null;
   }, [dialog, rows]);
 
-  const loading = data.sources.kind === 'loading' || data.installs.kind === 'loading';
+  const loading = data.sources.kind === 'loading' || data.installs.kind === 'loading'
+    || (rail === 'error' && (startupItems === null || taskCatalog.kind === 'loading'));
   const failed = data.sources.kind !== 'ready' && data.sources.kind !== 'loading'
     || data.installs.kind !== 'ready' && data.installs.kind !== 'loading';
 

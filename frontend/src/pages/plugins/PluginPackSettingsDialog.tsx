@@ -273,7 +273,8 @@ export function PluginPackSettingsDialog({
         setOpFeedback({
           tone: res.reloaded ? 'status' : 'alert',
           text: res.reloaded
-            ? t('运行器已重载。')
+            ? (res.runner_attached && res.runtime_authorized
+              ? t('插件已重载且运行器已就绪。') : t('插件已重载，但运行器尚未就绪。'))
             : (res.error ? t('重载失败：{{error}}', { error: res.error }) : t('重载失败。')),
         });
         onReload();

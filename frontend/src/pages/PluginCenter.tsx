@@ -1,3 +1,5 @@
+import { startupFailed, startupForInstalls } from './plugins/startup';
+import { getPluginStartup, type PluginStartupItem } from '../api/pluginExtras';
 import PluginIcon from '../components/plugins/PluginIcon';
 import PluginPreviewPanel from '../components/PluginPreviewPanel';
 import { MAINTENANCE_SETTINGS_PATH } from '../lib/settings-navigation';
@@ -156,6 +158,49 @@ async function fetchLists(signal: AbortSignal): Promise<Lists> {
 }
 
 export type PluginEcosystem = PluginProviderGalleryEcosystem;
+
+function StartupInventory({ installs }: { installs: readonly PluginInstall[] }) {
+  const { t } = useTranslation();
+  const [items, setItems] = useState<PluginStartupItem[] | null | undefined>();
+  useEffect(() => {
+    const controller = new AbortController();
+    setItems(undefined);
+    getPluginStartup(controller.signal).then(
+      (value) => { if (!controller.signal.aborted) setItems(value); },
+      () => { if (!controller.signal.aborted) setItems(null); },
+    );
+    return () => controller.abort();
+  }, [installs]);
+
+  if (items === undefined) return <p role="status">{t('加载中…')}</p>;
+  const current = startupForInstalls(installs, items ?? []);
+  const enabled = installs.filter((install) => install.state === 'enabled');
+  const failures = enabled.filter((install) => install.runner_attached === false
+    || install.runtime_authorized === false || startupFailed(current.get(install.plugin_id)));
+  const incomplete = items === null || enabled.some((install) => !current.has(install.plugin_id));
+  return (
+    <section className="plugin-center-section" aria-label={t('启动异常')}>
+      {incomplete && <p role="status">{t('当前后端没有返回逐插件启动诊断，无法确认启动异常。')}</p>}
+      {(!incomplete || failures.length > 0) && <h3>{t('启动异常')} {failures.length}</h3>}
+      {failures.map(({ plugin_id: id, active_version: version, versions, revision }) => {
+        const item = current.get(id);
+        const source = version && versions[version]?.source_id;
+        const params = new URLSearchParams({ rail: 'error', entry: id });
+        if (source) params.set('source', source);
+        return (
+          <div className="plugins-verify-box" key={id + ':' + revision}>
+            <div className="plugins-extra-head">
+              <strong>{id}{version ? ' · v' + version : ''}</strong>
+              <a href={'/plugins?' + params.toString()}>{t('加载诊断')}</a>
+            </div>
+            <p className="form-hint">{item?.error ? t('最近错误：{{error}}', { error: item.error })
+              : t('运行器未就绪或启动异常，可在详情中查看加载诊断。')}</p>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
 
 export default function PluginCenter({ section, autoOpen = false, initialGroup = 'all', initialEcosystem = 'all', onEcosystemChange, magpieContract, detailSource, detailEntry, detailLock, onResolvedDetail, onDismissLinkedDetail }: {
   section?: PluginSection; autoOpen?: boolean; initialGroup?: CatalogFilter['group']; initialEcosystem?: PluginEcosystem;
@@ -1091,7 +1136,7 @@ export default function PluginCenter({ section, autoOpen = false, initialGroup =
         } : undefined} />}
         <div>
         {magpieContract && scriptCount > 0 && <MagpieInventory contract={{ ...magpieContract, sources: scriptSources }} />}
-        {section === 'error' ? <p role="status">{t('当前后端没有返回逐插件启动诊断，无法确认启动异常。')}</p> : <>
+        {section === 'error' ? (state === 'ready' && <StartupInventory installs={installs} />) : <>
         {section === 'collectors' && <p className="form-hint">{t('采集器运行受已批准的 wasm.json 声明目录限制，不会访问未授权路径。')}</p>}
         {section === 'updatable' && <p className="form-hint">{t('仅显示当前目录中身份与摘要匹配的更新。请核对权限后再批准，不会自动安装。')}</p>}
         <p className="form-hint">

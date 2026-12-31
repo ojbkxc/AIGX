@@ -40,7 +40,7 @@ export interface PluginsDialogsProps {
   installs: Resource<PluginInstall[]>;
   sourceMeta: Record<string, SourceMeta>;
   onSourceMetaChange: (id: string, meta: SourceMeta) => void;
-  startupById: Record<string, PluginStartupItem>;
+  startupById: ReadonlyMap<string, PluginStartupItem>;
   providerTogglesByPlugin: Record<string, Record<string, boolean>>;
   onProviderTogglesChange: (pluginId: string, next: Record<string, boolean>) => void;
   missingPlugins: MissingPluginsPayload;
@@ -97,7 +97,8 @@ export function PluginsDialogs({
           row={state.row}
           sources={sources}
           installs={installs}
-          startupItem={startupById[state.row.entryId]}
+          startupItem={state.row.installed && state.row.activeVersion === startupById.get(state.row.entryId)?.version
+            ? startupById.get(state.row.entryId) : undefined}
           providerToggles={providerTogglesByPlugin[state.row.entryId]}
           onProviderTogglesChange={onProviderTogglesChange}
           onOpenNotes={onOpenNotes}
@@ -144,7 +145,7 @@ export function PluginsDialogs({
         <PluginStartupDialog
           pluginId={state.pluginId}
           name={state.name}
-          item={startupById[state.pluginId]}
+          item={startupById.get(state.pluginId)}
           onClose={onClose}
           onReloaded={onReload}
         />

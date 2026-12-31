@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { getPluginStartup, reloadPlugin } from './pluginExtras';
 import {
   approvePluginInstall, listPluginAudit, listPluginInstalls, listPluginSources,
   permissionChangeRequired, pluginInstallAction, pluginInstallImpact, pluginPreviewInstallable, pluginRequestCode,
@@ -463,4 +464,28 @@ it('reads a read-only plugin install impact and rejects malformed or drifted env
   await expect(pluginInstallImpact('fixture', signal)).rejects.toThrow('Invalid plugin install impact response');
   await expect(pluginInstallImpact('Bad Id', signal)).rejects.toThrow('Invalid plugin install impact input');
   expect(fetch).toHaveBeenCalledTimes(5);
+});
+
+it('does not claim a successful reload on ambiguous receipts', async () => {
+  const receipt = { id: 'fixture', reloaded: true, runner_attached: true, runtime_authorized: true, error: null };
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  for (const changes of [
+    { id: 'other' }, { id: undefined }, { runner_attached: false }, { runtime_authorized: undefined }, { error: 'failed' },
+  ]) {
+    fetch.mockResolvedValueOnce(envelope({ ...receipt, ...changes }));
+    await expect(reloadPlugin('fixture')).rejects.toThrow('Invalid plugin reload response');
+  }
+  fetch.mockResolvedValueOnce(envelope(receipt));
+  expect(await reloadPlugin('fixture')).toEqual(receipt);
+});
+
+it('keeps missing startup counters unknown and rejects inconsistent states', async () => {
+  const ready = { id: 'fixture', version: '1', state: 'ready', ready: true, family: 'agent_wasm' };
+  const fetch = vi.fn().mockResolvedValueOnce(envelope({ items: [
+    { ...ready, consecutiveFailures: 0 }, { ...ready, state: 'failed' }, { ...ready, version: '' },
+  ] })).mockResolvedValueOnce(envelope({}));
+  vi.stubGlobal('fetch', fetch);
+  expect(await getPluginStartup()).toEqual([{ ...ready, error: null, activeLeases: null, consecutiveFailures: 0 }]);
+  await expect(getPluginStartup()).rejects.toThrow('Invalid plugin startup response');
 });

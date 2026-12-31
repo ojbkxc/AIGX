@@ -32,7 +32,7 @@ export function PluginStartupDialog({
         if (res.reloaded) {
           setFeedback({
             tone: 'status',
-            text: res.runtime_authorized
+            text: res.runner_attached && res.runtime_authorized
               ? t('插件已重载且运行器已就绪。')
               : t('插件已重载，但运行器尚未就绪。'),
           });
@@ -54,11 +54,11 @@ export function PluginStartupDialog({
     <Modal open onClose={onClose} title={t('加载诊断：{{name}}', { name })} size="sm">
       <dl className="plugins-detail-grid" data-testid="plugin-startup-dialog">
         <div><dt>{t('插件标识')}</dt><dd><code>{pluginId}</code></dd></div>
-        <div><dt>{t('运行状态')}</dt><dd><Badge tone={item?.ready ? 'success' : item?.error ? 'danger' : 'warning'}>{item?.state ?? t('未挂载')}</Badge></dd></div>
+        <div><dt>{t('运行状态')}</dt><dd><Badge tone={item?.ready ? 'success' : item?.error ? 'danger' : 'warning'}>{item?.state ?? t('未确认')}</Badge></dd></div>
         <div><dt>{t('版本')}</dt><dd>{item?.version ? `v${item.version}` : '—'}</dd></div>
         <div><dt>{t('类型')}</dt><dd>{item?.family || '—'}</dd></div>
-        <div><dt>{t('活跃租约')}</dt><dd>{item ? item.activeLeases : '—'}</dd></div>
-        <div><dt>{t('连续失败次数')}</dt><dd>{item ? item.consecutiveFailures : '—'}</dd></div>
+        <div><dt>{t('活跃租约')}</dt><dd>{item?.activeLeases ?? '—'}</dd></div>
+        <div><dt>{t('连续失败次数')}</dt><dd>{item?.consecutiveFailures ?? '—'}</dd></div>
       </dl>
 
       {item?.error && (

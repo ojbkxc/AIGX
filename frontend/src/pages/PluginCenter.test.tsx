@@ -92,6 +92,36 @@ function buttonOf(text: string): HTMLButtonElement {
 }
 
 describe('plugin center lifecycle UI', () => {
+  it.each(['active', 'obsolete', 'duplicate', 'disabled'])('matches %s startup evidence in installation management', async (kind) => {
+    const failed = { id: 'fixture', version: '1.0.0', family: 'agent_wasm', state: 'failed', ready: false, error: 'bad module' };
+    const retired = { ...failed, version: '0.9.0', error: 'retired module' };
+    const items = kind === 'obsolete' ? [retired] : kind === 'duplicate' ? [failed, failed] : [failed, retired];
+    const install = kind === 'disabled' ? { ...enabledInstall, state: 'disabled' } : enabledInstall;
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.method).toBe('GET');
+      switch (String(input)) {
+        case '/api/plugins/startup': return envelope({ items });
+        case '/api/plugins/sources': return envelope({ mode: 'plugin_source_configuration', install_approved: false, runtime_authorized: false, sources: [source] });
+        case '/api/plugins/installs': return envelope({ mode: 'plugin_install_state', runner_attached: false, runtime_authorized: false, installs: [install] });
+        case '/api/plugins/installs/audit': return envelope({ mode: 'plugin_center_audit', events: [] });
+        case '/api/plugins/magpie/catalog': return envelope(emptyMagpieCatalog());
+        default: throw Error('Unexpected request');
+      }
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<MemoryRouter initialEntries={['/plugin-installations?view=error']}><PluginInstallations /></MemoryRouter>);
+    const panel = within(await screen.findByRole('region', { name: '启动异常' }));
+    if (kind === 'active') {
+      expect(panel.getByText(/bad module/)).toBeTruthy();
+      expect(panel.getByRole('link', { name: '加载诊断' }).getAttribute('href')).toBe('/plugins?rail=error&entry=fixture&source=custom');
+    } else {
+      expect(panel.queryByRole('link', { name: '加载诊断' })).toBeNull();
+      if (kind !== 'disabled') expect(panel.getByText(/无法确认启动异常/)).toBeTruthy();
+    }
+    expect(panel.queryByText(/retired module/)).toBeNull();
+    expect(fetch.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
+  });
+
   it('filters the shared workspace without writing or inventing Magpie installs', async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL) => {
       switch (String(input)) {
