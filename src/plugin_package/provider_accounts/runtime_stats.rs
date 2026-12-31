@@ -155,6 +155,13 @@ fn last_request_map() -> &'static Mutex<HashMap<String, i64>> {
     LAST_REAL_REQUEST_MS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Most recent observed model attempt on this process, not a billing receipt.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) fn last_request_ms(account_id: &str) -> Option<u64> {
+    let last = *last_request_map().lock().ok()?.get(account_id)?;
+    u64::try_from(last).ok().filter(|ts| *ts > 0)
+}
+
 fn has_request_in_window(account_id: &str, start_ms: u64, end_ms: u64) -> bool {
     // 锁异常时保守按「有活动」处理，绝不把真实消耗误判为过期。
     let Ok(map) = last_request_map().lock() else {

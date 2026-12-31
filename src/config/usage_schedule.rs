@@ -1,15 +1,8 @@
 //! 余额自动查询调度策略配置（结构源自 A2A `config/usage_schedule.rs`）。
 //!
-//! 原统一控制账号余额自动查询的四组调度参数——AIGX 未移植 A2A 的 `usage_query`
-//! 全局定时 sweep（该配置无运行期消费者）：
-//! 1. **活跃调用后快速补查**：近期发生真实模型调用后缩短冷却补查，兼顾余额限制器时效；
-//! 2. **空闲账号自动降频**：长期无模型调用的启用账号进入长间隔队列，减少无意义探测；
-//! 3. **已禁用账号策略**：按最低间隔降频、跟随账号间隔或跳过自动查询；
-//! 4. **同出口防风控错峰**：同提供商多账号共用直连或同一代理时按出口串行错峰。
-//!
-//! 诚实口径：`PUT /api/usage-schedule` 已拒绝写入任何非空补丁（返回 400），本结构仅用于
-//! 兼容读取存量 `config.toml` 的 `[usage_schedule]` 段与 `GET` 回显；请勿在 UI 暗示其生效。
-//! AIGX 实际的按账号定时读额度由 `provider_accounts/usage_jobs.rs` 的按账号间隔独立驱动。
+//! 兼容存量 TOML。仅限已开启本地查询计划的账号，调用后补查、空闲降频、
+//! 同一提供商共用出口错峰都需要管理员显式启用。固定间隔账号不跟随。
+//! 运行时设置与计划同库，禁用账号始终跳过。
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -161,9 +154,7 @@ impl Default for UsageScheduleSettings {
 
 /// PUT /api/usage-schedule 的部分更新补丁（`None` = 保持当前值）。
 ///
-/// 字段仅由 [`UsageScheduleSettings::apply`] 读取：当前版本 PUT 对非空补丁一律 400
-/// （无全局 sweep 消费者），`apply` 只服务单测。`allow(dead_code)` 避免 rustc
-/// dead_code 分析忽略派生 `PartialEq` 后把字段误报为「只写不读」。
+/// 未编译 SQLite 时仅解析校验，非空补丁不会写入。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(dead_code)]
 pub struct UsageSchedulePatch {
@@ -183,8 +174,6 @@ pub struct UsageSchedulePatch {
 impl UsageScheduleSettings {
     /// 应用部分更新（未给出的字段保持当前值）。
     ///
-    /// 当前版本无全局 sweep 消费者：管理面 PUT 一律拒绝非空补丁（见
-    /// `api/admin/usage_schedule.rs`），生产路径不调用，保留给单测锁口径。
     #[allow(dead_code)]
     pub fn apply(mut self, patch: UsageSchedulePatch) -> Self {
         if let Some(value) = patch.active_recheck_enabled {

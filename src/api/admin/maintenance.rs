@@ -52,6 +52,7 @@ pub async fn overview(
         "data": {
             "tasks": tasks,
             "warmup": warmup,
+            "usageScheduleAvailable": super::plugin_catalog::provider_accounts::usage_jobs::pacing_available(&state),
             "latest": latest,
             "records": records,
             "retentionDays": storage::RETENTION_DAYS,

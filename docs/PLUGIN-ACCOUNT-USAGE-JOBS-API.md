@@ -46,3 +46,29 @@ an invocation.
 
 This is provider-reported observation, not a customer billing balance. Tests use
 isolated records; no production schedules are enabled by this change.
+
+## Global pacing for authorized schedules
+
+The admin endpoint `GET /api/usage-schedule` exposes `workerAvailable`; the
+maintenance overview reports `usageScheduleAvailable`. With no local SQLite
+worker, configuration is informational and nonempty PUT requests return 400.
+An empty PUT is a read. With a worker, PUT merges only supplied fields in the
+same transaction as the schedule ledger. Unknown and read-only fields are
+rejected. Existing TOML provides numeric defaults. All switches start off.
+Saving a policy never enrolls an account or invokes a provider.
+
+- Only enabled, eligible, opted-in accounts using `scheduleMode=global` follow
+  this policy. Fixed mode retains its own 15–720 minute interval. Disabled
+  accounts always use `skip`. Other disabled modes and the disabled interval
+  cannot be set on this worker.
+- An observed local model attempt after a confirmed read may bring the next
+  check forward after both cooldown and settlement. Activity is process-local
+  and does not establish a charge. Extra checks use only headroom left after
+  reserving normal scheduled reads within the 120-slot rolling daily budget.
+- Idle floors can delay a read up to 1440 minutes. At the 24-hour retention
+  boundary the scheduler can retain a successful job's timestamp without
+  its balance. Missing or ambiguous outcomes still pause the plan.
+- Shared idle floors and spacing apply to accounts with the same provider
+  and configured egress. Proxy secrets are not persisted in scheduling data.
+  The worker checks once a minute. The next timestamp is an estimate and
+  can move as activity, budget, or other schedules change.

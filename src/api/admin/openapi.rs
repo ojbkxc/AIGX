@@ -1564,13 +1564,13 @@ fn paths_settings_ops() -> Value {
             "put": op_body("安全", "更新安全策略（保存即生效）", "登录失败次数/锁定时长/限流阈值")
         },
         "/api/usage-schedule": {
-            "get": op("账号", "查询余额自动查询全局调度策略（活跃补查/空闲降频/禁用策略/同出口错峰）"),
+            "get": op("账号", "查询全局额度调度策略与 workerAvailable。仅在本地账号调度器开启时可写"),
             "put": op_body(
                 "账号",
-                "部分更新余额自动查询调度策略（校验通过才落盘，返回合并后的完整扁平对象）",
+                "部分更新已授权账号的全局额度调度策略。固定间隔不跟随，已禁用账号仅允许 skip",
                 "activeRecheckEnabled/activeWindowMinutes/activeRecheckSeconds/activeSettleSeconds/\
                  idleThrottleEnabled/idleMinIntervalMinutes/sharedEgressIdleMinMinutes/disabledMode/\
-                 disabledMinIntervalMinutes/sharedEgressStaggerEnabled/sharedEgressStaggerSeconds"
+                 sharedEgressStaggerEnabled/sharedEgressStaggerSeconds"
             )
         },
         "/api/queue": {

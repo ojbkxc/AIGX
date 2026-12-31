@@ -91,15 +91,32 @@ pub(crate) async fn remove_schedule(state: &AppState, account_id: &str) {
 #[cfg(feature = "sqlite-kv")]
 pub(super) use job::{recent_daily, JOB_RECEIPT_RETENTION_MS};
 
+pub(crate) fn pacing_available(state: &AppState) -> bool {
+    #[cfg(feature = "sqlite-kv")]
+    {
+        job::available(state)
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = state;
+        false
+    }
+}
+#[cfg(feature = "sqlite-kv")]
+pub(crate) use job::global_policy;
+
 #[cfg(feature = "sqlite-kv")]
 mod job {
+    mod pacing;
     use super::*;
+    use crate::config::usage_schedule::{UsageSchedulePatch, UsageScheduleSettings};
     use crate::plugin_package::provider_accounts::{AccountView, Status};
     use std::collections::HashSet;
     use uuid::Uuid;
 
     const KEY: &str = "plugin:provider-usage-jobs:v1";
     const CAP: usize = 32;
+    const SCHEDULE_BUDGET: u64 = 120;
     const MAX_RECORDS: usize = 128;
     pub(in super::super) const JOB_RECEIPT_RETENTION_MS: u64 = 86_400_000;
     const DAY: u64 = JOB_RECEIPT_RETENTION_MS;
@@ -196,6 +213,8 @@ mod job {
     struct Record {
         #[serde(default)]
         scheduled: bool,
+        #[serde(default)]
+        accelerated: bool,
         actor: String,
         tenant: String,
         worker: String,
@@ -210,6 +229,8 @@ mod job {
         records: Vec<Record>,
         #[serde(default)]
         schedules: std::collections::BTreeMap<String, Schedule>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pacing: Option<UsageScheduleSettings>,
     }
     #[derive(Clone, Serialize, Deserialize)]
     struct Schedule {
@@ -221,6 +242,10 @@ mod job {
         interval_minutes: u64,
         next_run_ms: Option<u64>,
         last_job: Option<String>,
+        // A 24h idle floor can outlive the public job history. Keep only the
+        // time of a confirmed success at its normal retention boundary.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expired_success_ms: Option<u64>,
         reason: Option<String>,
     }
     #[derive(Deserialize)]
@@ -252,6 +277,24 @@ mod job {
         })
         .await
     }
+    pub(crate) async fn global_policy(
+        state: &AppState,
+        defaults: UsageScheduleSettings,
+        patch: UsageSchedulePatch,
+    ) -> anyhow::Result<UsageScheduleSettings> {
+        anyhow::ensure!(available(state), "usage worker unavailable");
+        if patch == UsageSchedulePatch::default() {
+            let store = state.alert_store.clone();
+            let current = tokio::task::spawn_blocking(move || store.get::<Ledger>(KEY)).await??;
+            return pacing::update(current.and_then(|l| l.pacing), defaults, patch);
+        }
+        tx(state, move |l, _, _| {
+            let next = pacing::update(l.pacing, defaults, patch)?;
+            l.pacing = Some(next);
+            Ok(next)
+        })
+        .await
+    }
     pub(super) async fn policy(
         s: AppState,
         actor: String,
@@ -266,7 +309,7 @@ mod job {
             let a=rows.iter().find(|a|a.id()==id).ok_or(Fault::Missing)?;
             let mut q=l.schedules.get(&id).cloned().unwrap_or_else(||Schedule{
                 pin:Pin{id:id.clone(),revision:a.usage_revision(),generation:a.generation()}, actor:String::new(),tenant:a.tenant_id().to_owned(),
-                policy_revision:0,enabled:false,interval_minutes:60,next_run_ms:None,last_job:None,reason:None,
+                policy_revision:0,enabled:false,interval_minutes:60,next_run_ms:None,last_job:None,expired_success_ms:None,reason:None,
             });
             if let Some(c)=change{
                 anyhow::ensure!(q.policy_revision==c.expected_policy_revision && a.usage_revision()==c.expected_revision && a.generation()==c.expected_generation,Fault::Conflict);
@@ -279,24 +322,17 @@ mod job {
                     anyhow::ensure!(!c.enabled,Fault::Conflict);cancel_record(last);
                 }
                 q.pin=pin;q.actor=actor;q.tenant=a.tenant_id().to_owned();q.enabled=c.enabled;q.interval_minutes=c.interval_minutes;
-                q.policy_revision+=1;q.next_run_ms=c.enabled.then_some(now+c.interval_minutes*60_000);q.reason=None;q.last_job=None;
+                q.policy_revision+=1;q.next_run_ms=c.enabled.then_some(now+c.interval_minutes*60_000);q.reason=None;q.last_job=None;q.expired_success_ms=None;
                 l.schedules.insert(id,q.clone());
             }
-            Ok(serde_json::json!({"account_id":q.pin.id,"account_revision":q.pin.revision,"generation":q.pin.generation,"policy_revision":q.policy_revision,"enabled":q.enabled,"interval_minutes":q.interval_minutes,"next_run_ms":q.next_run_ms,"last_job_id":q.last_job,"pause_reason":q.reason,"worker_available":supported,"automatic_retries":0}))
+            Ok(serde_json::json!({"account_id":q.pin.id,"account_revision":q.pin.revision,"generation":q.pin.generation,"policy_revision":q.policy_revision,"enabled":q.enabled,"interval_minutes":q.interval_minutes,"next_run_ms":pacing::next(l,rows,&q,now),"last_job_id":q.last_job,"pause_reason":q.reason,"worker_available":supported,"automatic_retries":0}))
         }).await.map_err(map)?;
         ok_data(serde_json::json!({"schedule":view}))
     }
     // Separate 24h pools: scheduled reads cannot evict or consume manual idempotency
     // receipts. Leave eight slots for edits and boundaries; never exceed the hard cap.
     fn schedule_budget(l: &Ledger, id: &str, minutes: u64) -> bool {
-        let daily = |m: u64| 1440u64.div_ceil(m.max(1));
-        l.schedules
-            .iter()
-            .filter(|(other, q)| other.as_str() != id && q.enabled)
-            .map(|(_, q)| daily(q.interval_minutes))
-            .sum::<u64>()
-            + daily(minutes)
-            <= 120
+        pacing::reserved(l, Some(id)) + 1440u64.div_ceil(minutes.max(1)) <= SCHEDULE_BUDGET
     }
     fn pool_available(l: &Ledger, scheduled: bool) -> bool {
         l.records
@@ -310,18 +346,7 @@ mod job {
         rows: &[AccountView],
         now: u64,
     ) -> anyhow::Result<Option<(String, String)>> {
-        let due = l
-            .schedules
-            .iter()
-            .filter(|(_, q)| {
-                q.enabled
-                    && q.next_run_ms.is_some_and(|t| t <= now)
-                    && rows
-                        .iter()
-                        .any(|a| a.id() == q.pin.id && a.usage_query_settings().enabled)
-            })
-            .min_by_key(|(_, q)| q.next_run_ms)
-            .map(|(id, _)| id.clone());
+        let due = pacing::pick(l, rows, now);
         let Some(id) = due else { return Ok(None) };
         let Some(q) = l.schedules.get(&id).cloned() else {
             return Ok(None);
@@ -331,11 +356,7 @@ mod job {
             if prev.is_some_and(|r| active(&r.job)) {
                 return Ok(None);
             }
-            if !prev.is_some_and(|r| {
-                r.job.phase == Phase::Completed
-                    && r.job.items.len() == 1
-                    && r.job.items[0].status == State::Succeeded
-            }) {
+            if !prev.map_or(q.expired_success_ms.is_some(), confirmed) {
                 if let Some(s) = l.schedules.get_mut(&id) {
                     s.pause("previous_outcome_not_verified");
                 }
@@ -363,9 +384,13 @@ mod job {
             worker.clone(),
             true,
         )?;
+        if let Some(record) = l.records.last_mut().filter(|r| r.job.id == jid) {
+            record.accelerated = q.next_run_ms.is_some_and(|at| now < at);
+        }
         let Some(q) = l.schedules.get_mut(&id) else {
             return Ok(None);
         };
+        q.expired_success_ms = None;
         q.last_job = Some(jid.clone());
         q.next_run_ms = Some(now + q.interval_minutes * 60_000);
         q.policy_revision += 1;
@@ -442,6 +467,30 @@ mod job {
         }
         r.job.clone()
     }
+    fn confirmed(r: &Record) -> bool {
+        r.scheduled
+            && r.job.phase == Phase::Completed
+            && r.job.items.len() == 1
+            && r.job.items[0].status == State::Succeeded
+    }
+    fn expire(ledger: &mut Ledger, now: u64) {
+        ledger.records.retain(|r| {
+            if now < r.job.created_at_ms.saturating_add(DAY) {
+                return true;
+            }
+            if confirmed(r) && ledger.pacing.is_some_and(|s| s.idle_throttle_enabled) {
+                let id = &r.job.items[0].pin.id;
+                if let Some(q) = ledger
+                    .schedules
+                    .get_mut(id)
+                    .filter(|q| q.enabled && q.last_job.as_ref() == Some(&r.job.id))
+                {
+                    q.expired_success_ms = Some(r.job.created_at_ms);
+                }
+            }
+            false
+        });
+    }
     async fn tx<R, F>(state: &AppState, f: F) -> anyhow::Result<R>
     where
         R: Send + 'static,
@@ -458,9 +507,7 @@ mod job {
                     for r in &mut ledger.records {
                         recover(r, now);
                     }
-                    ledger
-                        .records
-                        .retain(|r| now < r.job.created_at_ms.saturating_add(DAY));
+                    expire(&mut ledger, now);
                     let v = f(&mut ledger, &rows, now)?;
                     Ok((ledger, v))
                 },
@@ -531,6 +578,7 @@ mod job {
         };
         ledger.records.push(Record {
             scheduled,
+            accelerated: false,
             actor,
             tenant,
             worker: claim,
@@ -857,6 +905,98 @@ mod job {
                 },
             )
         }
+        fn recurring(id: &str, minutes: u64) -> Schedule {
+            Schedule {
+                pin: pin(id),
+                actor: "actor".into(),
+                tenant: "test".into(),
+                policy_revision: 1,
+                enabled: true,
+                interval_minutes: minutes,
+                next_run_ms: Some(100),
+                last_job: None,
+                expired_success_ms: None,
+                reason: None,
+            }
+        }
+        #[test]
+        fn pacing_staggers_authorized_peers_and_respects_the_fixed_reservation() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = FileStore::open(dir.path().to_owned()).unwrap();
+            fixture(&store, 1);
+            transaction(&store, |l, rows| {
+                l.pacing = Some(UsageScheduleSettings {
+                    active_recheck_enabled: true,
+                    shared_egress_stagger_enabled: true,
+                    shared_egress_stagger_seconds: 90,
+                    shared_egress_idle_min_minutes: 75,
+                    ..Default::default()
+                });
+                assert!(choose(l, rows, 100)?.is_none());
+                l.schedules.insert(FIRST.into(), recurring(FIRST, 15));
+                l.schedules.insert(SECOND.into(), recurring(SECOND, 60));
+                assert!(!pacing::has_headroom(l));
+                assert!(choose(l, rows, 100)?.is_some());
+                let r = &mut l.records[0];
+                assert!(claim_next(r, rows, 101)?.is_some());
+                let receipt = UsageReceipt::project(
+                    1,
+                    101,
+                    102,
+                    &json!({"supported":true,"usage":{"balance":5}}),
+                );
+                finish(r, rows, 102, FIRST, Some(receipt), None)?;
+                assert_eq!(
+                    pacing::next(l, rows, &l.schedules[FIRST], 103),
+                    Some(4_500_100)
+                );
+                assert_eq!(
+                    pacing::next(l, rows, &l.schedules[SECOND], 103),
+                    Some(90_100)
+                );
+                assert!(choose(l, rows, 90_099)?.is_none());
+                Ok(())
+            })
+            .unwrap();
+            transaction(&store, |l, rows| {
+                assert!(choose(l, rows, 90_100)?.is_some());
+                assert_eq!(l.records[1].job.items[0].pin.id, SECOND);
+                Ok(())
+            })
+            .unwrap();
+        }
+        #[test]
+        fn day_long_idle_floor_survives_retention_only_after_success() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = FileStore::open(dir.path().to_owned()).unwrap();
+            fixture(&store, 1);
+            transaction(&store, |l, rows| {
+                l.pacing = Some(UsageScheduleSettings {
+                    idle_min_interval_minutes: 1440,
+                    ..Default::default()
+                });
+                l.schedules.insert(FIRST.into(), recurring(FIRST, 60));
+                assert!(choose(l, rows, 100)?.is_some());
+                let r = &mut l.records[0];
+                assert!(claim_next(r, rows, 101)?.is_some());
+                let receipt =
+                    UsageReceipt::project(1, 101, 102, &json!({"supported":true,"usage":{}}));
+                finish(r, rows, 102, FIRST, Some(receipt), None)?;
+                assert!(choose(l, rows, DAY + 99)?.is_none());
+                expire(l, DAY + 100);
+                assert!(l.records.is_empty());
+                assert!(choose(l, rows, DAY + 100)?.is_some());
+                assert!(l.schedules[FIRST].expired_success_ms.is_none());
+                expire(l, DAY * 2 + 100);
+                assert!(choose(l, rows, DAY * 2 + 100)?.is_none());
+                assert_eq!(
+                    l.schedules[FIRST].reason.as_deref(),
+                    Some("previous_outcome_not_verified")
+                );
+                Ok(())
+            })
+            .unwrap();
+        }
         #[test]
         fn scheduled_claim_persists_without_catchup_or_uncertain_retry() {
             let dir = tempfile::tempdir().unwrap();
@@ -875,6 +1015,7 @@ mod job {
                         interval_minutes: 15,
                         next_run_ms: Some(100),
                         last_job: None,
+                        expired_success_ms: None,
                         reason: None,
                     },
                 );
@@ -926,6 +1067,7 @@ mod job {
                         interval_minutes: 15,
                         next_run_ms: Some(1),
                         last_job: None,
+                        expired_success_ms: None,
                         reason: None,
                     },
                 );

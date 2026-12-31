@@ -1,12 +1,7 @@
 //! 余额自动查询调度策略接口：`GET / PUT /api/usage-schedule`。
 //!
-//! **诚实口径（当前版本无运行期消费者）**：A2A 的这组全局策略由 `core/usage_query.rs`
-//! 定时巡检调用 `usage_query::schedule::select_due` 消费；AIGX 未移植该全局 sweep
-//! （AIGX 的按账号定时读额度由 `provider_accounts/usage_jobs.rs` 的独立按账号间隔驱动，
-//! 不读取本配置）。因此：
-//! - `GET` 保留只读回显（兼容存量 `config.toml` `[usage_schedule]` 段与读取方）；
-//! - `PUT` 对任何非空补丁一律返回 **400** 拒绝写入，绝不「保存成功但永不执行」；
-//!   空对象 `{}` / 空 body 作为无操作幂等回显当前配置。
+//! 只有启用了本机账号查询调度器的部署可以写入。策略与任务台账一起原子更新，
+//! 仅影响已授权且跟随全局策略的账号。无消费者时保留配置回显，禁止非空写入。
 
 use axum::{
     body::Bytes,
@@ -18,6 +13,7 @@ use serde_json::{json, Map, Value};
 
 use super::super::openai::AppState;
 use super::common::{error_response, verify_admin};
+use super::plugin_catalog::provider_accounts::usage_jobs;
 use crate::config::usage_schedule::{
     DisabledAccountScheduleMode, UsageSchedulePatch, UsageScheduleSettings,
     MAX_ACTIVE_RECHECK_SECONDS, MAX_ACTIVE_SETTLE_SECONDS, MAX_ACTIVE_WINDOW_MINUTES,
@@ -32,12 +28,10 @@ pub async fn handle_get_usage_schedule(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     verify_admin(&state, &headers).await?;
-    let settings = state.config_manager.get().await.usage_schedule;
-    Ok(Json(state_json(&settings)))
+    respond(&state, UsageSchedulePatch::default()).await
 }
 
-/// PUT /api/usage-schedule —— 当前版本无全局 sweep 消费者：非空补丁一律 400 拒绝落盘，
-/// 空补丁幂等回显当前配置（不写盘、不记审计变更）。
+/// PUT /api/usage-schedule —— 仅保存可执行字段，空补丁只读。
 pub async fn handle_update_usage_schedule(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -62,10 +56,45 @@ pub async fn handle_update_usage_schedule(
     };
     let patch =
         patch_from(object).map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
-    ensure_patch_executable(&patch)
-        .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
+    respond(&state, patch).await
+}
+
+async fn respond(
+    state: &AppState,
+    patch: UsageSchedulePatch,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let available = usage_jobs::pacing_available(state);
+    if !available {
+        ensure_patch_executable(&patch)
+            .map_err(|message| error_response(&message, StatusCode::BAD_REQUEST))?;
+    }
+    if patch
+        .disabled_mode
+        .is_some_and(|mode| mode != DisabledAccountScheduleMode::Skip)
+        || patch.disabled_min_interval_minutes.is_some()
+    {
+        return Err(error_response(
+            "已禁用账号固定跳过自动查询，不支持设置查询间隔",
+            StatusCode::BAD_REQUEST,
+        ));
+    }
     let current = state.config_manager.get().await.usage_schedule;
-    Ok(Json(state_json(&current)))
+    #[cfg(feature = "sqlite-kv")]
+    let current = if available {
+        usage_jobs::global_policy(state, current, patch)
+            .await
+            .map_err(|_| {
+                error_response(
+                    "无法读取或保存额度查询调度，请重新读取确认",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                )
+            })?
+    } else {
+        current
+    };
+    let mut view = state_json(&current);
+    view["workerAvailable"] = json!(available);
+    Ok(Json(view))
 }
 
 /// 非空补丁在无消费者时拒绝应用（纯函数，便于单测锁死「不可保存假生效配置」）。
@@ -74,13 +103,17 @@ fn ensure_patch_executable(patch: &UsageSchedulePatch) -> Result<(), String> {
         return Ok(());
     }
     Err(
-        "当前版本未接入全局额度自动查询巡检（调用后补查、空闲降频与错峰策略无定时消费者），不支持保存额度查询调度；按账号定时查询请在账号页配置"
+        "当前部署未接入全局额度自动查询巡检，无法保存调度策略。请检查本地 SQLite 账号库和 AIGX_ENABLE_ACCOUNT_USAGE_SCHEDULES。"
             .to_string(),
     )
 }
 
 /// 严格解析部分更新补丁：出现即校验，非法类型/越界直接 400（中文消息）。
 fn patch_from(object: &Map<String, Value>) -> Result<UsageSchedulePatch, String> {
+    let known = state_json(&UsageScheduleSettings::default());
+    if object.keys().any(|key| known.get(key).is_none()) {
+        return Err("调度补丁包含未知或只读字段".to_owned());
+    }
     let mut patch = UsageSchedulePatch::default();
 
     let parse_bool = |key: &str| -> Result<Option<bool>, String> {
@@ -189,6 +222,9 @@ mod tests {
         assert_eq!(patch.shared_egress_stagger_seconds, Some(45));
         assert_eq!(patch.idle_min_interval_minutes, None);
 
+        for unknown in [json!({"workerAvailable":true}), json!({"idleMinMinutes":1})] {
+            assert!(patch_from(unknown.as_object().unwrap()).is_err());
+        }
         let bad_mode = json!({ "disabledMode": "unknown" });
         assert!(patch_from(bad_mode.as_object().unwrap()).is_err());
 

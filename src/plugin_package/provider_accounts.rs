@@ -1460,6 +1460,41 @@ impl AccountView {
         &self.settings.usage_query
     }
 
+    /// Ephemeral grouping by configured destination. Never resolve rotating
+    /// pools or retain proxy credentials just to plan a read.
+    #[cfg(feature = "sqlite-kv")]
+    pub(crate) fn usage_egress(&self) -> String {
+        let Some(proxy) = self.settings.proxy.as_ref() else {
+            return "system".into();
+        };
+        match proxy["source"].as_str() {
+            Some("pool") => format!("pool:{}", proxy["proxyId"].as_str().unwrap_or_default()),
+            Some("custom") => {
+                if let Some(url) = proxy["url"]
+                    .as_str()
+                    .and_then(|raw| reqwest::Url::parse(raw).ok())
+                {
+                    return format!(
+                        "custom:{}:{}",
+                        url.host_str().unwrap_or_default(),
+                        url.port_or_known_default().unwrap_or_default()
+                    );
+                }
+                format!(
+                    "custom:{}:{}",
+                    proxy["host"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase(),
+                    proxy["port"].as_u64().unwrap_or_default()
+                )
+            }
+            Some("direct") => "direct".into(),
+            Some("rotate") => "rotate".into(),
+            _ => "system".into(),
+        }
+    }
+
     pub(crate) fn balance_query_settings(&self) -> &settings::BalanceQuerySettings {
         &self.settings.balance_query
     }
