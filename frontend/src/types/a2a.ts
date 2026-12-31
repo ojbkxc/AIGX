@@ -301,6 +301,7 @@ export interface ToolInstallInfo {
 //   · installedScriptCheck 已安装脚本更新检查（依赖插件中心运行时真实安装清单；
 //                          未接入时后端如实返回「未接入」，不伪造条目）
 export type MaintenanceTaskId =
+  | 'accountWarmup'
   | 'credentialMaintenance'
   | 'modelRefresh'
   | 'updateCheck'
@@ -342,6 +343,7 @@ export interface MaintenanceTaskView {
   saved?: boolean;
   /** 调度摘要（A2A 任务卡字段；AIGX 的「定时任务」任务卡暂不提供时缺省）。 */
   scheduleSummary?: string | null;
+  scheduleMode?: 'weekly' | 'daily' | 'hourly' | 'on_reset' | null;
 }
 
 /** 维护任务配置补丁（PATCH /api/scheduled-tasks/{id}）。 */
@@ -410,6 +412,7 @@ export interface MaintenanceDetailView extends MaintenanceRunView {
 }
 
 export interface MaintenanceOverviewView {
+  warmup?: MaintenanceTaskView | null;
   tasks: Array<MaintenanceTaskView | null>;
   latest?: Partial<Record<MaintenanceTaskId, MaintenanceRunView>>;
   records: { items: MaintenanceRunView[]; total: number; offset: number; limit: number };

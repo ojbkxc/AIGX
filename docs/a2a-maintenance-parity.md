@@ -17,7 +17,7 @@
 | 20s 静默轮询 + 可见性刷新；执行中 2s 快轮询 | 已做（document.hidden 跳过） | 已做 |
 | 刷新失败保留旧数据并标历史时间 | 已做，不冒充最新 | 已做 |
 | 保留期/最大条数说明；不展示密钥令牌 | 来自后端 retentionDays/maxRecords | 已做 |
-| 账号预热（`accountWarmup`） | `GET/PUT /api/maintenance/warmup/config`、`POST /api/maintenance/warmup/manual` | 后端支持手动及四种排期。通用任务运行和一键重试未实现（明确非目标 / 架构差异），避免绕过账号与额度确认 |
+| 账号预热（`accountWarmup`） | `GET/PUT /api/maintenance/warmup/config`、`POST /api/maintenance/warmup/manual` | 账号页单项及批量预热，维护页手动运行、四种排期、筛选与明细。通用任务运行和一键重试未实现（明确非目标 / 架构差异），避免绕过账号与额度确认 |
 | 维护页「额度查询调度」全局策略弹窗（A2A 位于设置网关面板 `settings-gateway-pane.tsx` 与账号弹窗） | **已停用保存入口**：MaintenancePage 移除按钮与弹窗挂载，改为常驻说明「当前未执行 / 未接入定时查询循环」 | 诚实停用（无假保存） |
 | AIGX 自有：插件目录快照 + 离线文件检查 | `<details className="maintenance-advanced" open>`，默认展开（e2e-browser 依赖） | 保留 |
 

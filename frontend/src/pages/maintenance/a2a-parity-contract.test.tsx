@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 /**
  * A2A v3.7.6 自动维护页 parity 守卫（源码标记契约，对照 docs/a2a-maintenance-parity.md）。
  * 参照：ui-shared/maintenance-panel.tsx。可见区块被删说明 parity 回退；
- * 未实现项（accountWarmup）与无消费者配置（usage-schedule）必须如实标注，不得用 A 冒充 B。
+ * 账号预热走独立确认路径，全局额度查询策略尚无消费者。
  */
 
 const read = (p: string): string => readFileSync(join(__dirname, '..', p), 'utf8');
@@ -56,12 +56,18 @@ describe('maintenance page 1:1 with A2A', () => {
     expect(usageRs).toContain('StatusCode::BAD_REQUEST');
   });
 
-  it('honestly declares accountWarmup unimplemented (installedScriptCheck is not a substitute)', () => {
+  it('requires separate warmup configuration and dispatch (installedScriptCheck is not a substitute)', () => {
     const maintenanceRs = readRepo('src', 'maintenance', 'mod.rs');
     expect(maintenanceRs).toContain('accountWarmup`（账号预热）在 AIGX 未实现');
     expect(maintenanceRs).toContain('!ALL_TASKS.contains(&"accountWarmup")');
     expect(maintenanceRs).toContain('!is_maintenance_task("accountWarmup")');
-    // 后端维护任务常量表绝不含 accountWarmup；文档与契约测试明确写出非目标而非静默漏检。
+    // The generic scheduler cannot submit chargeable chat requests.
+    const routes = readRepo('src', 'api', 'admin', 'maintenance.rs');
+    expect(routes).toContain('get(provider_accounts::warmup_config).put(provider_accounts::warmup_save)');
+    expect(routes).toContain('post(provider_accounts::warmup_manual)');
+    expect(read('accounts/api.ts')).toContain('/api/maintenance/warmup/manual');
+    expect(dir).toContain('AccountWarmupDialog');
+    expect(dir).toContain("detail.taskId !== 'accountWarmup'");
     const constBlock = maintenanceRs.slice(
       maintenanceRs.indexOf('pub const ALL_TASKS'),
       maintenanceRs.indexOf('];', maintenanceRs.indexOf('pub const ALL_TASKS')),

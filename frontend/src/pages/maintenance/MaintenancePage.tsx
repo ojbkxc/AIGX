@@ -22,6 +22,7 @@ import {
 import MaintenanceRecords from './MaintenanceRecords';
 import MaintenanceSettingsDialog from './MaintenanceSettingsDialog';
 import MaintenanceSummary from './MaintenanceSummary';
+import AccountWarmupDialog from '../accounts/AccountWarmupDialog';
 import './maintenance.css';
 
 const LIMIT = 10;
@@ -53,6 +54,7 @@ export default function MaintenancePage({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [warmup, setWarmup] = useState<'manual' | 'schedule' | null>(null);
   const [openId, setOpenId] = useState('');
   const [details, setDetails] = useState<Record<string, MaintenanceDetailView>>({});
   const [detailLoading, setDetailLoading] = useState('');
@@ -143,7 +145,7 @@ export default function MaintenancePage({
   }, [query, load]);
 
   const hasRunning = Boolean(
-    overview?.tasks?.some((task) => task?.running)
+    overview?.warmup?.running || overview?.tasks?.some((task) => task?.running)
     || overview?.records?.items?.some((run) => run.status === 'running')
     || (openId && details[openId]?.status === 'running'),
   );
@@ -291,6 +293,8 @@ export default function MaintenancePage({
             {loading ? <Loader2 size={13} className="mm-spin" /> : <RefreshCw size={13} />}
             {loading ? t('加载中…') : t('刷新记录')}
           </Button>
+          {overview?.warmup?.id === 'accountWarmup' && <Button variant="outline" size="sm" disabled={!!busy}
+            onClick={() => setWarmup('schedule')}>{t('账号预热配置')}</Button>}
           <Button variant="outline" size="sm" disabled={!tasks.length} onClick={() => setSettingsOpen(true)}>
             {t('维护设置')}
           </Button>
@@ -320,12 +324,13 @@ export default function MaintenancePage({
         <div className="mm-workspace">
           <MaintenanceSummary
             t={t}
-            tasks={tasks}
+            tasks={overview.warmup?.id === 'accountWarmup'
+              ? [...tasks.slice(0, 1), overview.warmup, ...tasks.slice(1)] : tasks}
             latest={overview.latest ?? {}}
             busy={busy}
             selectedTaskId={query.taskId ?? ''}
             onSelectTask={(taskId) => changeQuery({ taskId })}
-            onRun={(id) => void execute(id)}
+            onRun={id => id === 'accountWarmup' ? setWarmup('manual') : void execute(id)}
             onShowLatest={showLatest}
           />
           <MaintenanceRecords
@@ -359,6 +364,8 @@ export default function MaintenancePage({
         </div>
       ) : null}
 
+      {warmup && <AccountWarmupDialog automatic={warmup === 'schedule'} onClose={() => setWarmup(null)}
+        onUpdated={() => { void load(true); onMutated?.(); }} />}
       {settingsOpen && overview ? (
         <MaintenanceSettingsDialog
           t={t}

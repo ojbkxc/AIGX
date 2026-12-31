@@ -29,6 +29,7 @@ import {
   type AccountStatusCounts, type ExpiryState, type ProviderAccountRow,
 } from './mappers';
 import { canRenew } from './renewSelected';
+import { canWarm } from './warmup';
 import type { Account, AccountStatus } from './types';
 import { ACCOUNT_TABLE_DEFS, isAvailableColumn, unavailableReasonKey, type AccountColumnKey } from './AccountColumns';
 import {
@@ -111,6 +112,7 @@ export type RowActionHandlers = {
   /** 失败重查：重新读取该账号的服务端状态（不改写）。 */
   onRequery: (account: Account) => void;
   /** A2A ⋯ 菜单：刷新 Token（POST /{id}/refresh，与 renew 同一流程）。 */
+  onWarmup?: (account: Account) => void;
   onRefreshToken?: (account: Account) => void;
   /** A2A ⋯ 菜单：导出账号文件（POST /export-files，含凭据）。 */
   onExport?: (account: Account) => void;
@@ -244,6 +246,10 @@ function AccountMoreMenu({ account, pending, on, onCopyId, moveToFront, extraIte
             onClick={() => close(() => on.onRefreshToken?.(account))}>
             {t('刷新 Token')}
           </button>
+          {on.onWarmup && <button type="button" role="menuitem" className="pa-more-item"
+            disabled={pending || !canWarm(account)} onClick={() => close(() => on.onWarmup?.(account))}>
+            {t('账号预热')}
+          </button>}
           <button type="button" role="menuitem" className="pa-more-item"
             disabled={!on.onReveal || pending}
             title={t('查看 / 复制该账号保存在服务端的凭据（需二次确认）')}

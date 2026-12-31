@@ -38,7 +38,7 @@ const STATUS_ORDER: Array<{ key: AccountStatus; label: string; tone: 'success' |
   { key: 'revoked', label: '已撤销', tone: 'danger' },
 ];
 
-export default function BatchActionsDialog({ accounts, selected, provider, defaultVerb = 'enable', masked: maskProp, ordinals: accountOrdinals, busy, onClose, onRun, runConfigBatch }: {
+export default function BatchActionsDialog({ accounts, selected, provider, defaultVerb = 'enable', masked: maskProp, ordinals: accountOrdinals, busy, onClose, onRun, runConfigBatch, onWarmup }: {
   accounts: Account[];
   selected: ReadonlySet<string>;
   provider?: string;
@@ -48,6 +48,7 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
   busy: boolean;
   onClose: () => void;
   runConfigBatch?: RunConfigBatch;
+  onWarmup?: (targets: Account[]) => void;
   onRun: (verb: BatchVerb, targets: Account[]) => void;
 }) {
   const { t } = useTranslation();
@@ -114,8 +115,9 @@ export default function BatchActionsDialog({ accounts, selected, provider, defau
               {t(item.label)}
             </button>
           ))}
-          <button type="button" className="pa-batchdlg-chip is-unavailable" disabled
-            title={`${t('不可用')}：${t('账号预热接口尚未提供')}`}>{t('预热')}</button>
+          <button type="button" className={onWarmup ? 'pa-batchdlg-chip' : 'pa-batchdlg-chip is-unavailable'}
+            disabled={locked || !onWarmup || !targets.length} onClick={() => onWarmup?.(targets)}
+            title={!onWarmup ? t('当前页面不可用') : undefined}>{t('预热')}</button>
         </div>
         {activeMeta && <p className="pa-muted">{t(activeMeta.note, { count: targets.length })}</p>}
 

@@ -87,7 +87,7 @@ export default function MaintenanceDetailDialog({
       title={detail ? `${taskLabel(t, detail.taskId)} · ${stamp(detail.startedAt)}` : t('执行明细')}
       footer={
         <>
-          {detail && !stalled && hasFailures(detail) ? (
+          {detail && detail.taskId !== 'accountWarmup' && !stalled && hasFailures(detail) ? (
             <Button variant="outline" size="sm" className="mm-push" disabled={busy} onClick={() => onRetry(detail.id)}>
               {t('仅重试失败项')}
             </Button>
@@ -290,7 +290,7 @@ export function MaintenanceItemDialog({
             </Button>
           ) : null}
           <Button variant="ghost" size="sm" onClick={onClose}>{t('关闭')}</Button>
-          {item.status === 'failed' && !item.invalid ? (
+          {detail.taskId !== 'accountWarmup' && item.status === 'failed' && !item.invalid ? (
             <Button size="sm" disabled={busy} onClick={() => { onRetry(item.id); onClose(); }}>
               {t('仅重试这一项')}
             </Button>

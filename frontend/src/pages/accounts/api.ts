@@ -1,3 +1,5 @@
+import type { MaintenanceRunView } from '../../types';
+import { acceptedRun, checkedDetail, readWarmup, savedSchedule, type ManualPlan, type WarmupPlan, type WarmupTarget } from './warmup';
 import { parseDailyUsage, type DailyUsage } from './dailyUsage';
 /**
  * 插件上游账号 API —— 薄封装 `/api/plugins/provider-accounts*` 与
@@ -87,6 +89,27 @@ async function call(signal: AbortSignal, path: string, body?: object, method?: s
   const data = object(envelope?.data);
   if (envelope?.success !== true || !data) throw new Error('Invalid provider account response');
   return data;
+}
+
+const warmupConfig = '/api/maintenance/warmup/config';
+
+export async function getWarmup(signal: AbortSignal) {
+  return readWarmup(await call(signal, warmupConfig));
+}
+
+export async function startWarmup(signal: AbortSignal, requestId: string, plan: ManualPlan) {
+  const result = await call(signal, '/api/maintenance/warmup/manual', { confirm: true, requestId, ...plan });
+  return acceptedRun(result, requestId, plan.targets.length);
+}
+
+export async function saveWarmup(signal: AbortSignal, expectedRevision: number, plan: WarmupPlan | null) {
+  const result = await call(signal, warmupConfig, { expectedRevision, confirm: true, enabled: !!plan, plan }, 'PUT');
+  return savedSchedule(result, expectedRevision, plan);
+}
+
+export async function getWarmupRun(signal: AbortSignal, run: MaintenanceRunView, targets: WarmupTarget[]) {
+  const result = await call(signal, '/api/maintenance/records/' + encodeURIComponent(run.id));
+  return checkedDetail(result, run, targets);
 }
 
 /** Account-selected, metadata-only preview. Do not fall back to a full channel read on older servers. */

@@ -47,6 +47,12 @@ export default function MaintenanceSummary({
     if (!task.enabled) {
       return <>{follow ? t('跟随软件（已关闭）') : task.scheduleSummary || t('自动维护已关闭')}</>;
     }
+    if (task.id === 'accountWarmup') {
+      const mode = task.scheduleMode === 'on_reset' ? t('满额触发') : task.scheduleMode === 'hourly' ? t('按小时') :
+        task.scheduleMode === 'daily' ? t('按天') : t('按周');
+      return <>{mode}{task.nextRunAt && task.scheduleMode !== 'on_reset' ?
+        <span title={stamp(task.nextRunAt)}> · {t('下次：{{time}}', { time: shortStamp(task.nextRunAt) })}</span> : null}</>;
+    }
     if (task.scheduleSummary) {
       return (
         <>

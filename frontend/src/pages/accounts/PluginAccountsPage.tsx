@@ -44,6 +44,7 @@ import AccountSettingsDialog from './AccountSettingsDialog';
 import CreditSplitPanel from './CreditSplitPanel';
 import AddAccountDialog from './AddAccountDialog';
 import BatchActionsDialog from './BatchActionsDialog';
+import AccountWarmupDialog from './AccountWarmupDialog';
 import GroupSettingsDialog from './GroupSettingsDialog';
 import { validProviderGroups } from './groups/ProviderGroupsPanel';
 import RevealCredentialsDialog from './RevealCredentialsDialog';
@@ -172,6 +173,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
   const [existingProviders, setExistingProviders] = useState<Array<{ id?: string; name: string; baseUrl?: string }>>([]);
   const [batchScope, setBatchScope] = useState<{ provider?: string; allowed: Set<string>; picked: Set<string> } | null>(null);
   const [declaredLogin, setDeclaredLogin] = useState<{ provider: string; sourceLock: Account['source_lock']; methods: DeclaredMethod[] } | null>(null);
+  const [warmup, setWarmup] = useState<Account[] | null>(null);
   const [groupSettingsOpen, setGroupSettingsOpen] = useState(false);
   const [reveal, setReveal] = useState<RevealedCredential | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(readAutoRefresh);
@@ -300,7 +302,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           { kind: status === 503 ? 'disabled' : 'error' });
         // Do not reopen a confirmation or credential dialog against a stale revision.
         setConfirm(null); setReveal(null); setSettingsFor(null); setAddOpen(false);
-        setGroupSettingsOpen(false); setBatchScope(null); setDeclaredLogin(null); setAddLoginId(null);
+        setGroupSettingsOpen(false); setBatchScope(null); setWarmup(null); setDeclaredLogin(null); setAddLoginId(null);
         setLogin({ kind: 'idle' });
         if (!retain) {
           listReads.current?.controller.abort();
@@ -1334,6 +1336,7 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
       await runAccountAction(signal, account, nextEnabled ? 'enable' : 'disable');
       return nextEnabled ? t('账号已重新启用。') : t('账号已停用，新派发资格已取消。');
     }),
+    onWarmup: account => setWarmup([account]),
     onSettings: account => setSettingsFor(registryTarget(account)),
     onSaveProxy: async (account, proxy) => {
       await updateAccountConfig(new AbortController().signal, account, { proxy });
@@ -1788,8 +1791,11 @@ function PluginAccountsWorkbench({ checkAccess }: { checkAccess: () => boolean }
           });
         }}
       />
+      {warmup && <AccountWarmupDialog selection={warmup} masked={maskAccountNames} ordinals={maskOrdinals}
+        onClose={() => setWarmup(null)} onUpdated={() => { setUsage({ kind: 'idle' }); refresh(); }} />}
       {batchScope && (
         <BatchActionsDialog
+          onWarmup={targets => { setBatchScope(null); setWarmup(targets); }}
           masked={maskAccountNames}
           ordinals={maskOrdinals}
           provider={batchScope.provider}

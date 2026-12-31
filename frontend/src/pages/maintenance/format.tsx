@@ -138,6 +138,16 @@ export function runOutcomeTone(status: string, failures: boolean): 'success' | '
  */
 export function maintenanceMessage(t: T, message: string): string {
   const known: Record<string, string> = {
+    '已收到预热响应，已回查额度': t('已收到预热响应，已回查额度'),
+    '已收到预热响应，额度回查未确认': t('已收到预热响应，额度回查未确认'),
+    '指定窗口未满额或缺少明确的分组读数，未发送': t('指定窗口未满额或缺少明确的分组读数，未发送'),
+    '排期已变更、处于冷却期或无法确认执行状态，未发送': t('排期已变更、处于冷却期或无法确认执行状态，未发送'),
+    '无法核实当前配额，未发送': t('无法核实当前配额，未发送'),
+    '请求后账号或路由发生变化，结果未确认': t('请求后账号或路由发生变化，结果未确认'),
+    '账号或路由不可用，请重新确认排期': t('账号或路由不可用，请重新确认排期'),
+    '账号或路由已变化，未发送': t('账号或路由已变化，未发送'),
+    '运行器未就绪或账号准入失败，未发送': t('运行器未就绪或账号准入失败，未发送'),
+    '预热响应未确认，请先核对额度，未自动重试': t('预热响应未确认，请先核对额度，未自动重试'),
     '凭证未过期或临期': t('凭证未过期或临期'),
     '已续期并确认凭证更新': t('已续期并确认凭证更新'),
     '账号已注销，跳过凭证维护': t('账号已注销，跳过凭证维护'),
@@ -272,6 +282,9 @@ export function itemChange(t: T, item: MaintenanceItemView, taskId: string | und
   if (taskId === 'modelRefresh') {
     if (item.status !== 'refreshed') return t('未变更');
     return item.count == null ? '—' : t('{{n}} 个模型', { n: item.count });
+  }
+  if (taskId === 'accountWarmup' && !item.changeLabel) {
+    return item.status === 'refreshed' ? t('已收到回复') : item.status === 'skipped' ? t('跳过') : t('未确认');
   }
   const label = item.changeLabel;
   if (!label) return item.status === 'refreshed' ? t('已完成') : t('未变更');
