@@ -831,6 +831,8 @@ pub(crate) async fn run() -> anyhow::Result<()> {
 
     #[cfg(feature = "sqlite-kv")]
     crate::api::admin::plugin_catalog::provider_accounts::usage_jobs::spawn_schedule(state.clone());
+    #[cfg(feature = "sqlite-kv")]
+    crate::api::admin::plugin_catalog::provider_accounts::spawn_warmup(state.clone());
 
     // 构建路由
 

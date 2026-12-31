@@ -58,11 +58,9 @@ pub const INSTALLED_SCRIPT_CHECK: &str = crate::scheduled_tasks::TASK_INSTALLED_
 /// **与 A2A v3.7.6 的真实集合差异（已读源码核实，禁止拿数量顶替）**：
 /// A2A `core/maintenance/mod.rs:25` 为
 /// `[credentialMaintenance, accountWarmup, modelRefresh, updateCheck, pluginCatalogCheck, magpiePluginCheck]`。
-/// 其中 **`accountWarmup`（账号预热）在 AIGX 未实现**——上游依赖独立的
-/// `core/account_warmup/`（`WarmupConfig` 周期/满额策略、5h 与每周滑动窗口满额判定、
-/// 钉住账号的上游极简对话与预热后额度回查，以及 `GET/PUT /api/maintenance/warmup/config`、
-/// `POST /api/maintenance/warmup/manual` 与 run/retry 特判），AIGX 当前无该窗口满额底座与路由，
-/// 明确列为**非目标 / 架构差异**（不声称 parity）。
+/// 其中 **`accountWarmup`（账号预热）在 AIGX 未实现通用任务入口**。预热请求
+/// 消耗上游额度，必须通过独立的 /api/maintenance/warmup/config 和 /manual 接口
+/// 确认账号、路由、模型与排期。执行记录与其他维护任务共用，通用重试不可绕过确认。
 /// AIGX 的 `ALL_TASKS` 虽同样长度为 6，但末项 `installedScriptCheck` 是 AIGX **自有**的
 /// 「已安装脚本更新检查」真实任务，**绝不是 `accountWarmup` 的替身**；两者长度同为 6 只是巧合。
 pub const ALL_TASKS: [&str; 6] = [
@@ -1242,11 +1240,9 @@ mod tests {
         assert!(!is_maintenance_task("unknown"));
     }
 
-    /// A2A `accountWarmup` 在 AIGX 未实现：`ALL_TASKS` 与 `is_maintenance_task`（即
-    /// `execute`/`launch_async` 的入口闸门）都必须拒绝 `accountWarmup`，也不得拿
-    /// 自有的 `installedScriptCheck` 顶替其语义。
+    /// 确认预热专用入口不能被通用运行、重试或已安装脚本检查替代。
     #[test]
-    fn account_warmup_is_not_implemented_or_substituted() {
+    fn account_warmup_requires_its_own_confirmed_entrypoint() {
         assert!(!ALL_TASKS.contains(&"accountWarmup"));
         assert!(!is_maintenance_task("accountWarmup"));
         assert!(ALL_TASKS.contains(&INSTALLED_SCRIPT_CHECK));

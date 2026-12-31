@@ -40,12 +40,18 @@ pub async fn overview(
     for task_id in maintenance::ALL_TASKS {
         tasks.push(crate::scheduled_tasks::task_by_id(&state, task_id).await);
     }
+    // The legacy settings endpoint only accepts generic interval tasks.
+    #[cfg(feature = "sqlite-kv")]
+    let warmup = super::plugin_catalog::provider_accounts::warmup_card(&state);
+    #[cfg(not(feature = "sqlite-kv"))]
+    let warmup: Option<Value> = None;
     // 成功分支统一套 `{success:true, data:<payload>}` 信封（对齐 A2A `ok_json`，
     // 前端按 `res.data` 读取 overview/明细/成败）。
     Ok(Json(json!({
         "success": true,
         "data": {
             "tasks": tasks,
+            "warmup": warmup,
             "latest": latest,
             "records": records,
             "retentionDays": storage::RETENTION_DAYS,
@@ -125,7 +131,7 @@ pub fn router() -> axum::Router<AppState> {
         .route("/api/maintenance", get(overview))
         .route(
             "/api/maintenance/warmup/config",
-            get(provider_accounts::warmup_config),
+            get(provider_accounts::warmup_config).put(provider_accounts::warmup_save),
         )
         .route(
             "/api/maintenance/warmup/manual",

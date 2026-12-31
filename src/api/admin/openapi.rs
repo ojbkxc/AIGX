@@ -977,7 +977,8 @@ fn paths_tools_maintenance() -> Value {
             ])
         },
         "/api/maintenance/warmup/config": {
-            "get": op("维护", "账号预热可用性与已发布路由的账号、模型快照。仅读取，不调用上游")
+            "get": op("维护", "账号预热排期、已发布路由的账号与模型快照。仅读取，不调用上游"),
+            "put": op_body("维护", "确认保存或关闭预热排期。默认关闭，满额触发需有近期用量快照并再次核实", "{ confirm: true, expectedRevision, enabled, plan?: { targets, windowTarget, onlyFullWindow, prompt, scheduleMode: weekly | daily | hourly | on_reset, weeklyDays, runTime, everyDays, everyHours, cooldownHours } }")
         },
         "/api/maintenance/warmup/manual": {
             "post": op_body("维护", "管理员确认后逐账号启动限量预热。指定账号与路由，不切换或自动重试", "{ confirm: true, requestId, targets: [预热候选快照], onlyFullWindow, windowTarget: weekly | 5h | either, prompt }")
@@ -2980,7 +2981,7 @@ mod tests {
         add("/api/tools/mcp-bridge/image-generation.cjs", &["get"]);
         // ── 维护任务（T7）──────────────────────────────────────────
         add("/api/maintenance", &["get"]);
-        add("/api/maintenance/warmup/config", &["get"]);
+        add("/api/maintenance/warmup/config", &["get", "put"]);
         add("/api/maintenance/warmup/manual", &["post"]);
         add("/api/maintenance/records/{id}", &["get"]);
         add("/api/maintenance/run/{task}", &["post"]);

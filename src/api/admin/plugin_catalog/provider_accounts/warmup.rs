@@ -17,6 +17,8 @@ use crate::maintenance::{storage::Recorder, types};
 use crate::plugin_package::account_registry::Registry;
 use crate::plugin_package::provider_accounts::{source_lock_evidence, AccountView, Status};
 
+pub(super) mod schedule;
+
 const TASK: &str = "accountWarmup";
 const MAX_STEPS: usize = 64;
 static RUN: Semaphore = Semaphore::const_new(1);
@@ -69,7 +71,7 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 enum Window {
     #[serde(rename = "weekly")]
     Weekly,
@@ -91,17 +93,21 @@ pub(super) struct Manual {
 }
 
 fn valid(request: &Manual) -> bool {
-    let Some(first) = request.targets.first() else {
+    request.confirm
+        && super::provider_accounts::canonical_id(&request.request_id)
+        && valid_selection(&request.targets, &request.prompt)
+}
+
+fn valid_selection(targets: &[Target], prompt: &str) -> bool {
+    let Some(first) = targets.first() else {
         return false;
     };
     let mut seen = HashSet::new();
-    request.confirm
-        && super::provider_accounts::canonical_id(&request.request_id)
-        && request.targets.len() <= MAX_STEPS
-        && !request.prompt.trim().is_empty()
-        && request.prompt.chars().count() <= 200
-        && !request.prompt.contains('\0')
-        && request.targets.iter().all(|target| {
+    targets.len() <= MAX_STEPS
+        && !prompt.trim().is_empty()
+        && prompt.chars().count() <= 200
+        && !prompt.contains('\0')
+        && targets.iter().all(|target| {
             target.tenant_id == first.tenant_id
                 && seen.insert((&target.account_id, &target.model_id))
         })
@@ -161,7 +167,18 @@ async fn candidates(state: AppState) -> Option<Vec<(Target, PluginRouteBinding)>
     .flatten()
 }
 
+fn binding_for(
+    routes: &[(Target, PluginRouteBinding)],
+    target: &Target,
+) -> Option<PluginRouteBinding> {
+    let mut matches = routes.iter().filter(|(candidate, _)| candidate == target);
+    let (_, binding) = matches.next()?;
+    matches.next().is_none().then(|| binding.clone())
+}
+
 pub(super) async fn options(state: AppState) -> Reply {
+    let schedule = schedule::read(&state.alert_store).map_err(|_| unavailable())?;
+
     let ready = state.plugin_transport.supports_warmup() && state.plugin_transport.ready();
     let targets: Vec<_> = if ready {
         candidates(state)
@@ -176,7 +193,7 @@ pub(super) async fn options(state: AppState) -> Reply {
     ok_data(json!({
         "taskId": TASK, "requestId": uuid::Uuid::new_v4().to_string(),
         "ready": ready, "running": RUN.available_permits() == 0, "targets": targets,
-        "maxSteps": MAX_STEPS
+        "maxSteps": MAX_STEPS,"schedule":schedule.view()
     }))
 }
 
@@ -196,20 +213,10 @@ pub(super) async fn manual(state: AppState, request: Manual) -> Reply {
     let routes = candidates(state.clone()).await.ok_or_else(unavailable)?;
     let mut work = Vec::with_capacity(request.targets.len());
     for target in request.targets {
-        let mut matches = routes.iter().filter(|(candidate, _)| *candidate == target);
-        let Some((_, binding)) = matches.next() else {
-            return Err(error_response(
-                "Warmup target changed",
-                StatusCode::CONFLICT,
-            ));
-        };
-        if matches.next().is_some() {
-            return Err(error_response(
-                "Ambiguous warmup route",
-                StatusCode::CONFLICT,
-            ));
-        }
-        work.push((target, binding.clone()));
+        let binding = binding_for(&routes, &target).ok_or_else(|| {
+            error_response("Warmup target changed or ambiguous", StatusCode::CONFLICT)
+        })?;
+        work.push((target, binding));
     }
     {
         let mut recent = RECENT.lock();
@@ -240,11 +247,14 @@ pub(super) async fn manual(state: AppState, request: Manual) -> Reply {
                 execute(
                     &state,
                     i,
-                    target,
+                    &target,
                     binding,
-                    request.only_full_window,
-                    request.window_target,
-                    request.prompt.trim(),
+                    &Dispatch {
+                        only_full: request.only_full_window,
+                        window: request.window_target,
+                        prompt: request.prompt.trim(),
+                        slot: None,
+                    },
                 )
                 .await,
             );
@@ -401,14 +411,19 @@ async fn read_usage(state: &AppState, account: &AccountView) -> Option<Value> {
     saved.map(|_| result)
 }
 
+struct Dispatch<'a> {
+    only_full: bool,
+    window: Window,
+    prompt: &'a str,
+    slot: Option<schedule::Slot>,
+}
+
 async fn execute(
     state: &AppState,
     index: usize,
-    target: Target,
+    target: &Target,
     binding: PluginRouteBinding,
-    only_full: bool,
-    window: Window,
-    prompt: &str,
+    dispatch: &Dispatch<'_>,
 ) -> types::Item {
     let started = Instant::now();
     let finish = |status: &str, message: &str| {
@@ -421,24 +436,32 @@ async fn execute(
             index,
         )
     };
-    if only_full {
-        let Some(account) = current(state, &target, &binding).await else {
+    if dispatch.only_full {
+        let Some(account) = current(state, target, &binding).await else {
             return finish("skipped", "账号或路由已变化，未发送");
         };
         let Some(usage) = read_usage(state, &account).await else {
             return finish("skipped", "无法核实当前配额，未发送");
         };
-        if !full(&usage, window, &target.model_id) {
+        if !full(&usage, dispatch.window, &target.model_id) {
             return finish("skipped", "指定窗口未满额或缺少明确的分组读数，未发送");
         }
     }
-    let Some(account) = current(state, &target, &binding).await else {
+    let Some(account) = current(state, target, &binding).await else {
         return finish("skipped", "账号或路由已变化，未发送");
     };
+    if let Some(slot) = dispatch.slot {
+        if !schedule::reserve(state.alert_store.clone(), slot, index).await {
+            return finish(
+                "skipped",
+                "排期已变更、处于冷却期或无法确认执行状态，未发送",
+            );
+        }
+    }
     let source = source_lock_evidence(account.source_lock());
     let call = PluginChatCall {
         request: json!({
-            "model": binding.model_id, "messages": [{"role":"user","content":prompt}],
+            "model": binding.model_id, "messages": [{"role":"user","content":dispatch.prompt.trim()}],
             "max_tokens": 16, "stream": false,
         }),
         binding,
@@ -471,7 +494,7 @@ async fn execute(
         }
         _ => return finish("failed", "预热响应未确认，请先核对额度，未自动重试"),
     }
-    if current(state, &target, &call.binding).await.is_none() {
+    if current(state, target, &call.binding).await.is_none() {
         return finish("failed", "请求后账号或路由发生变化，结果未确认");
     }
     if read_usage(state, &account).await.is_some() {

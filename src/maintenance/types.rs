@@ -46,10 +46,10 @@ pub struct Item {
     /// 预热分组（账号预热任务；AIGX 用 provider 维度承载，恒缺省）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warmup_group: Option<String>,
-    /// 预热模型（同上，恒缺省）。
+    /// 预热实际使用的上游模型。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warmup_model: Option<String>,
-    /// 预热提示词（同上，恒缺省）。
+    /// 预热提示词（不写入执行记录）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warmup_prompt: Option<String>,
 }

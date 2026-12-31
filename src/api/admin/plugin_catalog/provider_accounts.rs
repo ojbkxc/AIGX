@@ -357,6 +357,21 @@ pub(crate) async fn warmup_config(State(state): State<AppState>, headers: Header
     }
 }
 
+#[cfg(feature = "sqlite-kv")]
+pub(crate) use warmup::schedule::{card as warmup_card, spawn as spawn_warmup};
+
+pub(crate) async fn warmup_save(State(state): State<AppState>, request: Request) -> Reply {
+    authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        warmup::schedule::save(state, read_json(request, 128 * 1024).await?).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn warmup_manual(State(state): State<AppState>, request: Request) -> Reply {
     authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
