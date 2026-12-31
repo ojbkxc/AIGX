@@ -89,9 +89,11 @@ export type PluginRow = {
   searchText: string;
   /** 来源展示名（生态/分级/自定义源名）。 */
   sourceName?: string;
+  /** Catalog facts never grant permission to install or run a package. */
+  magpie?: Pick<MagpieCatalogEntry, 'id' | 'selector' | 'kind' | 'installable' | 'unavailable_reason'>;
   /** 目录真实来源分级（Magpie 带 official/recommended/community；原生行缺省由 bucket 推导）。 */
   tier?: 'official' | 'recommended' | 'community';
-  /** 仅来自真实验证证据，不按 tier 自封。 */
+  /** Magpie 的该值仅供官方/推荐筛选，不能当作本地安装包校验结果。 */
   trust?: 'verified' | 'unverified';
   /** 该行在 AIGX 中可否安装（Magpie 目录恒 false；原生目录看是否有可安装版本）。 */
   aigxInstallSupported: boolean;
@@ -509,7 +511,7 @@ export function blockedReasonLabel(code: string | null | undefined): string | un
  * Magpie 目录 → 行。`installed` 恒为 null（AIGX 无 Magpie 安装记录）——
  * 诚实表达“未知”，绝不能填 false 冒充“确定未安装”。
  */
-export function buildMagpieRows(entries: readonly MagpieCatalogEntry[]): PluginRow[] {
+export function buildMagpieRows(entries: readonly MagpieCatalogEntry[], language = 'zh'): PluginRow[] {
   return entries.map((entry) => {
     const summary = entry.summary;
     const blockedCode = entry.blocked_reason ?? null;
@@ -517,10 +519,14 @@ export function buildMagpieRows(entries: readonly MagpieCatalogEntry[]): PluginR
       kind: 'magpie-catalog' as const,
       bucket: magpieBucket(entry),
       family: 'provider' as const,
-      key: `magpie:${entry.source}:${entry.name}`,
+      // Same-source forks can share names. A changed selector or version
+      // must close an open detail view instead of silently replacing its target.
+      key: 'magpie:' + JSON.stringify([entry.id, entry.source, entry.name, entry.selector, entry.version]),
+      magpie: { id: entry.id, selector: entry.selector, kind: entry.kind, installable: entry.installable,
+        unavailable_reason: entry.unavailable_reason },
       entryId: entry.name,
       providerIds: entry.providers,
-      description: summary?.zh || summary?.en || null,
+      description: (language.toLowerCase().startsWith('en') ? summary?.en || summary?.zh : summary?.zh || summary?.en) || null,
       repository: entry.repository ?? null,
       homepage: entry.repository_url ?? null,
       installed: null,
@@ -534,7 +540,7 @@ export function buildMagpieRows(entries: readonly MagpieCatalogEntry[]): PluginR
       publishedAt: null,
       publishedAtMs: 0,
       searchText: lowerJoin([
-        entry.name, entry.label, entry.source, entry.selector, entry.repository, entry.repository_url,
+        entry.id, entry.name, entry.label, entry.source, entry.selector, entry.kind, entry.repository, entry.repository_url,
         entry.version, ...entry.providers, summary?.zh, summary?.en,
       ]),
       sourceName: entry.source,
@@ -643,6 +649,7 @@ export function buildPluginRows(
   sources: readonly PluginSource[],
   installs: readonly PluginInstall[] | null,
   magpie: readonly MagpieCatalogEntry[],
+  language?: string,
 ): PluginRow[] {
   const rows: PluginRow[] = [];
   const seenNativeIds = new Set<string>();
@@ -655,7 +662,7 @@ export function buildPluginRows(
   if (installs !== null) {
     rows.push(...orphanInstallRows(installs, seenNativeIds));
   }
-  rows.push(...buildMagpieRows(magpie));
+  rows.push(...buildMagpieRows(magpie, language));
   return rows;
 }
 

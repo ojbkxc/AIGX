@@ -253,7 +253,11 @@
 /* ---------------- dialogs ---------------- */
 .plugins-detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 16px; margin: 0 0 14px; }
 .plugins-detail-grid dt { font-size: 0.75rem; color: var(--text-muted); margin-bottom: 2px; }
-.plugins-detail-grid dd { margin: 0; font-weight: 500; }
+.plugins-detail-grid dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+.plugins-detail-grid dd code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.plugins-table tr[data-kind="magpie-catalog"] td { overflow-wrap: anywhere; min-width: 0; }
+.plugins-card[data-kind="magpie-catalog"] .plugins-card-sub span { overflow: hidden; text-overflow: ellipsis; }
+.plugins-card[data-kind="magpie-catalog"] .plugins-card-sub span:last-child { flex-shrink: 0; max-width: 45%; }
 .plugins-detail-note { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; background: var(--warning-bg, var(--bg-hover)); color: var(--warning-text, inherit); font-size: 0.85rem; }
 .plugins-blocked-code { margin-left: 8px; font-size: 0.75rem; opacity: 0.65; word-break: break-all; }
 .plugins-detail-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }

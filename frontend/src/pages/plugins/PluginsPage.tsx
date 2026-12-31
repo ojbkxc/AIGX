@@ -183,7 +183,7 @@ export function sortPluginRows(rows: readonly PluginRow[], sort: PluginSortKey):
 }
 
 export function PluginsPage(): JSX.Element {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const railParam = params.get('rail');
@@ -282,7 +282,7 @@ export function PluginsPage(): JSX.Element {
     const sources = data.sources.kind === 'ready' ? data.sources.value : [];
     const installs = data.installs.kind === 'ready' ? data.installs.value : null; // null = 未知，不冒充“全未安装”
     const magpieEntries = magpieCatalog ? magpieCatalog.entries : [];
-    const base = buildPluginRows(sources, installs, magpieEntries).map((row) => {
+    const base = buildPluginRows(sources, installs, magpieEntries, i18n?.language).map((row) => {
       const runner = startupById.get(row.entryId);
       return row.installed && row.installState === 'enabled' && row.activeVersion === runner?.version && startupFailed(runner)
         ? { ...row, errored: true } : row;
@@ -292,7 +292,7 @@ export function PluginsPage(): JSX.Element {
     const seen = new Set(base.filter((r) => r.family === 'scheduled_task' && r.installed === true).map((r) => r.entryId));
     const extras = buildTaskPluginRows(taskPlugins, []).filter((r) => !seen.has(r.entryId));
     return extras.length > 0 ? [...base, ...extras] : base;
-  }, [data, magpieCatalog, taskCatalog, startupById]);
+  }, [data, magpieCatalog, taskCatalog, startupById, i18n?.language]);
 
   const counts = useMemo(() => countRows(rows), [rows]);
   const providerCount = useMemo(() => rows.filter(isProviderRow).length, [rows]);
@@ -332,12 +332,18 @@ export function PluginsPage(): JSX.Element {
     const provider = params.get('provider');
     const source = params.get('source');
     const ecosystem = params.get('ecosystem');
+    const catalog = params.get('magpieId');
+    const selector = params.get('selector');
+    const version = params.get('catalogVersion');
     if (!entry && !provider) { deepLinkHandledRef.current = null; return; }
     if (data.sources.kind === 'loading' || data.installs.kind === 'loading' || magpie.resource.kind === 'loading') return;
-    const targetKey = JSON.stringify([entry, provider, source, ecosystem]);
+    const targetKey = JSON.stringify([entry, provider, source, ecosystem, catalog, selector, version]);
     if (deepLinkHandledRef.current === targetKey) return;
     const matches = rows.filter(r => (!source || r.sourceName === source)
       && (!ecosystem || ecosystemOf(r) === ecosystem)
+      && (catalog === null || (r.magpie?.id === catalog && r.kind === 'magpie-catalog'
+        && (selector === null || (r.magpie.selector ?? '') === selector)
+        && (version === null || (r.version ?? '') === version)))
       && (entry ? r.entryId === entry : r.entryId === provider || (provider !== null && !!r.providerIds?.includes(provider))));
     if (entry && taskCatalog.kind === 'loading') return;
     deepLinkHandledRef.current = targetKey;
@@ -351,6 +357,9 @@ export function PluginsPage(): JSX.Element {
     next.delete('entry');
     next.delete('source');
     next.delete('ecosystem');
+    next.delete('magpieId');
+    next.delete('selector');
+    next.delete('catalogVersion');
     next.set('rail', 'providers');
     setParams(next, { replace: true });
     setFilter(DEFAULT_FILTER);
@@ -1108,6 +1117,7 @@ export function PluginsPage(): JSX.Element {
             const nextParams = new URLSearchParams(params);
             nextParams.delete('entry');
             nextParams.delete('provider');
+            for (const key of ['ecosystem', 'source', 'magpieId', 'selector', 'catalogVersion']) nextParams.delete(key);
             setParams(nextParams, { replace: true });
           }
         }}

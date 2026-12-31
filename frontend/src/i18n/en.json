@@ -12037,5 +12037,17 @@
   "预热响应未确认，请先核对额度，未自动重试": "Response unconfirmed. Check quota before resending. No automatic retry.",
   "预计每轮最多发送 {{count}} 次真实对话，可能消耗上游额度。不会切换账号或自动重试。": "Each run sends up to {{count}} real chat requests and may use upstream quota. No account switching or automatic retries.",
   "间隔为 1 至 30 天，小时数为 1 至 168。": "Use 1–30 days or 1–168 hours.",
-  "请至少选择一天。": "Select at least one day."
+  "请至少选择一天。": "Select at least one day.",
+  "目录信息": "Catalog information",
+  "已复制此版本的详情链接": "Link to this release copied",
+  "仅有目录信息，未校验安装包": "Catalog metadata only. Package not verified.",
+  "目录条目 ID": "Catalog entry ID",
+  "包名": "Package name",
+  "插件来源": "Plugin source",
+  "版本选择器": "Version selector",
+  "上游目录状态": "Upstream catalog status",
+  "目录标记可安装": "Listed as installable",
+  "目录未标记可安装": "Not marked installable",
+  "上游说明": "Upstream notes",
+  "复制此版本的详情链接": "Copy link to this release"
 }

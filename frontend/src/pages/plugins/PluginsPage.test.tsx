@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as pluginApi from '../../api/pluginCenter';
+import * as clipboard from '../../lib/clipboard';
 import type { MagpieCatalogEntry } from '../../api/magpieCatalog';
 
 vi.mock('react-i18next', () => ({
@@ -257,6 +258,66 @@ describe('PluginsPage（插件主页面）', () => {
     const install = within(card as HTMLElement).getByRole('button', { name: '安装' }) as HTMLButtonElement;
     expect(install.disabled).toBe(true);
     expect(within(card as HTMLElement).getByText(/AIGX 当前无 Magpie 脚本宿主/)).toBeTruthy();
+  });
+
+  it('keeps same-source Magpie releases separate and opens the clicked catalog entry', async () => {
+    const first = { ...sampleMagpie, selector: 'stable', label: '版本甲' };
+    const second = { ...sampleMagpie, id: 'm2', selector: 'beta', label: '版本乙', version: '2.1.0',
+      unavailable_reason: 'Missing manifest' };
+    magpieResource = { kind: 'ready', catalog: { entries: [first, second], counts: { total: 2 }, refreshing: false } };
+    renderAt('/plugins?rail=providers');
+    const name = await screen.findByText('版本乙');
+    expect(screen.getByText('版本甲')).toBeTruthy();
+    fireEvent.click(name);
+    const detail = within(await screen.findByRole('dialog', { name: '版本乙' }));
+    expect(detail.getByText('m2')).toBeTruthy();
+    expect(detail.getByText('beta')).toBeTruthy();
+    expect(detail.getByText('Missing manifest')).toBeTruthy();
+    expect(detail.getByText('仅有目录信息，未校验安装包')).toBeTruthy();
+    expect(detail.queryByText('来源已核验')).toBeNull();
+    expect((detail.getByRole('button', { name: '安装（不可用）' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('resolves a Magpie link only against the exact source, selector, version and catalog ID', async () => {
+    const alternative = { ...sampleMagpie, id: 'm2', selector: 'stable', label: '同名分支', installable: true };
+    magpieResource = { kind: 'ready', catalog: { entries: [sampleMagpie, alternative], counts: { total: 2 }, refreshing: false } };
+    renderAt('/plugins?entry=magpie-one&source=magpie&ecosystem=magpie&magpieId=m2&selector=stable&catalogVersion=2.0.0');
+    const detail = within(await screen.findByRole('dialog', { name: '同名分支' }));
+    expect(detail.getByText('目录标记可安装')).toBeTruthy();
+    expect((detail.getByRole('button', { name: '安装（不可用）' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('copies a version-specific link with encoded selectors and no unrelated query or fragment', async () => {
+    const entry = { ...sampleMagpie, selector: 'release/1&test=1', source: 'name:repo#beta', id: 'same|fork' };
+    magpieResource = { kind: 'ready', catalog: { entries: [entry], counts: { total: 1 }, refreshing: false } };
+    const copy = vi.spyOn(clipboard, 'copyText').mockResolvedValue(true);
+    const path = window.location.pathname + window.location.search + window.location.hash;
+    try {
+      window.history.replaceState(null, '', '/plugins?unrelated=yes#state');
+      renderAt('/plugins?rail=providers');
+      fireEvent.click(await screen.findByText(entry.label));
+      const detail = within(await screen.findByRole('dialog', { name: entry.label }));
+      fireEvent.click(detail.getByRole('button', { name: '复制此版本的详情链接' }));
+      expect(await detail.findByText('已复制此版本的详情链接')).toBeTruthy();
+      const url = new URL(copy.mock.calls[0][0]);
+      expect(url.origin).toBe(location.origin);
+      expect(url.pathname).toBe('/plugins');
+      expect(url.hash).toBe('');
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        rail: 'providers', ecosystem: 'magpie', entry: entry.name, source: entry.source,
+        magpieId: entry.id, selector: entry.selector, catalogVersion: entry.version,
+      });
+    } finally {
+      copy.mockRestore();
+      window.history.replaceState(null, '', path);
+    }
+  });
+
+  it('does not fall back to a namesake when a linked Magpie version disappears', async () => {
+    magpieResource = { kind: 'ready', catalog: { entries: [sampleMagpie], counts: { total: 1 }, refreshing: false } };
+    renderAt('/plugins?entry=magpie-one&source=magpie&ecosystem=magpie&magpieId=m1&selector=latest&catalogVersion=0.1.0');
+    expect(await screen.findByText('未找到可唯一确认的插件详情。')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('native installed row offers an approval-flow link, not batch install', async () => {

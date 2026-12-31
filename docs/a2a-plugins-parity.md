@@ -25,7 +25,7 @@ AIGX 落点：`frontend/src/pages/plugins/**` + `src/api/admin/plugin_catalog/a2
 | 定时任务插件 | 目录、已安装任务、草稿和实例独立展示。管理操作核对安装和任务快照。脚本和 ZIP 导出显式区分同名草稿与安装包 | [导出接口和升级兼容性](PLUGIN-A2A-V374-TASK-PLUGINS.md) | ✅ |
 | 用量采集 | 来源筛选、安装、更新日志、目录与同步、预览、增量扫描和确认重扫。运行器与安装版本和修订必须一致。授权目录由宿主声明，网页不直接编辑本地路径，也不把扫描次数当作 Token 用量 | `/api/plugins/collectors` | 🟡 |
 | `?provider=` / `?entry=` 深链直开详情弹窗 | `PluginsPage.tsx` | — | ✅ |
-| 桌面宿主与 Magpie | Magpie 在统一插件列表内提供目录和筛选。当前 Web 网关没有桌面 Bun 脚本宿主，无法在浏览器端直接安装运行这些脚本 | 需要宿主支持 | ❌ |
+| 桌面宿主与 Magpie | Magpie 在统一插件列表内提供目录、筛选、条目详情与指定版本的链接。链接核对目录 ID、来源、包名、选择器和版本。上游标记可安装与本机安装能力分开显示，目录分级不能证明安装包通过了校验。当前 Web 网关没有桌面 Bun 脚本宿主，无法在浏览器端直接安装运行这些脚本 | 需要宿主支持 | ❌ |
 
 ## 插件管理接口（`src/api/admin/plugin_catalog/a2a_extras.rs`）
 

@@ -6,6 +6,7 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { copyText } from '../../lib/clipboard';
 import { Link } from 'react-router-dom';
 import { Download, ExternalLink, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { comparePluginVersions } from '../../components/plugins/pluginGalleryRows';
@@ -103,6 +104,18 @@ export function PluginPackSettingsDialog({
   const tier = tierOf(row);
   const eco = ecosystemOf(row);
   const isMagpie = row.kind === 'magpie-catalog';
+  const copyMagpieLink = async () => {
+    if (!row.magpie) return;
+    const url = new URL(window.location.origin);
+    url.pathname = window.location.pathname;
+    url.search = new URLSearchParams({
+      rail: 'providers', ecosystem: 'magpie', entry: row.entryId, source: row.sourceName ?? '',
+      magpieId: row.magpie.id, selector: row.magpie.selector ?? '', catalogVersion: row.version ?? '',
+    }).toString();
+    const copied = await copyText(url.href);
+    setOpFeedback(copied ? { tone: 'status', text: t('已复制此版本的详情链接') }
+      : { tone: 'alert', text: t('复制失败') });
+  };
   const matchedSource = row.key.startsWith('native:') && sources.kind === 'ready'
     ? sources.value.find((s) => s.id === row.sourceName)
     : undefined;
@@ -386,6 +399,17 @@ export function PluginPackSettingsDialog({
 
   const origins = row.origins ?? activeVersionRecord?.permissions?.origins ?? [];
   const requires = row.requires ?? activeVersionRecord?.permissions?.requires ?? [];
+  const catalogFacts = isMagpie && row.magpie ? <>
+    <div><dt>{t('目录条目 ID')}</dt><dd><code>{row.magpie.id}</code></dd></div>
+    <div><dt>{t('包名')}</dt><dd><code>{row.entryId}</code></dd></div>
+    <div><dt>{t('插件来源')}</dt><dd><code>{row.sourceName || '—'}</code></dd></div>
+    <div><dt>{t('版本选择器')}</dt><dd><code>{row.magpie.selector || '—'}</code></dd></div>
+    <div><dt>{t('提供商')}</dt><dd>{row.providerIds?.join(' · ') || '—'}</dd></div>
+    <div><dt>{t('插件类型')}</dt><dd>{row.magpie.kind || '—'}</dd></div>
+    <div><dt>{t('上游目录状态')}</dt><dd>{row.magpie.installable ? t('目录标记可安装') : t('目录未标记可安装')}</dd></div>
+    {row.magpie.unavailable_reason && <div><dt>{t('上游说明')}</dt><dd>{row.magpie.unavailable_reason}</dd></div>}
+    <div><dt>{t('来源核验')}</dt><dd>{t('仅有目录信息，未校验安装包')}</dd></div>
+  </> : null;
   const safeRepoUrl = row.homepage && /^https?:\/\//i.test(row.homepage) ? row.homepage : null;
   const installedAtMs = row.installedAtMs ?? activeVersionRecord?.installed_at_utc_ms ?? null;
   const enabledProviderCount = packProviders.filter((p) => providerToggles?.[p.id] !== false).length;
@@ -438,18 +462,18 @@ export function PluginPackSettingsDialog({
             <div><dt>{t('来源')}</dt><dd>{eco === 'magpie' ? 'Magpie' : eco === 'a2a' ? 'Agent2API' : (row.sourceName || t('自定义源'))}</dd></div>
             <div><dt>{t('分级')}</dt><dd>{tier === 'official' ? t('官方') : tier === 'recommended' ? t('推荐') : t('社区')}</dd></div>
             <div><dt>{t('版本')}</dt><dd>{row.version ? `v${row.version}` : '—'}</dd></div>
-            <div><dt>{t('安装状态')}</dt><dd>{t(installStateText(row))}</dd></div>
+            {catalogFacts ?? <div><dt>{t('安装状态')}</dt><dd>{t(installStateText(row))}</dd></div>}
             {installedAtMs != null && (
               <div><dt>{t('安装时间')}</dt><dd>{new Date(installedAtMs).toLocaleString(i18n?.language)}</dd></div>
             )}
-            <div>
+            {!isMagpie && <div>
               <dt>{t('来源核验')}</dt>
               <dd>
                 {row.trust === 'verified'
                   ? <span className="plugins-trust"><ShieldCheck size={14} aria-hidden="true" /> {t('来源已核验')}</span>
                   : <span className="plugins-trust plugins-trust--warn"><ShieldAlert size={14} aria-hidden="true" /> {t('来源未核验')}</span>}
               </dd>
-            </div>
+            </div>}
           </dl>
 
           {!isMagpie && matchedInstall && (
@@ -682,10 +706,14 @@ export function PluginPackSettingsDialog({
       ) : (
         <div className="plugins-extra-stack" role="tabpanel" aria-labelledby={`${tabPrefix}-about`}>
           {row.description && <p className="plugins-about-desc">{row.description}</p>}
+          {isMagpie && <p className="plugins-detail-note" role="note">
+            {t('AIGX 当前无 Magpie 脚本宿主，仅支持目录浏览与筛选')}
+          </p>}
           <dl className="plugins-detail-grid">
             <div><dt>{t('来源')}</dt><dd>{eco === 'magpie' ? 'Magpie' : eco === 'a2a' ? 'Agent2API' : (row.sourceName || t('自定义源'))}</dd></div>
             <div><dt>{t('分级')}</dt><dd>{tier === 'official' ? t('官方') : tier === 'recommended' ? t('推荐') : t('社区')}</dd></div>
             <div><dt>{t('版本')}</dt><dd>{row.version ? `v${row.version}` : '—'}</dd></div>
+            {catalogFacts}
             <div><dt>{t('Star 数')}</dt><dd>{row.stars === null ? t('未知') : row.stars.toLocaleString()}</dd></div>
             <div><dt>{t('下载量')}</dt><dd>{row.downloads === null ? t('未知') : row.downloads.toLocaleString()}</dd></div>
             {row.repository && (
@@ -748,6 +776,9 @@ export function PluginPackSettingsDialog({
       )}
 
       <div className="plugins-detail-actions">
+        {isMagpie && row.magpie && <Button variant="outline" size="sm" onClick={() => void copyMagpieLink()}>
+          {t('复制此版本的详情链接')}
+        </Button>}
         {isMagpie ? (
           <Button variant="outline" size="sm" disabled title={row.unavailableReason ? t(row.unavailableReason) : t('AIGX 当前无 Magpie 脚本宿主')}>
             {t('安装（不可用）')}

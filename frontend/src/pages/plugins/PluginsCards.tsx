@@ -189,7 +189,7 @@ export function PluginCard({
           onToggleSelect(row.entryId, !selected);
           return;
         }
-        if (!isMagpie) onOpenDetail(row);
+        onOpenDetail(row);
       }}
     >
       <div className="plugins-card-head">
@@ -207,6 +207,7 @@ export function PluginCard({
           <span className="plugins-card-name" title={row.name}>{row.name}</span>
           <span className="plugins-card-sub">
             {row.sourceName && <span>{row.sourceName}</span>}
+            {row.magpie?.selector && <span title={row.magpie.selector}>{row.magpie.selector}</span>}
             <span>{row.version ? `v${row.version}` : '—'}</span>
             {dateText && <span>{dateText}</span>}
           </span>
@@ -229,7 +230,9 @@ export function PluginCard({
         {row.providers && row.providers.length > 1 && (
           <Badge tone="neutral">{t('{{count}} 家提供商', { count: row.providers.length })}</Badge>
         )}
-        {row.trust === 'verified' ? (
+        {isMagpie ? (
+          <Badge tone="neutral">{t('目录信息')}</Badge>
+        ) : row.trust === 'verified' ? (
           <span className="plugins-trust" title={t('来源已核验')}><ShieldCheck size={13} aria-hidden="true" /></span>
         ) : (
           <span className="plugins-trust plugins-trust--warn" title={t('来源未核验')}><ShieldAlert size={13} aria-hidden="true" /></span>
@@ -390,7 +393,7 @@ export function PluginRows({
                       onToggleSelect(row.entryId, !(selectedIds?.has(row.entryId) ?? false));
                       return;
                     }
-                    if (row.kind !== 'magpie-catalog') onOpenDetail(row);
+                    onOpenDetail(row);
                   }}
                 >
                   {selecting && (
@@ -412,7 +415,8 @@ export function PluginRows({
                       <span>{row.name}</span>
                     </span>
                   </td>
-                  <td data-label={t('来源')}>{eco === 'magpie' ? 'Magpie' : eco === 'a2a' ? 'Agent2API' : (row.sourceName || t('自定义源'))}</td>
+                  <td data-label={t('来源')}>{eco === 'magpie' ? ['Magpie', row.sourceName, row.magpie?.selector].filter(Boolean).join(' · ') :
+                    eco === 'a2a' ? 'Agent2API' : (row.sourceName || t('自定义源'))}</td>
                   <td data-label={t('分级')}>{tier === 'official' ? t('官方') : tier === 'recommended' ? t('推荐') : t('社区')}</td>
                   <td data-label={t('状态')}><InstallBadge row={row} /></td>
                   <td data-label={t('版本')}>{row.version ? `v${row.version}` : '—'}</td>

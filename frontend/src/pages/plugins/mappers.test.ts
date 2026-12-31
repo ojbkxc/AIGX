@@ -66,6 +66,18 @@ describe('buildMagpieRows', () => {
     expect(rows.every((r) => r.aigxInstallSupported === false)).toBe(true);
   });
 
+  it('uses stable identities for duplicate names and localizes Magpie descriptions', () => {
+    const entry = { ...magpie('shared', 'community'), summary: { zh: '中文描述', en: 'English summary' } };
+    const entries = [entry, { ...entry, id: 'shared|2', selector: 'next' }];
+    const rows = buildMagpieRows(entries, 'en-US');
+    expect(rows[0].key).not.toBe(rows[1].key);
+    expect(rows[0].description).toBe('English summary');
+    expect(rows[0].searchText).toContain('中文描述');
+    expect(buildMagpieRows(entries.reverse(), 'zh-Hant')[0].key).toBe(rows[1].key);
+    expect(buildMagpieRows([entry])[0].description).toBe('中文描述');
+    expect(buildMagpieRows([{ ...entry, selector: 'next' }])[0].key).not.toBe(rows[0].key);
+  });
+
   it('only official/recommended carry verified trust', () => {
     const rows = buildMagpieRows([magpie('a', 'official'), magpie('c', 'community')]);
     expect(rows[0].trust).toBe('verified');
