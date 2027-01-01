@@ -499,14 +499,14 @@ export function PluginSettingsDialog({
               <label className="plugins-check-line">
                 <input
                   type="checkbox"
-                  checked={false}
-                  readOnly
-                  disabled
+                  checked={settings?.autoUpdate === true}
+                  disabled={saving || !settings}
+                  onChange={(e) => savePatch({ autoUpdate: e.target.checked })}
                 />
                 <span>{t('允许自动更新插件')}</span>
               </label>
               <p className="form-hint">
-                {t('当前版本不支持后台自动替换插件（后端会明确拒绝开启自动升级）：目录检查只报告可更新项，所有升级均需逐版本校验与批准。可在下方查看计划任务排期。')}
+                {t('开启后，定时的插件目录检查会在刷新目录后自动升级「已批准且权限未变化」的候选版本；未批准或权限有变化的项不会自动批准，会在维护明细里标为待人工确认。可在下方查看计划任务排期。')}
               </p>
               <Link className="btn btn-outline btn-sm" to="/scheduled-tasks">
                 {t('查看定时任务')}<ExternalLink size={13} aria-hidden="true" />

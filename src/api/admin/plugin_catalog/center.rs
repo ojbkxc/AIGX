@@ -1727,6 +1727,52 @@ pub(crate) async fn upgrade_install(
     }
 }
 
+/// Automatic upgrade used by the scheduled catalog check while the operator
+/// enabled `autoUpdate` in the plugin settings. Callers only pass candidates
+/// the update assessment already proved approved and permission-unchanged;
+/// this function never approves a version. It reuses the interactive upgrade
+/// path (revision CAS, runner re-sync, rollback on runner failure) and returns
+/// the error message for the maintenance detail row.
+#[cfg(feature = "sqlite-kv")]
+pub(crate) async fn auto_upgrade_install(
+    state: &AppState,
+    plugin_id: String,
+    expected_revision: u64,
+    version: String,
+    actor: String,
+) -> Result<crate::plugin_package::center::InstallRecord, String> {
+    let prior = lookup_install_record(state, plugin_id.clone())
+        .await
+        .map_err(|(status, Json(body))| reply_error_message(status, &body))?;
+    let rollback_actor = actor.clone();
+    let upgrade_id = plugin_id.clone();
+    let input = crate::plugin_package::center::VersionActionInput {
+        version,
+        expected_revision,
+    };
+    let install = call_registry(state, None, move |registry| {
+        registry.upgrade(upgrade_id, input, actor)
+    })
+    .await
+    .map_err(|(status, Json(body))| reply_error_message(status, &body))?;
+    let failed_revision = install.revision;
+    if let Err((status, Json(body))) = sync_plugin_runner(state, plugin_id.clone()).await {
+        restore_after_runner_sync_failure(state, plugin_id, prior, failed_revision, rollback_actor)
+            .await;
+        return Err(reply_error_message(status, &body));
+    }
+    Ok(install)
+}
+
+#[cfg(feature = "sqlite-kv")]
+fn reply_error_message(status: StatusCode, body: &Value) -> String {
+    let detail = body
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or("未知错误");
+    format!("HTTP {}：{detail}", status.as_u16())
+}
+
 pub(crate) async fn rollback_install(
     State(state): State<AppState>,
     Path(plugin_id): Path<String>,

@@ -594,6 +594,51 @@ async fn plugin_catalog_assessments(
     .map_err(|_| "读取已安装插件更新状态失败：任务异常中断".to_string())?
 }
 
+/// Current revision of every install record, used as the CAS precondition for
+/// automatic upgrades triggered by this maintenance check.
+#[cfg(feature = "sqlite-kv")]
+async fn plugin_catalog_revisions(
+    state: &AppState,
+) -> Result<std::collections::BTreeMap<String, u64>, String> {
+    let store = state.alert_store.clone();
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let registry =
+            crate::plugin_package::center::Registry::with_artifacts(store.as_ref(), &data_dir)
+                .map_err(|error| format!("打开插件中心失败：{error}"))?;
+        Ok(registry
+            .list_installs()
+            .map_err(|error| format!("读取已安装插件失败：{error}"))?
+            .into_iter()
+            .map(|record| (record.plugin_id, record.revision))
+            .collect())
+    })
+    .await
+    .map_err(|_| "读取已安装插件失败：任务异常中断".to_string())?
+}
+
+/// Maintenance row for one candidate handled by automatic updates.
+#[cfg(feature = "sqlite-kv")]
+fn plugin_auto_update_row(
+    assessment: &PluginUpdateAssessment,
+    status: &str,
+    change_label: String,
+    message: String,
+) -> Value {
+    let mut row = json!({
+        "provider": assessment.plugin_id,
+        "providerLabel": assessment.plugin_id,
+        "status": status,
+        "changeLabel": change_label,
+        "message": message,
+    });
+    if let (Some(map), Some(update)) = (row.as_object_mut(), assessment.update.as_ref()) {
+        map.insert("currentVersion".to_string(), json!(update.current_version));
+        map.insert("latestVersion".to_string(), json!(update.candidate_version));
+    }
+    row
+}
+
 #[cfg(feature = "sqlite-kv")]
 async fn refresh_plugin_source(
     state: &AppState,
@@ -718,8 +763,13 @@ async fn complete_plugin_catalog_check(
                     let mut assessed = 0usize;
                     let mut updatable = 0usize;
                     let mut assess_error = false;
+                    let mut auto_upgraded = 0usize;
+                    let mut auto_update_manual = 0usize;
+                    let mut auto_update_failed = 0usize;
                     let config = state.config_manager.get().await;
                     let allow_prerelease = crate::api::admin::plugin_catalog::a2a_extras::effective_channel_allows_prerelease(state, &config);
+                    let auto_update =
+                        crate::api::admin::plugin_catalog::a2a_extras::auto_update_enabled(state);
                     match plugin_catalog_assessments(state, allow_prerelease).await {
                         Ok(list) => {
                             assessed = list.len();
@@ -733,11 +783,87 @@ async fn complete_plugin_catalog_check(
                                 });
                                 items.push(types::item(&row, items.len()));
                             } else {
+                                let revisions = if auto_update {
+                                    plugin_catalog_revisions(state).await.unwrap_or_default()
+                                } else {
+                                    std::collections::BTreeMap::new()
+                                };
                                 for assessment in &list {
                                     if assessment.update.is_some() {
                                         updatable += 1;
                                     }
-                                    let row = plugin_assessment_row(assessment);
+                                    let mut row = plugin_assessment_row(assessment);
+                                    let auto_candidate = if auto_update {
+                                        match (assessment.status, assessment.update.as_ref()) {
+                                            (UpdateStatus::Updatable, Some(update)) => Some(update),
+                                            _ => None,
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(update) = auto_candidate {
+                                        if !update.already_approved {
+                                            // Never auto-approve: an unapproved candidate or
+                                            // one with changed permissions waits for a human.
+                                            auto_update_manual += 1;
+                                            row = plugin_auto_update_row(
+                                                    assessment,
+                                                    "skipped",
+                                                    format!("待人工确认 {}", update.candidate_version),
+                                                    format!(
+                                                        "自动更新已开启，但候选 {} 尚未批准或权限有变化，不会自动批准，请前往安装管理确认",
+                                                        update.candidate_version
+                                                    ),
+                                                );
+                                        } else if let Some(revision) =
+                                            revisions.get(&assessment.plugin_id).copied()
+                                        {
+                                            match crate::api::admin::plugin_catalog::center::auto_upgrade_install(
+                                                    state,
+                                                    assessment.plugin_id.clone(),
+                                                    revision,
+                                                    update.candidate_version.clone(),
+                                                    "maintenance-auto-update".to_owned(),
+                                                )
+                                                .await
+                                                {
+                                                    Ok(_) => {
+                                                        auto_upgraded += 1;
+                                                        row = plugin_auto_update_row(
+                                                            assessment,
+                                                            "refreshed",
+                                                            format!("已自动升级 {}", update.candidate_version),
+                                                            format!(
+                                                                "已自动升级到 {}（当前 {}，来源 {}）",
+                                                                update.candidate_version,
+                                                                update.current_version,
+                                                                update.source_id
+                                                            ),
+                                                        );
+                                                    }
+                                                    Err(error) => {
+                                                        auto_update_failed += 1;
+                                                        row = plugin_auto_update_row(
+                                                            assessment,
+                                                            "failed",
+                                                            format!("自动升级失败 {}", update.candidate_version),
+                                                            format!(
+                                                                "自动升级到 {} 失败：{error}",
+                                                                update.candidate_version
+                                                            ),
+                                                        );
+                                                    }
+                                                }
+                                        } else {
+                                            auto_update_failed += 1;
+                                            row = plugin_auto_update_row(
+                                                assessment,
+                                                "failed",
+                                                "缺少安装记录".to_string(),
+                                                "读取安装记录失败，未执行自动升级".to_string(),
+                                            );
+                                        }
+                                    }
                                     items.push(types::item(&row, items.len()));
                                 }
                             }
@@ -761,9 +887,15 @@ async fn complete_plugin_catalog_check(
                         message.push_str(&format!("，{failed_sources} 个失败"));
                     }
                     if !assess_error {
-                        message.push_str(&format!(
-                            "；检查 {assessed} 个已安装插件，可更新 {updatable} 个（仅报告，不自动升级）"
-                        ));
+                        if auto_update {
+                            message.push_str(&format!(
+                                "；检查 {assessed} 个已安装插件，可更新 {updatable} 个；自动更新已开启：已升级 {auto_upgraded} 个，待人工确认 {auto_update_manual} 个，失败 {auto_update_failed} 个"
+                            ));
+                        } else {
+                            message.push_str(&format!(
+                                "；检查 {assessed} 个已安装插件，可更新 {updatable} 个（仅报告，不自动升级）"
+                            ));
+                        }
                     }
                     metadata = Some(types::item(
                         &json!({

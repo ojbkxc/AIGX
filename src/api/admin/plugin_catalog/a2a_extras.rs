@@ -169,6 +169,13 @@ pub(crate) fn effective_channel_allows_prerelease(
     channel_allows_prerelease(&load_settings(state), config)
 }
 
+/// Whether the operator enabled automatic plugin updates in the plugin
+/// settings. The scheduled catalog check upgrades only already-approved,
+/// permission-unchanged candidates while this is on.
+pub(crate) fn auto_update_enabled(state: &AppState) -> bool {
+    load_settings(state).auto_update
+}
+
 /// Effective outbound proxy policy for plugin source/package downloads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PluginProxyChoice {
@@ -237,7 +244,7 @@ fn effective_settings_json(settings: &PluginSettings, config: &crate::config::Ap
         "channelMode": settings.channel_mode,
         "stable": stable,
         "beta": beta,
-        "autoUpdate": false,
+        "autoUpdate": settings.auto_update,
         "proxyMode": settings.proxy_mode,
         "proxyId": settings.proxy_id,
         "scheduleIntegrated": true,
@@ -301,13 +308,12 @@ pub(crate) async fn patch_settings(
             StatusCode::BAD_REQUEST,
         ));
     }
-    if patch.auto_update == Some(true) {
-        return Err(error_response(
-            "Plugin auto-update is not supported: catalog checks only report updates",
-            StatusCode::BAD_REQUEST,
-        ));
+    if let Some(auto_update) = patch.auto_update {
+        // Automatic updates only ever activate candidates that are already
+        // approved and verified by the scheduled catalog check; enabling this
+        // switch never grants an approval or bypasses permission changes.
+        settings.auto_update = auto_update;
     }
-    settings.auto_update = false;
     if let Some(proxy_mode) = patch.proxy_mode {
         if !matches!(proxy_mode.as_str(), "system" | "direct" | "pool") {
             return Err(error_response(
