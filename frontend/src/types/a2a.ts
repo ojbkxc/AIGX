@@ -337,7 +337,7 @@ export interface MaintenanceTaskView {
   retryAt?: number | null;
   /** 插件目录检查：检查模式（跟随软件版本检查 / 自定义）。 */
   checkMode?: MaintenanceCheckMode;
-  /** 插件目录检查：自动升级当前未实现，后端恒返回 false（仅检查不升级）。 */
+  /** 插件目录检查：自动升级开关（与插件设置共用同一持久化值；只升级已批准候选）。 */
   autoUpdate?: boolean;
   /** 改配置时后端是否已写盘（PATCH 响应携带；GET 概览没有该字段）。 */
   saved?: boolean;

@@ -12139,5 +12139,6 @@
   "保留 {{count}} 个账号的数据": "Keeps data for {{count}} accounts",
   "完成 {{done}} 个 · 失败 {{failed}} 个 · 需检查 {{warnings}} 个": "{{done}} done · {{failed}} failed · {{warnings}} need review",
   "新版本权限有变化，未自动批准，请单独确认更新": "New version changes permissions; it was not auto-approved. Confirm the update separately.",
-  "需检查 {{warn}} 个，结果待确认 {{unconfirmed}} 个。": "{{warn}} need review, {{unconfirmed}} result(s) unconfirmed."
+  "需检查 {{warn}} 个，结果待确认 {{unconfirmed}} 个。": "{{warn}} need review, {{unconfirmed}} result(s) unconfirmed.",
+  "开启后只自动升级已批准且权限未变化的候选；未批准或权限变化的项仍需人工确认。": "When enabled, only candidates that are already approved and have unchanged permissions are upgraded automatically; unapproved candidates or ones with permission changes still need manual confirmation."
 }

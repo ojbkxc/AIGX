@@ -79,20 +79,24 @@ describe('maintenance page 1:1 with A2A', () => {
     expect(doc).not.toContain('本轮执行环境未找到 A2A 源码目录');
   });
 
-  it('refuses autoUpdate=true with HTTP 400 while UI keeps auto-update read-only off', () => {
+  it('shares one persisted autoUpdate switch between maintenance settings and the plugin settings dialog', () => {
     const tasksRs = readRepo('src', 'scheduled_tasks', 'mod.rs');
-    expect(tasksRs).toContain('if patch.auto_update == Some(true)');
-    expect(tasksRs).toContain('不支持自动升级：当前版本仅检查并报告可更新');
+    expect(tasksRs).toContain('if patch.auto_update.is_some() && id != TASK_PLUGIN_CATALOG_CHECK');
+    expect(tasksRs).toContain('set_auto_update(state, auto_update)');
+    expect(tasksRs).not.toContain('不支持自动升级：当前版本仅检查并报告可更新');
     const handlerRs = readRepo('src', 'api', 'admin', 'scheduled_tasks.rs');
     expect(handlerRs).toContain('patch.auto_update = Some(flag)');
     expect(handlerRs).toContain('Err(message) => Err(error_response(&message, StatusCode::BAD_REQUEST))');
-    // UI 不给开启 autoUpdate 的开关，只展示只读未启用说明
+    // UI 的自动更新开关绑定 autoUpdate，并在保存时随 PATCH 发送
     const settingsDialog = read('maintenance/MaintenanceSettingsDialog.tsx');
-    expect(settingsDialog).toContain('未启用（当前版本仅检查并报告可更新）');
-    expect(settingsDialog).not.toContain('patch(task.id, { autoUpdate:');
-    // 真实后端 E2E 已验证 PATCH {autoUpdate:true} → 400（锁死防回归）
+    expect(settingsDialog).toContain('autoUpdate: task.autoUpdate === true');
+    expect(settingsDialog).toContain('if (autoUpdateChanged) body.autoUpdate = draft.autoUpdate');
+    expect(settingsDialog).toContain('onChange={(autoUpdate) => patch(task.id, { autoUpdate })}');
+    expect(settingsDialog).not.toContain('未启用（当前版本仅检查并报告可更新）');
+    // 真实后端 E2E：PATCH {autoUpdate:true} 被接受并读回 true，再关回去
     const e2e = readRepo('tests', 'e2e', 'plugin-lifecycle.mjs');
     expect(e2e).toContain("'/api/scheduled-tasks/pluginCatalogCheck', { autoUpdate: true }");
-    expect(e2e).toContain('assert.equal(autoUpdateRefused.status, 400');
+    expect(e2e).toContain("assert.equal(autoUpdateEnabled.autoUpdate, true");
+    expect(e2e).toContain("assert.equal(autoUpdateDisabled.autoUpdate, false");
   });
 });

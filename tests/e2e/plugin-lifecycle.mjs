@@ -1462,10 +1462,11 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   const catalogTask = scheduled.tasks.find((task) => task.id === 'pluginCatalogCheck');
   assert.ok(catalogTask, 'pluginCatalogCheck task must be registered');
   assert.equal(catalogTask.runner, 'backend');
-  assert.equal(catalogTask.autoUpdate, false, 'automatic upgrade must stay disabled');
-  const autoUpdateRefused = await request('PATCH', '/api/scheduled-tasks/pluginCatalogCheck', { autoUpdate: true });
-  assert.equal(autoUpdateRefused.status, 400, 'autoUpdate=true must be explicitly refused');
-  assert.match(errorText(autoUpdateRefused), /不支持自动升级/);
+  assert.equal(catalogTask.autoUpdate, false, 'automatic upgrade defaults to off');
+  const autoUpdateEnabled = await data('PATCH', '/api/scheduled-tasks/pluginCatalogCheck', { autoUpdate: true });
+  assert.equal(autoUpdateEnabled.autoUpdate, true, 'autoUpdate=true must persist and be reported back');
+  const autoUpdateDisabled = await data('PATCH', '/api/scheduled-tasks/pluginCatalogCheck', { autoUpdate: false });
+  assert.equal(autoUpdateDisabled.autoUpdate, false, 'autoUpdate must be turned off again');
   const launched = await data('POST', '/api/maintenance/run/pluginCatalogCheck');
   assert.equal(launched.taskId, 'pluginCatalogCheck');
   let maintenanceDetail = launched;
@@ -1499,8 +1500,8 @@ export async function verifyPluginLifecycle({ base, api, login, adminToken, fixt
   assert.equal(maintained?.update?.candidate_version, VERSION_101);
   const disabledTask = await data('PATCH', '/api/scheduled-tasks/pluginCatalogCheck', { enabled: false });
   assert.equal(disabledTask.enabled, false);
-  assert.equal(disabledTask.autoUpdate, false, 'automatic upgrade remains explicitly off');
-  log('PASS — pluginCatalogCheck 刷新目录快照、报告可更新且默认不自动升级（autoUpdate 明确拒绝）');
+  assert.equal(disabledTask.autoUpdate, false, 'automatic upgrade stays off for the default fixture run');
+  log('PASS — pluginCatalogCheck 刷新目录快照、报告可更新且默认不自动升级（autoUpdate 开关持久化）');
 
   // ── 5c. installedScriptCheck reads the real plugin-center script inventory
   // (script_inventory bridge): never 「未接入」 on a sqlite-kv build, never

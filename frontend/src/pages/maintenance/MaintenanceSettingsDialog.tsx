@@ -2,8 +2,8 @@
  * 维护设置弹窗（对齐 A2A `ui-shared/maintenance-settings.tsx`）。
  *
  * 每项任务：开关 + 执行间隔（分钟）；插件目录检查另含「跟随软件检查计划」与
- * 「自动更新已启用且已签名的插件」两行（AIGX 后端恒 autoUpdate=false，开关禁用并说明）。
- * 保存走 PATCH /api/scheduled-tasks/{id}（{enabled?, interval?, checkMode?}）。
+ * 「自动更新已启用且已签名的插件」两行（autoUpdate 与插件设置共用同一持久化开关）。
+ * 保存走 PATCH /api/scheduled-tasks/{id}（{enabled?, interval?, checkMode?, autoUpdate?}）。
  */
 import { useId, useRef, useState } from 'react';
 import Button from '../../components/ui/Button';
@@ -18,6 +18,7 @@ interface Draft {
   enabled: boolean;
   interval: string;
   checkMode: MaintenanceCheckMode;
+  autoUpdate: boolean;
 }
 
 interface Props {
@@ -41,6 +42,7 @@ export default function MaintenanceSettingsDialog({ t, tasks, onClose, onSaved, 
     enabled: task.enabled,
     interval: String(task.interval),
     checkMode: task.checkMode ?? 'custom',
+    autoUpdate: task.autoUpdate === true,
   }])));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -73,12 +75,14 @@ export default function MaintenanceSettingsDialog({ t, tasks, onClose, onSaved, 
           const modeChanged = draft.checkMode !== (task.checkMode ?? 'custom');
           const intervalChanged = draft.enabled && interval !== null && interval !== task.interval;
           const customChanged = draft.checkMode === 'custom' && (draft.enabled !== task.enabled || intervalChanged);
-          if (!modeChanged && !customChanged) continue;
+          const autoUpdateChanged = draft.autoUpdate !== (task.autoUpdate === true);
+          if (!modeChanged && !customChanged && !autoUpdateChanged) continue;
           body.checkMode = draft.checkMode;
           if (draft.checkMode === 'custom') {
             if (draft.enabled !== task.enabled) body.enabled = draft.enabled;
             if (intervalChanged && interval !== null) body.interval = interval;
           }
+          if (autoUpdateChanged) body.autoUpdate = draft.autoUpdate;
         } else {
           if (draft.enabled !== task.enabled) body.enabled = draft.enabled;
           if (draft.enabled && interval !== null && interval !== task.interval) body.interval = interval;
@@ -165,8 +169,16 @@ export default function MaintenanceSettingsDialog({ t, tasks, onClose, onSaved, 
                     ) : null}
                     <div className="mm-setting-row">
                       <span>{t('自动更新已启用且已签名的插件')}</span>
-                      <span className="mm-muted">{t('未启用（当前版本仅检查并报告可更新）')}</span>
+                      <Switch
+                        checked={draft.autoUpdate}
+                        disabled={busy}
+                        ariaLabel={t('自动更新已启用且已签名的插件')}
+                        onChange={(autoUpdate) => patch(task.id, { autoUpdate })}
+                      />
                     </div>
+                    <p className="mm-muted">
+                      {t('开启后只自动升级已批准且权限未变化的候选；未批准或权限变化的项仍需人工确认。')}
+                    </p>
                   </div>
                 ) : null}
                 {follow ? null : (

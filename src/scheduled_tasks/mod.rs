@@ -239,6 +239,7 @@ fn task_json(
     task: &TaskDef,
     config: &crate::config::AppConfig,
     state: Result<TaskState, String>,
+    auto_update: bool,
 ) -> Value {
     let settings = &config.scheduled_tasks;
     let it = settings_of(settings, task.id);
@@ -278,9 +279,9 @@ fn task_json(
         } else {
             CHECK_MODE_CUSTOM
         });
-        // 当前版本只检查并报告可更新项；自动升级未实现，明确对外声明关闭，
-        // 不暴露不可用的「自动更新」开关。
-        item["autoUpdate"] = json!(false);
+        // 与插件设置里的「自动更新插件」共用同一个持久化开关：开启后目录检查
+        // 只升级已批准且权限未变化的候选，从不自动批准版本。
+        item["autoUpdate"] = json!(auto_update);
     }
     item
 }
@@ -290,6 +291,7 @@ pub async fn list(state: &AppState) -> Value {
     // 逐条任务各读一次 KV 没有意义。
     let config = state.config_manager.get().await;
     let states = task_state::read_all();
+    let auto_update = crate::api::admin::plugin_catalog::a2a_extras::auto_update_enabled(state);
     json!({
         "tasks": TASKS
             .iter()
@@ -300,7 +302,7 @@ pub async fn list(state: &AppState) -> Value {
                     Ok(_) => Ok(TaskState::default()),
                     Err(error) => Err(error.clone()),
                 };
-                task_json(task, &config, state)
+                task_json(task, &config, state, auto_update)
             })
             .collect::<Vec<_>>(),
     })
@@ -317,13 +319,14 @@ pub async fn task_by_id(state: &AppState, id: &str) -> Value {
     } else {
         Ok(TaskState::default())
     };
-    task_json(task, &config, state_state)
+    let auto_update = crate::api::admin::plugin_catalog::a2a_extras::auto_update_enabled(state);
+    task_json(task, &config, state_state, auto_update)
 }
 
 /// 把 patch 落到 `settings` 的对应字段（按 id 选中那一条）。
 ///
-/// 只处理 `enabled` / `interval`；`checkMode` 在 `configure` 里单独落盘
-/// （仅插件目录检查支持）；`autoUpdate` 仅支持显式关闭（自动升级未实现）。
+/// 只处理 `enabled` / `interval`；`checkMode` 与 `autoUpdate` 在 `configure`
+/// 里单独落盘（仅插件目录检查支持）。
 fn apply_patch(settings: &mut ScheduledSettings, id: &str, patch: &IntervalTaskPatch) {
     let target = match id {
         TASK_CREDENTIAL_MAINTENANCE => &mut settings.credential_maintenance,
@@ -383,12 +386,11 @@ pub async fn configure(
     if patch.enabled.is_none()
         && patch.interval.is_none()
         && patch.check_mode.is_none()
-        && patch.auto_update != Some(true)
+        && patch.auto_update.is_none()
     {
         return Err("没有需要更新的字段".to_string());
     }
-    // checkMode 只属于「插件目录检查」（follow = 跟随软件版本检查计划 / custom = 自定义）；
-    // 自动升级当前未实现（默认且明确关闭），请求显式开启时明确拒绝，避免假开关。
+    // checkMode 只属于「插件目录检查」（follow = 跟随软件版本检查计划 / custom = 自定义）。
     if let Some(mode) = patch.check_mode.as_deref() {
         if id != TASK_PLUGIN_CATALOG_CHECK {
             return Err(format!(
@@ -403,11 +405,8 @@ pub async fn configure(
             ));
         }
     }
-    if patch.auto_update == Some(true) {
-        return Err(format!(
-            "「{}」不支持自动升级：当前版本仅检查并报告可更新，不会自动升级插件",
-            task.label
-        ));
+    if patch.auto_update.is_some() && id != TASK_PLUGIN_CATALOG_CHECK {
+        return Err(format!("「{}」不支持 autoUpdate", task.label));
     }
     // follow 模式下间隔由软件检查计划接管，不校验也不写入本任务的 interval。
     let request_follow = patch.check_mode.as_deref() == Some(CHECK_MODE_FOLLOW);
@@ -443,6 +442,11 @@ pub async fn configure(
     // 落盘后的权威配置：排期键要按（可能已变的）仓库/设置重算。
     let config = state.config_manager.get().await;
     on_schedule_changed(&config, id, before, after)?;
+    if let Some(auto_update) = patch.auto_update {
+        // Shared with the plugin settings dialog: enabling it only lets the
+        // catalog check upgrade candidates that are already approved.
+        crate::api::admin::plugin_catalog::a2a_extras::set_auto_update(state, auto_update)?;
+    }
     if before != after {
         tracing::info!(
             "[Tasks] 定时任务「{}」已{}，间隔 {} {}",

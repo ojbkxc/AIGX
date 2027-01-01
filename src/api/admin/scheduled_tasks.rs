@@ -49,8 +49,8 @@ pub async fn list_handler(
 ///
 /// 通用字段：`{enabled?}` / `{interval?}`。
 /// 插件目录检查另支持 `{checkMode?: "follow" | "custom"}`（follow = 跟随软件版本检查计划）。
-/// `autoUpdate=true` 明确拒绝（插件目录检查仅检查、不自动升级），`autoUpdate=false`
-/// 为无操作兼容。
+/// 插件目录检查的 `autoUpdate` 与插件设置「自动更新插件」共用同一持久化开关：
+/// 开启后目录检查只升级已批准且权限未变化的候选，从不自动批准版本。
 pub async fn configure_handler(
     State(state): State<AppState>,
     Path(id): Path<String>,

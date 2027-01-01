@@ -176,6 +176,19 @@ pub(crate) fn auto_update_enabled(state: &AppState) -> bool {
     load_settings(state).auto_update
 }
 
+/// Persist the automatic plugin update switch. Shared by the plugin settings
+/// dialog and the `pluginCatalogCheck` task-level `autoUpdate` patch so both
+/// surfaces read and write one persisted value.
+pub(crate) fn set_auto_update(state: &AppState, value: bool) -> Result<(), String> {
+    let mut settings = load_settings(state);
+    settings.auto_update = value;
+    state
+        .alert_store
+        .put(SETTINGS_KEY, &settings)
+        .map(|_| ())
+        .map_err(|_| "保存插件自动更新设置失败".to_string())
+}
+
 /// Effective outbound proxy policy for plugin source/package downloads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PluginProxyChoice {
