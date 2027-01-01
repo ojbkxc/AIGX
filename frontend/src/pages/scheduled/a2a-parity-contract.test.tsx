@@ -30,7 +30,7 @@ describe('scheduled tasks page 1:1 with A2A', () => {
 
   it('keeps degraded items explicit (disabled + reason), never fake', () => {
     for (const marker of [
-      'AIGX 没有任务网络代理池', 'AIGX 未配置系统通知通道', '官方商店暂无可用任务插件',
+      'AIGX 没有任务网络代理池', 'AIGX 通知中心未启用或未配置可用渠道', '官方商店暂无可用任务插件',
       '草稿 · 未批准', '结果未知',
     ]) expect(all, marker).toContain(marker);
   });

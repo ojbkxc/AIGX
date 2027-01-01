@@ -66,9 +66,8 @@ describe('ScheduledJobConfigDialog 通知/验证码通道事实文案', () => {
     const notifySwitch = screen.getByRole('switch', { name: '允许系统通知' }) as HTMLButtonElement;
     expect(notifySwitch.disabled).toBe(true);
     expect(notifySwitch.getAttribute('aria-checked')).toBe('false');
-    expect(notifySwitch.title).toContain('任务脚本通知桥未接入');
-    expect(screen.getByText(/ctx\.notify 桥未接入/)).toBeTruthy();
-    expect(screen.getByText(/AIGX 未配置系统通知通道/)).toBeTruthy();
+    expect(notifySwitch.title).toContain('通知中心未启用或未配置可用渠道');
+    expect(screen.getByText(/AIGX 通知中心未启用或未配置可用渠道/)).toBeTruthy();
 
     const captchaSwitch = screen.getByRole('switch', { name: '允许人机验证' }) as HTMLButtonElement;
     expect(captchaSwitch.disabled).toBe(true);
@@ -76,17 +75,18 @@ describe('ScheduledJobConfigDialog 通知/验证码通道事实文案', () => {
     expect(screen.getByText('允许人机验证')).toBeTruthy();
   });
 
-  it('通道已配置时不显示未接入提示，通知开关可用', () => {
+  it('通道已配置时不显示未配置提示，通知开关可用', () => {
     renderDialog(buildPlugin({
       notifyChannel: 'telegram',
       notifyAllowed: true,
       captchaChannel: 'desktop_bridge',
       captchaAllowed: true,
     }));
-    expect(screen.queryByText(/ctx\.notify 桥未接入/)).toBeNull();
+    expect(screen.queryByText(/通知中心未启用或未配置可用渠道/)).toBeNull();
     expect(screen.queryByText(/人机验证交互桥未接入/)).toBeNull();
     const notifySwitch = screen.getByRole('switch', { name: '允许系统通知' }) as HTMLButtonElement;
     expect(notifySwitch.disabled).toBe(false);
     expect(notifySwitch.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText(/由已批准脚本声明的 notify 权限启用/)).toBeTruthy();
   });
 });

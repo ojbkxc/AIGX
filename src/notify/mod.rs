@@ -451,6 +451,62 @@ impl NotifyService {
         }
     }
 
+    /// 任务插件 `ctx.notify.send(title, body)` 的真实投递：把一条任务通知发到
+    /// 通知中心里已就绪的渠道（Telegram / Slack / Webhook / Bark），返回实际
+    /// 接受的渠道列表。总开关关闭或没有就绪渠道时返回空列表，调用方据此如实
+    /// 报告 `sent=false`，不伪造已发送。
+    pub async fn deliver_task_notification(&self, title: &str, body: &str) -> Vec<&'static str> {
+        let cfg = self.config.read().await.clone();
+        if !cfg.enabled {
+            return Vec::new();
+        }
+        let text = match (title.is_empty(), body.is_empty()) {
+            (true, _) => body.to_string(),
+            (false, true) => title.to_string(),
+            (false, false) => format!("{title}\n{body}"),
+        };
+        let mut delivered = Vec::new();
+        if cfg.telegram_ready() {
+            let escaped = text
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            match self.send_telegram_with(&cfg, &escaped).await {
+                Ok(()) => delivered.push("telegram"),
+                Err(error) => warn!("Task notify telegram failed: {error}"),
+            }
+        }
+        if cfg.slack_ready() {
+            match self.send_slack_with(&cfg, "info", &text).await {
+                Ok(()) => delivered.push("slack"),
+                Err(error) => warn!("Task notify slack failed: {error}"),
+            }
+        }
+        if cfg.webhook_ready() {
+            let payload = serde_json::json!({
+                "source": "task-plugin",
+                "title": title,
+                "message": body,
+            });
+            match self.send_webhook_with(&cfg, &payload).await {
+                Ok(()) => delivered.push("webhook"),
+                Err(error) => warn!("Task notify webhook failed: {error}"),
+            }
+        }
+        if cfg.bark_ready() {
+            let bark_title = if title.is_empty() {
+                "AIGX 任务通知"
+            } else {
+                title
+            };
+            match self.send_bark_with(&cfg, bark_title, body).await {
+                Ok(()) => delivered.push("bark"),
+                Err(error) => warn!("Task notify bark failed: {error}"),
+            }
+        }
+        delivered
+    }
+
     /// 异步触发通知（spawn，不阻塞调用方；信号量限流防并发通知风暴）
     pub fn notify_spawn(self: &Arc<Self>, event: NotifyEvent) {
         static NOTIFY_LIMIT: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> =
@@ -1228,5 +1284,21 @@ mod tests {
             validate_smtp_envelope("from@example.com", "u@example.com", "hi\r\nBcc: x@y.com")
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn task_notification_without_ready_channel_delivers_nothing() {
+        let service = NotifyService::new(NotifyConfig::default());
+        assert!(service
+            .deliver_task_notification("任务完成", "已签到")
+            .await
+            .is_empty());
+        let mut enabled_only = NotifyConfig::default();
+        enabled_only.enabled = true;
+        let service = NotifyService::new(enabled_only);
+        assert!(service
+            .deliver_task_notification("任务完成", "已签到")
+            .await
+            .is_empty());
     }
 }

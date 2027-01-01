@@ -712,9 +712,15 @@ mod enabled {
         if enabled.is_none() && notify_allowed.is_none() && captcha_allowed.is_none() {
             return Err("没有需要更新的字段".to_string());
         }
-        if notify_allowed == Some(true) || captcha_allowed == Some(true) {
+        if captcha_allowed == Some(true) {
             return Err(
-                "当前宿主未开放任务插件通知与交互式验证码通道，不能通过 PATCH 开启 notifyAllowed/captchaAllowed"
+                "当前宿主未开放任务插件交互式验证码通道，不能通过 PATCH 开启 captchaAllowed"
+                    .to_string(),
+            );
+        }
+        if notify_allowed == Some(true) {
+            return Err(
+                "notifyAllowed 由已批准脚本声明的 permissions.notify 与通知中心渠道决定，不能通过 PATCH 开启"
                     .to_string(),
             );
         }
@@ -749,17 +755,29 @@ mod enabled {
                 Value::String(module_sha256.to_string()),
             );
             object.insert("runtimeReady".to_string(), Value::Bool(runtime_ready));
+            let notify_configured = crate::plugin_runtime::task_notify_configured();
             object.insert(
                 "notifyChannel".to_string(),
-                Value::String("not_configured".to_string()),
+                Value::String(
+                    if notify_configured {
+                        "notification_center"
+                    } else {
+                        "not_configured"
+                    }
+                    .to_string(),
+                ),
             );
             object.insert(
                 "captchaChannel".to_string(),
                 Value::String("not_configured".to_string()),
             );
             object.insert("enabled".to_string(), Value::Bool(enabled));
-            // AIGX 无通知/验证码执行通道，权限恒为 false（由后端 PUT/PATCH 拒绝开启）。
-            object.insert("notifyAllowed".to_string(), Value::Bool(false));
+            // 通知权限由已批准脚本声明的 permissions.notify 决定（审批时已复核），
+            // 只有通知中心已接入投递通道时才报告为允许；验证码通道仍未接入。
+            object.insert(
+                "notifyAllowed".to_string(),
+                Value::Bool(view.declares_notify && notify_configured),
+            );
             object.insert("captchaAllowed".to_string(), Value::Bool(false));
         }
         entry
@@ -989,7 +1007,7 @@ mod enabled {
             "mode": "scheduled_task_plugins",
             "customer_checkin_separate": true,
             "proxy_supported": false,
-            "notify_supported": false,
+            "notify_supported": true,
             "captcha_supported": false,
             // Draft trial-runs are available in a sandbox: no network, no
             // notify/captcha, in-memory storage only, never approved or saved.

@@ -2,8 +2,10 @@
 //! directly: every request is re-authorized here against the validated policy.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -2309,6 +2311,29 @@ pub struct TaskHost {
     policy: Arc<PermissionPolicy>,
     storage: Arc<Mutex<TaskStorageInner>>,
     logs: CtxLog,
+    notify_delivery: Option<TaskNotifyDelivery>,
+}
+
+/// Delivery hook for `ctx.notify` from task plugins. The application installs
+/// it once at startup with its notification service; when absent, the task
+/// host keeps reporting `notify_host_not_configured` instead of pretending.
+pub type TaskNotifyDelivery = Arc<
+    dyn Fn(String, String) -> Pin<Box<dyn Future<Output = Result<Value, HostFailure>> + Send>>
+        + Send
+        + Sync,
+>;
+
+static TASK_NOTIFY_DELIVERY: OnceLock<TaskNotifyDelivery> = OnceLock::new();
+
+/// Install the process-wide task notification delivery. Returns false when a
+/// delivery was already installed (the first installation wins).
+pub fn install_task_notify_delivery(delivery: TaskNotifyDelivery) -> bool {
+    TASK_NOTIFY_DELIVERY.set(delivery).is_ok()
+}
+
+/// Whether a task notification delivery channel has been installed.
+pub fn task_notify_configured() -> bool {
+    TASK_NOTIFY_DELIVERY.get().is_some()
 }
 
 impl TaskHost {
@@ -2320,7 +2345,16 @@ impl TaskHost {
                 dirty: false,
             })),
             logs: CtxLog::default(),
+            notify_delivery: None,
         }
+    }
+
+    /// Bind a notification delivery for this host only (tests and custom
+    /// hosts). Production hosts use the process-wide delivery installed at
+    /// startup by the application.
+    pub fn with_notify_delivery(mut self, delivery: TaskNotifyDelivery) -> Self {
+        self.notify_delivery = Some(delivery);
+        self
     }
 
     pub fn logs(&self) -> &CtxLog {
@@ -2617,9 +2651,43 @@ impl HostBridge for TaskHost {
                         "plugin did not declare permissions.notify",
                     ));
                 }
-                // No global notification channel is bound in this runtime;
-                // never claim a notification was sent.
-                Ok(json!({ "sent": false, "reason": "notify_host_not_configured" }))
+                let delivery = self
+                    .notify_delivery
+                    .as_ref()
+                    .or_else(|| TASK_NOTIFY_DELIVERY.get());
+                let Some(delivery) = delivery else {
+                    // No notification channel is bound in this runtime; never
+                    // claim a notification was sent.
+                    return Ok(json!({ "sent": false, "reason": "notify_host_not_configured" }));
+                };
+                let title = request
+                    .params
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let body = request
+                    .params
+                    .get("body")
+                    .or_else(|| request.params.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if title.is_empty() && body.is_empty() {
+                    return Err(HostFailure::new(
+                        "invalid_request",
+                        "task.notify requires a non-empty title or body",
+                    ));
+                }
+                if title.chars().count() > 200 || body.chars().count() > 4000 {
+                    return Err(HostFailure::new(
+                        "invalid_request",
+                        "task.notify title or body exceeds the size limit",
+                    ));
+                }
+                delivery(title, body).await
             }
             "task.captcha" => {
                 if !self.policy.captcha {
@@ -3104,6 +3172,74 @@ mod tests {
         let snapshot = host.storage_snapshot().unwrap();
         assert!(snapshot.0);
         assert_eq!(snapshot.1.get("k").map(String::as_str), Some("v"));
+    }
+
+    #[tokio::test]
+    async fn task_host_delivers_notify_through_its_bound_channel() {
+        use std::sync::Mutex as StdMutex;
+        let seen: Arc<StdMutex<Vec<(String, String)>>> = Arc::new(StdMutex::new(Vec::new()));
+        let captured = seen.clone();
+        let delivery: TaskNotifyDelivery = Arc::new(move |title, body| {
+            captured
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push((title, body));
+            Box::pin(async { Ok(json!({ "sent": true, "channels": ["test"] })) })
+        });
+        let host = TaskHost::new(task_policy(json!({"notify": true})), BTreeMap::new())
+            .with_notify_delivery(delivery);
+        assert_eq!(
+            host.call(HostCallRequest::new(
+                "task.notify",
+                json!({"title": "任务完成", "body": "已签到", "data": null})
+            ))
+            .await
+            .unwrap(),
+            json!({"sent": true, "channels": ["test"]})
+        );
+        assert_eq!(
+            seen.lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_slice(),
+            [("任务完成".to_string(), "已签到".to_string())]
+        );
+        // Empty and oversized payloads are refused before any delivery.
+        assert_eq!(
+            host.call(HostCallRequest::new(
+                "task.notify",
+                json!({"title": "  ", "body": ""})
+            ))
+            .await
+            .unwrap_err()
+            .code,
+            "invalid_request"
+        );
+        assert_eq!(
+            host.call(HostCallRequest::new(
+                "task.notify",
+                json!({"title": "t", "body": "x".repeat(4001)})
+            ))
+            .await
+            .unwrap_err()
+            .code,
+            "invalid_request"
+        );
+        // A script that did not declare permissions.notify is still refused.
+        let undeclared = TaskHost::new(task_policy(json!({})), BTreeMap::new())
+            .with_notify_delivery(Arc::new(|_, _| {
+                Box::pin(async { Ok(json!({"sent": true})) })
+            }));
+        assert_eq!(
+            undeclared
+                .call(HostCallRequest::new(
+                    "task.notify",
+                    json!({"title": "t", "body": "b"})
+                ))
+                .await
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
     }
 
     #[tokio::test]

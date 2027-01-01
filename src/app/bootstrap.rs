@@ -451,6 +451,36 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     // 启动时先从 FileStore 恢复管理界面保存过的配置（无记录则用 config.toml 值）
     let notify_service = Arc::new(NotifyService::new(config.notify.clone()));
     notify_service.restore_config(&store).await;
+    // 任务插件 `ctx.notify` 的真实投递：交给通知中心里已就绪的渠道
+    // （Telegram / Slack / Webhook / Bark）；没有就绪渠道时如实返回 sent=false。
+    {
+        let service = notify_service.clone();
+        let delivery: crate::plugin_runtime::TaskNotifyDelivery = Arc::new(
+            move |title: String,
+                  body: String|
+                  -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<serde_json::Value, crate::plugin_runtime::HostFailure>,
+                        > + Send,
+                >,
+            > {
+                let service = service.clone();
+                Box::pin(async move {
+                    let channels = service.deliver_task_notification(&title, &body).await;
+                    if channels.is_empty() {
+                        Ok(serde_json::json!({
+                            "sent": false,
+                            "reason": "no_notify_channel_ready",
+                        }))
+                    } else {
+                        Ok(serde_json::json!({ "sent": true, "channels": channels }))
+                    }
+                })
+            },
+        );
+        let _ = crate::plugin_runtime::install_task_notify_delivery(delivery);
+    }
 
     // 初始化告警规则评估器（持久化：FileStore 加载规则集与历史）
     let alert_evaluator = notify::alert_patrol::shared_evaluator_persistent(&store);

@@ -274,14 +274,17 @@ export default function ScheduledJobConfigDialog({
                     <span>
                       {t('允许系统通知')}
                       {!notifyConfigured && (
-                        <span className="scheduled-hint"> · {t('AIGX 未配置系统通知通道（通知中心渠道已可用，但任务脚本 ctx.notify 桥未接入），当前不可开启')}</span>
+                        <span className="scheduled-hint"> · {t('AIGX 通知中心未启用或未配置可用渠道（Telegram / Slack / Webhook / Bark），当前不可开启')}</span>
+                      )}
+                      {notifyConfigured && draftPlugin.notifyAllowed === true && (
+                        <span className="scheduled-hint"> · {t('由已批准脚本声明的 notify 权限启用，通知经通知中心投递')}</span>
                       )}
                     </span>
                     <Switch
                       checked={notifyConfigured && draftPlugin.notifyAllowed === true}
                       disabled={!notifyConfigured || !onTogglePluginNotify}
                       ariaLabel={t('允许系统通知')}
-                      title={notifyConfigured ? undefined : t('AIGX 未配置系统通知通道：任务脚本通知桥未接入通知中心')}
+                      title={notifyConfigured ? undefined : t('AIGX 通知中心未启用或未配置可用渠道（Telegram / Slack / Webhook / Bark）')}
                       onChange={(checked) => onTogglePluginNotify?.(draftPlugin, checked)}
                     />
                   </div>

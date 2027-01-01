@@ -11452,8 +11452,6 @@
   "保存安全检查设置": "Save safeguards settings",
   "JSON 请求：input + voice（+ model）；响应为二进制音频字节与上游 Content-Type": "JSON request: input + voice (+ model); response is binary audio bytes with upstream Content-Type",
   "允许人机验证": "Allow human verification",
-  "AIGX 未配置系统通知通道（通知中心渠道已可用，但任务脚本 ctx.notify 桥未接入），当前不可开启": "AIGX task notification channel is not connected (notification center channels are available, but the task script ctx.notify bridge is not wired); cannot enable now",
-  "AIGX 未配置系统通知通道：任务脚本通知桥未接入通知中心": "AIGX task notification channel is not connected: task script notification bridge is not linked to the notification center",
   "人机验证交互桥未接入（缺任务验证码队列与轮询通道），触发时记为需人工处理": "Interactive captcha bridge is not connected (missing task captcha queue and polling endpoint); runs that trigger it are marked as needing manual action",
   "上次续期结果未确认，不会重放一次性刷新令牌；请到账号页重新登录": "Last renewal outcome was unconfirmed; the one-time refresh token will not be replayed. Please sign in again on the Accounts page",
   "自动签到失败时发送通知（仅定时/自动签到触发，手动签到不发；默认关闭，需总开关开启）": "Notify when automatic check-in fails (triggered only by scheduled/auto check-in, never manual; off by default and requires the master switch)",
@@ -12141,5 +12139,8 @@
   "新版本权限有变化，未自动批准，请单独确认更新": "New version changes permissions; it was not auto-approved. Confirm the update separately.",
   "需检查 {{warn}} 个，结果待确认 {{unconfirmed}} 个。": "{{warn}} need review, {{unconfirmed}} result(s) unconfirmed.",
   "开启后只自动升级已批准且权限未变化的候选；未批准或权限变化的项仍需人工确认。": "When enabled, only candidates that are already approved and have unchanged permissions are upgraded automatically; unapproved candidates or ones with permission changes still need manual confirmation.",
-  "试跑在沙箱中运行：不发起网络请求，不发送通知或验证码，存储仅用于本次试跑。": "Trial runs execute in a sandbox: no network requests, no notifications or captcha, and storage is kept for this run only."
+  "试跑在沙箱中运行：不发起网络请求，不发送通知或验证码，存储仅用于本次试跑。": "Trial runs execute in a sandbox: no network requests, no notifications or captcha, and storage is kept for this run only.",
+  "AIGX 通知中心未启用或未配置可用渠道（Telegram / Slack / Webhook / Bark），当前不可开启": "AIGX notifications are disabled or no channel is ready (Telegram / Slack / Webhook / Bark); it cannot be enabled yet.",
+  "由已批准脚本声明的 notify 权限启用，通知经通知中心投递": "Enabled by the notify permission declared by the approved script; notifications are delivered through the notification center.",
+  "AIGX 通知中心未启用或未配置可用渠道（Telegram / Slack / Webhook / Bark）": "AIGX notifications are disabled or no channel is ready (Telegram / Slack / Webhook / Bark)"
 }
