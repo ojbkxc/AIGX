@@ -578,6 +578,7 @@ async fn plugin_catalog_sources(
 #[cfg(feature = "sqlite-kv")]
 async fn plugin_catalog_assessments(
     state: &AppState,
+    allow_prerelease: bool,
 ) -> Result<Vec<PluginUpdateAssessment>, String> {
     let store = state.alert_store.clone();
     let data_dir = state.data_dir.clone();
@@ -586,7 +587,7 @@ async fn plugin_catalog_assessments(
             crate::plugin_package::center::Registry::with_artifacts(store.as_ref(), &data_dir)
                 .map_err(|error| format!("打开插件中心失败：{error}"))?;
         registry
-            .plugin_update_assessments()
+            .plugin_update_assessments_with_channel(allow_prerelease)
             .map_err(|error| format!("读取已安装插件更新状态失败：{error}"))
     })
     .await
@@ -717,7 +718,9 @@ async fn complete_plugin_catalog_check(
                     let mut assessed = 0usize;
                     let mut updatable = 0usize;
                     let mut assess_error = false;
-                    match plugin_catalog_assessments(state).await {
+                    let config = state.config_manager.get().await;
+                    let allow_prerelease = crate::api::admin::plugin_catalog::a2a_extras::effective_channel_allows_prerelease(state, &config);
+                    match plugin_catalog_assessments(state, allow_prerelease).await {
                         Ok(list) => {
                             assessed = list.len();
                             if list.is_empty() {

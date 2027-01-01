@@ -145,6 +145,30 @@ fn load_settings(state: &AppState) -> PluginSettings {
         .unwrap_or_default()
 }
 
+/// Effective update-channel policy: whether prerelease releases may be offered
+/// as update candidates. `follow` inherits the software update preference
+/// (`update.include_prerelease`); `custom` uses the saved stable/beta switches
+/// (the patch endpoint refuses a custom mode with both switched off).
+pub(crate) fn channel_allows_prerelease(
+    settings: &PluginSettings,
+    config: &crate::config::AppConfig,
+) -> bool {
+    if settings.channel_mode == "custom" {
+        settings.beta
+    } else {
+        config.update.include_prerelease
+    }
+}
+
+/// Resolve the effective update-channel policy from the persisted plugin
+/// settings and the current configuration.
+pub(crate) fn effective_channel_allows_prerelease(
+    state: &AppState,
+    config: &crate::config::AppConfig,
+) -> bool {
+    channel_allows_prerelease(&load_settings(state), config)
+}
+
 /// Effective outbound proxy policy for plugin source/package downloads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PluginProxyChoice {

@@ -1366,8 +1366,11 @@ pub(crate) async fn list_installs(State(state): State<AppState>, headers: Header
     authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
     {
+        let config = state.config_manager.get().await;
+        let allow_prerelease =
+            super::a2a_extras::effective_channel_allows_prerelease(&state, &config);
         let installs = call_registry(&state, None, |registry| {
-            registry.list_installs_with_updates()
+            registry.list_installs_with_updates_with_channel(allow_prerelease)
         })
         .await?;
         let (runner_attached, runtime_authorized) = global_runner_flags();
@@ -1407,8 +1410,11 @@ pub(crate) async fn check_update(State(state): State<AppState>, headers: HeaderM
     authorized(&state, &headers).await?;
     #[cfg(feature = "sqlite-kv")]
     {
+        let config = state.config_manager.get().await;
+        let allow_prerelease =
+            super::a2a_extras::effective_channel_allows_prerelease(&state, &config);
         let installs = call_registry(&state, None, |registry| {
-            registry.list_installs_with_updates()
+            registry.list_installs_with_updates_with_channel(allow_prerelease)
         })
         .await?;
         let rows: Vec<Value> = installs

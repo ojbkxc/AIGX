@@ -2050,9 +2050,19 @@ impl<'a> Registry<'a> {
     }
 
     /// Evaluate real `updatable` state for every install record without
-    /// mutating the book. Reused by maintenance checks and unit tests.
+    /// mutating the book, with every channel enabled (unit-test helper).
+    #[cfg(test)]
     pub(crate) fn plugin_update_assessments(
         &self,
+    ) -> anyhow::Result<Vec<updatable::PluginUpdateAssessment>> {
+        self.plugin_update_assessments_with_channel(true)
+    }
+
+    /// Channel-aware update assessment: `allow_prerelease == false` (stable
+    /// channel only) hides verified prerelease candidates from update results.
+    pub(crate) fn plugin_update_assessments_with_channel(
+        &self,
+        allow_prerelease: bool,
     ) -> anyhow::Result<Vec<updatable::PluginUpdateAssessment>> {
         let Some(book) = self.load_book()? else {
             return Ok(Vec::new());
@@ -2061,7 +2071,13 @@ impl<'a> Registry<'a> {
             .installs
             .values()
             .map(|install| {
-                updatable::assess_install(install, &book.sources, &book.snapshots, &book.previews)
+                updatable::assess_install(
+                    install,
+                    &book.sources,
+                    &book.snapshots,
+                    &book.previews,
+                    allow_prerelease,
+                )
             })
             .collect())
     }
@@ -2071,6 +2087,15 @@ impl<'a> Registry<'a> {
     /// same snapshot even while concurrent writers commit new revisions.
     pub(crate) fn list_installs_with_updates(
         &self,
+    ) -> anyhow::Result<Vec<updatable::InstallWithUpdate>> {
+        self.list_installs_with_updates_with_channel(true)
+    }
+
+    /// Channel-aware install list: `allow_prerelease == false` (stable channel
+    /// only) hides verified prerelease candidates from `updatable`/`update`.
+    pub(crate) fn list_installs_with_updates_with_channel(
+        &self,
+        allow_prerelease: bool,
     ) -> anyhow::Result<Vec<updatable::InstallWithUpdate>> {
         let Some(book) = self.load_book()? else {
             return Ok(Vec::new());
@@ -2084,6 +2109,7 @@ impl<'a> Registry<'a> {
                     &book.sources,
                     &book.snapshots,
                     &book.previews,
+                    allow_prerelease,
                 );
                 updatable::InstallWithUpdate {
                     install: install.clone(),

@@ -99,6 +99,7 @@ pub(super) fn assess_install(
     sources: &BTreeMap<String, SourceConfig>,
     snapshots: &BTreeMap<String, Snapshot>,
     previews: &BTreeMap<String, PreviewRecord>,
+    allow_prerelease: bool,
 ) -> PluginUpdateAssessment {
     let plugin_id = install.plugin_id.as_str();
     if install.state != PluginState::Enabled {
@@ -135,7 +136,15 @@ pub(super) fn assess_install(
         return PluginUpdateAssessment::without_update(plugin_id, UpdateStatus::SnapshotStale);
     }
     if let Some(discovery) = &snapshot.upstream_discovery {
-        return assess_feed_install(install, current, source, snapshot, discovery, previews);
+        return assess_feed_install(
+            install,
+            current,
+            source,
+            snapshot,
+            discovery,
+            previews,
+            allow_prerelease,
+        );
     }
     let Some(entry) = snapshot
         .entries
@@ -153,7 +162,14 @@ pub(super) fn assess_install(
     let mut has_newer_release = false;
     let mut undetermined = false;
     let mut best: Option<(&CatalogRelease, &PreviewRecord)> = None;
-    for release in entry.releases.iter().filter(|release| release.enabled) {
+    // Update channel: when the beta channel is off, prerelease catalog
+    // releases are not offered as update candidates. They stay in the
+    // snapshot and remain installable explicitly; they are only skipped here.
+    for release in entry
+        .releases
+        .iter()
+        .filter(|release| release.enabled && (allow_prerelease || !release.prerelease))
+    {
         match crate::update::compare_versions(&release.version, &current.version) {
             Some(1) => {
                 has_newer_release = true;
@@ -214,6 +230,7 @@ fn assess_feed_install(
     snapshot: &Snapshot,
     discovery: &UpstreamDiscovery,
     previews: &BTreeMap<String, PreviewRecord>,
+    allow_prerelease: bool,
 ) -> PluginUpdateAssessment {
     let plugin_id = install.plugin_id.as_str();
     let Some(package) = discovery
@@ -239,6 +256,9 @@ fn assess_feed_install(
     let mut undetermined = false;
     let mut best: Option<(&DiscoveryArtifact, &PreviewRecord)> = None;
     for release in &package.releases {
+        if !allow_prerelease && release.prerelease {
+            continue;
+        }
         let Some(artifact) = release.artifact.as_ref() else {
             continue;
         };
@@ -598,11 +618,16 @@ mod tests {
         }
 
         fn assess(&self) -> PluginUpdateAssessment {
+            self.assess_with_channel(true)
+        }
+
+        fn assess_with_channel(&self, allow_prerelease: bool) -> PluginUpdateAssessment {
             assess_install(
                 &self.install,
                 &self.sources,
                 &self.snapshots,
                 &self.previews,
+                allow_prerelease,
             )
         }
     }
@@ -625,6 +650,30 @@ mod tests {
             })
         );
         assert_eq!(assessment.status.as_str(), "updatable");
+    }
+
+    #[test]
+    fn prerelease_candidate_requires_the_beta_channel() {
+        let mut fixture = Fixture::new();
+        {
+            let snapshot = fixture.snapshots.get_mut(SOURCE).unwrap();
+            let entry = snapshot.entries.first_mut().unwrap();
+            let candidate = entry
+                .releases
+                .iter_mut()
+                .find(|release| release.version == CANDIDATE)
+                .unwrap();
+            candidate.prerelease = true;
+        }
+        // Stable-only channel: the verified prerelease candidate is not
+        // offered; the install is reported up to date, not as a failure.
+        let stable = fixture.assess_with_channel(false);
+        assert_eq!(stable.status, UpdateStatus::UpToDate);
+        assert!(stable.update.is_none());
+        // Beta channel: the same snapshot and preview offer it again.
+        let beta = fixture.assess_with_channel(true);
+        assert_eq!(beta.status, UpdateStatus::Updatable);
+        assert_eq!(beta.update.unwrap().candidate_version, CANDIDATE);
     }
 
     #[test]

@@ -452,7 +452,7 @@ export function PluginSettingsDialog({
             <div className="plugins-settings-pane">
               <h3>{t('更新通道')}</h3>
               <p className="form-hint">
-                {t('默认跟随软件更新设置中的预发布版本（beta）关注项；单独设置的正式版/beta 偏好目前作为本地通道偏好保存，版本可用性仍以目录条目启用状态与安装审批为准，不会降级。')}
+                {t('默认跟随软件更新设置中的预发布版本（beta）关注项；未关注 beta 时，预发布版本不会作为更新候选提示，正式版更新不受影响。通道只影响更新检查与提示，安装仍需校验与审批，不会自动降级。')}
               </p>
               <div className="plugins-setting-row">
                 <label htmlFor="ps-channel-mode">{t('通道模式')}</label>
