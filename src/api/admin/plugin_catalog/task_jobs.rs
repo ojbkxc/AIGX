@@ -111,6 +111,19 @@ pub(crate) async fn parse_script(State(state): State<AppState>, request: Request
     }
 }
 
+pub(crate) async fn preview_script(State(state): State<AppState>, request: Request) -> Reply {
+    let _actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::preview_script(request).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, request);
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn import_task_plugin(State(state): State<AppState>, request: Request) -> Reply {
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
@@ -978,10 +991,10 @@ mod enabled {
             "proxy_supported": false,
             "notify_supported": false,
             "captcha_supported": false,
-            // AIGX never executes unapproved task scripts, so the editor's
-            // sandbox trial-run is disabled with an explicit reason.
-            "preview_supported": false,
-            "preview_reason": "AIGX 不试跑未审批脚本；请保存为停用草稿并经插件中心审批启用后再运行任务。",
+            // Draft trial-runs are available in a sandbox: no network, no
+            // notify/captcha, in-memory storage only, never approved or saved.
+            "preview_supported": true,
+            "preview_reason": Value::Null,
             "plugins": entries,
             // Disabled draft versions (never approved, never runnable).
             "drafts": draft_entries,
@@ -1008,6 +1021,67 @@ mod enabled {
         Ok(no_store(json!({
             "plugin": normalized,
             "rawScript": view.serialize_single_file(),
+        })))
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct PreviewBody {
+        raw_script: String,
+        #[serde(default)]
+        action_id: Option<String>,
+        #[serde(default)]
+        values: serde_json::Map<String, Value>,
+        #[serde(default)]
+        storage: std::collections::BTreeMap<String, String>,
+    }
+
+    /// Single-flight guard: only one draft preview runs at a time so an
+    /// administrator cannot exhaust the server with parallel QuickJS runs.
+    static PREVIEW_GUARD: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+    /// `POST /api/task-plugins/preview` — sandboxed trial run of an unsaved
+    /// draft script (header + body). Never installs, approves or persists
+    /// anything; outbound HTTP, notify and captcha are denied and storage is
+    /// kept in memory for this run only.
+    pub(super) async fn preview_script(request: Request) -> Reply {
+        let body: PreviewBody = read_json(request, MAX_SCRIPT_BODY).await?;
+        if body.raw_script.trim().is_empty() {
+            return Err(error_response("请先输入任务脚本", StatusCode::BAD_REQUEST));
+        }
+        if let Some(action) = body.action_id.as_deref() {
+            if action.is_empty()
+                || action.len() > 128
+                || !action
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+            {
+                return Err(error_response("任务动作 ID 无效", StatusCode::BAD_REQUEST));
+            }
+        }
+        if let Err(message) =
+            crate::plugin_runtime::task::validate_initial_storage_map(&body.storage)
+        {
+            return Err(error_response(&message, StatusCode::BAD_REQUEST));
+        }
+        let Ok(_permit) = PREVIEW_GUARD.try_acquire() else {
+            return Err(error_response(
+                "已有试跑正在进行，请稍后再试",
+                StatusCode::TOO_MANY_REQUESTS,
+            ));
+        };
+        let form: std::collections::BTreeMap<String, Value> = body.values.into_iter().collect();
+        let (outcome, storage) = crate::plugin_package::task_plugins::driver::preview_script(
+            &body.raw_script,
+            body.action_id,
+            form,
+            body.storage,
+            30,
+        )
+        .await;
+        Ok(no_store(json!({
+            "outcome": outcome,
+            "storage": storage,
         })))
     }
 

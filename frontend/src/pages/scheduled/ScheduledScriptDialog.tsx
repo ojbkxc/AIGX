@@ -569,7 +569,11 @@ export default function ScheduledScriptDialog({
               {previewLogs ? (
                 <pre className="scheduled-script-logs" aria-label={t('试跑日志')}>{previewLogs}</pre>
               ) : null}
-              {previewSupported ? null : (
+              {previewSupported ? (
+                <p className="scheduled-hint">
+                  {t('试跑在沙箱中运行：不发起网络请求，不发送通知或验证码，存储仅用于本次试跑。')}
+                </p>
+              ) : (
                 <p className="scheduled-hint" data-testid="scheduled-preview-unsupported">
                   {previewReason || t('AIGX 不试跑未审批脚本；请保存为停用草稿并经插件中心审批启用后再运行任务。')}
                 </p>

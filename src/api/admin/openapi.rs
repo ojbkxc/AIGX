@@ -1997,6 +1997,9 @@ fn paths_settings_ops() -> Value {
         "/api/task-plugins/import": {
             "post": op_body("插件", "导入单文件任务脚本为停用草稿（与 POST /api/task-plugins 等价；仅 rawScript，不泄密钥）", "{rawScript}")
         },
+        "/api/task-plugins/preview": {
+            "post": op_body("插件", "沙箱试跑未保存的任务脚本草稿（单并发；不安装、不批准、不落盘；禁网、禁通知与验证码，存储仅驻内存）", "{rawScript, actionId?, values?, storage?}")
+        },
         "/api/task-plugins/{id}": {
             "put": op_body("插件", "编辑停用草稿（rawScript 头部 id 必须一致；expectedRevision 过期返回 409；已审批安装插件不可直接编辑）", "{rawScript, expectedRevision?}"),
             "patch": op_body("插件", "部分更新已安装任务插件（enabled 启停经插件中心审批/生命周期持久化；notifyAllowed/captchaAllowed 仅允许 false；草稿拒绝）", "{enabled?, notifyAllowed?, captchaAllowed?}"),

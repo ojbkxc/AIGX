@@ -1094,6 +1094,10 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::task_jobs::import_task_plugin),
         )
         .route(
+            "/api/task-plugins/preview",
+            post(api::admin::plugin_catalog::task_jobs::preview_script),
+        )
+        .route(
             "/api/task-plugins/:id",
             put(api::admin::plugin_catalog::task_jobs::update_task_plugin)
                 .patch(api::admin::plugin_catalog::task_jobs::patch_task_plugin)

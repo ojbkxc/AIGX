@@ -473,6 +473,135 @@ fn is_safe_image_data_url(raw: &str) -> bool {
     .any(|prefix| raw.starts_with(prefix))
 }
 
+/// Sandboxed trial-run of an unsaved task script draft (`POST
+/// /api/task-plugins/preview`). Never installs, approves or persists
+/// anything, and performs no external side effects: outbound HTTP, notify and
+/// captcha are all denied for the draft, and `ctx.storage` lives only in
+/// memory for this one run. The returned storage map is the preview's final
+/// in-memory state, never written to the task store.
+pub(crate) async fn preview_script(
+    script: &str,
+    action_id: Option<String>,
+    form: BTreeMap<String, Value>,
+    initial_storage: BTreeMap<String, String>,
+    timeout_seconds: i64,
+) -> (TaskExecutionOutcome, BTreeMap<String, String>) {
+    use crate::plugin_runtime::task::{
+        task_state_envelope, QuickJsTaskRunner, TaskRunInput, TaskSpec,
+    };
+
+    let started = Instant::now();
+    let mut spec = match TaskSpec::parse(script) {
+        Ok(spec) => spec,
+        Err(failure) => {
+            return (
+                failed_outcome(
+                    &started,
+                    &failure.code,
+                    failure.message,
+                    false,
+                    initial_storage.clone(),
+                ),
+                initial_storage,
+            );
+        }
+    };
+    // Sandbox: an unapproved draft never reaches the network or a real
+    // notification / captcha channel, even if its header declares them.
+    spec.policy.task_domains.clear();
+    spec.policy.notify = false;
+    spec.policy.captcha = false;
+    let requested = if timeout_seconds > 0 {
+        timeout_seconds
+    } else {
+        spec.default_timeout.unwrap_or(30)
+    };
+    let timeout_seconds = requested.clamp(1, 60) as u64;
+    let timeout = Duration::from_secs(timeout_seconds);
+    let runner = QuickJsTaskRunner::new(spec);
+    let host = runner.task_host(initial_storage.clone());
+    let task_meta = json!({
+        "id": "preview",
+        "name": runner.spec().name,
+        "pluginId": runner.spec().id,
+        "trigger": if action_id.is_some() { "action" } else { "schedule" },
+    });
+    let mut input = match action_id {
+        Some(action) => TaskRunInput::action(action, form, task_meta),
+        None => TaskRunInput::schedule(form, task_meta),
+    };
+    input.timeout = Some(timeout);
+    let bridge: std::sync::Arc<dyn crate::plugin_runtime::HostBridge> = host.clone();
+    let result = tokio::time::timeout(
+        timeout + Duration::from_secs(5),
+        runner.run_task(input, bridge),
+    )
+    .await;
+    let duration_ms = started.elapsed().as_millis() as i64;
+    match result {
+        Ok(Ok(value)) => {
+            let envelope = task_state_envelope(value, &host);
+            let mut outcome = TaskExecutionOutcome {
+                success: true,
+                duration_ms,
+                new_storage: initial_storage.clone(),
+                ..Default::default()
+            };
+            apply_capture_state(&mut outcome, &envelope);
+            let script_result = raw_result(&envelope);
+            apply_script_return(&mut outcome, script_result);
+            let storage = if outcome.new_storage_ready {
+                outcome.new_storage.clone()
+            } else {
+                initial_storage
+            };
+            (outcome, storage)
+        }
+        Ok(Err(failure)) => {
+            let uncertain = failure.code == failure_code::TIMEOUT
+                || failure.code == failure_code::CANCELLED
+                || failure.code == failure_code::WORKER_CRASHED
+                || failure.code == failure_code::PROTOCOL;
+            let message = if failure.code == failure_code::TIMEOUT {
+                format!("任务执行超过 {timeout_seconds} 秒超时上限")
+            } else {
+                failure.message.clone()
+            };
+            let outcome = TaskExecutionOutcome {
+                success: false,
+                uncertain,
+                duration_ms,
+                output: String::new(),
+                error: Some(message),
+                failure_code: Some(failure.code),
+                message: None,
+                level: None,
+                qr_text: None,
+                qr_image_data_url: None,
+                image_data_url: None,
+                status_patch: None,
+                patch_form: None,
+                storage_updated: false,
+                storage_dirty: false,
+                new_storage: initial_storage.clone(),
+                new_storage_ready: false,
+                persistence: TaskPersistence::Persisted,
+            };
+            (outcome, initial_storage)
+        }
+        Err(_) => (
+            failed_outcome(
+                &started,
+                failure_code::TIMEOUT,
+                format!("任务执行超过 {timeout_seconds} 秒超时上限"),
+                true,
+                initial_storage.clone(),
+            ),
+            initial_storage,
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,5 +720,57 @@ mod tests {
                 .map(String::len),
             Some(120)
         );
+    }
+
+    #[tokio::test]
+    async fn preview_runs_draft_in_sandbox_with_memory_storage_only() {
+        let script = "/* @agent2api-task-plugin\n\
+{\"id\":\"preview-demo\",\"name\":\"Preview demo\",\"version\":\"1.0.0\",\"permissions\":{\"domains\":[\"example.com\"],\"notify\":true,\"captcha\":true}}\n\
+*/\n\
+export async function onSchedule(ctx) {\n\
+  await ctx.storage.set('token', 'v1');\n\
+  let denied = 0;\n\
+  for (const call of [\n\
+    () => ctx.http.get('https://example.com/'),\n\
+    () => ctx.notify.send('title', 'body'),\n\
+    () => ctx.captcha.solve({}),\n\
+  ]) { try { await call(); } catch (e) { denied++; } }\n\
+  ctx.log('preview ran');\n\
+  return { message: 'preview done', status: { denied: String(denied) } };\n\
+}";
+        let (outcome, storage) =
+            preview_script(script, None, BTreeMap::new(), BTreeMap::new(), 5).await;
+        assert!(outcome.success, "preview failed: {:?}", outcome.error);
+        assert!(!outcome.uncertain);
+        assert!(outcome.output.contains("preview ran"));
+        assert_eq!(outcome.message.as_deref(), Some("preview done"));
+        assert_eq!(
+            outcome
+                .status_patch
+                .as_ref()
+                .and_then(|map| map.get("denied"))
+                .map(String::as_str),
+            Some("3"),
+            "draft preview must deny http, notify and captcha"
+        );
+        assert_eq!(storage.get("token").map(String::as_str), Some("v1"));
+    }
+
+    #[tokio::test]
+    async fn preview_rejects_a_script_without_a_valid_header() {
+        let (outcome, storage) = preview_script(
+            "export function onSchedule() {}",
+            None,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            5,
+        )
+        .await;
+        assert!(!outcome.success);
+        assert_eq!(
+            outcome.failure_code.as_deref(),
+            Some(failure_code::PROTOCOL)
+        );
+        assert!(storage.is_empty());
     }
 }
