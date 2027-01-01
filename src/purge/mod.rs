@@ -5283,10 +5283,14 @@ mod tests {
 
         assert!(apply_auto_preset(&mut messages, &cfg, &model));
         let system = messages[0].content_str();
-        assert!(system.starts_with(preset.body), "头部保留完整正文");
+        assert!(system.starts_with(preset.body.as_str()), "头部保留完整正文");
         assert!(system.contains("HOST"), "宿主提示词原样保留");
         assert!(system.ends_with(PRESET_TAIL_ANCHOR), "尾部追加短锚");
-        assert_eq!(system.matches(preset.body).count(), 1, "正文不得重复整份");
+        assert_eq!(
+            system.matches(preset.body.as_str()).count(),
+            1,
+            "正文不得重复整份"
+        );
         assert_eq!(system.matches(PRESET_TAIL_ANCHOR).count(), 1);
         let snapshot = system.to_string();
         assert!(!apply_auto_preset(&mut messages, &cfg, &model));
@@ -5311,7 +5315,7 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].role, Role::System);
         let system = messages[0].content_str();
-        assert!(system.starts_with(preset.body));
+        assert!(system.starts_with(preset.body.as_str()));
         assert!(system.ends_with(PRESET_TAIL_ANCHOR));
         assert_eq!(messages[1].content_str(), "hi");
     }
