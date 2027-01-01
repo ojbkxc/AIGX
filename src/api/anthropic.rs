@@ -1313,7 +1313,13 @@ pub async fn handle_messages(
                         && attempt_index >= purge_cfg.fallback_trigger_attempt
                         && !purge_cfg.fallback_models.is_empty()
                     {
-                        match super::openai::peek_for_refusal(s, &purge_cfg.refusal_patterns).await
+                        match super::openai::peek_for_refusal(
+                            s,
+                            &purge_cfg.refusal_patterns,
+                            purge_cfg.reasoning_stop,
+                            purge_cfg.reasoning_prefix_chars as usize,
+                        )
+                        .await
                         {
                             super::openai::Peek::Refused => {
                                 crate::purge::record_refusal();

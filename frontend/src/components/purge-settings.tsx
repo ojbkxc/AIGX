@@ -24,6 +24,7 @@ const targets: Record<Exclude<BoolKey, 'enabled'>, { column: number; anchor: str
   universal_fallback: { column: 1, anchor: 'presets', label: '预设库' },
   reduce_reasoning: { column: 2, anchor: 'reasoning-floor', label: '降档目标' },
   cross_source_fallback: { column: 2, anchor: 'fallback-models', label: '重试设置' },
+  reasoning_stop: { column: 2, anchor: 'reasoning-prefix-chars', label: '早停窗口' },
   skill_inject: { column: 2, anchor: 'skill-dir', label: '技能目录' },
 };
 

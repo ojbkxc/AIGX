@@ -1173,6 +1173,12 @@ fn normalize(mut cfg: PurgeSettings) -> PurgeSettings {
     cfg.retry_limit = cfg.retry_limit.clamp(1, 32);
     cfg.fallback_trigger_attempt = cfg.fallback_trigger_attempt.clamp(1, 32);
     cfg.skill_inject_limit = cfg.skill_inject_limit.clamp(16, 20_000);
+    cfg.reasoning_prefix_chars = cfg.reasoning_prefix_chars.clamp(
+        crate::purge::MIN_REASONING_PREFIX_CHARS,
+        crate::purge::MAX_REASONING_PREFIX_CHARS,
+    );
+    cfg.auto_preset_position =
+        crate::purge::normalize_auto_preset_position(&cfg.auto_preset_position).to_string();
 
     cfg.reasoning_floor = trim_or(&cfg.reasoning_floor, "low");
     cfg.auto_preset_id = cfg.auto_preset_id.trim().to_string();
@@ -1626,5 +1632,30 @@ mod tests {
             out["data"]["detail"]["auto_preset_match"],
             json!("universal")
         );
+    }
+
+    #[test]
+    fn normalize_clamps_reasoning_prefix_and_preset_position() {
+        let low = normalize(PurgeSettings {
+            reasoning_prefix_chars: 1,
+            auto_preset_position: " Both ".to_string(),
+            ..PurgeSettings::default()
+        });
+        assert_eq!(
+            low.reasoning_prefix_chars,
+            crate::purge::MIN_REASONING_PREFIX_CHARS
+        );
+        assert_eq!(low.auto_preset_position, "both");
+
+        let high = normalize(PurgeSettings {
+            reasoning_prefix_chars: 99_999,
+            auto_preset_position: "middle".to_string(),
+            ..PurgeSettings::default()
+        });
+        assert_eq!(
+            high.reasoning_prefix_chars,
+            crate::purge::MAX_REASONING_PREFIX_CHARS
+        );
+        assert_eq!(high.auto_preset_position, "head");
     }
 }

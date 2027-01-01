@@ -1174,6 +1174,7 @@ export default function PurgeConsole(): JSX.Element {
     skill_inject_limit: '',
     fallback_trigger_attempt: '',
     retry_limit: '',
+    reasoning_prefix_chars: '',
   });
   const [numErrors, setNumErrors] = useState<Partial<Record<NumKey, string>>>({});
   // 改写预览（dry-run）：样例输入 + 改写结果（不写统计）
@@ -2914,6 +2915,7 @@ export default function PurgeConsole(): JSX.Element {
       draft?.synonym_enabled,
       draft?.reduce_reasoning,
       draft?.cross_source_fallback,
+      draft?.reasoning_stop,
       draft?.skill_inject,
       draft?.structured_prompt,
       draft?.auto_preset,
@@ -3764,6 +3766,18 @@ export default function PurgeConsole(): JSX.Element {
                 onChange={(event) => handleNumChange('retry_limit', event.target.value)}
                 onBlur={() => handleNumBlur(NUM_FIELDS[2])}
               />
+              <Input
+                label={t('思考链早停窗口（字符）')}
+                hint={t('流式探测时只检查 reasoning 前这么多字符里的拒绝决策；开启「思考链早停」后生效')}
+                type="number"
+                min={128}
+                max={8000}
+                value={numRaw.reasoning_prefix_chars}
+                error={numErrors.reasoning_prefix_chars}
+                onChange={(event) => handleNumChange('reasoning_prefix_chars', event.target.value)}
+                onBlur={() => handleNumBlur(NUM_FIELDS[3])}
+                data-purge-fix="reasoning-prefix-chars"
+              />
             </div>
           </Card>
         </SectionGuard>
@@ -3782,7 +3796,7 @@ export default function PurgeConsole(): JSX.Element {
           <div className="purge-form-grid">
             <Input
               label={t('固定套用预设 id')}
-              hint={t('留空 = 按模型自动匹配；名字对不上就不套，预设正文原样前插到 system 提示词')}
+              hint={t('留空 = 按模型自动匹配；名字对不上就不套，预设正文按下方注入位置写入 system 提示词')}
               value={draft.auto_preset_id ?? ''}
               onChange={(event) => patch({ auto_preset_id: event.target.value })}
               list="purge-auto-preset-ids"
@@ -3794,6 +3808,17 @@ export default function PurgeConsole(): JSX.Element {
                 <option key={item.id} value={item.id} label={item.title} />
               ))}
             </datalist>
+            <Select
+              label={t('预设注入位置')}
+              hint={t('头部：正文放 system 开头；尾部：追加到 system 末尾；头尾：头部全文 + 尾部短锚，不重复整份正文')}
+              value={draft.auto_preset_position ?? 'head'}
+              onChange={(event) => patch({ auto_preset_position: event.target.value })}
+              data-purge-fix="auto-preset-position"
+            >
+              <option value="head">{t('头部（head）')}</option>
+              <option value="tail">{t('尾部（tail）')}</option>
+              <option value="both">{t('头尾（both，尾部短锚）')}</option>
+            </Select>
           </div>
         </Card>
 

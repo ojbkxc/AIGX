@@ -1933,6 +1933,10 @@ export interface PurgeSettings {
   synonym_enabled: boolean;
   reduce_reasoning: boolean;
   cross_source_fallback: boolean;
+  /** 思考链早停（默认开）：流式探测时 reasoning 前缀出现明确拒绝决策就提前中止并换源 */
+  reasoning_stop?: boolean;
+  /** 思考链早停检查的 reasoning 前缀字符数（128–8000，默认 900） */
+  reasoning_prefix_chars?: number;
   skill_inject: boolean;
   structured_prompt: boolean;
   reasoning_floor: string;
@@ -1959,6 +1963,8 @@ export interface PurgeSettings {
   auto_preset?: boolean;
   /** 固定套用的预设 id（空 = 按模型自动匹配） */
   auto_preset_id?: string;
+  /** 自动预设注入位置：head（默认）/ tail / both（头部全文 + 尾部短锚） */
+  auto_preset_position?: string;
   /** 通用兜底（默认开）：模型名与厂商都命中不了时套用通用破甲词。
    *  关掉后这类模型一条都不套 —— 通用词约 6KB，会前插到该模型的每次请求上。 */
   universal_fallback?: boolean;

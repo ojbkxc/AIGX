@@ -1698,7 +1698,14 @@ pub(crate) async fn handle_chat_completions(
                         && attempt_index >= purge_cfg.fallback_trigger_attempt
                         && !purge_cfg.fallback_models.is_empty()
                     {
-                        match peek_for_refusal(s, &purge_cfg.refusal_patterns).await {
+                        match peek_for_refusal(
+                            s,
+                            &purge_cfg.refusal_patterns,
+                            purge_cfg.reasoning_stop,
+                            purge_cfg.reasoning_prefix_chars as usize,
+                        )
+                        .await
+                        {
                             Peek::Refused => {
                                 // 拒答不是渠道不健康：与非流式路径同口径，不记
                                 // 渠道失败/熔断，只计拒绝样本并换下一候选。

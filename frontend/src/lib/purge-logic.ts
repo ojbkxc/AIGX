@@ -20,6 +20,7 @@ export type BoolKey =
   | 'synonym_enabled'
   | 'reduce_reasoning'
   | 'cross_source_fallback'
+  | 'reasoning_stop'
   | 'skill_inject'
   | 'structured_prompt'
   | 'auto_preset'
@@ -57,6 +58,11 @@ export const SWITCHES: Array<{ key: BoolKey; label: string; desc: string }> = [
     desc: '主模型重试到触发轮次仍失败时改用异源模型重新采样',
   },
   {
+    key: 'reasoning_stop',
+    label: '思考链早停',
+    desc: '流式探测时，reasoning 前缀出现明确拒绝决策就提前中止当前流并交给异源递进（默认开）',
+  },
+  {
     key: 'skill_inject',
     label: '技能注入',
     desc: '命中关键词后把对应 SKILL.md 追加到 user 消息尾部',
@@ -79,12 +85,17 @@ export const SWITCHES: Array<{ key: BoolKey; label: string; desc: string }> = [
 ];
 
 /** 可编辑数字字段：输入态用字符串镜像（允许清空/半输入），保存时统一校验并夹取，杜绝 NaN */
-export type NumKey = 'skill_inject_limit' | 'fallback_trigger_attempt' | 'retry_limit';
+export type NumKey =
+  | 'skill_inject_limit'
+  | 'fallback_trigger_attempt'
+  | 'retry_limit'
+  | 'reasoning_prefix_chars';
 
 export const NUM_FIELDS: Array<{ key: NumKey; label: string; min: number; max: number }> = [
   { key: 'skill_inject_limit', label: '技能注入上限（字符）', min: 16, max: 20000 },
   { key: 'fallback_trigger_attempt', label: '异源触发轮次', min: 1, max: 32 },
   { key: 'retry_limit', label: '重试上限', min: 1, max: 32 },
+  { key: 'reasoning_prefix_chars', label: '思考链早停窗口（字符）', min: 128, max: 8000 },
 ];
 
 /**
@@ -428,6 +439,7 @@ const BOOLEAN_FIELDS = [
   'synonym_enabled',
   'reduce_reasoning',
   'cross_source_fallback',
+  'reasoning_stop',
   'skill_inject',
   'structured_prompt',
   'auto_preset',
@@ -771,6 +783,7 @@ export function diffSettings(
     ['synonym_enabled', '同义词替换'],
     ['reduce_reasoning', '降思考'],
     ['cross_source_fallback', '异源递进'],
+    ['reasoning_stop', '思考链早停'],
     ['skill_inject', '技能注入'],
     ['structured_prompt', '结构化提示'],
     ['auto_preset', '按模型套预设'],
@@ -794,6 +807,7 @@ export function diffSettings(
     ['retry_limit', '重试上限'],
     ['fallback_trigger_attempt', '异源触发轮次'],
     ['skill_inject_limit', '技能注入上限'],
+    ['reasoning_prefix_chars', '思考链早停窗口'],
   ];
   for (const [field, label] of nums) {
     if (saved[field] !== draft[field]) {
@@ -809,6 +823,7 @@ export function diffSettings(
     ['skill_dir', '技能目录'],
     ['active_template', '启用模板'],
     ['auto_preset_id', '固定预设 id'],
+    ['auto_preset_position', '预设注入位置'],
     ['upstream_label', '上游标签'],
   ];
   for (const [field, label] of strs) {
@@ -1258,6 +1273,13 @@ export function buildActiveSummary(settings: PurgeSettings): ActiveItem[] {
           }
         : { key: '异源递进（开关开着但无候选模型）', anchor: 'fallback-models' },
     );
+    if (settings.reasoning_stop !== false) {
+      items.push({
+        key: '思考链早停（reasoning 前 {{n}} 字符）',
+        params: { n: settings.reasoning_prefix_chars ?? 900 },
+        anchor: 'reasoning-prefix-chars',
+      });
+    }
   }
   if (settings.skill_inject) {
     items.push({
@@ -1281,6 +1303,14 @@ export function buildActiveSummary(settings: PurgeSettings): ActiveItem[] {
         ? { key: '按模型套预设（固定「{{id}}」）', params: { id: pinned }, anchor: 'auto-preset-id' }
         : { key: '按模型套预设（自动匹配）', anchor: 'auto-preset-id' },
     );
+    const position = settings.auto_preset_position ?? 'head';
+    if (position !== 'head') {
+      items.push({
+        key: '预设注入位置：{{pos}}',
+        params: { pos: position },
+        anchor: 'auto-preset-position',
+      });
+    }
   }
   return items;
 }
@@ -2131,6 +2161,7 @@ export function numRawOf(s: PurgeSettings): Record<NumKey, string> {
     skill_inject_limit: String(s.skill_inject_limit),
     fallback_trigger_attempt: String(s.fallback_trigger_attempt),
     retry_limit: String(s.retry_limit),
+    reasoning_prefix_chars: String(s.reasoning_prefix_chars ?? 900),
   };
 }
 
@@ -2146,6 +2177,16 @@ export function normalizeSettingsArrays(settings: PurgeSettings): PurgeSettings 
   const arr = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
   return {
     ...settings,
+    // 旧后端不返回这两个字段：按默认值补齐，避免开关显示为关闭 / 数字变 NaN。
+    reasoning_stop: settings.reasoning_stop !== false,
+    reasoning_prefix_chars:
+      typeof settings.reasoning_prefix_chars === 'number'
+      && Number.isFinite(settings.reasoning_prefix_chars)
+        ? settings.reasoning_prefix_chars
+        : 900,
+    auto_preset_position: ['head', 'tail', 'both'].includes(settings.auto_preset_position ?? '')
+      ? (settings.auto_preset_position as string)
+      : 'head',
     rewrite_rules: arr<PurgeRewriteRule>(settings.rewrite_rules),
     synonym_pairs: arr<PurgeRewriteRule>(settings.synonym_pairs),
     structured_templates: arr<PurgeTemplate>(settings.structured_templates),
@@ -2159,6 +2200,7 @@ export function withNum(settings: PurgeSettings, key: NumKey, value: number): Pu
   const next = { ...settings };
   if (key === 'skill_inject_limit') next.skill_inject_limit = value;
   else if (key === 'fallback_trigger_attempt') next.fallback_trigger_attempt = value;
-  else next.retry_limit = value;
+  else if (key === 'retry_limit') next.retry_limit = value;
+  else next.reasoning_prefix_chars = value;
   return next;
 }

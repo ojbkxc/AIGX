@@ -12113,5 +12113,19 @@
   "设置补签": "Edit makeup",
   "请选择时间，间隔须为 0 到 120 的整数。": "Choose a time and enter a whole number from 0 to 120.",
   "跨日跳过": "Past midnight, skipped",
-  "预计补签": "Estimated makeup"
+  "预计补签": "Expected make-up check-in",
+  "思考链早停": "Reasoning early stop",
+  "流式探测时，reasoning 前缀出现明确拒绝决策就提前中止当前流并交给异源递进（默认开）": "During stream probing, abort the current stream as soon as the reasoning prefix contains an explicit refusal decision and hand off to cross-source fallback (on by default)",
+  "早停窗口": "Early-stop window",
+  "思考链早停窗口": "Reasoning early-stop window",
+  "思考链早停窗口（字符）": "Reasoning early-stop window (characters)",
+  "预设注入位置": "Preset injection position",
+  "头部（head）": "Head",
+  "尾部（tail）": "Tail",
+  "头尾（both，尾部短锚）": "Both (compact tail anchor)",
+  "流式探测时只检查 reasoning 前这么多字符里的拒绝决策；开启「思考链早停」后生效": "During stream probing, only refusal decisions within this many leading reasoning characters are checked; effective when Reasoning early stop is on",
+  "留空 = 按模型自动匹配；名字对不上就不套，预设正文按下方注入位置写入 system 提示词": "Leave blank to match by model automatically; no match means no preset. The preset body is written to the system prompt at the injection position below.",
+  "头部：正文放 system 开头；尾部：追加到 system 末尾；头尾：头部全文 + 尾部短锚，不重复整份正文": "Head: put the body at the start of system; Tail: append it to the end of system; Both: full body at the head plus a compact tail anchor, without duplicating the full body.",
+  "思考链早停（reasoning 前 {{n}} 字符）": "Reasoning early stop (first {{n}} reasoning characters)",
+  "预设注入位置：{{pos}}": "Preset injection position: {{pos}}"
 }

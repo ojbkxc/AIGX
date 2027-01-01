@@ -1832,7 +1832,7 @@ test('63 · 首屏可以操作总开关，编辑时保存条完整露在状态�
   await mockPurge(page);
   await gotoPurge(page);
   await expect(page.getByRole('switch', { name: '破甲总开关' })).toBeInViewport({ ratio: 1 });
-  await expect(page.getByRole('switch')).toHaveCount(10);
+  await expect(page.getByRole('switch')).toHaveCount(11);
 
   const nav = page.getByTestId('purge-pagenav');
   const retry = nav.getByRole('button', { name: '容错重试' });

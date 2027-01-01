@@ -1158,6 +1158,31 @@ describe('normalizeSettingsArrays', () => {
     expect(out.rewrite_rules).toEqual(rules);
     expect(out.rewrite_rules[0]).toBe(rules[0]);
   });
+
+  it('旧后端缺省时补齐思考链早停与预设注入位置默认值', () => {
+    const out = normalizeSettingsArrays({ enabled: true } as never);
+    expect(out.reasoning_stop).toBe(true);
+    expect(out.reasoning_prefix_chars).toBe(900);
+    expect(out.auto_preset_position).toBe('head');
+
+    const kept = normalizeSettingsArrays({
+      enabled: true,
+      reasoning_stop: false,
+      reasoning_prefix_chars: 2048,
+      auto_preset_position: 'both',
+    } as never);
+    expect(kept.reasoning_stop).toBe(false);
+    expect(kept.reasoning_prefix_chars).toBe(2048);
+    expect(kept.auto_preset_position).toBe('both');
+
+    const bad = normalizeSettingsArrays({
+      enabled: true,
+      reasoning_prefix_chars: Number.NaN,
+      auto_preset_position: 'middle',
+    } as never);
+    expect(bad.reasoning_prefix_chars).toBe(900);
+    expect(bad.auto_preset_position).toBe('head');
+  });
 });
 
 describe('retryRateText', () => {
@@ -1327,6 +1352,20 @@ describe('diffSettings', () => {
     expect(joined).toContain('"from":"开"');
     expect(joined).toContain('"to":"12"');
     expect(joined).toContain('"to":"medium"');
+  });
+
+  it('思考链早停、窗口与预设注入位置变化都进未保存明细', () => {
+    const items = diffSettings(base, {
+      ...base,
+      reasoning_stop: false,
+      reasoning_prefix_chars: 2048,
+      auto_preset_position: 'both',
+    });
+    expect(items).toHaveLength(3);
+    const joined = items.map((i) => JSON.stringify(i.params)).join();
+    expect(joined).toContain('思考链早停');
+    expect(joined).toContain('"to":"2048"');
+    expect(joined).toContain('"to":"both"');
   });
 
   it('词表按条数+启用数报告（含停用行不计入启用）', () => {
@@ -2194,4 +2233,3 @@ describe('新增破甲 i18n key 三语齐全', () => {
     }
   });
 });
-

@@ -138,6 +138,7 @@ const ANCHOR_GROUP: Record<string, PurgeGroupId> = {
   switches: 'base',
   presets: 'preset',
   'auto-preset-id': 'preset',
+  'auto-preset-position': 'preset',
   'dead-zone-table': 'governance',
   'synonym-table': 'governance',
   templates: 'preset',
@@ -145,6 +146,7 @@ const ANCHOR_GROUP: Record<string, PurgeGroupId> = {
   'reasoning-floor': 'advanced',
   'fallback-models': 'resilience',
   'fallback-attempts': 'resilience',
+  'reasoning-prefix-chars': 'resilience',
   'skill-dir': 'skills',
   'skill-snapshot': 'skills',
   'skill-import': 'skills',
@@ -252,6 +254,7 @@ export function groupItemCount(
       if (settings.cross_source_fallback) {
         n += (settings.fallback_models ?? []).length > 0 ? 1 : 0;
       }
+      if (settings.cross_source_fallback && settings.reasoning_stop !== false) n += 1;
       // 重试上限是「有效值」就算：它永远有值，只要总开关开着就参与
       n += 1;
       return n;

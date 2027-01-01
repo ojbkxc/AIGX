@@ -222,14 +222,20 @@ describe('groupItemCount 按数据面语义数', () => {
     ).toBe(3);
   });
 
-  it('容错组：开着但候选为空只算重试上限一项', () => {
+  it('容错组：候选为空时只算重试上限与默认开启的思考链早停', () => {
     expect(
       groupItemCount('resilience', settings({ cross_source_fallback: true, fallback_models: [] })),
-    ).toBe(1);
+    ).toBe(2);
     expect(
       groupItemCount(
         'resilience',
         settings({ cross_source_fallback: true, fallback_models: ['a', 'b'] }),
+      ),
+    ).toBe(3);
+    expect(
+      groupItemCount(
+        'resilience',
+        settings({ cross_source_fallback: true, fallback_models: ['a'], reasoning_stop: false }),
       ),
     ).toBe(2);
   });
