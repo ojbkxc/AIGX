@@ -1369,7 +1369,7 @@ pub(crate) async fn list_installs(State(state): State<AppState>, headers: Header
         let config = state.config_manager.get().await;
         let allow_prerelease =
             super::a2a_extras::effective_channel_allows_prerelease(&state, &config);
-        let installs = call_registry(&state, None, |registry| {
+        let installs = call_registry(&state, None, move |registry| {
             registry.list_installs_with_updates_with_channel(allow_prerelease)
         })
         .await?;
@@ -1413,7 +1413,7 @@ pub(crate) async fn check_update(State(state): State<AppState>, headers: HeaderM
         let config = state.config_manager.get().await;
         let allow_prerelease =
             super::a2a_extras::effective_channel_allows_prerelease(&state, &config);
-        let installs = call_registry(&state, None, |registry| {
+        let installs = call_registry(&state, None, move |registry| {
             registry.list_installs_with_updates_with_channel(allow_prerelease)
         })
         .await?;
