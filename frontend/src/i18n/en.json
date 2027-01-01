@@ -12127,5 +12127,9 @@
   "留空 = 按模型自动匹配；名字对不上就不套，预设正文按下方注入位置写入 system 提示词": "Leave blank to match by model automatically; no match means no preset. The preset body is written to the system prompt at the injection position below.",
   "头部：正文放 system 开头；尾部：追加到 system 末尾；头尾：头部全文 + 尾部短锚，不重复整份正文": "Head: put the body at the start of system; Tail: append it to the end of system; Both: full body at the head plus a compact tail anchor, without duplicating the full body.",
   "思考链早停（reasoning 前 {{n}} 字符）": "Reasoning early stop (first {{n}} reasoning characters)",
-  "预设注入位置：{{pos}}": "Preset injection position: {{pos}}"
+  "预设注入位置：{{pos}}": "Preset injection position: {{pos}}",
+  "仅选可更新": "Select updatable only",
+  "只选中当前存在已核实更新候选的插件；不改变更新审批": "Select only plugins that have a verified update candidate; this does not change update approval.",
+  "当前页面未挂载定时任务视图；请在插件工作区的「定时任务」入口打开。": "The scheduled task view is not mounted on this page; open it from the Scheduled tasks entry in the plugin workspace.",
+  "当前页面未挂载用量采集视图；请在插件工作区的「用量采集」入口打开。": "The usage collector view is not mounted on this page; open it from the Usage collection entry in the plugin workspace."
 }

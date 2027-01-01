@@ -1009,6 +1009,16 @@ export function PluginsPage(): JSX.Element {
                 </Button>
                 <Button
                   size="xs"
+                  variant="ghost"
+                  disabled={updatable.length === 0}
+                  title={t('只选中当前存在已核实更新候选的插件；不改变更新审批')}
+                  onClick={() => setSelectedIds(new Set(updatable.map((r) => r.entryId)))}
+                >
+                  {t('仅选可更新')}
+                  {updatable.length > 0 && <span className="plugins-seg-count" aria-hidden="true">{updatable.length}</span>}
+                </Button>
+                <Button
+                  size="xs"
                   variant="outline"
                   loading={checkingUpdates}
                   disabled={checkingUpdates}

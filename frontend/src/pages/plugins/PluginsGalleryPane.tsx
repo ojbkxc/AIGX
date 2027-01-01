@@ -158,7 +158,7 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
           onCreatePlugin={onCreatePlugin}
         />
       )
-      : <UnavailablePane label={t('定时任务')} hint={t('该分类的真实视图随插件集成任务接入；本页不展示占位假数据。')} />;
+      : <UnavailablePane label={t('定时任务')} hint={t('当前页面未挂载定时任务视图；请在插件工作区的「定时任务」入口打开。')} />;
   }
   if (rail === 'collectors') {
     return CollectorsPane
@@ -189,7 +189,7 @@ export function PluginsGalleryPane(props: PluginsGalleryPaneProps): JSX.Element 
       : (
         <>
           <CollectorsScopeNotice />
-          <UnavailablePane label={t('用量采集')} hint={t('采集器目录与安装记录随插件集成任务接入；AIGX 无采集运行接口。')} />
+          <UnavailablePane label={t('用量采集')} hint={t('当前页面未挂载用量采集视图；请在插件工作区的「用量采集」入口打开。')} />
         </>
       );
   }
