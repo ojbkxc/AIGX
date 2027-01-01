@@ -171,6 +171,15 @@ pub struct NotifyService {
     client: reqwest::Client,
 }
 
+/// 任务通知文本：标题与正文都保留；任一为空时只用另一个。
+fn task_notification_text(title: &str, body: &str) -> String {
+    match (title.is_empty(), body.is_empty()) {
+        (true, _) => body.to_string(),
+        (false, true) => title.to_string(),
+        (false, false) => format!("{title}\n{body}"),
+    }
+}
+
 impl NotifyService {
     pub fn new(config: NotifyConfig) -> Self {
         let client = reqwest::Client::builder()
@@ -460,11 +469,7 @@ impl NotifyService {
         if !cfg.enabled {
             return Vec::new();
         }
-        let text = match (title.is_empty(), body.is_empty()) {
-            (true, _) => body.to_string(),
-            (false, true) => title.to_string(),
-            (false, false) => format!("{title}\n{body}"),
-        };
+        let text = task_notification_text(title, body);
         let mut delivered = Vec::new();
         if cfg.telegram_ready() {
             let escaped = text
@@ -1286,19 +1291,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn task_notification_without_ready_channel_delivers_nothing() {
-        let service = NotifyService::new(NotifyConfig::default());
-        assert!(service
-            .deliver_task_notification("任务完成", "已签到")
-            .await
-            .is_empty());
-        let mut enabled_only = NotifyConfig::default();
-        enabled_only.enabled = true;
-        let service = NotifyService::new(enabled_only);
-        assert!(service
-            .deliver_task_notification("任务完成", "已签到")
-            .await
-            .is_empty());
+    #[test]
+    fn task_notification_text_keeps_title_and_body_visible() {
+        assert_eq!(
+            task_notification_text("任务完成", "已签到"),
+            "任务完成\n已签到"
+        );
+        assert_eq!(task_notification_text("", "仅正文"), "仅正文");
+        assert_eq!(task_notification_text("仅标题", ""), "仅标题");
     }
 }

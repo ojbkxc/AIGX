@@ -152,7 +152,10 @@ export async function verifyTaskPlugins({ base, api, adminToken }) {
     assert.deepEqual(plugin.actions.map((item) => item.id), ['echo']);
     assert.deepEqual(plugin.statusFields.map((item) => item.key), ['count']);
     assert.equal(plugin.runtimeReady, true);
-    assert.equal(plugin.notifyChannel, 'not_configured');
+    // 通知中心投递已接入：渠道报告为 notification_center；该脚本未声明
+    // permissions.notify，因此 notifyAllowed 仍为 false。
+    assert.equal(plugin.notifyChannel, 'notification_center');
+    assert.equal(plugin.notifyAllowed, false);
     assert.equal(plugin.captchaChannel, 'not_configured');
     assert.equal(plugin.archiveSha256, hash(archive));
     assert.equal(plugin.moduleSha256, hash(raw));
