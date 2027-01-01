@@ -11573,7 +11573,7 @@
   "读取最新安装状态失败，批量更新未执行。": "Failed to read the latest install state; batch update was not run.",
   "安装记录不存在或已卸载": "Install record does not exist or is uninstalled",
   "批量更新插件": "Batch update plugins",
-  "将校验并升级选中的 {{count}} 个可更新插件（含社区/自定义目录源）。未签名包将按包摘要钉住确认安装；权限有变化的项不会自动批准，将标为失败供单独确认。": "Will verify and upgrade the {{count}} selected updatable plugins (including community/custom catalog sources). Unsigned packages are confirmed by digest pin; items with permission changes are not auto-approved and will be marked failed for separate confirmation.",
+  "将校验并升级选中的 {{count}} 个可更新插件（含社区/自定义目录源）。未签名包将按包摘要钉住确认安装；权限有变化的项不会自动批准，将标为「已完成，需检查」供单独确认。": "Will verify and upgrade the {{count}} selected updatable plugins (including community/custom catalog sources). Unsigned packages are confirmed by digest pin; items with permission changes are not auto-approved and will be marked \"Done, needs review\" for separate confirmation.",
   "批量更新": "Batch update",
   "当前满额，无需等待恢复": "At full quota; no reset needed",
   "供应商后缀模型名": "Provider-suffixed model IDs",
@@ -12131,5 +12131,13 @@
   "仅选可更新": "Select updatable only",
   "只选中当前存在已核实更新候选的插件；不改变更新审批": "Select only plugins that have a verified update candidate; this does not change update approval.",
   "当前页面未挂载定时任务视图；请在插件工作区的「定时任务」入口打开。": "The scheduled task view is not mounted on this page; open it from the Scheduled tasks entry in the plugin workspace.",
-  "当前页面未挂载用量采集视图；请在插件工作区的「用量采集」入口打开。": "The usage collector view is not mounted on this page; open it from the Usage collection entry in the plugin workspace."
+  "当前页面未挂载用量采集视图；请在插件工作区的「用量采集」入口打开。": "The usage collector view is not mounted on this page; open it from the Usage collection entry in the plugin workspace.",
+  "已完成，需检查": "Done, needs review",
+  "结果待确认": "Result unconfirmed",
+  "本批操作已暂停，请先刷新插件状态": "This batch is paused. Refresh plugin status first.",
+  "{{count}} 个账号受影响": "{{count}} accounts affected",
+  "保留 {{count}} 个账号的数据": "Keeps data for {{count}} accounts",
+  "完成 {{done}} 个 · 失败 {{failed}} 个 · 需检查 {{warnings}} 个": "{{done}} done · {{failed}} failed · {{warnings}} need review",
+  "新版本权限有变化，未自动批准，请单独确认更新": "New version changes permissions; it was not auto-approved. Confirm the update separately.",
+  "需检查 {{warn}} 个，结果待确认 {{unconfirmed}} 个。": "{{warn}} need review, {{unconfirmed}} result(s) unconfirmed."
 }

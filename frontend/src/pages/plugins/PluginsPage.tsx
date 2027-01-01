@@ -27,6 +27,7 @@ import {
   listPluginInstalls,
   listPluginSources,
   pluginInstallAction,
+  pluginInstallImpact,
   refreshAllPluginSources,
   refreshPluginSource,
   type PluginInstall,
@@ -78,7 +79,11 @@ import type { BatchActionKind, BatchQueueItem } from './PluginBatchDialog';
 import { PluginUpdates } from './PluginUpdateControl';
 import { matchesSourceSnapshot, sameSourcePolicy } from './sourcePolicy';
 import { startupFailed, startupForInstalls } from './startup';
-import { updateOnePluginInstall } from './batchUpdate';
+import {
+  PluginUpdatePermissionChangeError,
+  PluginUpdateUnconfirmedError,
+  updateOnePluginInstall,
+} from './batchUpdate';
 import type { PaneResults } from './panes/managePanes';
 import { useScheduledCatalog } from './panes/useManageData';
 import { ScheduledPane, CollectorsPane } from './panes';
@@ -204,6 +209,9 @@ export function PluginsPage(): JSX.Element {
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchAction, setBatchAction] = useState<BatchActionKind>('enable');
   const [batchItems, setBatchItems] = useState<BatchQueueItem[]>([]);
+  const [batchAccounts, setBatchAccounts] = useState<Record<string, number>>({});
+  // 只读影响预览的请求键：队列成员变化才重新读取，状态刷新不重发。
+  const batchEntryKey = batchItems.map((item) => item.row.entryId).join('|');
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const taskCatalog = useScheduledCatalog(reload);
@@ -211,6 +219,30 @@ export function PluginsPage(): JSX.Element {
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [notice, setNotice] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
   const magpie = useMagpieCatalog(true);
+
+  useEffect(() => {
+    if (!batchOpen || !batchEntryKey) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    setBatchAccounts({});
+    void Promise.all(batchEntryKey.split('|').map(async (entryId) => {
+      try {
+        const impact = await pluginInstallImpact(entryId, controller.signal);
+        return [entryId, impact.accounts.total] as const;
+      } catch {
+        return null; // 影响预览取不到时不显示数字，不阻塞批量操作。
+      }
+    })).then((rows) => {
+      if (cancelled || controller.signal.aborted) return;
+      const next: Record<string, number> = {};
+      for (const row of rows) if (row) next[row[0]] = row[1];
+      setBatchAccounts(next);
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [batchOpen, batchEntryKey]);
 
   // UI 状态
   const [query, setQuery] = useState('');
@@ -799,7 +831,13 @@ export function PluginsPage(): JSX.Element {
         working[i] = { ...entry, status: 'done', error: undefined };
       } catch (error) {
         if (!mountedRef.current || controller.signal.aborted) return;
-        if (statusOfError(error) === 409) {
+        if (error instanceof PluginUpdatePermissionChangeError) {
+          // 权限变化不自动批准：既不是失败也不是成功，需用户单独确认。
+          working[i] = { ...entry, status: 'warning', error: t('新版本权限有变化，未自动批准，请单独确认更新') };
+        } else if (error instanceof PluginUpdateUnconfirmedError) {
+          // 请求可能已生效但回执未确认：不得重试，先刷新核对真实状态。
+          working[i] = { ...entry, status: 'unconfirmed', error: error.message };
+        } else if (statusOfError(error) === 409) {
           working[i] = { ...entry, status: 'failed', conflict: true, error: t('修订号冲突（409），请刷新后重试') };
         } else {
           const detail = action === 'update' && error instanceof Error && error.message ? error.message : t('操作失败');
@@ -813,18 +851,24 @@ export function PluginsPage(): JSX.Element {
     if (!mountedRef.current) return;
     // 重试只执行可重试的失败项，汇总始终覆盖整个队列。
     const ok = working.filter(item => item.status === 'done').length;
+    const warningCount = working.filter(item => item.status === 'warning').length;
+    const unconfirmedCount = working.filter(item => item.status === 'unconfirmed').length;
     const conflict = working.filter(item => item.conflict).length;
-    const failedCount = working.length - ok - conflict;
+    const failedCount = working.length - ok - warningCount - unconfirmedCount - conflict;
     setBatchBusy(false);
     setSelectedIds(new Set());
     setSelecting(false);
+    const base = t('批量操作完成：成功 {{ok}}，冲突 {{conflict}}，失败 {{failed}}。', {
+      ok,
+      conflict,
+      failed: failedCount,
+    });
+    const extra = warningCount > 0 || unconfirmedCount > 0
+      ? ` ${t('需检查 {{warn}} 个，结果待确认 {{unconfirmed}} 个。', { warn: warningCount, unconfirmed: unconfirmedCount })}`
+      : '';
     setNotice({
-      tone: conflict > 0 || failedCount > 0 ? 'alert' : 'status',
-      text: t('批量操作完成：成功 {{ok}}，冲突 {{conflict}}，失败 {{failed}}。', {
-        ok,
-        conflict,
-        failed: failedCount,
-      }),
+      tone: conflict > 0 || failedCount > 0 || unconfirmedCount > 0 ? 'alert' : 'status',
+      text: base + extra,
     });
     reloadSnapshots();
   };
@@ -843,6 +887,7 @@ export function PluginsPage(): JSX.Element {
         row, status: 'pending',
         confirmedSource: action === 'update' && row.sourceName ? sourcesById.get(row.sourceName) : undefined,
       }));
+      setBatchAccounts({});
       setBatchAction(action);
       setBatchItems(queued);
       setBatchOpen(true);
@@ -858,7 +903,7 @@ export function PluginsPage(): JSX.Element {
         title: explicit?.length === 1 ? t('更新到 v{{version}}', { version: targets[0].updateCandidate?.candidate_version }) : t('批量更新插件'),
         message: (
           <>
-            <p>{t('将校验并升级选中的 {{count}} 个可更新插件（含社区/自定义目录源）。未签名包将按包摘要钉住确认安装；权限有变化的项不会自动批准，将标为失败供单独确认。', { count: targets.length })}</p>
+            <p>{t('将校验并升级选中的 {{count}} 个可更新插件（含社区/自定义目录源）。未签名包将按包摘要钉住确认安装；权限有变化的项不会自动批准，将标为「已完成，需检查」供单独确认。', { count: targets.length })}</p>
             <ul className="plugins-update-review">
               {targets.map((row) => (
                 <li key={row.key}>
@@ -1152,6 +1197,7 @@ export function PluginsPage(): JSX.Element {
           action: batchAction,
           items: batchItems,
           running: batchBusy,
+          accounts: batchAccounts,
           onRemove: (entryId) => setBatchItems((prev) => prev.filter((item) => item.row.entryId !== entryId)),
           onStart: () => { void executeBatchQueue(batchAction, batchItems); },
           onRetryFailed: handleRetryFailedBatch,

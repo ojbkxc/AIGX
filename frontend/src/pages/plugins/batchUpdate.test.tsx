@@ -4,6 +4,15 @@ import { render, screen } from '@testing-library/react';
 import type { PermissionSet, PluginInstall, PluginPreview, PluginSource, VersionRecord } from '../../api/pluginCenter';
 import type { PluginRow } from './mappers';
 
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (value: string, opts?: Record<string, unknown>) => {
+      if (!opts) return value;
+      return Object.entries(opts).reduce((text, [key, item]) => text.replace(`{{${key}}}`, String(item)), value);
+    },
+  }),
+}));
+
 const verifyMock = vi.fn();
 const approveMock = vi.fn();
 const actionMock = vi.fn();
@@ -18,7 +27,11 @@ vi.mock('../../api/pluginCenter', async (importOriginal) => {
   };
 });
 
-import { PluginUpdatePermissionChangeError, updateOnePluginInstall } from './batchUpdate';
+import {
+  PluginUpdatePermissionChangeError,
+  PluginUpdateUnconfirmedError,
+  updateOnePluginInstall,
+} from './batchUpdate';
 import { PluginBatchDialog } from './PluginBatchDialog';
 
 function versionRecord(version: string, permissionsDigest: string): VersionRecord {
@@ -139,7 +152,9 @@ describe('updateOnePluginInstall (A2A v3.7.5 community/custom batch update seman
     const install = makeInstall();
     install.update!.already_approved = true;
     actionMock.mockResolvedValueOnce(install);
-    await expect(updateOnePluginInstall(install, [makeSource()], signal)).rejects.toThrow();
+    await expect(updateOnePluginInstall(install, [makeSource()], signal)).rejects.toBeInstanceOf(
+      PluginUpdateUnconfirmedError,
+    );
   });
 
   it('refuses to auto-approve when permissions expanded (permissionsExpanded rule), never calls approve/upgrade', async () => {
@@ -200,5 +215,76 @@ describe('PluginBatchDialog update action', () => {
     expect(screen.getByText('按目录快照真实校验并升级（含社区/自定义源）；权限有变化的项不自动批准。')).toBeTruthy();
     expect(screen.getByText('新版本权限有变化，请单独确认更新')).toBeTruthy();
     expect(screen.getByRole('button', { name: '重试失败项' })).toBeTruthy();
+  });
+
+  const row = (entryId: string, name: string): PluginRow => ({
+    kind: 'native-catalog', bucket: 'community', family: 'provider', key: entryId, entryId,
+    installed: true, updatable: true, errored: false, name, versions: ['1.1.0'],
+    stars: null, downloads: null, publishedAt: null, publishedAtMs: 0, searchText: name.toLowerCase(), aigxInstallSupported: true,
+  });
+
+  it('marks permission changes as done-but-needs-review and keeps them out of retry', () => {
+    render(
+      <PluginBatchDialog
+        open
+        action="update"
+        items={[
+          { row: row('p-one', 'One'), status: 'warning', error: '新版本权限有变化，未自动批准，请单独确认更新' },
+          { row: row('p-two', 'Two'), status: 'done' },
+        ]}
+        running={false}
+        onRemove={() => undefined}
+        onStart={() => undefined}
+        onRetryFailed={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    expect(screen.getByText('已完成，需检查')).toBeTruthy();
+    expect(screen.getByText('完成 1 个 · 失败 0 个 · 需检查 1 个')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重试失败项' })).toBeNull();
+  });
+
+  it('pauses the batch when a result is unconfirmed instead of offering a retry', () => {
+    render(
+      <PluginBatchDialog
+        open
+        action="update"
+        items={[
+          { row: row('p-one', 'One'), status: 'unconfirmed', error: '升级结果未确认，请刷新后核对已启用版本' },
+          { row: row('p-two', 'Two'), status: 'pending' },
+        ]}
+        running={false}
+        onRemove={() => undefined}
+        onStart={() => undefined}
+        onRetryFailed={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    expect(screen.getByText('结果待确认')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('本批操作已暂停，请先刷新插件状态');
+    expect(screen.queryByRole('button', { name: '重试失败项' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /开始执行/ })).toBeNull();
+  });
+
+  it('shows account impact per item and the retained account count on uninstall', () => {
+    render(
+      <PluginBatchDialog
+        open
+        action="uninstall"
+        items={[
+          { row: row('p-one', 'One'), status: 'pending' },
+          { row: row('p-two', 'Two'), status: 'pending' },
+        ]}
+        running={false}
+        accounts={{ 'p-one': 3, 'p-two': 2 }}
+        onRemove={() => undefined}
+        onStart={() => undefined}
+        onRetryFailed={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    expect(screen.getByText('3 个账号受影响')).toBeTruthy();
+    expect(screen.getByText('2 个账号受影响')).toBeTruthy();
+    expect(screen.getByText(/保留 5 个账号的数据/)).toBeTruthy();
   });
 });

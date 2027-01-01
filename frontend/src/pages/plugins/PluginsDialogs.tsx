@@ -57,6 +57,7 @@ export interface PluginsDialogsProps {
     action: BatchActionKind;
     items: BatchQueueItem[];
     running: boolean;
+    accounts?: Record<string, number>;
     onRemove: (entryId: string) => void;
     onStart: () => void;
     onRetryFailed: () => void;
@@ -174,6 +175,7 @@ export function PluginsDialogs({
           action={batchState.action}
           items={batchState.items}
           running={batchState.running}
+          accounts={batchState.accounts}
           onRemove={batchState.onRemove}
           onStart={batchState.onStart}
           onRetryFailed={batchState.onRetryFailed}

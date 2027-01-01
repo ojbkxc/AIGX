@@ -26,6 +26,17 @@ export class PluginUpdatePermissionChangeError extends Error {
   }
 }
 
+/**
+ * 升级/批准请求已发出但回执未能确认结果（例如回执版本没变）。
+ * 这类结果既不能算成功也不能当作失败重试：必须刷新后核对真实状态。
+ */
+export class PluginUpdateUnconfirmedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PluginUpdateUnconfirmedError';
+  }
+}
+
 export async function updateOnePluginInstall(
   install: PluginInstall,
   sources: PluginSource[],
@@ -51,7 +62,7 @@ export async function updateOnePluginInstall(
   const upgrade = async (revision: number) => {
     const result = await pluginInstallAction(install.plugin_id, 'upgrade', { expected_revision: revision, version }, signal);
     if (result.state !== 'enabled' || result.active_version !== version || result.revision <= revision) {
-      throw new Error('升级结果未确认，请刷新后核对已启用版本');
+      throw new PluginUpdateUnconfirmedError('升级结果未确认，请刷新后核对已启用版本');
     }
     return result;
   };
@@ -99,7 +110,7 @@ export async function updateOnePluginInstall(
   );
 
   if (approved.revision <= install.revision) {
-    throw new Error('批准结果未确认，请刷新后核对安装记录');
+    throw new PluginUpdateUnconfirmedError('批准结果未确认，请刷新后核对安装记录');
   }
   if (approved.active_version === version && approved.state === 'enabled') return approved;
   return upgrade(approved.revision);
