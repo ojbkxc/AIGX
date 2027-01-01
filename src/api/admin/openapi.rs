@@ -2841,6 +2841,7 @@ mod tests {
         add("/api/task-plugins", &["get", "post"]);
         add("/api/task-plugins/parse", &["post"]);
         add("/api/task-plugins/import", &["post"]);
+        add("/api/task-plugins/preview", &["post"]);
         add(
             "/api/task-plugins/{id}",
             &["put", "patch", "post", "delete"],
