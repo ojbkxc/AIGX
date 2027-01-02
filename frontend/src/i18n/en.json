@@ -11451,7 +11451,6 @@
   "保存安全检查设置": "Save safeguards settings",
   "JSON 请求：input + voice（+ model）；响应为二进制音频字节与上游 Content-Type": "JSON request: input + voice (+ model); response is binary audio bytes with upstream Content-Type",
   "允许人机验证": "Allow human verification",
-  "人机验证交互桥未接入（缺任务验证码队列与轮询通道），触发时记为需人工处理": "Interactive captcha bridge is not connected (missing task captcha queue and polling endpoint); runs that trigger it are marked as needing manual action",
   "上次续期结果未确认，不会重放一次性刷新令牌；请到账号页重新登录": "Last renewal outcome was unconfirmed; the one-time refresh token will not be replayed. Please sign in again on the Accounts page",
   "自动签到失败时发送通知（仅定时/自动签到触发，手动签到不发；默认关闭，需总开关开启）": "Notify when automatic check-in fails (triggered only by scheduled/auto check-in, never manual; off by default and requires the master switch)",
   "；另有 {{n}} 条 EasyClash 同步条目将跳过": "; {{n}} EasyClash-synced entries will be skipped",
@@ -12145,5 +12144,17 @@
   "不使用代理（直连）": "No proxy (direct)",
   "正在读取自动升级状态…": "Reading automatic-upgrade status…",
   "自动升级：已启用（仅自动升级已批准且权限未变化的候选）": "Automatic upgrades: enabled (only already-approved candidates with unchanged permissions are upgraded)",
-  "自动升级：未启用（仅检查并报告可更新，不自动升级插件）": "Automatic upgrades: off (updates are only checked and reported, nothing is upgraded)"
+  "自动升级：未启用（仅检查并报告可更新，不自动升级插件）": "Automatic upgrades: off (updates are only checked and reported, nothing is upgraded)",
+  "请填写人机验证答案": "Enter the captcha answer",
+  "已提交人机验证答案": "Captcha answer submitted",
+  "该验证码请求已结束或已被处理": "This captcha request has ended or was already handled",
+  "待处理人机验证": "Pending captcha requests",
+  "待处理人机验证（{{count}}）": "Pending captcha requests ({{count}})",
+  "任务插件运行中请求人机验证：查看选项后提交答案（纯文本或 JSON），等待中的任务会收到结果。": "A task plugin is asking for human verification while running: review the options and submit an answer (plain text or JSON); the waiting task receives it.",
+  "人机验证选项": "Captcha options",
+  "人机验证答案：{{id}}": "Captcha answer: {{id}}",
+  "答案（纯文本或 JSON）": "Answer (plain text or JSON)",
+  "提交答案": "Submit answer",
+  "AIGX 管理台未接入人机验证通道，触发时记为需人工处理": "The AIGX admin console has no captcha channel wired; triggers are recorded as requiring manual handling",
+  "由已批准脚本声明的 captcha 权限启用，验证码请求在「定时任务」页由管理员作答": "Enabled by the approved script permissions.captcha declaration; captcha requests are answered by an administrator on the Scheduled Tasks page"
 }

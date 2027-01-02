@@ -19,9 +19,10 @@
 //! Boundaries kept explicit:
 //! - this subsystem is admin-only and separate from customer wallet check-in
 //!   (`/api/checkin`, `user::checkin`);
-//! - `ctx.notify` and `ctx.captcha` stay fail-closed until the runtime wires
-//!   real delivery channels (declared-permission checks are enforced by
-//!   `TaskHost`);
+//! - `ctx.notify` delivers through the notification center and `ctx.captcha`
+//!   waits for an administrator answer in the admin console; declared
+//!   permissions are still enforced by `TaskHost` and both stay fail-closed
+//!   when the channel is unavailable;
 //! - no real upstream task plugin package is bundled or executed by tests
 //!   without the runtime and an explicitly installed, signed/approved package.
 

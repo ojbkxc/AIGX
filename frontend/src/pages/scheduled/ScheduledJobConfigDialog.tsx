@@ -300,14 +300,17 @@ export default function ScheduledJobConfigDialog({
                     <span>
                       {t('允许人机验证')}
                       {!captchaConfigured && (
-                        <span className="scheduled-hint"> · {t('人机验证交互桥未接入（缺任务验证码队列与轮询通道），触发时记为需人工处理')}</span>
+                        <span className="scheduled-hint"> · {t('AIGX 管理台未接入人机验证通道，触发时记为需人工处理')}</span>
+                      )}
+                      {captchaConfigured && draftPlugin.captchaAllowed === true && (
+                        <span className="scheduled-hint"> · {t('由已批准脚本声明的 captcha 权限启用，验证码请求在「定时任务」页由管理员作答')}</span>
                       )}
                     </span>
                     <Switch
                       checked={captchaConfigured && draftPlugin.captchaAllowed === true}
                       disabled={!captchaConfigured}
                       ariaLabel={t('允许人机验证')}
-                      title={captchaConfigured ? undefined : t('人机验证交互桥未接入（缺任务验证码队列与轮询通道），触发时记为需人工处理')}
+                      title={captchaConfigured ? undefined : t('AIGX 管理台未接入人机验证通道，触发时记为需人工处理')}
                       onChange={() => undefined}
                     />
                   </div>

@@ -124,6 +124,32 @@ pub(crate) async fn preview_script(State(state): State<AppState>, request: Reque
     }
 }
 
+pub(crate) async fn pending_captchas(State(state): State<AppState>, headers: HeaderMap) -> Reply {
+    let _actor = authorized(&state, &headers).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::pending_captchas().await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = state;
+        Err(unavailable())
+    }
+}
+
+pub(crate) async fn complete_captcha(State(state): State<AppState>, request: Request) -> Reply {
+    let _actor = authorized(&state, request.headers()).await?;
+    #[cfg(feature = "sqlite-kv")]
+    {
+        enabled::complete_captcha(request).await
+    }
+    #[cfg(not(feature = "sqlite-kv"))]
+    {
+        let _ = (state, request);
+        Err(unavailable())
+    }
+}
+
 pub(crate) async fn import_task_plugin(State(state): State<AppState>, request: Request) -> Reply {
     let actor = authorized(&state, request.headers()).await?;
     #[cfg(feature = "sqlite-kv")]
@@ -722,7 +748,7 @@ mod enabled {
         }
         if captcha_allowed == Some(true) {
             return Err(
-                "当前宿主未开放任务插件交互式验证码通道，不能通过 PATCH 开启 captchaAllowed"
+                "captchaAllowed 由已批准脚本声明的 permissions.captcha 决定（管理台待处理人机验证作答），不能通过 PATCH 开启"
                     .to_string(),
             );
         }
@@ -777,16 +803,19 @@ mod enabled {
             );
             object.insert(
                 "captchaChannel".to_string(),
-                Value::String("not_configured".to_string()),
+                Value::String("admin_console".to_string()),
             );
             object.insert("enabled".to_string(), Value::Bool(enabled));
-            // 通知权限由已批准脚本声明的 permissions.notify 决定（审批时已复核），
-            // 只有通知中心已接入投递通道时才报告为允许；验证码通道仍未接入。
+            // 通知与验证码权限都由已批准脚本声明的 permissions 决定（审批时已复核）：
+            // 通知需通知中心已接入投递通道；验证码由管理台「待处理人机验证」作答。
             object.insert(
                 "notifyAllowed".to_string(),
                 Value::Bool(view.declares_notify && notify_configured),
             );
-            object.insert("captchaAllowed".to_string(), Value::Bool(false));
+            object.insert(
+                "captchaAllowed".to_string(),
+                Value::Bool(view.declares_captcha),
+            );
         }
         entry
     }
@@ -1016,7 +1045,7 @@ mod enabled {
             "customer_checkin_separate": true,
             "proxy_supported": true,
             "notify_supported": true,
-            "captcha_supported": false,
+            "captcha_supported": true,
             // Draft trial-runs are available in a sandbox: no network, no
             // notify/captcha, in-memory storage only, never approved or saved.
             "preview_supported": true,
@@ -1109,6 +1138,56 @@ mod enabled {
             "outcome": outcome,
             "storage": storage,
         })))
+    }
+
+    /// `GET /api/plugin-captcha/pending` — interactive captcha requests that
+    /// task plugins are currently waiting on (answered in the admin console).
+    pub(super) async fn pending_captchas() -> Reply {
+        let pending = crate::plugin_runtime::task_captcha_broker().pending().await;
+        let requests: Vec<Value> = pending
+            .into_iter()
+            .map(|row| {
+                json!({
+                    "id": row.id,
+                    "options": row.options,
+                    "createdAtMs": row.created_at_ms,
+                })
+            })
+            .collect();
+        Ok(no_store(json!({ "requests": requests })))
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct CompleteCaptchaBody {
+        id: String,
+        solution: Value,
+    }
+
+    const MAX_CAPTCHA_ANSWER_BODY: usize = 16 * 1024;
+
+    /// `POST /api/plugin-captcha/complete` — deliver the administrator's answer
+    /// to the waiting task. Returns `{completed}`; unknown/expired ids are false.
+    pub(super) async fn complete_captcha(request: Request) -> Reply {
+        let body: CompleteCaptchaBody = read_json(request, MAX_CAPTCHA_ANSWER_BODY).await?;
+        let id = body.id.trim();
+        if id.is_empty() || id.len() > 128 {
+            return Err(error_response(
+                "验证码请求 ID 无效",
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+        if serde_json::to_vec(&body.solution)
+            .map(|bytes| bytes.len())
+            .unwrap_or(usize::MAX)
+            > MAX_CAPTCHA_ANSWER_BODY
+        {
+            return Err(error_response("验证码答案过大", StatusCode::BAD_REQUEST));
+        }
+        let completed = crate::plugin_runtime::task_captcha_broker()
+            .complete(id, body.solution)
+            .await;
+        Ok(no_store(json!({ "completed": completed })))
     }
 
     pub(super) fn list_jobs(state: &AppState) -> Reply {

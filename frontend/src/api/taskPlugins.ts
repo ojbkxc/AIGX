@@ -783,6 +783,29 @@ export async function patchTaskPluginEnabled(id: string, enabled: boolean): Prom
   return patchTaskPlugin(id, { enabled });
 }
 
+/** 任务插件正在等待管理台作答的人机验证请求（`GET /api/plugin-captcha/pending`）。 */
+export type TaskCaptchaRequest = {
+  id: string;
+  options: unknown;
+  createdAtMs: number;
+};
+
+export async function getPendingTaskCaptchas(signal?: AbortSignal): Promise<TaskCaptchaRequest[]> {
+  const data = await requestData('/api/plugin-captcha/pending', { method: 'GET', headers: authHeaders() }, signal);
+  const rows = Array.isArray(data.requests) ? data.requests : [];
+  return rows.flatMap((item) => {
+    const row = objectOf(item);
+    if (!row || typeof row.id !== 'string' || !row.id || typeof row.createdAtMs !== 'number') return [];
+    return [{ id: row.id, options: row.options ?? null, createdAtMs: row.createdAtMs }];
+  });
+}
+
+/** `POST /api/plugin-captcha/complete`：把答案交给等待中的任务；未知或已结束的请求返回 false。 */
+export async function completeTaskCaptcha(id: string, solution: unknown): Promise<boolean> {
+  const data = await requestData('/api/plugin-captcha/complete', jsonInit('POST', { id, solution }));
+  return data.completed === true;
+}
+
 /** `PUT /api/task-plugins/:id`: edit a disabled draft; stale expectedRevision → 409. */
 export async function updateTaskPluginDraft(
   id: string,

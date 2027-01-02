@@ -1098,6 +1098,14 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             post(api::admin::plugin_catalog::task_jobs::preview_script),
         )
         .route(
+            "/api/plugin-captcha/pending",
+            get(api::admin::plugin_catalog::task_jobs::pending_captchas),
+        )
+        .route(
+            "/api/plugin-captcha/complete",
+            post(api::admin::plugin_catalog::task_jobs::complete_captcha),
+        )
+        .route(
             "/api/task-plugins/:id",
             put(api::admin::plugin_catalog::task_jobs::update_task_plugin)
                 .patch(api::admin::plugin_catalog::task_jobs::patch_task_plugin)

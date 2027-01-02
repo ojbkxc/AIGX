@@ -61,6 +61,7 @@ import ScheduledExportDialog, { type ExportDialogState } from './scheduled/Sched
 import ScheduledJobConfigDialog, { type CronPreviewState } from './scheduled/ScheduledJobConfigDialog';
 import ScheduledJobDeleteDialog from './scheduled/ScheduledJobDeleteDialog';
 import ScheduledJobHistoryDialog from './scheduled/ScheduledJobHistoryDialog';
+import ScheduledCaptchaPanel from './scheduled/ScheduledCaptchaPanel';
 import ScheduledJobsTable from './scheduled/ScheduledJobsTable';
 import ScheduledPluginsTab from './scheduled/ScheduledPluginsTab';
 import ScheduledScriptDialog, { type ScriptEditorState } from './scheduled/ScheduledScriptDialog';
@@ -984,6 +985,8 @@ export function ScheduledTasksPage(): JSX.Element {
       </div>
 
       {error ? <div className="scheduled-alert" role="alert">{error}</div> : null}
+
+      <ScheduledCaptchaPanel />
 
       {activeTab === 'jobs' ? (
         !loaded ? (

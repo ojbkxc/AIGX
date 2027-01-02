@@ -156,7 +156,9 @@ export async function verifyTaskPlugins({ base, api, adminToken }) {
     // permissions.notify，因此 notifyAllowed 仍为 false。
     assert.equal(plugin.notifyChannel, 'notification_center');
     assert.equal(plugin.notifyAllowed, false);
-    assert.equal(plugin.captchaChannel, 'not_configured');
+    // 人机验证由管理台「待处理人机验证」作答；该脚本未声明 permissions.captcha。
+    assert.equal(plugin.captchaChannel, 'admin_console');
+    assert.equal(plugin.captchaAllowed, false);
     assert.equal(plugin.archiveSha256, hash(archive));
     assert.equal(plugin.moduleSha256, hash(raw));
 

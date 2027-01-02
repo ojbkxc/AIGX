@@ -2714,15 +2714,138 @@ impl HostBridge for TaskHost {
                         "plugin did not declare permissions.captcha",
                     ));
                 }
-                Err(HostFailure::new(
-                    "host_missing",
-                    "captcha interaction bridge is not configured",
-                ))
+                let options = request.params.clone();
+                if serde_json::to_vec(&options)
+                    .map(|bytes| bytes.len())
+                    .unwrap_or(usize::MAX)
+                    > MAX_TASK_CAPTCHA_OPTIONS_BYTES
+                {
+                    return Err(HostFailure::too_large("task.captcha options exceed 64 KiB"));
+                }
+                let broker = task_captcha_broker();
+                let (id, receiver) = broker.register(options).await?;
+                let answered = tokio::select! {
+                    _ = wait_cancel(request.cancel.as_ref()) => {
+                        broker.cancel(&id).await;
+                        return Err(HostFailure::new("cancelled", "host call cancelled"));
+                    }
+                    answer = receiver => answer,
+                };
+                match answered {
+                    Ok(solution) => Ok(solution),
+                    Err(_) => Err(HostFailure::new(
+                        "host_missing",
+                        "captcha request was dropped before an administrator answered",
+                    )),
+                }
             }
             other => Err(HostFailure::forbidden(format!(
                 "task host does not implement method {other}"
             ))),
         }
+    }
+}
+
+/// One pending interactive captcha request raised by a task plugin.
+#[derive(Clone, Debug)]
+pub struct PendingTaskCaptcha {
+    pub id: String,
+    pub options: Value,
+    pub created_at_ms: i64,
+}
+
+struct TaskCaptchaEntry {
+    options: Value,
+    created_at_ms: i64,
+    responder: Option<tokio::sync::oneshot::Sender<Value>>,
+}
+
+const MAX_PENDING_TASK_CAPTCHA: usize = 32;
+const MAX_TASK_CAPTCHA_OPTIONS_BYTES: usize = 64 * 1024;
+
+/// Process-wide broker for `ctx.captcha.solve(options)`: the task waits while an
+/// administrator answers in the admin console. Requests are bounded and are
+/// removed on completion or when the waiting task is cancelled.
+pub struct TaskCaptchaBroker {
+    entries: tokio::sync::Mutex<HashMap<String, TaskCaptchaEntry>>,
+    next: AtomicU64,
+}
+
+static TASK_CAPTCHA_BROKER: OnceLock<TaskCaptchaBroker> = OnceLock::new();
+
+fn task_captcha_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// The process-wide interactive captcha broker for task plugins.
+pub fn task_captcha_broker() -> &'static TaskCaptchaBroker {
+    TASK_CAPTCHA_BROKER.get_or_init(|| TaskCaptchaBroker {
+        entries: tokio::sync::Mutex::new(HashMap::new()),
+        next: AtomicU64::new(1),
+    })
+}
+
+impl TaskCaptchaBroker {
+    /// Pending requests visible to administrators (oldest first).
+    pub async fn pending(&self) -> Vec<PendingTaskCaptcha> {
+        let entries = self.entries.lock().await;
+        let mut rows: Vec<PendingTaskCaptcha> = entries
+            .iter()
+            .map(|(id, entry)| PendingTaskCaptcha {
+                id: id.clone(),
+                options: entry.options.clone(),
+                created_at_ms: entry.created_at_ms,
+            })
+            .collect();
+        rows.sort_by_key(|row| (row.created_at_ms, row.id.clone()));
+        rows
+    }
+
+    /// Deliver the administrator's answer to the waiting task.
+    pub async fn complete(&self, id: &str, solution: Value) -> bool {
+        let mut entries = self.entries.lock().await;
+        match entries.remove(id) {
+            Some(mut entry) => entry
+                .responder
+                .take()
+                .is_some_and(|responder| responder.send(solution).is_ok()),
+            None => false,
+        }
+    }
+
+    async fn register(
+        &self,
+        options: Value,
+    ) -> Result<(String, tokio::sync::oneshot::Receiver<Value>), HostFailure> {
+        let mut entries = self.entries.lock().await;
+        if entries.len() >= MAX_PENDING_TASK_CAPTCHA {
+            return Err(HostFailure::too_large(
+                "too many pending task captcha requests",
+            ));
+        }
+        let created_at_ms = task_captcha_now_ms();
+        let id = format!(
+            "cap-{}-{}",
+            created_at_ms,
+            self.next.fetch_add(1, Ordering::SeqCst)
+        );
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        entries.insert(
+            id.clone(),
+            TaskCaptchaEntry {
+                options,
+                created_at_ms,
+                responder: Some(sender),
+            },
+        );
+        Ok((id, receiver))
+    }
+
+    async fn cancel(&self, id: &str) {
+        self.entries.lock().await.remove(id);
     }
 }
 
@@ -4232,5 +4355,74 @@ mod tests {
             ]
         );
         assert!(log.snapshot().contains("[info] second"));
+    }
+
+    async fn wait_for_pending_captcha(marker: &str) -> Option<String> {
+        for _ in 0..400 {
+            let rows = task_captcha_broker().pending().await;
+            if let Some(row) = rows
+                .into_iter()
+                .find(|row| row.options.get("marker") == Some(&json!(marker)))
+            {
+                return Some(row.id);
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        None
+    }
+
+    #[tokio::test]
+    async fn task_captcha_waits_for_admin_answer_and_clears_pending() {
+        let host = Arc::new(TaskHost::new(
+            task_policy(json!({"captcha": true})),
+            BTreeMap::new(),
+        ));
+        let call_host = host.clone();
+        let waiter = tokio::spawn(async move {
+            call_host
+                .call(HostCallRequest::new(
+                    "task.captcha",
+                    json!({"marker": "host-test-answer", "engine": "image"}),
+                ))
+                .await
+        });
+        let id = wait_for_pending_captcha("host-test-answer")
+            .await
+            .expect("pending captcha request must be listed");
+        let broker = task_captcha_broker();
+        assert!(broker.complete(&id, json!({"token": "abc"})).await);
+        assert_eq!(waiter.await.unwrap().unwrap(), json!({"token": "abc"}));
+        assert!(broker.pending().await.iter().all(|row| row.id != id));
+        assert!(!broker.complete(&id, json!("late")).await);
+    }
+
+    #[tokio::test]
+    async fn task_captcha_cancel_removes_pending_request() {
+        let host = Arc::new(TaskHost::new(
+            task_policy(json!({"captcha": true})),
+            BTreeMap::new(),
+        ));
+        let cancel = super::super::CancelHandle::new();
+        let call_host = host.clone();
+        let call_cancel = cancel.clone();
+        let waiter = tokio::spawn(async move {
+            call_host
+                .call(HostCallRequest {
+                    method: "task.captcha".to_string(),
+                    params: json!({"marker": "host-test-cancel"}),
+                    events: None,
+                    cancel: Some(call_cancel),
+                    context: None,
+                })
+                .await
+        });
+        let id = wait_for_pending_captcha("host-test-cancel")
+            .await
+            .expect("pending captcha request must be listed");
+        cancel.cancel();
+        assert_eq!(waiter.await.unwrap().unwrap_err().code, "cancelled");
+        let broker = task_captcha_broker();
+        assert!(broker.pending().await.iter().all(|row| row.id != id));
+        assert!(!broker.complete(&id, json!("late")).await);
     }
 }

@@ -92,8 +92,9 @@ pub use catalog_store::{
 pub use collector::{CollectorHost, PathGuard};
 #[allow(unused_imports)]
 pub use host::{
-    install_task_notify_delivery, task_notify_configured, CtxLog, DenyHost, HostBridge,
-    HostCallRequest, HostFailure, ProviderHost, TaskHost, TaskNotifyDelivery,
+    install_task_notify_delivery, task_captcha_broker, task_notify_configured, CtxLog, DenyHost,
+    HostBridge, HostCallRequest, HostFailure, PendingTaskCaptcha, ProviderHost, TaskCaptchaBroker,
+    TaskHost, TaskNotifyDelivery,
 };
 #[allow(unused_imports)]
 pub use ipc::{FrameLimits, IpcFrame};

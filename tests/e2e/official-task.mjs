@@ -126,12 +126,13 @@ export async function verifyOfficialTask({ base, api, adminToken, restart }) {
     const listing = await data('GET', '/api/task-plugins');
     assert.equal(listing.proxy_supported, true);
     assert.equal(listing.notify_supported, true);
+    assert.equal(listing.captcha_supported, true);
     const plugin = listing.plugins.find((entry) => entry.id === pluginId);
     assert.equal(plugin?.runtimeReady, true);
     assert.equal(plugin.archiveSha256, archiveSha256);
     assert.equal(plugin.moduleSha256, moduleSha256);
     assert.equal(plugin.notifyChannel, 'notification_center');
-    assert.equal(plugin.captchaChannel, 'not_configured');
+    assert.equal(plugin.captchaChannel, 'admin_console');
   }
   await checkRunner();
   const { job } = await data('POST', '/api/task-jobs', {

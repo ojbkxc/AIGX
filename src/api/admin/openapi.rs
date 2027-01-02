@@ -2000,9 +2000,15 @@ fn paths_settings_ops() -> Value {
         "/api/task-plugins/preview": {
             "post": op_body("插件", "沙箱试跑未保存的任务脚本草稿（单并发；不安装、不批准、不落盘；禁网、禁通知与验证码，存储仅驻内存）", "{rawScript, actionId?, values?, storage?}")
         },
+        "/api/plugin-captcha/pending": {
+            "get": op("插件", "列出任务插件正在等待管理台作答的人机验证请求（选项与创建时间，最多 32 条）")
+        },
+        "/api/plugin-captcha/complete": {
+            "post": op_body("插件", "提交人机验证答案给等待中的任务（纯文本或 JSON；未知或已结束的请求返回 completed=false）", "{id, solution}")
+        },
         "/api/task-plugins/{id}": {
             "put": op_body("插件", "编辑停用草稿（rawScript 头部 id 必须一致；expectedRevision 过期返回 409；已审批安装插件不可直接编辑）", "{rawScript, expectedRevision?}"),
-            "patch": op_body("插件", "部分更新已安装任务插件（enabled 启停经插件中心审批/生命周期持久化；notifyAllowed 由脚本声明与通知渠道决定、captchaAllowed 仅允许 false，均不能经 PATCH 开启；草稿拒绝）", "{enabled?, notifyAllowed?, captchaAllowed?}"),
+            "patch": op_body("插件", "部分更新已安装任务插件（enabled 启停经插件中心审批/生命周期持久化；notifyAllowed 由脚本声明与通知渠道决定、captchaAllowed 由脚本声明决定，均不能经 PATCH 开启；草稿拒绝）", "{enabled?, notifyAllowed?, captchaAllowed?}"),
             "post": op_body("插件", "PATCH 同义别名：部分更新已安装任务插件（与 A2A POST /{id} 同 handler）", "{enabled?, notifyAllowed?, captchaAllowed?}"),
             "delete": op_params("插件", "删除停用草稿；已安装任务插件请走插件中心停用/卸载", &[path_param("id")])
         },
@@ -2842,6 +2848,8 @@ mod tests {
         add("/api/task-plugins/parse", &["post"]);
         add("/api/task-plugins/import", &["post"]);
         add("/api/task-plugins/preview", &["post"]);
+        add("/api/plugin-captcha/pending", &["get"]);
+        add("/api/plugin-captcha/complete", &["post"]);
         add(
             "/api/task-plugins/{id}",
             &["put", "patch", "post", "delete"],

@@ -71,7 +71,7 @@ describe('ScheduledJobConfigDialog 通知/验证码通道事实文案', () => {
 
     const captchaSwitch = screen.getByRole('switch', { name: '允许人机验证' }) as HTMLButtonElement;
     expect(captchaSwitch.disabled).toBe(true);
-    expect(captchaSwitch.title).toContain('人机验证交互桥未接入');
+    expect(captchaSwitch.title).toContain('管理台未接入人机验证通道');
     expect(screen.getByText('允许人机验证')).toBeTruthy();
   });
 
@@ -83,10 +83,13 @@ describe('ScheduledJobConfigDialog 通知/验证码通道事实文案', () => {
       captchaAllowed: true,
     }));
     expect(screen.queryByText(/通知中心未启用或未配置可用渠道/)).toBeNull();
-    expect(screen.queryByText(/人机验证交互桥未接入/)).toBeNull();
+    expect(screen.queryByText(/管理台未接入人机验证通道/)).toBeNull();
     const notifySwitch = screen.getByRole('switch', { name: '允许系统通知' }) as HTMLButtonElement;
     expect(notifySwitch.disabled).toBe(false);
     expect(notifySwitch.getAttribute('aria-checked')).toBe('true');
     expect(screen.getByText(/由已批准脚本声明的 notify 权限启用/)).toBeTruthy();
+    expect(screen.getByText(/由已批准脚本声明的 captcha 权限启用/)).toBeTruthy();
+    const captchaSwitch = screen.getByRole('switch', { name: '允许人机验证' }) as HTMLButtonElement;
+    expect(captchaSwitch.getAttribute('aria-checked')).toBe('true');
   });
 });
