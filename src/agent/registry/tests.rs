@@ -322,6 +322,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
         ("/api/epay", "支付回调（上游签名校验），不是运维动作"),
         ("/api/stripe", "支付回调（同上）"),
         ("/api/topup", "充值下单/跳转页"),
+        (
+            "/api/plugin-captcha",
+            "任务插件人机验证作答：必须由管理员在界面中亲自看题并提交答案，不开放给 AI 运维代理",
+        ),
         ("/api/user/wallet/ledger", "仅本人查看财务明细，不提供给代理"),
         ("/api/user/referral-cashback", "仅本人查看返现明细，不提供给代理"),
         ("/api/users/{id}/quota-ledger", "逐个用户人工对账，不提供批量或代理读取"),
