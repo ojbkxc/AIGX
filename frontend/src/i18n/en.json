@@ -9007,7 +9007,6 @@
   "自动刷新：关": "Auto-refresh: off",
   "自动刷新：开": "Auto-refresh: on",
   "自动匹配、固定预设与结构化模板": "Match by model, pin a preset or edit templates",
-  "自动升级：未启用（当前版本仅检查并报告可更新，不自动升级插件）": "Automatic upgrade: off (this version only checks and reports updates; plugins are never upgraded automatically)",
   "自动发现": "Automatic discovery",
   "自动同步间隔必须在 10–259200 秒之间": "Auto sync interval must be between 10–259200 seconds",
   "自动同步间隔（秒）": "Auto sync interval (seconds)",
@@ -12143,5 +12142,8 @@
   "AIGX 通知中心未启用或未配置可用渠道（Telegram / Slack / Webhook / Bark），当前不可开启": "AIGX notifications are disabled or no channel is ready (Telegram / Slack / Webhook / Bark); it cannot be enabled yet.",
   "由已批准脚本声明的 notify 权限启用，通知经通知中心投递": "Enabled by the notify permission declared by the approved script; notifications are delivered through the notification center.",
   "AIGX 通知中心未启用或未配置可用渠道（Telegram / Slack / Webhook / Bark）": "AIGX notifications are disabled or no channel is ready (Telegram / Slack / Webhook / Bark)",
-  "不使用代理（直连）": "No proxy (direct)"
+  "不使用代理（直连）": "No proxy (direct)",
+  "正在读取自动升级状态…": "Reading automatic-upgrade status…",
+  "自动升级：已启用（仅自动升级已批准且权限未变化的候选）": "Automatic upgrades: enabled (only already-approved candidates with unchanged permissions are upgraded)",
+  "自动升级：未启用（仅检查并报告可更新，不自动升级插件）": "Automatic upgrades: off (updates are only checked and reported, nothing is upgraded)"
 }

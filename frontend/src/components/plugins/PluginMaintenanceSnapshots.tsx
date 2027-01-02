@@ -284,7 +284,11 @@ export default function PluginMaintenanceSnapshots({ refreshTrigger = 0 }: { ref
         </ul>)}
       <div className="space-y-2 border-t pt-3">
         <h4>{t('原生插件目录自动检查')}</h4>
-        <p>{t('自动升级：未启用（当前版本仅检查并报告可更新，不自动升级插件）')}</p>
+        <p>{maintenance.kind === 'loading'
+          ? t('正在读取自动升级状态…')
+          : task?.autoUpdate === true
+            ? t('自动升级：已启用（仅自动升级已批准且权限未变化的候选）')
+            : t('自动升级：未启用（仅检查并报告可更新，不自动升级插件）')}</p>
         {maintenance.kind === 'loading' && <p role="status">{t('正在读取插件目录检查状态…')}</p>}
         {maintenance.kind === 'unavailable' && <p role="status">{t('当前后端未提供插件目录检查状态接口。')}</p>}
         {maintenance.kind === 'error' && <p role="alert">{t('无法读取插件目录检查状态。')}{' '}

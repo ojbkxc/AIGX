@@ -663,7 +663,8 @@ async fn refresh_plugin_source(
 
 /// 插件目录检查：刷新原生插件目录源快照 → 复用 `updatable` 判定检查已安装插件。
 ///
-/// 只检查并报告可更新项，**不自动升级、不授予批准、不安装**。来源刷新失败记
+/// 默认只检查并报告可更新项；插件设置开启自动更新时只升级已批准且权限未变化
+/// 的候选，**从不授予批准、不安装未批准版本**。来源刷新失败记
 /// failed，未核验/未启用/无法判定等如实记 skipped + 具体原因。
 async fn complete_plugin_catalog_check(
     state: &AppState,

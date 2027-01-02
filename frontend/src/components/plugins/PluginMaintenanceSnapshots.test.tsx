@@ -180,7 +180,7 @@ it('loads only on demand for snapshots and shows the real maintenance task state
   expect(await screen.findByText('自动执行：已启用')).toBeTruthy();
   expect(screen.getByText(/每 360 分钟/)).toBeTruthy();
   expect(screen.getByText(/最近一次检查/)).toBeTruthy();
-  expect(screen.getByText('自动升级：未启用（当前版本仅检查并报告可更新，不自动升级插件）')).toBeTruthy();
+  expect(screen.getByText('自动升级：未启用（仅检查并报告可更新，不自动升级插件）')).toBeTruthy();
   expect(listPluginSources).not.toHaveBeenCalled();
   expect(api.getMaintenanceOverview).toHaveBeenCalledTimes(1);
 
@@ -198,6 +198,15 @@ it('loads only on demand for snapshots and shows the real maintenance task state
   expect(await screen.findByText('插件目录检查已完成')).toBeTruthy();
   expect(api.runMaintenance).toHaveBeenCalledWith('pluginCatalogCheck');
   expect(api.getMaintenanceOverview).toHaveBeenCalledTimes(2);
+});
+
+it('shows automatic plugin upgrades as enabled when the shared setting is on', async () => {
+  const data = overview();
+  data.data.tasks[0]!.autoUpdate = true;
+  vi.mocked(api.getMaintenanceOverview).mockResolvedValue(data);
+  mount();
+  expect(await screen.findByText('自动升级：已启用（仅自动升级已批准且权限未变化的候选）')).toBeTruthy();
+  expect(screen.queryByText(/自动升级：未启用/)).toBeNull();
 });
 
 it('distinguishes unavailable and failed snapshot reads from an empty list', async () => {

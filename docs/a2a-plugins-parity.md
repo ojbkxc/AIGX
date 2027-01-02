@@ -13,8 +13,8 @@ AIGX 落点：`frontend/src/pages/plugins/**` + `src/api/admin/plugin_catalog/a2
 | 排序六项（最近更新/默认/已安装优先/下载量/热门度/名称） | `PluginsToolbar.tsx`；无目录元数据时诚实禁用，不伪造排序 | — | 🟡 |
 | 卡片/列表视图（localStorage）+ 概览分组聚合 | `PluginsGalleryPane.tsx` + `PluginsCards.tsx`；installed/updatable 按「提供商 / 定时任务 / 用量采集」分组标题显示 | — | ✅ |
 | 提供商筛选：生态/分级/仅官方推荐/安装状态 + 管理自定义源 | `PluginsFilterBar.tsx` | — | ✅ |
-| 检查和更新、批量启停与卸载 | 单项与批量按可见安装记录处理。更新前确认版本、来源和摘要，重试要重新核验变更，新增权限需人工审批 | `/api/plugins/installs`、`/api/plugins/sources` | ✅ |
-| 全局插件设置弹窗（7 项左侧栏） | `PluginSettingsDialog.tsx`（运行容量 / Bun 运行环境 / 检查计划 / 更新通道 / 自动更新 / 插件源 / 出网代理） | `GET/PATCH /api/plugins/settings`、`GET/PATCH /api/plugins/sources/*` | ✅ |
+| 检查和更新、批量启停与卸载 | 单项与批量按可见安装记录处理。更新前确认版本、来源和摘要，重试要重新核验变更，新增权限需人工审批。批量队列区分「已完成 / 已完成，需检查（权限变化未自动批准）/ 结果待确认（回执未确认，暂停整批且不重试）/ 失败 / 冲突」，并展示每个插件受影响账号数与卸载后保留的账号数据 | `/api/plugins/installs`、`/api/plugins/installs/:id/impact`、`/api/plugins/sources` | ✅ |
+| 全局插件设置弹窗（7 项左侧栏） | `PluginSettingsDialog.tsx`（运行容量 / Bun 运行环境 / 检查计划 / 更新通道 / 自动更新 / 插件源 / 出网代理）。更新通道真实参与更新评估：`follow` 继承软件更新 `include_prerelease`，`custom` 用 beta 开关，关闭 beta 时目录与 feed 的预发布候选都不作为更新提示；「自动更新插件」开关持久化并驱动定时目录检查 | `GET/PATCH /api/plugins/settings`、`GET/PATCH /api/plugins/sources/*` | ✅ |
 | 安装与来源 | 支持本地包、在线目录、A2A 任务签名源和发布者公钥。首次获取目录失败后可按原来源重试 | `/api/plugins/packages/preview`、`/api/plugins/sources/:id` | ✅ |
 | 包详情弹窗（设置 / 关于 双 Tab） | `PluginPackSettingsDialog.tsx`（重载运行器、加载诊断、导出 ZIP、权限 diff、子提供商启停、Cline 伪装头、ZCode 验证码令牌池、版本切换/回滚、卸载影响） | `GET /api/plugins/:id/export`、`POST /api/plugins/reload`、`GET/POST /api/plugins/provider(s-state)`、`GET/PUT /api/cline/headers`、`GET/PUT /api/zcode/captcha-pool` | ✅ |
 | 权限差分与 32 项 WASM 能力中文标签 | `PermissionDiffView.tsx`（相对已装版本高亮新增权限与域名） | — | ✅ |
@@ -22,10 +22,21 @@ AIGX 落点：`frontend/src/pages/plugins/**` + `src/api/admin/plugin_catalog/a2
 | 全局宿主诊断 + Bun 运行时 + 审计日志 | `PluginDiagnosticsDialog.tsx` | `GET /api/plugins/diagnostics`、`GET /api/plugins/audit` | ✅ |
 | 更新日志 Markdown 弹窗 | `PluginNotesDialog.tsx`（`react-markdown` + `remark-gfm`） | — | ✅ |
 | 缺失/停用插件横幅与恢复弹窗 | `PluginMissingDialog.tsx`（去安装/去启用/确认移除不可用账号） | `GET /api/plugins/missing`、`POST /api/plugins/missing/remove-accounts` | ✅ |
-| 定时任务插件 | 目录、已安装任务、草稿和实例独立展示。管理操作核对安装和任务快照。脚本和 ZIP 导出显式区分同名草稿与安装包 | [导出接口和升级兼容性](PLUGIN-A2A-V374-TASK-PLUGINS.md) | ✅ |
+| 定时任务插件 | 目录、已安装任务、草稿和实例独立展示。管理操作核对安装和任务快照。脚本和 ZIP 导出显式区分同名草稿与安装包。编辑器支持未保存草稿的沙箱试跑（`POST /api/task-plugins/preview`：单并发、禁网、禁通知与验证码、存储仅驻内存，不安装不批准不落盘）；任务级 `autoUpdate` 与插件设置共用同一持久化开关；`ctx.notify` 经通知中心已就绪渠道（Telegram / Slack / Webhook / Bark）真实投递；任务网络代理可选代理池已启用节点并在执行时解析，节点缺失或停用则任务失败而非静默直连 | [导出接口和升级兼容性](PLUGIN-A2A-V374-TASK-PLUGINS.md) | ✅ |
 | 用量采集 | 来源筛选、安装、更新日志、目录与同步、预览、增量扫描和确认重扫。运行器与安装版本和修订必须一致。授权目录由宿主声明，网页不直接编辑本地路径，也不把扫描次数当作 Token 用量 | `/api/plugins/collectors` | 🟡 |
 | `?provider=` / `?entry=` 深链直开详情弹窗 | `PluginsPage.tsx` | — | ✅ |
 | 桌面宿主与 Magpie | Magpie 在统一插件列表内提供目录、筛选、条目详情与指定版本的链接。链接核对目录 ID、来源、包名、选择器和版本。上游标记可安装与本机安装能力分开显示，目录分级不能证明安装包通过了校验。当前 Web 网关没有桌面 Bun 脚本宿主，无法在浏览器端直接安装运行这些脚本 | 需要宿主支持 | ❌ |
+
+## 仍未对齐（平台限制或缺少数据源）
+
+| A2A 能力 | AIGX 现状与原因 |
+|---|---|
+| 任务插件人机验证交互（`ctx.captcha`、`/api/task-plugins/captcha/*`） | AIGX 没有桌面交互通道，`captchaChannel=not_configured`、`captchaAllowed=false`，触发时记为需人工处理 |
+| Bun 脚本宿主（Magpie / OpenCode / Pi 脚本 provider 安装与运行） | 纯 Web 网关无桌面 Bun 运行时，目录仅供查看 |
+| 用量采集「当前电脑 / 远程服务器」范围切换 | 本机采集需要桌面宿主；服务端采集器范围可用 |
+| 插件详情「支持作者」赞助链接 | 官方 feed 与目录条目 schema 均无 funding 字段，需要新增数据源 |
+| 插件包「运行环境 / 后台维护任务」区块 | AIGX 没有对应的包内任务后端 |
+| `TaskInstanceWorkspace` 组件 | 仍是未挂载的占位实现，真实任务实例由「定时任务」页管理 |
 
 ## 插件管理接口（`src/api/admin/plugin_catalog/a2a_extras.rs`）
 

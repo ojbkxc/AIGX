@@ -122,7 +122,7 @@ pub const TASKS: [TaskDef; 9] = [
     TaskDef {
         id: TASK_PLUGIN_CATALOG_CHECK,
         label: "原生目录检查",
-        description: "定期刷新原生插件目录源快照，并按可信来源、身份匹配与已核验候选检查已安装原生插件是否有更新。只检查并报告可更新项，不自动升级插件；关闭不影响在安装管理手动刷新。",
+            description: "定期刷新原生插件目录源快照，并按可信来源、身份匹配与已核验候选检查已安装原生插件是否有更新。默认只检查并报告可更新项；在插件设置开启「自动更新插件」后，仅自动升级已批准且权限未变化的候选，从不自动批准版本。关闭不影响在安装管理手动刷新。",
         unit: "minutes",
         runner: Runner::Backend,
         min: INTERVAL_MIN_MINUTES,
