@@ -604,15 +604,23 @@ mod enabled {
         raw_script: String,
     }
 
-    const PROXY_UNSUPPORTED: &str = "AIGX 不支持任务网络代理（proxyId 必须为空）";
-
-    /// A2A v3.7.4 job/action payloads carry `proxyId`; AIGX has no task proxy
-    /// pool, so only the empty value (system/no proxy) is accepted.
+    /// A2A v3.7.4 job/action payloads carry `proxyId`. Empty means no task
+    /// proxy (direct connection); a non-empty id must name an enabled node in
+    /// the administrator's proxy pool, resolved at execution time.
     pub(super) fn check_proxy_id(proxy_id: Option<&str>) -> Result<(), String> {
         match proxy_id {
             None => Ok(()),
             Some(value) if value.trim().is_empty() => Ok(()),
-            Some(_) => Err(PROXY_UNSUPPORTED.to_string()),
+            Some(value) => {
+                let id = value.trim();
+                if id.len() > 128 {
+                    return Err("代理节点 ID 过长".to_string());
+                }
+                match crate::proxy_pool::resolve_proxy(Some(&format!("pool:{id}"))) {
+                    Ok(Some(url)) if !url.trim().is_empty() => Ok(()),
+                    _ => Err("任务网络代理节点不存在、已停用或不可用".to_string()),
+                }
+            }
         }
     }
 
@@ -1006,7 +1014,7 @@ mod enabled {
         Ok(no_store(json!({
             "mode": "scheduled_task_plugins",
             "customer_checkin_separate": true,
-            "proxy_supported": false,
+            "proxy_supported": true,
             "notify_supported": true,
             "captcha_supported": false,
             // Draft trial-runs are available in a sandbox: no network, no
@@ -1111,10 +1119,15 @@ mod enabled {
                 job.last_status = Some("running".to_string());
             }
         }
+        // Only enabled proxy-pool nodes can be selected for a task.
+        let proxies: Vec<Value> = crate::proxy_pool::list_public()
+            .into_iter()
+            .filter(|row| row.get("enabled").and_then(Value::as_bool) == Some(true))
+            .collect();
         Ok(no_store(json!({
             "jobs": jobs,
-            "proxies": [],
-            "proxy_supported": false,
+            "proxies": proxies,
+            "proxy_supported": true,
         })))
     }
 
@@ -2168,12 +2181,16 @@ mod tests {
     }
 
     #[test]
-    fn proxy_id_is_accepted_only_empty() {
+    fn proxy_id_accepts_empty_and_rejects_unknown_pool_nodes() {
         assert!(check_proxy_id(None).is_ok());
         assert!(check_proxy_id(Some("")).is_ok());
         assert!(check_proxy_id(Some("  ")).is_ok());
+        // The proxy pool is empty in unit tests: an unknown node is refused
+        // instead of silently running without the chosen proxy.
         let error = check_proxy_id(Some("px_1")).unwrap_err();
-        assert!(error.contains("不支持任务网络代理"), "{error}");
+        assert!(error.contains("代理节点不存在"), "{error}");
+        let long = "x".repeat(129);
+        assert!(check_proxy_id(Some(&long)).is_err());
     }
 
     #[test]

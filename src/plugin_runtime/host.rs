@@ -2312,6 +2312,7 @@ pub struct TaskHost {
     storage: Arc<Mutex<TaskStorageInner>>,
     logs: CtxLog,
     notify_delivery: Option<TaskNotifyDelivery>,
+    http_proxy: Option<String>,
 }
 
 /// Delivery hook for `ctx.notify` from task plugins. The application installs
@@ -2346,6 +2347,7 @@ impl TaskHost {
             })),
             logs: CtxLog::default(),
             notify_delivery: None,
+            http_proxy: None,
         }
     }
 
@@ -2354,6 +2356,14 @@ impl TaskHost {
     /// startup by the application.
     pub fn with_notify_delivery(mut self, delivery: TaskNotifyDelivery) -> Self {
         self.notify_delivery = Some(delivery);
+        self
+    }
+
+    /// Route this host's task HTTP calls through an administrator-selected
+    /// proxy node from the proxy pool. The URL is resolved by the scheduler
+    /// before invocation; plugin scripts can never supply or override it.
+    pub fn with_http_proxy(mut self, proxy_url: impl Into<String>) -> Self {
+        self.http_proxy = Some(proxy_url.into());
         self
     }
 
@@ -2490,10 +2500,19 @@ impl TaskHost {
         for hop in 0..=MAX_TASK_REDIRECTS {
             let (pinned_host, pinned_addrs) = check_public_dns(&url).await?;
             let mut client_builder = reqwest::Client::builder()
-                .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(15))
                 .timeout(Duration::from_secs(30));
+            match self.http_proxy.as_deref() {
+                Some(proxy) => {
+                    let proxy = reqwest::Proxy::all(proxy)
+                        .map_err(|_| HostFailure::failed("task HTTP proxy is invalid"))?;
+                    client_builder = client_builder.proxy(proxy);
+                }
+                None => {
+                    client_builder = client_builder.no_proxy();
+                }
+            }
             if !pinned_addrs.is_empty() {
                 client_builder = client_builder.resolve_to_addrs(&pinned_host, &pinned_addrs);
             }

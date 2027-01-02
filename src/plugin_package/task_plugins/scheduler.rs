@@ -238,6 +238,7 @@ async fn run_job_with_plugin(
         form,
         initial_storage,
         timeout_seconds: record.view.timeout_seconds,
+        proxy_id: record.view.proxy_id.clone(),
         cancel,
     };
     let mut outcome = executor.execute(request).await;

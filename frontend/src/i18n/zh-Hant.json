@@ -12143,5 +12143,6 @@
   "试跑在沙箱中运行：不发起网络请求，不发送通知或验证码，存储仅用于本次试跑。": "試跑在沙箱中運行：不發起網路請求，不發送通知或驗證碼，儲存僅用於本次試跑。",
   "AIGX 通知中心未启用或未配置可用渠道（Telegram / Slack / Webhook / Bark），当前不可开启": "AIGX 通知中心未啟用或未設定可用管道（Telegram / Slack / Webhook / Bark），目前不可開啟",
   "由已批准脚本声明的 notify 权限启用，通知经通知中心投递": "由已批准腳本宣告的 notify 權限啟用，通知經通知中心投遞",
-  "AIGX 通知中心未启用或未配置可用渠道（Telegram / Slack / Webhook / Bark）": "AIGX 通知中心未啟用或未設定可用管道（Telegram / Slack / Webhook / Bark）"
+  "AIGX 通知中心未启用或未配置可用渠道（Telegram / Slack / Webhook / Bark）": "AIGX 通知中心未啟用或未設定可用管道（Telegram / Slack / Webhook / Bark）",
+  "不使用代理（直连）": "不使用代理（直連）"
 }

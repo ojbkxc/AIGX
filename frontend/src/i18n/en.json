@@ -12142,5 +12142,6 @@
   "试跑在沙箱中运行：不发起网络请求，不发送通知或验证码，存储仅用于本次试跑。": "Trial runs execute in a sandbox: no network requests, no notifications or captcha, and storage is kept for this run only.",
   "AIGX 通知中心未启用或未配置可用渠道（Telegram / Slack / Webhook / Bark），当前不可开启": "AIGX notifications are disabled or no channel is ready (Telegram / Slack / Webhook / Bark); it cannot be enabled yet.",
   "由已批准脚本声明的 notify 权限启用，通知经通知中心投递": "Enabled by the notify permission declared by the approved script; notifications are delivered through the notification center.",
-  "AIGX 通知中心未启用或未配置可用渠道（Telegram / Slack / Webhook / Bark）": "AIGX notifications are disabled or no channel is ready (Telegram / Slack / Webhook / Bark)"
+  "AIGX 通知中心未启用或未配置可用渠道（Telegram / Slack / Webhook / Bark）": "AIGX notifications are disabled or no channel is ready (Telegram / Slack / Webhook / Bark)",
+  "不使用代理（直连）": "No proxy (direct)"
 }

@@ -132,6 +132,7 @@ export function ScheduledTasksPage(): JSX.Element {
   const [payload, setPayload] = useState<TaskPluginsPayload | null>(null);
   const [jobs, setJobs] = useState<TaskJob[]>(EMPTY_JOBS);
   const [proxySupported, setProxySupported] = useState(false);
+  const [proxies, setProxies] = useState<{ id: string; name: string }[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyJobIds, setBusyJobIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -225,6 +226,7 @@ export function ScheduledTasksPage(): JSX.Element {
     if (jobsResult.status === 'fulfilled') {
       setJobs(jobsResult.value.jobs);
       setProxySupported(jobsResult.value.proxySupported);
+      setProxies(jobsResult.value.proxies);
     } else if (!nextError) {
       nextError = formatError(jobsResult.reason);
     }
@@ -269,6 +271,7 @@ export function ScheduledTasksPage(): JSX.Element {
       if (!mountedRef.current || controller.signal.aborted) return;
       setJobs(result.jobs);
       setProxySupported(result.proxySupported);
+      setProxies(result.proxies);
     } catch {
       // 后台轮询失败保持既有列表，不打断用户当前操作
     } finally {
@@ -1021,6 +1024,7 @@ export function ScheduledTasksPage(): JSX.Element {
             pluginMap={pluginMap}
             installs={installList}
             proxySupported={proxySupported}
+            proxies={proxies}
             busyJobIds={busyJobIds}
             onToggle={handleToggle}
             onRun={handleRun}
@@ -1073,6 +1077,7 @@ export function ScheduledTasksPage(): JSX.Element {
         enabledPlugins={enabledPlugins}
         templateNotice={templateNotice}
         proxySupported={proxySupported}
+        proxies={proxies}
         cronPreview={cronPreview}
         saving={saving}
         actionBusyId={actionBusyId}

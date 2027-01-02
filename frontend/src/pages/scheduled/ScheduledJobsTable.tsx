@@ -36,6 +36,8 @@ export type ScheduledJobsTableProps = {
   pluginMap: ReadonlyMap<string, TaskPlugin>;
   installs: readonly TaskPluginInstallState[];
   proxySupported: boolean;
+  /** 代理池中已启用的节点（`GET /api/task-jobs` 的 `proxies`）。 */
+  proxies?: readonly { id: string; name: string }[];
   busyJobIds: ReadonlySet<string>;
   onToggle: (job: TaskJob, enabled: boolean) => void;
   onRun: (job: TaskJob) => void;
@@ -59,6 +61,7 @@ export default function ScheduledJobsTable({
   pluginMap,
   installs,
   proxySupported,
+  proxies = [],
   busyJobIds,
   onToggle,
   onRun,
@@ -88,7 +91,10 @@ export default function ScheduledJobsTable({
             if (next !== (job.proxyId || '')) onProxyChange?.(job, next);
           }}
         >
-          <option value="__system__">{t('系统代理')}</option>
+          <option value="__system__">{t('不使用代理（直连）')}</option>
+          {proxies.map((proxy) => (
+            <option key={proxy.id} value={proxy.id}>{proxy.name}</option>
+          ))}
         </Select>
       );
     }

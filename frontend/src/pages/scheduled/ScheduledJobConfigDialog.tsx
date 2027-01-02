@@ -20,6 +20,8 @@ export type ScheduledJobConfigDialogProps = {
   templateNotice?: string | null;
   /** AIGX `proxy_supported`（false → 网络代理控件禁用并说明原因）。 */
   proxySupported: boolean;
+  /** 代理池中已启用的节点（`GET /api/task-jobs` 的 `proxies`）。 */
+  proxies?: readonly { id: string; name: string }[];
   cronPreview: CronPreviewState;
   saving: boolean;
   actionBusyId: string;
@@ -46,6 +48,7 @@ export default function ScheduledJobConfigDialog({
   enabledPlugins,
   templateNotice,
   proxySupported,
+  proxies = [],
   cronPreview,
   saving,
   actionBusyId,
@@ -244,7 +247,10 @@ export default function ScheduledJobConfigDialog({
                       onChangeDraft((prev) => ({ ...prev, proxyId: value === '__system__' ? '' : value }));
                     }}
                   >
-                    <option value="__system__">{t('系统代理')}</option>
+                    <option value="__system__">{t('不使用代理（直连）')}</option>
+                    {proxies.map((proxy) => (
+                      <option key={proxy.id} value={proxy.id}>{proxy.name}</option>
+                    ))}
                   </Select>
                 ) : (
                   <>

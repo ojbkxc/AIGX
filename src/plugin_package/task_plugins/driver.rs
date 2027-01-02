@@ -52,6 +52,8 @@ pub(crate) struct TaskExecutionRequest {
     pub form: BTreeMap<String, Value>,
     pub initial_storage: BTreeMap<String, String>,
     pub timeout_seconds: i64,
+    /// Proxy-pool node chosen by the administrator for this job (empty = none).
+    pub proxy_id: String,
     pub cancel: CancelHandle,
 }
 
@@ -171,6 +173,7 @@ impl TaskExecutor for RuntimeTaskExecutor {
             form,
             initial_storage,
             timeout_seconds,
+            proxy_id,
             cancel,
         } = request;
 
@@ -217,6 +220,32 @@ impl TaskExecutor for RuntimeTaskExecutor {
             );
         }
 
+        // Resolve the administrator-selected proxy node at execution time; a
+        // removed or disabled node fails the run instead of silently going direct.
+        let proxy_url = match proxy_id.trim() {
+            "" => None,
+            id => match crate::proxy_pool::resolve_proxy(Some(&format!("pool:{id}"))) {
+                Ok(Some(url)) => Some(url),
+                Ok(None) => {
+                    return failed_outcome(
+                        &started,
+                        failure_code::INVALID_REQUEST,
+                        format!("任务网络代理节点 {id} 不存在或未启用"),
+                        false,
+                        initial_storage,
+                    );
+                }
+                Err(error) => {
+                    return failed_outcome(
+                        &started,
+                        failure_code::INVALID_REQUEST,
+                        format!("任务网络代理节点不可用：{error}"),
+                        false,
+                        initial_storage,
+                    );
+                }
+            },
+        };
         let timeout_seconds = timeout_seconds.clamp(1, 300) as u64;
         let timeout = Duration::from_secs(timeout_seconds);
         let trigger_time = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -240,6 +269,9 @@ impl TaskExecutor for RuntimeTaskExecutor {
         });
         if let (Some(action), Some(object)) = (action_id, params.as_object_mut()) {
             object.insert("action".to_string(), Value::String(action));
+        }
+        if let (Some(url), Some(object)) = (proxy_url.as_deref(), params.as_object_mut()) {
+            object.insert("proxy_url".to_string(), Value::String(url.to_string()));
         }
         let cancel_for_timeout = cancel.clone();
         let invocation = InvocationRequest::new(method, params, timeout).with_cancel(cancel);
@@ -688,6 +720,7 @@ mod tests {
             form: BTreeMap::new(),
             initial_storage: BTreeMap::new(),
             timeout_seconds: 10,
+            proxy_id: String::new(),
             cancel: CancelHandle::new(),
         };
         let outcome = executor.execute(request).await;

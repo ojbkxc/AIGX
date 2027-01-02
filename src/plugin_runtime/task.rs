@@ -560,6 +560,14 @@ impl PluginRunner for QuickJsTaskRunner {
             .unwrap_or_else(|| json!({}));
         let options = parse_task_invocation_options(&request.params)?;
         let capture_state = options.capture_state;
+        // Scheduler-resolved proxy node for `ctx.http` (never script-supplied).
+        let proxy_url = request
+            .params
+            .get("proxy_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(str::to_string);
         let input = TaskRunInput {
             action,
             form,
@@ -567,7 +575,11 @@ impl PluginRunner for QuickJsTaskRunner {
             timeout: Some(request.timeout),
             cancel: request.cancel,
         };
-        let host = self.task_host(options.initial_storage);
+        let mut task_host = TaskHost::new(self.policy.clone(), options.initial_storage);
+        if let Some(proxy) = proxy_url {
+            task_host = task_host.with_http_proxy(proxy);
+        }
+        let host = Arc::new(task_host);
         let result = self.run_task(input, host.clone()).await?;
         if capture_state {
             Ok(task_state_envelope(result, &host))

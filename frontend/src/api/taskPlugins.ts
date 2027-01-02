@@ -229,10 +229,13 @@ export type TaskPluginsPayload = {
   previewReason?: string;
 };
 
+/** 代理池节点（任务网络代理选择项）。 */
+export type TaskProxyOption = { id: string; name: string };
+
 /** `GET /api/task-jobs` payload, keeping A2A's `{jobs, proxies}` shape. */
 export type TaskJobsPayload = {
   jobs: TaskJob[];
-  proxies: unknown[];
+  proxies: TaskProxyOption[];
   /** True only when the deployment supports task proxy selection (AIGX: false). */
   proxySupported: boolean;
 };
@@ -577,7 +580,15 @@ export async function getTaskJobsPayload(signal?: AbortSignal): Promise<TaskJobs
   }
   return {
     jobs: data.jobs,
-    proxies: Array.isArray(data.proxies) ? data.proxies : [],
+    proxies: Array.isArray(data.proxies)
+      ? data.proxies.flatMap((item) => {
+        const row = objectOf(item);
+        return row && typeof row.id === 'string' && typeof row.name === 'string'
+          && row.id.length > 0 && row.id.length <= 128 && row.name.length <= 256
+          ? [{ id: row.id, name: row.name }]
+          : [];
+      })
+      : [],
     proxySupported: data.proxy_supported === true,
   };
 }
