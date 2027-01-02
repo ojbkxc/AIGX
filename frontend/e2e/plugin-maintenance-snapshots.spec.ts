@@ -64,7 +64,7 @@ test('plugin maintenance shows real task state and only writes on explicit actio
   await expect(panel.getByText(/每 360 分钟/)).toBeVisible();
   await expect(panel.getByText(/最近一次检查/)).toBeVisible();
   await expect(panel.locator('time[datetime="2026-12-20T06:30:00.000Z"]').first()).toBeVisible();
-  await expect(panel.getByText('自动升级：未启用（当前版本仅检查并报告可更新，不自动升级插件）')).toBeVisible();
+  await expect(panel.getByText('自动升级：未启用（仅检查并报告可更新，不自动升级插件）')).toBeVisible();
   await expect(panel.getByText(/尚未接入/)).toHaveCount(0);
   expect(overviewReads).toBeGreaterThan(0);
   expect(reads).toBe(0);
