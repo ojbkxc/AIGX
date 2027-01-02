@@ -34,7 +34,6 @@ AIGX 落点：`frontend/src/pages/plugins/**` + `src/api/admin/plugin_catalog/a2
 |---|---|
 | Bun 脚本宿主（Magpie / OpenCode / Pi 脚本 provider 安装与运行） | 纯 Web 网关无桌面 Bun 运行时，目录仅供查看 |
 | 插件包「运行环境 / 后台维护任务」区块 | AIGX 没有对应的包内任务后端 |
-| `TaskInstanceWorkspace` 组件 | 仍是未挂载的占位实现，真实任务实例由「定时任务」页管理 |
 
 ## 插件管理接口（`src/api/admin/plugin_catalog/a2a_extras.rs`）
 
