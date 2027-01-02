@@ -399,6 +399,7 @@ export function PluginPackSettingsDialog({
 
   const origins = row.origins ?? activeVersionRecord?.permissions?.origins ?? [];
   const requires = row.requires ?? activeVersionRecord?.permissions?.requires ?? [];
+  const funding = row.funding ?? [];
   const catalogFacts = isMagpie && row.magpie ? <>
     <div><dt>{t('目录条目 ID')}</dt><dd><code>{row.magpie.id}</code></dd></div>
     <div><dt>{t('包名')}</dt><dd><code>{row.entryId}</code></dd></div>
@@ -727,6 +728,28 @@ export function PluginPackSettingsDialog({
               </div>
             )}
           </dl>
+
+          {funding.length > 0 && (
+            <div className="plugins-verify-box" aria-label={t('支持作者')}>
+              <div className="plugins-perm-heading">{t('支持作者')}</div>
+              <p className="form-hint" style={{ margin: 0 }}>
+                {t('这些链接由插件作者或目录提供，指向作者公开的赞助页面。')}
+              </p>
+              <div className="plugins-badges">
+                {funding.map((link) => (
+                  <a
+                    key={link.url}
+                    className="btn btn-outline btn-sm"
+                    href={link.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {link.label || link.url}
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
 
           {origins.length > 0 && (
             <div className="plugins-verify-box">

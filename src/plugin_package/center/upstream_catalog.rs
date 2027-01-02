@@ -54,6 +54,9 @@ pub(crate) struct DiscoveredPackage {
     pub(crate) stars: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) providers: Vec<DiscoveredProvider>,
+    /// 支持作者：仅白名单赞助平台的 https 链接（最多 3 条）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) funding: Vec<super::funding::FundingLink>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -318,6 +321,10 @@ impl FeedKind {
                 downloads: row.get("downloads").and_then(Value::as_u64),
                 stars: row.get("stars").and_then(Value::as_u64),
                 providers: display_providers(row.get("providers")),
+                funding: super::funding::parse_funding_value(
+                    row.get("funding")
+                        .or_else(|| detail.and_then(|value| value.get("funding"))),
+                ),
             });
         }
         Ok(UpstreamDiscovery {
@@ -845,6 +852,11 @@ mod tests {
                 "downloads": 1234,
                 "stars": 42,
                 "providers": ["meta", {"id": "meta-alt", "label": "Meta Alt"}],
+                "funding": [
+                    "https://github.com/sponsors/meta",
+                    {"url": "https://afdian.com/a/meta", "label": "请作者喝咖啡"},
+                    "https://example.com/not-whitelisted"
+                ],
                 "releases": [{
                     "tag": "v0.2.0",
                     "body": "## Changes\n- faster",
@@ -863,6 +875,9 @@ mod tests {
         assert_eq!(pkg.stars, Some(42));
         assert_eq!(pkg.providers.len(), 2);
         assert_eq!(pkg.providers[1].label, "Meta Alt");
+        assert_eq!(pkg.funding.len(), 2);
+        assert_eq!(pkg.funding[0].url, "https://github.com/sponsors/meta");
+        assert_eq!(pkg.funding[1].label, "请作者喝咖啡");
         let rel = &pkg.releases[0];
         assert_eq!(rel.published_at.as_deref(), Some("2026-12-20T10:00:00Z"));
         assert_eq!(rel.notes.as_deref(), Some("## Changes\n- faster"));
@@ -881,6 +896,7 @@ mod tests {
             "downloads",
             "stars",
             "providers",
+            "funding",
         ] {
             obj.remove(key);
         }
@@ -888,5 +904,6 @@ mod tests {
         assert_eq!(reloaded.id, pkg.id);
         assert!(reloaded.description.is_none());
         assert!(reloaded.providers.is_empty());
+        assert!(reloaded.funding.is_empty());
     }
 }

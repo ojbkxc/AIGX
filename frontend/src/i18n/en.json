@@ -12156,5 +12156,7 @@
   "答案（纯文本或 JSON）": "Answer (plain text or JSON)",
   "提交答案": "Submit answer",
   "AIGX 管理台未接入人机验证通道，触发时记为需人工处理": "The AIGX admin console has no captcha channel wired; triggers are recorded as requiring manual handling",
-  "由已批准脚本声明的 captcha 权限启用，验证码请求在「定时任务」页由管理员作答": "Enabled by the approved script permissions.captcha declaration; captcha requests are answered by an administrator on the Scheduled Tasks page"
+  "由已批准脚本声明的 captcha 权限启用，验证码请求在「定时任务」页由管理员作答": "Enabled by the approved script permissions.captcha declaration; captcha requests are answered by an administrator on the Scheduled Tasks page",
+  "支持作者": "Support the author",
+  "这些链接由插件作者或目录提供，指向作者公开的赞助页面。": "These links come from the plugin author or catalog and point to the author's public sponsorship pages."
 }

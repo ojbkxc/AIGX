@@ -59,6 +59,7 @@ const MAX_KEY_ID_BYTES: usize = 64;
 pub(crate) const MAX_CATALOG_BYTES: usize = crate::plugin_catalog::MAX_CATALOG_BYTES;
 
 mod a2a_task_signature;
+pub(crate) mod funding;
 pub(crate) mod official_task;
 pub(crate) mod updatable;
 mod upstream_catalog;

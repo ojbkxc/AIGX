@@ -3012,6 +3012,7 @@ fn feed_discovery_target_refuses_custody_duplicates_stale_meta_and_disabled_rows
                     downloads: None,
                     stars: None,
                     providers: Vec::new(),
+                    funding: Vec::new(),
                 }],
             }),
             official_task_transport: false,

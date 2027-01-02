@@ -254,6 +254,25 @@ describe('生产形状：upstream_discovery.packages 转条目 + family 聚合',
     expect(snapshotEntries(pre.snapshot!)[0].releases[0].enabled).toBe(false);
   });
 
+  it('maps whitelisted funding links from discovery packages and drops malformed ones', () => {
+    const pkg = {
+      ...discoveryPackage('funded', 'agent'),
+      funding: [
+        { url: 'https://github.com/sponsors/ada', label: 'GitHub Sponsors', platform: 'github_sponsors' },
+        { url: 'http://insecure.example/donate', label: 'bad', platform: 'x' },
+        { url: 'https://ko-fi.com/ada', label: 'Ko-fi', platform: 'kofi' },
+      ],
+    };
+    const src = prodSource('funded-src', 'community_native_v2', [pkg]);
+    const entries = snapshotEntries(src.snapshot!);
+    expect(entries[0].funding).toEqual([
+      { url: 'https://github.com/sponsors/ada', label: 'GitHub Sponsors', platform: 'github_sponsors' },
+      { url: 'https://ko-fi.com/ada', label: 'Ko-fi', platform: 'kofi' },
+    ]);
+    const rows = buildPluginRows([src], [], []);
+    expect(rows[0].funding?.length).toBe(2);
+  });
+
   it('builds 70 native rows; providers=59, installed=67 (59 provider + 8 collector)', () => {
     const rows = buildPluginRows([official, community], prodInstalls(installedIds), []);
     expect(rows).toHaveLength(70);

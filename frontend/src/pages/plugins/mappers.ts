@@ -42,6 +42,9 @@ export type InstalledFlag = boolean | null;
  */
 export type PluginFamily = 'agent' | 'web' | 'provider' | 'scheduled_task' | 'local_collector';
 
+/** 支持作者：白名单赞助平台的 https 链接（由服务端目录投影校验，最多 3 条）。 */
+export type PluginFundingLink = { url: string; label: string; platform: string };
+
 /** 统一行模型（字段尽量对齐 A2A UnifiedPluginRow，缺的字段用 null 表示“未知”）。 */
 export type PluginRow = {
   kind: PluginRowKind;
@@ -59,6 +62,7 @@ export type PluginRow = {
   description?: string | null;
   repository?: string | null;
   homepage?: string | null;
+  funding?: readonly PluginFundingLink[];
   notes?: string | null;
   releasePage?: string | null;
   prerelease?: boolean;
@@ -209,9 +213,23 @@ type NormalizedEntry = {
   repository?: string | null;
   homepage?: string | null;
   providers?: Array<{ id: string; label: string }>;
+  funding?: PluginFundingLink[];
   downloads?: number | null;
   stars?: number | null;
 };
+
+function parseFundingLinks(value: unknown): PluginFundingLink[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: PluginFundingLink[] = [];
+  for (const item of value) {
+    const row = obj(item);
+    if (!row || typeof row.url !== 'string' || !row.url.startsWith('https://')) continue;
+    if (typeof row.label !== 'string' || typeof row.platform !== 'string') continue;
+    out.push({ url: row.url, label: row.label, platform: row.platform });
+    if (out.length >= 3) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
 
 function strOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
@@ -302,6 +320,7 @@ export function snapshotEntries(snapshot: PluginSnapshot): NormalizedEntry[] {
       repository: strOrNull(p.repository),
       homepage: strOrNull(p.homepage) ?? strOrNull(p.repository_url),
       providers: providers.length > 0 ? providers : undefined,
+      funding: parseFundingLinks(p.funding),
       downloads: numOrNull(p.downloads),
       stars: numOrNull(p.stars),
     });
@@ -396,6 +415,7 @@ function nativeRowsFromSource(source: PluginSource, installs: readonly PluginIns
       description: entry.description ?? null,
       repository: entry.repository ?? null,
       homepage: entry.homepage ?? null,
+      funding: entry.funding,
       notes: matchedRelease?.notes ?? null,
       releasePage: matchedRelease?.page ?? null,
       prerelease: matchedRelease?.prerelease === true,
