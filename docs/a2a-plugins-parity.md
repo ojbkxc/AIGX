@@ -26,6 +26,7 @@ AIGX 落点：`frontend/src/pages/plugins/**` + `src/api/admin/plugin_catalog/a2
 | 用量采集 | 来源筛选、安装、更新日志、目录与同步、预览、增量扫描和确认重扫。运行器与安装版本和修订必须一致。授权目录由宿主声明，网页不直接编辑本地路径，也不把扫描次数当作 Token 用量。顶部「采集范围」分段：远程服务器（网关上运行）可用；「当前电脑」采集需桌面端宿主，选项禁用并说明 AIGX Web 网关无本机采集代理 | `/api/plugins/collectors` | 🟡 |
 | `?provider=` / `?entry=` 深链直开详情弹窗 | `PluginsPage.tsx` | — | ✅ |
 | 支持作者（赞助链接） | 上游发现包体的 `funding` 字段经白名单校验（GitHub Sponsors / 爱发电 / Ko-fi / Buy Me a Coffee / Open Collective / Patreon / Liberapay / Polar，https、≤3 条）后在详情「关于」Tab 展示「支持作者」区块；feed 未提供时不渲染 | `GET /api/plugins/sources`（`upstream_discovery.packages[].funding`） | ✅ |
+| 插件包「运行环境 / 后台维护任务」 | 详情弹窗调用 `GET /api/plugins/tasks`：只对已启用且声明 `tasks.v1` 的 WASM provider 插件调用 `tasks.list`，校验声明（时刻/间隔二选一、时区、上限 32 条、拒绝旧主程序配置）后按「运行环境」（Antigravity 的 `check_cli` / `install_cli`）与「后台维护任务」分组展示；`POST /api/plugins/tasks/run` 同步调用 `tasks.run`（60 秒超时，带已保存 `settings`），`PATCH /api/plugins/tasks` 保存任务设置（≤4 KiB）；按账号或后台执行（`account` / `background=true`）明确拒绝 | `/api/plugins/tasks`、`/api/plugins/tasks/run` | 🟡 |
 | 桌面宿主与 Magpie | Magpie 在统一插件列表内提供目录、筛选、条目详情与指定版本的链接。链接核对目录 ID、来源、包名、选择器和版本。上游标记可安装与本机安装能力分开显示，目录分级不能证明安装包通过了校验。设置页「Bun 运行环境」可真实探测系统 PATH 或管理员指定的 Bun 绝对路径（`bun --version`）并保存偏好；AIGX 仍未接入脚本 provider 执行宿主，`supported=false`，无法在浏览器或网关端安装运行这些脚本 | `GET/POST /api/plugins/scripts/runtime`、`POST /api/plugins/scripts/runtime/test` | ❌ |
 
 ## 仍未对齐（平台限制或缺少数据源）
@@ -33,7 +34,6 @@ AIGX 落点：`frontend/src/pages/plugins/**` + `src/api/admin/plugin_catalog/a2
 | A2A 能力 | AIGX 现状与原因 |
 |---|---|
 | Bun 脚本 provider 执行宿主（Magpie / OpenCode / Pi 安装与运行） | 已实现 Bun 运行时检测与偏好保存；执行宿主（脚本加载、provider 协议、通道接入）尚未实现，`supported=false` |
-| 插件包「运行环境 / 后台维护任务」区块 | AIGX 没有对应的包内任务后端 |
 
 ## 插件管理接口（`src/api/admin/plugin_catalog/a2a_extras.rs`）
 

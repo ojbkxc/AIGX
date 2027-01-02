@@ -36,6 +36,7 @@ import type { Resource } from './resourceTypes';
 import { ecosystemOf, tierOf, type PluginRow } from './mappers';
 import { PermissionDiffView, capabilityLabel } from './PermissionDiffView';
 import { PluginPackExtras } from './PluginPackExtras';
+import PluginPackTasksSection from './PluginPackTasksSection';
 import type { PluginNotesValue } from './PluginNotesDialog';
 
 function errorStatusOf(error: unknown): number {
@@ -673,7 +674,13 @@ export function PluginPackSettingsDialog({
           )}
 
           {!isMagpie && matchedInstall && (
-            <PluginPackExtras pluginId={row.entryId} providerIds={row.providerIds} disabled={isBusy} />
+            <>
+              <PluginPackExtras pluginId={row.entryId} providerIds={row.providerIds} disabled={isBusy} />
+              <PluginPackTasksSection
+                providerIds={row.providerIds && row.providerIds.length > 0 ? row.providerIds : [row.entryId]}
+                disabled={isBusy}
+              />
+            </>
           )}
 
           {confirmingUninstall && (

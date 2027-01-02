@@ -1724,6 +1724,13 @@ fn paths_settings_ops() -> Value {
         "/api/plugins/tasks/calendar/preview": {
             "post": op_body("插件", "预览任务日历（最多 14 天，不注册、不执行）", "cron: 5 fields, after_utc_ms, timezone?, horizon_hours?, limit?")
         },
+        "/api/plugins/tasks": {
+            "get": op("插件", "列出已启用且声明 tasks.v1 的 WASM 插件通过 tasks.list 声明的任务（运行环境操作与后台维护任务）；失败项进入 errors，不伪造任务"),
+            "patch": op_body("插件", "保存某个插件任务的设置（对象 ≤4 KiB），下次 tasks.run 随 settings 下发；返回刷新后的任务列表", "{provider, task, settings}")
+        },
+        "/api/plugins/tasks/run": {
+            "post": op_body("插件", "同步执行一个已声明任务（调用插件 tasks.run，超时 60 秒）；AIGX 不支持 account 或 background=true，明确拒绝", "{provider, task, account?, background?}")
+        },
         "/api/plugins/accounts/pre-enrollments": {
             "get": op("插件", "列出本地未启用的供应账号及撤销记录（默认禁用）"),
             "post": op_body("插件", "按准确原包记录预登记供应账号，不接受凭据或授权运行", "id, version, target, catalog_sha256, archive_sha256, archive_bytes")
@@ -2693,6 +2700,8 @@ mod tests {
         add("/api/plugins/capacity", &["get", "patch"]);
         add("/api/plugins/catalog/preview", &["post"]);
         add("/api/plugins/tasks/calendar/preview", &["post"]);
+        add("/api/plugins/tasks", &["get", "patch"]);
+        add("/api/plugins/tasks/run", &["post"]);
         add(
             "/api/plugins/accounts/pre-enrollments/{id}/catalog",
             &["get", "post", "put"],

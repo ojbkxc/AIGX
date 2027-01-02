@@ -810,3 +810,8 @@
 }
 .plugins-update-review li { padding: 10px 0; border-top: 1px solid var(--border); }
 .plugins-update-review code { font-size: .75rem; color: var(--text-muted); white-space: normal; }
+
+/* 插件包任务区块（运行环境 / 后台维护任务）。 */
+.plugins-task-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.plugins-task-row { display: flex; flex-direction: column; gap: 6px; }
+.plugins-task-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }

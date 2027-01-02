@@ -12181,5 +12181,14 @@
   "未检测到 Bun（原因：{{reason}}）；脚本 provider 无法安装、启用或运行。": "No Bun detected (reason: {{reason}}); script providers cannot be installed, enabled or run.",
   "检测 Bun": "Detect Bun",
   "保存 Bun 设置": "Save Bun settings",
-  "未找到": "Not found"
+  "未找到": "Not found",
+  "每日 {{times}}（{{zone}}）": "Daily at {{times}} ({{zone}})",
+  "检测状态": "Check status",
+  "下载 / 更新": "Download / update",
+  "执行结果：{{result}}": "Result: {{result}}",
+  "执行失败：{{error}}": "Run failed: {{error}}",
+  "运行环境": "Runtime environment",
+  "后台维护任务": "Background maintenance tasks",
+  "部分插件任务读取失败：{{detail}}": "Some plugin tasks could not be read: {{detail}}",
+  "插件任务读取失败：{{error}}": "Plugin tasks could not be read: {{error}}"
 }

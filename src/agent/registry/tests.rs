@@ -460,6 +460,14 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "管理员按指定时区预览定时任务，不注册、不执行，不开放给 AI 运维",
         ),
         (
+            "/api/plugins/tasks",
+            "插件包 tasks.v1 任务声明与设置（管理员插件详情页查看/保存，不开放给 AI 运维代理）",
+        ),
+        (
+            "/api/plugins/tasks/run",
+            "同步执行插件包声明的任务（运行环境检测/下载等会改动宿主状态，仅管理员手动触发）",
+        ),
+        (
             "/api/plugins/accounts/pre-enrollments",
             "插件供应账号预登记、模型审核和撤销仅供人工管理员，不开放给 AI 运维",
         ),

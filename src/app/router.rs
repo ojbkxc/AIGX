@@ -1404,6 +1404,15 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
             "/api/plugins/scripts/runtime/test",
             post(api::admin::plugin_catalog::scripts::runtime_test),
         )
+        .route(
+            "/api/plugins/tasks",
+            get(api::admin::plugin_catalog::plugin_tasks::list)
+                .patch(api::admin::plugin_catalog::plugin_tasks::configure),
+        )
+        .route(
+            "/api/plugins/tasks/run",
+            post(api::admin::plugin_catalog::plugin_tasks::run),
+        )
         // A2A 插件页完整对齐扩展接口
         .route(
             "/api/plugins/settings",

@@ -23,6 +23,7 @@ pub(crate) mod checkin;
 pub(crate) mod local_collectors;
 pub(crate) mod local_install;
 pub(crate) mod magpie_catalog;
+pub(crate) mod plugin_tasks;
 pub(crate) mod provider_accounts;
 mod script_manifest;
 pub(crate) mod scripts;
