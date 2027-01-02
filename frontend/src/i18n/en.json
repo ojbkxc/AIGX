@@ -12158,5 +12158,10 @@
   "AIGX 管理台未接入人机验证通道，触发时记为需人工处理": "The AIGX admin console has no captcha channel wired; triggers are recorded as requiring manual handling",
   "由已批准脚本声明的 captcha 权限启用，验证码请求在「定时任务」页由管理员作答": "Enabled by the approved script permissions.captcha declaration; captcha requests are answered by an administrator on the Scheduled Tasks page",
   "支持作者": "Support the author",
-  "这些链接由插件作者或目录提供，指向作者公开的赞助页面。": "These links come from the plugin author or catalog and point to the author's public sponsorship pages."
+  "这些链接由插件作者或目录提供，指向作者公开的赞助页面。": "These links come from the plugin author or catalog and point to the author's public sponsorship pages.",
+  "采集范围": "Collection scope",
+  "远程服务器": "Remote server",
+  "当前电脑": "This computer",
+  "当前电脑采集需要桌面端宿主（AIGX Web 网关无本机采集代理）": "Collecting on this computer requires a desktop host (the AIGX web gateway has no local collector agent)",
+  "AIGX 为 Web 网关，仅支持远程服务器上的采集器；「当前电脑」采集需桌面端宿主，暂不可用。": "AIGX is a web gateway and only supports collectors on the remote server; collecting on \"This computer\" needs a desktop host and is unavailable here."
 }

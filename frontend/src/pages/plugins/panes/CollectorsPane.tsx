@@ -473,8 +473,32 @@ export default function CollectorsPane({
 
   const detailRow = detailRowId ? rows.find((r) => r.id === detailRowId) ?? null : null;
 
+  // 采集范围：服务端采集器可在此切换；「当前电脑」采集需要桌面宿主，
+  // 纯 Web 网关没有本机采集代理，选项禁用并说明原因。
+  const collectorScope: 'server' | 'client' = 'server';
+
   return (
     <div className="manage-pane" data-testid="collectors-pane" data-view={view}>
+      <div className="manage-scope">
+        <span className="manage-scope-label">{t('采集范围')}</span>
+        <div className="manage-segmented" role="group" aria-label={t('采集范围')}>
+          <button type="button" className="manage-segmented-item" aria-pressed={collectorScope === 'server'} disabled>
+            {t('远程服务器')}
+          </button>
+          <button
+            type="button"
+            className="manage-segmented-item"
+            aria-pressed={false}
+            disabled
+            title={t('当前电脑采集需要桌面端宿主（AIGX Web 网关无本机采集代理）')}
+          >
+            {t('当前电脑')}
+          </button>
+        </div>
+        <span className="manage-hint">
+          {t('AIGX 为 Web 网关，仅支持远程服务器上的采集器；「当前电脑」采集需桌面端宿主，暂不可用。')}
+        </span>
+      </div>
       {runtime.kind === 'unavailable' && (
         <div role="status" className="manage-notice">
           <strong>{t('采集运行不可用')}</strong>

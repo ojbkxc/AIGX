@@ -23,7 +23,7 @@ AIGX 落点：`frontend/src/pages/plugins/**` + `src/api/admin/plugin_catalog/a2
 | 更新日志 Markdown 弹窗 | `PluginNotesDialog.tsx`（`react-markdown` + `remark-gfm`） | — | ✅ |
 | 缺失/停用插件横幅与恢复弹窗 | `PluginMissingDialog.tsx`（去安装/去启用/确认移除不可用账号） | `GET /api/plugins/missing`、`POST /api/plugins/missing/remove-accounts` | ✅ |
 | 定时任务插件 | 目录、已安装任务、草稿和实例独立展示。管理操作核对安装和任务快照。脚本和 ZIP 导出显式区分同名草稿与安装包。编辑器支持未保存草稿的沙箱试跑（`POST /api/task-plugins/preview`：单并发、禁网、禁通知与验证码、存储仅驻内存，不安装不批准不落盘）；任务级 `autoUpdate` 与插件设置共用同一持久化开关；`ctx.notify` 经通知中心已就绪渠道（Telegram / Slack / Webhook / Bark）真实投递；任务网络代理可选代理池已启用节点并在执行时解析，节点缺失或停用则任务失败而非静默直连；`ctx.captcha` 请求进入管理台「待处理人机验证」面板（`GET /api/plugin-captcha/pending`、`POST /api/plugin-captcha/complete`），由管理员提交答案后返回等待中的任务，取消或超时即清理请求 | [导出接口和升级兼容性](PLUGIN-A2A-V374-TASK-PLUGINS.md) | ✅ |
-| 用量采集 | 来源筛选、安装、更新日志、目录与同步、预览、增量扫描和确认重扫。运行器与安装版本和修订必须一致。授权目录由宿主声明，网页不直接编辑本地路径，也不把扫描次数当作 Token 用量 | `/api/plugins/collectors` | 🟡 |
+| 用量采集 | 来源筛选、安装、更新日志、目录与同步、预览、增量扫描和确认重扫。运行器与安装版本和修订必须一致。授权目录由宿主声明，网页不直接编辑本地路径，也不把扫描次数当作 Token 用量。顶部「采集范围」分段：远程服务器（网关上运行）可用；「当前电脑」采集需桌面端宿主，选项禁用并说明 AIGX Web 网关无本机采集代理 | `/api/plugins/collectors` | 🟡 |
 | `?provider=` / `?entry=` 深链直开详情弹窗 | `PluginsPage.tsx` | — | ✅ |
 | 支持作者（赞助链接） | 上游发现包体的 `funding` 字段经白名单校验（GitHub Sponsors / 爱发电 / Ko-fi / Buy Me a Coffee / Open Collective / Patreon / Liberapay / Polar，https、≤3 条）后在详情「关于」Tab 展示「支持作者」区块；feed 未提供时不渲染 | `GET /api/plugins/sources`（`upstream_discovery.packages[].funding`） | ✅ |
 | 桌面宿主与 Magpie | Magpie 在统一插件列表内提供目录、筛选、条目详情与指定版本的链接。链接核对目录 ID、来源、包名、选择器和版本。上游标记可安装与本机安装能力分开显示，目录分级不能证明安装包通过了校验。当前 Web 网关没有桌面 Bun 脚本宿主，无法在浏览器端直接安装运行这些脚本 | 需要宿主支持 | ❌ |
@@ -33,7 +33,6 @@ AIGX 落点：`frontend/src/pages/plugins/**` + `src/api/admin/plugin_catalog/a2
 | A2A 能力 | AIGX 现状与原因 |
 |---|---|
 | Bun 脚本宿主（Magpie / OpenCode / Pi 脚本 provider 安装与运行） | 纯 Web 网关无桌面 Bun 运行时，目录仅供查看 |
-| 用量采集「当前电脑 / 远程服务器」范围切换 | 本机采集需要桌面宿主；服务端采集器范围可用 |
 | 插件包「运行环境 / 后台维护任务」区块 | AIGX 没有对应的包内任务后端 |
 | `TaskInstanceWorkspace` 组件 | 仍是未挂载的占位实现，真实任务实例由「定时任务」页管理 |
 

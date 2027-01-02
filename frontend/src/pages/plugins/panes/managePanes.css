@@ -153,3 +153,9 @@
   font-size: 0.8rem;
   padding: 5px 8px;
 }
+
+/* 采集范围（A2A LocalCollectorsSection 的 server / client scope）：仅服务端可选。 */
+.manage-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.manage-scope-label { font-size: 0.85rem; opacity: 0.8; }
+.manage-segmented-item:disabled { cursor: not-allowed; opacity: 0.7; }
+.manage-segmented-item:disabled:hover { background: transparent; }
