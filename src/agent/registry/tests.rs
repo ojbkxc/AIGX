@@ -496,6 +496,10 @@ const EXEMPT_PREFIXES: &[(&str, &str)] = &[
             "脚本宿主运行态只读诊断（仅管理员插件页查看，不开放给运维代理）",
         ),
         (
+            "/api/plugins/scripts/runtime/test",
+            "Bun 运行环境探测（仅执行 bun --version，只读；管理员设置页触发，不开放给运维代理）",
+        ),
+        (
             "/api/plugins/update",
             "插件中心聚合更新检查（只读评估，管理员插件页触发，不自动升级）",
         ),

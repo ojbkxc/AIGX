@@ -1397,7 +1397,12 @@ pub(crate) fn build_router(state: AppState, config: &config::AppConfig) -> Route
         )
         .route(
             "/api/plugins/scripts/runtime",
-            get(api::admin::plugin_catalog::scripts::runtime),
+            get(api::admin::plugin_catalog::scripts::runtime)
+                .post(api::admin::plugin_catalog::scripts::runtime_save),
+        )
+        .route(
+            "/api/plugins/scripts/runtime/test",
+            post(api::admin::plugin_catalog::scripts::runtime_test),
         )
         // A2A 插件页完整对齐扩展接口
         .route(

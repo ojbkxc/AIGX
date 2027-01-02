@@ -2202,7 +2202,11 @@ fn paths_settings_ops() -> Value {
             "post": op("插件", "对已安装脚本做一次更新评估（按目录快照；未决状态写入逐项 error）")
         },
         "/api/plugins/scripts/runtime": {
-            "get": op("插件", "查询脚本宿主运行环境状态；AIGX 无 Bun 宿主时明确返回 supported=false 与原因，不伪造运行环境")
+            "get": op("插件", "查询脚本宿主运行环境状态：真实探测系统 PATH 或已保存自定义路径的 Bun 版本；AIGX 未接入脚本 provider 执行宿主，supported 恒为 false 并说明原因"),
+            "post": op_body("插件", "保存 Bun 运行环境偏好（system 或 custom 绝对路径；managed 明确拒绝：AIGX 不下载托管 Bun）", "{mode, customPath}")
+        },
+        "/api/plugins/scripts/runtime/test": {
+            "post": op_body("插件", "探测 Bun 候选（系统 PATH 或提供的绝对路径）并执行 bun --version；只读不保存", "{mode, customPath}")
         },
         "/api/plugins/settings": {
             "get": op("插件", "读取插件全局设置（检查计划、更新通道、自动更新与出网代理）"),
@@ -2933,7 +2937,8 @@ mod tests {
         add("/api/plugins/installs/{plugin_id}/impact", &["get"]);
         add("/api/plugins/scripts/installed", &["get"]);
         add("/api/plugins/scripts/update-check", &["post"]);
-        add("/api/plugins/scripts/runtime", &["get"]);
+        add("/api/plugins/scripts/runtime", &["get", "post"]);
+        add("/api/plugins/scripts/runtime/test", &["post"]);
         add("/api/plugins/settings", &["get", "patch"]);
         add("/api/plugins/diagnostics", &["get"]);
         add("/api/plugins/startup", &["get"]);

@@ -8,7 +8,7 @@ import { Link } from 'react-router-dom';
 import { ExternalLink } from 'lucide-react';
 import { Badge, Button, Modal } from '../../components/ui';
 import RuntimeCapacityPanel from '../../components/plugins/RuntimeCapacityPanel';
-import { useScriptRuntime } from '../../components/plugins/useMagpieCatalog';
+import PluginBunRuntimePane from './PluginBunRuntimePane';
 import { api } from '../../api';
 import { proxyPoolItems } from '../../api/endpoints/tickets';
 import type { ProxyPoolItem } from '../../types';
@@ -83,7 +83,6 @@ export function PluginSettingsDialog({
   const [intervalDraft, setIntervalDraft] = useState('60');
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: 'status' | 'alert'; text: string } | null>(null);
-  const [scriptRuntime] = useScriptRuntime(open && pane === 'bun');
   const [proxies, setProxies] = useState<ProxyPoolItem[]>([]);
 
   // Sources pane state
@@ -373,19 +372,7 @@ export function PluginSettingsDialog({
           )}
 
           {pane === 'bun' && (
-            <div className="plugins-settings-pane">
-              <h3>{t('Bun 运行环境')}</h3>
-              <p className="form-hint">
-                {scriptRuntime.kind === 'loading' && t('正在读取脚本宿主状态…')}
-                {scriptRuntime.kind === 'unavailable' && t('当前部署未启用脚本宿主状态接口（503），无法确认脚本运行时。')}
-                {scriptRuntime.kind === 'error' && t('脚本宿主状态读取失败。')}
-                {scriptRuntime.kind === 'ready' && (scriptRuntime.status.supported
-                  ? t('脚本宿主可用，运行时为 {{host}}。', { host: scriptRuntime.status.host })
-                  : t('AIGX 不内置 Bun 脚本宿主（原因：{{reason}}）。Magpie / OpenCode / Pi 等脚本 provider 只能浏览目录，无法安装、启用或运行；Bun 路径、系统检测与软件托管设置均不可用。', {
-                    reason: scriptRuntime.status.reason || t('未提供'),
-                  }))}
-              </p>
-            </div>
+            <PluginBunRuntimePane />
           )}
 
           {pane === 'check' && (
